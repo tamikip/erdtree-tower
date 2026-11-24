@@ -9,6 +9,10 @@ static RARITIES:LazyLock<HashMap<u32,u8>>=LazyLock::new(||include_str!("../../sc
     let (id,rarity)=line.split_once('\t').unwrap();(id.parse().unwrap(),rarity.parse().unwrap())
 }).chain(include_str!("../../scene-assets/spell-affix-rarities.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-rarities.tsv").lines()).map(|line|{let(id,tier)=line.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())})).chain(std::iter::once((0x40000000|super::smith::VOUCHER,0))).collect());
 pub fn item_quality(id:u32)->u8 {erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)}
+pub fn known_weapon_quality(id:u32)->Option<u8> {
+    if id>>28!=0 {return None;}
+    erdtree_tower::affixes::tier(id).or_else(||RARITIES.get(&id).copied()).map(|t|t.min(3))
+}
 pub(crate) fn rarity_color(tier:usize)->[f32;4] {
     static COLORS:LazyLock<[[f32;4];4]>=LazyLock::new(|| {
         let rows:Vec<_>=include_str!("../../scene-assets/equipment-colors.txt").lines().enumerate().map(|(index,line)| {

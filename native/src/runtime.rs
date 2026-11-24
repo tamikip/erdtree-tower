@@ -1871,6 +1871,7 @@ pub fn tick() {
             super::spirit_affixes::set_run_seed(if in_active_run {state.view.run.as_ref().map_or(0,|r|r.reward_seed())}else{0});
             super::nightmare::sync_player(world,in_active_run);
             super::dark_mechanics::sync_player(world,&active_embers,in_active_run);
+            super::weapon_bg::ensure_patched();
             super::starsurge::debug_tick(world);
             let clear_fx=state.view.travelling||state.view.run.is_none();
             super::frost_shackle::finish_frame(world,clear_fx);

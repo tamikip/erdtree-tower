@@ -83,6 +83,7 @@ mod transmog;
 mod transmog_ui;
 mod archive_style;
 mod weapon_ui;
+mod weapon_bg;
 mod class_ui;
 mod legacy;
 mod law_ui;
@@ -550,6 +551,7 @@ impl ImguiRenderLoop for TowerPreview {
         fancy_text::reset_fonts();
         log("UI_INIT stage=rewards");
         self.rewards.initialize(renderer);
+        weapon_bg::initialize(renderer);
         log("UI_INIT stage=map_art");
         map_art::initialize(renderer);
         log("UI_INIT stage=oath_art");
