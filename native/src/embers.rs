@@ -969,6 +969,7 @@ impl Fight {
             }
             self.player_hp=Some(data.hp);
             if phalanx_proc&&ready(&[PHALANX_CAST]) {
+                let _=super::catalyst_tip::aim_speffect(PHALANX_CAST);
                 chr.apply_speffect(PHALANX_CAST,false);
                 self.phalanx_ready=Some(now+Duration::from_secs(embers::PHALANX_COOLDOWN_SECONDS));
                 super::log(format!("TOWER_EMBER phalanx summoned hits={phalanx_hits} cd={}s",embers::PHALANX_COOLDOWN_SECONDS));

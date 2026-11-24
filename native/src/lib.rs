@@ -149,7 +149,9 @@ mod dual_bosses;
 mod affix_stack;
 mod instance_description;
 mod card_affixes;
+mod catalyst_tip;
 mod dark_mechanics;
+mod nightmare;
 mod weapon_panel;
 mod weapon_traits;
 mod sfx;
@@ -696,6 +698,7 @@ impl ImguiRenderLoop for TowerPreview {
             top_y+=52.0*s;
         }
         top_y=custom_event_ui::draw_hud(ui,top_y);
+        top_y=nightmare::draw_hud(ui,top_y,hud_visible&&!run_screen);
         if run_screen {return;}
         // 右上角双计时器（本局用时 + 本场/上场用时）：非全屏结算/开局页且 HUD 显示时常驻；打开路线图时自动避让右侧边栏
         let showing_map=self.map_preview&&view.as_ref().is_some_and(|v|map_preview_available(v)&&v.run.is_some())

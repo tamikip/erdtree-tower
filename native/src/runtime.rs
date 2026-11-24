@@ -1847,6 +1847,7 @@ pub fn tick() {
     if let Ok(world)=unsafe {WorldChrMan::instance_mut()}{
         super::dark_mechanics::begin_frame(world);
         super::spirit_affixes::begin_frame(world);
+        super::nightmare::begin_frame(world);
         super::frost_shackle::begin_frame(world);
     }
     super::dance_motion::tick();
@@ -1868,11 +1869,13 @@ pub fn tick() {
             let in_active_run=state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Won|Phase::Dead))
                 && !state.hub.as_ref().is_some_and(|h|h.active);
             super::spirit_affixes::set_run_seed(if in_active_run {state.view.run.as_ref().map_or(0,|r|r.reward_seed())}else{0});
+            super::nightmare::sync_player(world,in_active_run);
             super::dark_mechanics::sync_player(world,&active_embers,in_active_run);
             super::starsurge::debug_tick(world);
             let clear_fx=state.view.travelling||state.view.run.is_none();
             super::frost_shackle::finish_frame(world,clear_fx);
             super::spirit_affixes::finish_frame(world,clear_fx);
+            super::nightmare::finish_frame(world,clear_fx);
             super::dark_mechanics::finish_frame(world,clear_fx);
         }
         sync_map(&mut state);
@@ -3677,6 +3680,9 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         let enabled=embers.contains(&frost)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&frost));
         super::frost_shackle::observe(world,key,&foes,enabled);
         super::spirit_affixes::tick(world,&foes,true);
+        let elite_room=state.view.run.as_ref().and_then(|r|r.nodes.get(key.2)).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Elite);
+        let reward_seed=state.view.run.as_ref().map_or(0,|r|r.reward_seed());
+        super::nightmare::observe_combat(world,reward_seed,key.1,key.2,elite_room,&foes,true);
         let shatter=erdtree_tower::embers::Ember::Shatter;
         let shatter_on=embers.contains(&shatter)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&shatter));
         super::dark_mechanics::observe_combat(world,key,&foes,shatter_on,true);
@@ -3775,6 +3781,8 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     let key=(run.seed,run.act,id);
     if let Some(link)=state.party.as_ref(){super::frost_shackle::receive(world,key,&foes,&link.event.frost_shackles);}
     super::spirit_affixes::tick(world,&foes,false);
+    let elite_room=run.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Elite);
+    super::nightmare::observe_combat(world,run.reward_seed(),run.act,id,elite_room,&foes,false);
     let keeper=run.ember_stacks.level(erdtree_tower::embers::Ember::SpiritKeeper);
     let flasks=state.flasks.as_ref().map(|f|f.total());
     let thinks:Vec<u32>=roster.iter().map(|spec|spec.think).collect();
