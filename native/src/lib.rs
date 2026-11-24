@@ -126,6 +126,7 @@ mod star_stream;
 mod bgm;
 mod ailments;
 mod diagnostics;
+mod perf;
 mod landing_probe;
 mod render_diagnostics;
 mod rest_end;
@@ -206,7 +207,9 @@ impl GameVersion for SupportedVersion {
 
 fn capture(_: &FD4TaskData) {
     diagnostics::task();
+    perf::frame();
     runtime::tick();
+    let t_snap = Instant::now();
     static FIRST_CAPTURE: AtomicBool = AtomicBool::new(true);
     static FIRST_PLAYER: AtomicBool = AtomicBool::new(true);
     if FIRST_CAPTURE.swap(false, Ordering::Relaxed) {
@@ -238,6 +241,7 @@ fn capture(_: &FD4TaskData) {
     if let Ok(mut guard) = SNAPSHOT.try_lock() {
         *guard = snapshot;
     }
+    perf::add("快照", t_snap.elapsed());
 }
 
 fn class_from_archetype(archetype: u8) -> Option<Class> {Class::from_archetype(archetype)}

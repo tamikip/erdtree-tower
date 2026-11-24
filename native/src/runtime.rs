@@ -1843,10 +1843,15 @@ fn emergency_end(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->R
 pub fn tick() {
     static INPUT_MODE:std::sync::Once=std::sync::Once::new();
     INPUT_MODE.call_once(||super::log("PLAYER_INPUT unrestricted: movement/action locks and input interception disabled globally"));
+    let t_pre=Instant::now();
     if let Ok(world)=unsafe {WorldChrMan::instance_mut()}{super::frost_shackle::begin_frame(world);}
     super::dance_motion::tick();
     if let Ok(mut state)=STATE.try_lock(){sync_map(&mut state);}
+    super::perf::add("前同步",t_pre.elapsed());
+    let t_main=Instant::now();
     tick_locked();
+    super::perf::add("主循环",t_main.elapsed());
+    let t_post=Instant::now();
     if let Ok(mut state)=STATE.try_lock() {
         if let Ok(world)=unsafe {WorldChrMan::instance_mut()}{
             if let Some(player)=world.main_player.as_mut() {
@@ -1867,7 +1872,12 @@ pub fn tick() {
         let mut view=state.view.clone();let owner=state.identity;
         view.latencies=state.party.as_ref().map_or_else(Vec::new,|p|p.latencies());
         drop(state);
+        super::perf::add("后同步",t_post.elapsed());
+        let t_ui=Instant::now();
         if let Ok(mut ui)=UI.lock(){ui.publish(view,owner);}
+        super::perf::add("发布界面",t_ui.elapsed());
+    } else {
+        super::perf::add("后同步",t_post.elapsed());
     }
 }
 fn tick_clock(state:&Runtime) {
