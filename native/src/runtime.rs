@@ -1844,7 +1844,10 @@ pub fn tick() {
     static INPUT_MODE:std::sync::Once=std::sync::Once::new();
     INPUT_MODE.call_once(||super::log("PLAYER_INPUT unrestricted: movement/action locks and input interception disabled globally"));
     let t_pre=Instant::now();
-    if let Ok(world)=unsafe {WorldChrMan::instance_mut()}{super::frost_shackle::begin_frame(world);}
+    if let Ok(world)=unsafe {WorldChrMan::instance_mut()}{
+        super::dark_mechanics::begin_frame(world);
+        super::frost_shackle::begin_frame(world);
+    }
     super::dance_motion::tick();
     if let Ok(mut state)=STATE.try_lock(){sync_map(&mut state);}
     super::perf::add("前同步",t_pre.elapsed());
@@ -1860,8 +1863,14 @@ pub fn tick() {
                 state.weapon_traits=Default::default();
             }
             sync_action_guard(&mut state,world);
+            let active_embers:Vec<_>=state.view.run.as_ref().map_or_else(Vec::new,|r|r.embers.clone());
+            let in_active_run=state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Won|Phase::Dead))
+                && !state.hub.as_ref().is_some_and(|h|h.active);
+            super::dark_mechanics::sync_player(world,&active_embers,in_active_run);
             super::starsurge::debug_tick(world);
-            super::frost_shackle::finish_frame(world,state.view.travelling||state.view.run.is_none());
+            let clear_fx=state.view.travelling||state.view.run.is_none();
+            super::frost_shackle::finish_frame(world,clear_fx);
+            super::dark_mechanics::finish_frame(world,clear_fx);
         }
         sync_map(&mut state);
         super::mausoleum::sync_visibility(state.view.run.as_ref());
@@ -2346,6 +2355,7 @@ fn tick_locked() {
         let member=state.party.as_ref().is_some_and(|p|!p.host());
         if member {super::starsurge::fight_unsynced(world);}else{super::starsurge::fight(world,&[],state.party.is_some(),None);}
         super::frost_shackle::observe(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::FrostShackle));
+        super::dark_mechanics::observe_combat(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::Shatter),!member);
         super::embers::clear_practice_critical();
     } else {
         if state.ember_practice.active() {super::embers::clear_practice_critical();}
@@ -3662,6 +3672,9 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         let frost=erdtree_tower::embers::Ember::FrostShackle;
         let enabled=embers.contains(&frost)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&frost));
         super::frost_shackle::observe(world,key,&foes,enabled);
+        let shatter=erdtree_tower::embers::Ember::Shatter;
+        let shatter_on=embers.contains(&shatter)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&shatter));
+        super::dark_mechanics::observe_combat(world,key,&foes,shatter_on,true);
         if let Some(link)=state.party.as_mut(){link.frost_shackles(super::frost_shackle::snapshot());}
     }
 }

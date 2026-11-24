@@ -89,6 +89,35 @@ pub fn slot_count(id: u32) -> Option<usize> {
     SPECS.get(&id).map(|s|s.slots)
 }
 
+/// 暗黑重铸机制类动态武器词条（9875100 + kind * 4 + tier）
+pub const QUICK_CHARGE_KIND: u8 = 9;
+pub const LEAP_IFRAME_KIND: u8 = 10;
+pub const GIANT_SLAYER_KIND: u8 = 11;
+pub const STANCE_SWIFT_KIND: u8 = 12;
+pub const QUICK_DRAW_KIND: u8 = 13;
+
+/// 寸劲：重击蓄力时间缩短百分比对应的动画加速倍率（1 / (1 - pct)）
+pub fn quick_charge_rate(tier: u8) -> f32 {
+    let cut = [15.0f32, 22.0, 30.0, 40.0][usize::from(tier.min(3))];
+    1.0 / (1.0 - cut / 100.0)
+}
+/// 飞鸿：起跳后无敌窗口（毫秒）
+pub fn leap_iframe_ms(tier: u8) -> u64 {
+    [180, 250, 330, 420][usize::from(tier.min(3))]
+}
+/// 巨人杀手：第 3 击额外真伤（千分比），Boss 有独立上限
+pub fn giant_slayer_permille(tier: u8, boss: bool) -> u32 {
+    if boss { [10, 15, 20, 25][usize::from(tier.min(3))] } else { [15, 22, 30, 40][usize::from(tier.min(3))] }
+}
+/// 转念：切单双持后下一次攻击的动画加速倍率
+pub fn stance_swift_rate(tier: u8) -> f32 {
+    1.0 + [0.15, 0.25, 0.35, 0.45][usize::from(tier.min(3))]
+}
+/// 巧手：弓拉弦与弩装填的动画加速倍率
+pub fn quick_draw_rate(tier: u8) -> f32 {
+    1.0 + [0.15, 0.22, 0.30, 0.40][usize::from(tier.min(3))]
+}
+
 fn weapon_pool(spec: Spec, charged_slash: bool) -> Vec<u32> {
     let tier = u32::from(spec.tier);
     let mut pool = passives(tier);
@@ -96,7 +125,18 @@ fn weapon_pool(spec: Spec, charged_slash: bool) -> Vec<u32> {
         11..=13 => Some(0), 40..=44 => Some(1), 3|8|66 if charged_slash => Some(2),
         33|34 => Some(3), 4|15|23 => Some(4), 30..=32|62 => Some(5), _ => None,
     };
-    pool.extend([6,7,8].into_iter().chain(specialty).map(|k| 9_875_100+k*4+tier));
+    let mut traits: Vec<u32> = vec![6, 7, 8, u32::from(LEAP_IFRAME_KIND), u32::from(GIANT_SLAYER_KIND)];
+    if !matches!(spec.family, 33 | 34 | 40..=44) {
+        traits.push(u32::from(QUICK_CHARGE_KIND));
+        traits.push(u32::from(STANCE_SWIFT_KIND));
+    }
+    if matches!(spec.family, 40..=44) {
+        traits.push(u32::from(QUICK_DRAW_KIND));
+    }
+    if let Some(s) = specialty {
+        traits.push(s);
+    }
+    pool.extend(traits.into_iter().map(|k| 9_875_100 + k * 4 + tier));
     pool
 }
 
