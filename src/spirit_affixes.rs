@@ -1,0 +1,247 @@
+//! 骨灰机制词条系统（改编自 xp271/darkforge 骨灰词条提案，已获作者授权）：
+//! 每份骨灰按本局 `(reward_seed, spirit_base)` 确定性掷出品质（普通/稀有/史诗/传说）与 1~2 条机制词条，
+//! 调灵升级（+0~+39）后词条完全保留，奖励卡、商店、背包、调灵界面与实机召唤物天然一致。
+
+use crate::rewards;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpiritAffix {
+    /// 摘除原版降仇恨并挂沙布里黎仇恨，大幅吸引敌人仇恨
+    Taunt,
+    /// 召唤物动作速度提高
+    Swift,
+    /// 召唤物血量低于 40% 时动作大幅加快并每秒自愈 2%
+    Fury,
+    /// 召唤物每秒持续回复最大生命
+    Regen,
+    /// 每只召唤物首次血量低于 20% 时立即大幅回血
+    Unyielding,
+    /// 召唤物阵亡时为召唤者回复生命与专注
+    Martyr,
+    /// 召唤物阵亡时引爆周围 6 米敌人
+    Blast,
+    /// 20 米内有敌人倒下时召唤物回复生命
+    Zeal,
+    /// 召唤物存活时召唤者每秒回复生命与专注
+    Aegis,
+}
+
+impl SpiritAffix {
+    pub const ALL: [Self; 9] = [
+        Self::Taunt,
+        Self::Swift,
+        Self::Fury,
+        Self::Regen,
+        Self::Unyielding,
+        Self::Martyr,
+        Self::Blast,
+        Self::Zeal,
+        Self::Aegis,
+    ];
+
+    pub fn swift_rate(tier: u8) -> f32 {
+        1.0 + [0.20, 0.30, 0.40, 0.55][usize::from(tier.min(3))]
+    }
+
+    pub fn fury_rate(tier: u8) -> f32 {
+        1.0 + [0.30, 0.40, 0.50, 0.65][usize::from(tier.min(3))]
+    }
+
+    /// 每秒回复最大生命的千分比
+    pub fn regen_permille_per_sec(tier: u8) -> u32 {
+        [15, 25, 35, 50][usize::from(tier.min(3))]
+    }
+
+    /// 不屈一次性回复的最大生命百分比
+    pub fn unyielding_heal_percent(tier: u8) -> u32 {
+        [35, 45, 55, 70][usize::from(tier.min(3))]
+    }
+
+    /// 殉道阵亡时回复召唤者的最大生命百分比
+    pub fn martyr_hp_percent(tier: u8) -> u32 {
+        [15, 22, 30, 40][usize::from(tier.min(3))]
+    }
+
+    /// 爆裂阵亡时对 6m 内敌人造成的最大生命千分比（Boss 有独立上限）
+    pub fn blast_permille(tier: u8, boss: bool) -> u32 {
+        if boss {
+            [15, 20, 25, 30][usize::from(tier.min(3))]
+        } else {
+            [100, 140, 180, 250][usize::from(tier.min(3))]
+        }
+    }
+
+    /// 战意：20m 内敌人倒下时召唤物回复的最大生命百分比
+    pub fn zeal_heal_percent(tier: u8) -> u32 {
+        [10, 15, 20, 30][usize::from(tier.min(3))]
+    }
+
+    /// 庇护：召唤物存活时召唤者每秒回复的最大生命千分比与固定专注
+    pub fn aegis_per_sec(tier: u8) -> (u32, f32) {
+        let idx = usize::from(tier.min(3));
+        ([10, 15, 20, 30][idx], [4.0, 6.0, 8.0, 12.0][idx])
+    }
+
+    /// 词条说明：lang 0 = 简体中文，1 = 繁體中文，2 = English
+    pub fn label(self, tier: u8, lang: usize) -> String {
+        let t = usize::from(tier.min(3));
+        match lang {
+            2 => match self {
+                Self::Taunt => "Taunt: greatly draws enemy aggro onto this spirit".into(),
+                Self::Swift => format!("Swift: spirit action speed +{}%", [20, 30, 40, 55][t]),
+                Self::Fury => format!("Fury: below 40% HP, spirit speed +{}% and +2% HP/s", [30, 40, 50, 65][t]),
+                Self::Regen => format!("Regen: spirit recovers {:.1}% max HP per second", [1.5, 2.5, 3.5, 5.0][t]),
+                Self::Unyielding => format!("Unyielding: first time below 20% HP, recovers {}% max HP", [35, 45, 55, 70][t]),
+                Self::Martyr => format!("Martyr: on death, restores {}% HP and 20% FP to summoner", [15, 22, 30, 40][t]),
+                Self::Blast => format!(
+                    "Blast: on death, deals {}% max HP to foes within 6m (boss {:.1}%)",
+                    [10, 14, 18, 25][t],
+                    [1.5, 2.0, 2.5, 3.0][t]
+                ),
+                Self::Zeal => format!("Zeal: enemy deaths within 20m heal spirit for {}% max HP", [10, 15, 20, 30][t]),
+                Self::Aegis => format!(
+                    "Aegis: while alive, summoner recovers {:.1}% HP and {} FP/s",
+                    [1.0, 1.5, 2.0, 3.0][t],
+                    [4, 6, 8, 12][t]
+                ),
+            },
+            _ => {
+                let zh = match self {
+                    Self::Taunt => "挑衅：移除低仇恨并大幅吸引敌人仇恨".to_string(),
+                    Self::Swift => format!("迅捷：召唤物动作速度 +{}%", [20, 30, 40, 55][t]),
+                    Self::Fury => format!("激昂：血量低于 40% 时动作速度 +{}% 且每秒回血 2%", [30, 40, 50, 65][t]),
+                    Self::Regen => format!("再生：召唤物每秒回复 {:.1}% 最大生命", [1.5, 2.5, 3.5, 5.0][t]),
+                    Self::Unyielding => format!("不屈：首次血量低于 20% 时立刻回复 {}% 最大生命", [35, 45, 55, 70][t]),
+                    Self::Martyr => format!("殉道：阵亡时为召唤者回复 {}% 生命与 20% 专注", [15, 22, 30, 40][t]),
+                    Self::Blast => format!(
+                        "爆裂：阵亡时对 6 米内敌人造成 {}% 最大生命伤害（Boss {:.1}%）",
+                        [10, 14, 18, 25][t],
+                        [1.5, 2.0, 2.5, 3.0][t]
+                    ),
+                    Self::Zeal => format!("战意：20 米内敌人倒下时回复召唤物 {}% 最大生命", [10, 15, 20, 30][t]),
+                    Self::Aegis => format!(
+                        "庇护：存活时召唤者每秒回复 {:.1}% 生命与 {} 专注",
+                        [1.0, 1.5, 2.0, 3.0][t],
+                        [4, 6, 8, 12][t]
+                    ),
+                };
+                if lang == 1 {
+                    crate::localization::to_traditional(&zh).into_owned()
+                } else {
+                    zh
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpiritRoll {
+    pub base: u32,
+    pub tier: u8,
+    pub affixes: Vec<SpiritAffix>,
+}
+
+impl SpiritRoll {
+    pub fn tier_name(&self, lang: usize) -> &'static str {
+        let t = usize::from(self.tier.min(3));
+        match lang {
+            1 => ["普通", "稀有", "史詩", "傳說"][t],
+            2 => ["Common", "Rare", "Epic", "Legendary"][t],
+            _ => ["普通", "稀有", "史诗", "传说"][t],
+        }
+    }
+
+    pub fn lines(&self, lang: usize) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.affixes.len() + 1);
+        let header = match lang {
+            1 => format!("【骨灰詞條 · {}】", self.tier_name(lang)),
+            2 => format!("[Spirit Affixes · {}]", self.tier_name(lang)),
+            _ => format!("【骨灰词条 · {}】", self.tier_name(lang)),
+        };
+        out.push(header);
+        for &affix in &self.affixes {
+            out.push(affix.label(self.tier, lang));
+        }
+        out
+    }
+
+    pub fn has(&self, affix: SpiritAffix) -> bool {
+        self.affixes.contains(&affix)
+    }
+}
+
+/// 标准化骨灰基础 ID（统一带 `0x40000000` 道具类别高位，去掉 +0~+39 等级偏移）
+pub fn spirit_base_id(raw_id: u32) -> Option<u32> {
+    let tagged = if raw_id >> 28 == 0 { 0x40000000 | raw_id } else { raw_id };
+    rewards::spirit_level(tagged)?;
+    Some(rewards::spirit_base(tagged))
+}
+
+/// 为指定局内种子与骨灰 ID 确定性掷出骨灰品质与 1~2 条机制词条。
+/// `reward_seed == 0` 时不激活（大赐福或未开局）。
+pub fn roll(reward_seed: u64, raw_id: u32) -> Option<SpiritRoll> {
+    if reward_seed == 0 {
+        return None;
+    }
+    let base = spirit_base_id(raw_id)?;
+    let mut seed = crate::mix(reward_seed ^ u64::from(base) ^ 0x5012_17AF_F1C5_0001);
+    let tier_roll = (seed % 100) as u8;
+    let tier = match tier_roll {
+        0..=34 => 0,
+        35..=69 => 1,
+        70..=89 => 2,
+        _ => 3,
+    };
+    let count = if tier >= 2 { 2 } else { 1 };
+    let mut pool = SpiritAffix::ALL.to_vec();
+    let mut affixes = Vec::with_capacity(count);
+    for _ in 0..count {
+        seed = crate::mix(seed);
+        let idx = (seed % pool.len() as u64) as usize;
+        affixes.push(pool.swap_remove(idx));
+    }
+    Some(SpiritRoll { base, tier, affixes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rewards::{CATALOG, ItemKind};
+
+    #[test]
+    fn spirit_affix_rolls_are_stable_across_upgrades_and_vary_by_ash_and_seed() {
+        let spirits: Vec<u32> = CATALOG
+            .iter()
+            .filter(|i| i.kind == ItemKind::Spirit)
+            .map(|i| i.id)
+            .collect();
+        assert!(!spirits.is_empty());
+        let first = spirits[0];
+        let base_roll = roll(12345, first).unwrap();
+        assert_eq!(base_roll, roll(12345, first + 10).unwrap());
+        assert_eq!(base_roll, roll(12345, first + 39).unwrap());
+        assert_eq!(base_roll, roll(12345, first & 0x0fffffff).unwrap());
+        assert!(roll(0, first).is_none());
+        assert!(roll(12345, 0x0001_0000).is_none());
+
+        let mut tiers = [0u32; 4];
+        let mut kinds = std::collections::HashSet::new();
+        for seed in 1..=200u64 {
+            let r = roll(seed, first).unwrap();
+            tiers[usize::from(r.tier)] += 1;
+            assert_eq!(r.affixes.len(), if r.tier >= 2 { 2 } else { 1 });
+            if r.affixes.len() == 2 {
+                assert_ne!(r.affixes[0], r.affixes[1]);
+            }
+            for &a in &r.affixes {
+                kinds.insert(a);
+                for lang in 0..=2 {
+                    assert!(!a.label(r.tier, lang).is_empty());
+                }
+            }
+        }
+        assert!(tiers.iter().all(|&c| c > 0), "all 4 tiers should roll: {tiers:?}");
+        assert_eq!(kinds.len(), SpiritAffix::ALL.len(), "all 9 spirit affixes should roll");
+    }
+}

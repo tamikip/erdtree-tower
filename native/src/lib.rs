@@ -143,6 +143,7 @@ mod lobby;
 mod material_award;
 mod law_art;
 mod scenery;
+mod spirit_affixes;
 mod spirit_tune;
 mod dual_bosses;
 mod affix_stack;

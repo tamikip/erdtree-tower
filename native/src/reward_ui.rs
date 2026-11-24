@@ -385,6 +385,12 @@ fn offer_detail(run:&Run,node:usize,slot:usize,reward:&Reward)->Option<Detail> {
             lines.extend(rolled.iter().map(String::as_str));
             *field=lines.join("\n");
         }
+    } else if let Some(roll)=erdtree_tower::spirit_affixes::roll(run.reward_seed(),id) {
+        let block=roll.lines(0).join("\n");
+        for field in [&mut detail.info,&mut detail.caption] {
+            if !field.trim().is_empty() {field.push('\n');}
+            field.push_str(&block);
+        }
     }
     if let Some(spell)=erdtree_tower::spell_affixes::variant(id){detail.info=card_summary(&DETAILS[&spell.base]);}
     let gem=super::random_ashes::preview(run,node,slot,id);
