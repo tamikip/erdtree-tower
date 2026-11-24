@@ -147,6 +147,7 @@ mod dual_bosses;
 mod affix_stack;
 mod instance_description;
 mod card_affixes;
+mod weapon_panel;
 mod weapon_traits;
 mod sfx;
 
@@ -840,6 +841,7 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         if let Err(error)=unsafe {level_cost::install()} {log(format!("Linear leveling unavailable: {error}"));}
         if let Err(error)=unsafe {smith::install()} {log(format!("Smith reinforcement unavailable: {error}"));}
         if let Err(error)=instance_description::install() {log(format!("Instance descriptions unavailable: {error}"));}
+        weapon_panel::install();
         if let Err(error)=unsafe {spirits::install()} {log(format!("Spirit use trace unavailable: {error}"));}
         if let Err(error)=unsafe {star_stream::install()} {log(format!("Star stream unavailable: {error}"));}
         if let Err(error)=unsafe {radahn_entity::install()} {log(format!("Radahn event binding unavailable: {error}"));}
