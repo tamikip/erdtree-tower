@@ -10,7 +10,7 @@ static class TeamAttackAssets {
         var def=PARAMDEF.XmlDeserialize("work/SoulsRandomizers/diste/Defs/NpcThinkParam.xml");
         var before=PARAM.Read(file.Bytes);before.ApplyParamdef(def);var think=PARAM.Read(file.Bytes);think.ApplyParamdef(def);
         var bossThinks=BossAssets.Parts(input).Select(p=>p.Think).ToHashSet();
-        var targets=File.ReadAllLines(Path.Combine(input,"enemy-pools.txt")).Select(l=>l.Split('|')).Where(p=>p[1]!="boss").Select(p=>int.Parse(p[2])*10000).Where(id=>!bossThinks.Contains(id)).Distinct().Order().ToList();
+        var targets=File.ReadAllLines(Path.Combine(input,"enemy-pools.txt")).Select(l=>l.Split('|')).Where(p=>p[1]!="boss").Select(p=>p.Length>8?int.Parse(p[8]):int.Parse(p[2])*10000).Where(id=>!bossThinks.Contains(id)).Distinct().Order().ToList();
         var original=new Dictionary<int,int>();
         foreach(var id in targets) {
             var row=think.Rows.SingleOrDefault(r=>r.ID==id)??throw new Exception($"Missing NpcThinkParam {id}");

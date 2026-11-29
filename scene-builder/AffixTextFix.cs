@@ -142,6 +142,11 @@ static class AffixTextFix {
     public const int LegacyCombos=111,BarNameSecond=9722200,BarNameSecondStride=144,BarMarkerV2=9620098,BarTagTest=9799999;
     // 之后追加的 Boss（名称序号 140 起，追忆与 DLC）：序号 144 起的新组合名称放在第三段，写好后加入第三个标记（见 src/boss_affixes.rs）
     public const int LateBossFirst=140,BarNameThird=9740000,BarNameThirdStride=64,BarMarkerV3=9620097;
+    // 怪池名字第 256 个以后放第二段（与 src/boss_affixes.rs 的 pool_bar_name 一致）
+    public const int PoolBarNameSecond=99000000,PoolBarNameSecondStride=64;
+    public static int PoolBarName(int combo,int index)=>index<PoolBarNameStride?PoolBarNameFirst+combo*PoolBarNameStride+index
+        :index<PoolBarNameStride+PoolBarNameSecondStride?PoolBarNameSecond+combo*PoolBarNameSecondStride+index-PoolBarNameStride
+        :throw new ArgumentOutOfRangeException(nameof(index),"Enemy name index exceeds affix bar ranges");
     public const int PoolBarNameFirst=98000000,PoolBarNameStride=256,BarMarkerV4=9620100;
     public const int PreAdaptiveCombos=215,BarNameAdaptive=9750000,BarNameAdaptiveStride=256,BarMarkerV5=9620101,BarMarkerV6=9620102;
     // 物品名颜色标签测试：把爬塔里用不到的原版道具“饶舌头颅”（2207）的名字换成带颜色标签的文字，调试菜单可以发放，用来确认原版菜单是否支持标签
@@ -165,9 +170,9 @@ static class AffixTextFix {
             }
         }
         var pool=PoolNames(input);
-        if(pool.Count>PoolBarNameStride)throw new Exception("Enemy name index exceeds affix bar stride");
+        if(pool.Count>PoolBarNameStride+PoolBarNameSecondStride)throw new Exception("Enemy name index exceeds affix bar ranges");
         for(int index=0;index<pool.Count;index++)foreach(var combo in combos)
-            yield return (PoolBarNameFirst+int.Parse(combo[0])*PoolBarNameStride+index,$"{combo[1]} {pool[index]}");
+            yield return (PoolBarName(int.Parse(combo[0]),index),$"{combo[1]} {pool[index]}");
         // 调试菜单“血条颜色标签测试”用的文字：确认 Boss 血条是否支持 <font color> 标签（与 native boss_affixes::BAR_TAG_TEST_NAME 相同）
         yield return (BarTagTest,"<font color=\"#E04A3A\">狂暴的</font>·<font color=\"#F2C85C\">黄金律法的</font>·<font color=\"#5CDECC\">迅猛的</font> 颜色标签测试");
     }

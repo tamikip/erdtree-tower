@@ -16,9 +16,11 @@ static class EnemyPoolAssets {
             if(!think.Rows.Any(r=>r.ID==id))think.Rows.Add(new PARAM.Row(think.Rows.Single(r=>r.ID==sourceId)){ID=id,Name="Tower DLC AI alias"});
         }
         foreach(var p in File.ReadAllLines(Path.Combine(input,"enemy-pools.txt")).Select(l=>l.Split('|'))) {
-            int model=int.Parse(p[2]),id=900000000+model*10000,runes=int.Parse(p[3]);
-            if(!think.Rows.Any(r=>r.ID==model*10000))throw new Exception($"Missing enemy AI: {model}");
-            var source=npcs.Rows.SingleOrDefault(r=>r.ID==model*10000)??throw new Exception($"Missing enemy base parameters: {model}");
+            // 扩充怪池的变体在第 8、9 列写明原版参数行与 AI 行（与 native/src/enemies.rs 一致）；其余用模型号×10000
+            int model=int.Parse(p[2]),sourceId=p.Length>8?int.Parse(p[7]):model*10000,thinkId=p.Length>8?int.Parse(p[8]):model*10000,id=900000000+sourceId,runes=int.Parse(p[3]);
+            if(sourceId/10000!=model||thinkId/100000!=sourceId/100000)throw new Exception($"Variant rows must belong to model {model}");
+            if(!think.Rows.Any(r=>r.ID==thinkId))throw new Exception($"Missing enemy AI: {thinkId}");
+            var source=npcs.Rows.SingleOrDefault(r=>r.ID==sourceId)??throw new Exception($"Missing enemy base parameters: {sourceId}");
             // 已有行必须是怪池自己生成的（防止模型号算出的编号撞上别的系统的参数段，例如史东薇尔卢恩的 970000000）
             var existing=npcs.Rows.SingleOrDefault(r=>r.ID==id);
             if(existing!=null){if(existing.Name!="Tower rune-only enemy"&&id>=900000000+2000*10000)throw new Exception($"Enemy pool id collides with another parameter row: {id} {existing.Name}");continue;}

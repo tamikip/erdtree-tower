@@ -2,8 +2,8 @@ using SoulsFormats;
 
 static class PartyEnemyEvents {
     public const uint Combat=45007998;
-    // 扩展段（2026-11 扩充怪池）：48040000+e，e < 300，旗标见 native/src/enemies.rs 的 map_controls
-    public const uint ExtendedFirst=48040000,ExtendedSlots=300;
+    // 扩展段（2026-11 扩充怪池）：48040000+e，e < 500，旗标见 native/src/enemies.rs 的 map_controls
+    public const uint ExtendedFirst=48040000,ExtendedSlots=600;
     public static bool Extended(uint entity)=>entity>=ExtendedFirst&&entity<ExtendedFirst+ExtendedSlots;
     // 扩展实体的站位区域按幕分开：48049000+(幕-1)×100+站位（原有区域是 48000000+幕×10000+9000+站位）
     public static uint ExtendedRegion(uint act,uint slot) {if(act is <1 or >3||slot>=12)throw new ArgumentOutOfRangeException(nameof(slot));return 48049000+(act-1)*100+slot;}
@@ -12,10 +12,11 @@ static class PartyEnemyEvents {
         if(entity<48010000||entity>=48040000||(entity-48000000)%10000>=300)throw new ArgumentOutOfRangeException(nameof(entity));
         return ((entity-48000000)/10000-1)*300+(entity-48000000)%10000;
     }
-    public static uint Request(uint entity)=>Extended(entity)?45018000+(entity-ExtendedFirst):45008000+Offset(entity);
-    public static uint Ready(uint entity)=>Extended(entity)?45018300+(entity-ExtendedFirst):45009000+Offset(entity);
+    // e < 500 在 45018xxx；500–599 在 45027xxx（与 native/src/enemies.rs 的 map_controls 一致）
+    public static uint Request(uint entity)=>Extended(entity)?(entity-ExtendedFirst<500?45018000+(entity-ExtendedFirst):45027000+(entity-ExtendedFirst-500)):45008000+Offset(entity);
+    public static uint Ready(uint entity)=>Extended(entity)?(entity-ExtendedFirst<500?45018500+(entity-ExtendedFirst):45027100+(entity-ExtendedFirst-500)):45009000+Offset(entity);
     public static uint Position(uint entity) {
-        if(Extended(entity)){uint e=entity-ExtendedFirst;return e<250?45028000+e*4:45018600+(e-250)*4;}
+        if(Extended(entity)){uint e=entity-ExtendedFirst;return e<250?45028000+e*4:e<450?45019000+(e-250)*4:e<500?45029000+(e-450)*4:45027200+(e-500)*4;}
         Offset(entity);return 45004000+((entity-48000000)/10000-1)*10000+(entity%10000)*4;
     }
     public static uint Region(uint entity,uint slot) {Offset(entity);if(slot>=12)throw new ArgumentOutOfRangeException(nameof(slot));return entity/10000*10000+9000+slot;}

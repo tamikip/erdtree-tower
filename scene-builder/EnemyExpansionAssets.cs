@@ -103,10 +103,12 @@ static class EnemyExpansionAssets {
     /// 需要游戏文件（模板取自原版地图），在 Windows 上运行；可重复运行，已放过的实体只校验不重放。
     public static void PoolExpansion(string game,string input,string output) {
         var rows=File.ReadLines(Path.Combine(input,"party-pool-slots.tsv")).Select(l=>l.Split('|').Select(int.Parse).ToArray()).ToArray();
-        if(rows.Length==0||rows.Length>PartyEnemyEvents.ExtendedSlots||rows.Select(p=>p[5]).Distinct().Count()!=rows.Length
-            ||rows.Any(p=>!PartyEnemyEvents.Extended((uint)p[5])||p[6]!=0||p[1]!=900000000+p[2]*10000||p[3]!=p[2]*10000))throw new Exception("Invalid pool expansion slots");
         var pool=File.ReadLines(Path.Combine(input,"enemy-pools.txt")).Select(l=>l.Split('|')).Where(p=>p.Length>6&&p[6]=="ext").ToArray();
-        if(rows.Select(p=>(p[0],p[2])).Distinct().Count()!=pool.Length||pool.Any(p=>!rows.Any(r=>r[0]==int.Parse(p[0])&&r[2]==int.Parse(p[2]))))throw new Exception("Pool expansion slots do not match enemy-pools.txt");
+        // 每条扩充敌人：(幕, 塔内参数行, 模型, AI)；变体用第 8、9 列
+        var specs=pool.Select(p=>{int model=int.Parse(p[2]);int source=p.Length>8?int.Parse(p[7]):model*10000,think=p.Length>8?int.Parse(p[8]):model*10000;return (act:int.Parse(p[0]),npc:900000000+source,model,think);}).ToHashSet();
+        if(rows.Length==0||rows.Length>PartyEnemyEvents.ExtendedSlots||rows.Select(p=>p[5]).Distinct().Count()!=rows.Length
+            ||rows.Any(p=>!PartyEnemyEvents.Extended((uint)p[5])||p[6]!=0||!specs.Contains((p[0],p[1],p[2],p[3]))))throw new Exception("Invalid pool expansion slots");
+        if(rows.Select(p=>(p[0],p[1])).Distinct().Count()!=specs.Count)throw new Exception("Pool expansion slots do not match enemy-pools.txt");
         var templates=PartyDlcAssets.Templates(game,rows.Select(p=>p[2]).ToHashSet());
         var actors=rows.Select(p=>{
             var e=(MSBE.Part.Enemy)templates[p[2]].DeepCopy();
@@ -140,7 +142,7 @@ static class EnemyExpansionAssets {
                     int basis=AffixTextFix.PoolBarNameFirst+combo*AffixTextFix.PoolBarNameStride;
                     var old=entries[9610000];var reference=entries[basis];
                     if(string.IsNullOrEmpty(old)||!reference.EndsWith(old))throw new Exception($"Missing localized prefix: {lang}/{combo}");
-                    entries[basis+index]=reference[..^old.Length]+text;written.Add(basis+index);
+                    int id=AffixTextFix.PoolBarName(combo,index);entries[id]=reference[..^old.Length]+text;written.Add(id);
                 }
             }
             // 只新增或改写这些编号，其余文本逐条不变

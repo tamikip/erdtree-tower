@@ -28,7 +28,7 @@ pub fn set_party(active:bool) {PARTY.store(active,std::sync::atomic::Ordering::R
 fn party()->bool {PARTY.load(std::sync::atomic::Ordering::Relaxed)}
 /// 停用的不抽；仅单人的（地图里没有联机实体）联机时不抽；没有 DLC 时不抽 DLC 敌人
 fn selectable(e:&Enemy,party:bool)->bool {!e.retired&&!(party&&(e.solo||e.extended&&!extended_flags_ready()))&&(!e.dlc||erdtree_tower::dlc::enemies_allowed())}
-/// 扩展联机实体用的旗标组（45018xxx、45028xxx）在游戏里存在才在联机里抽扩展怪池；
+/// 扩展联机实体用的旗标组（45018xxx、45019xxx、45027xxx、45028xxx、45029xxx）在游戏里存在才在联机里抽扩展怪池；
 /// 万一缺失，扩展敌人只在单人出现，联机照旧（双方读的是同一份游戏数据，结果一致）。检查一次后缓存
 fn extended_flags_ready()->bool {
     #[cfg(test)] {true}
@@ -38,9 +38,9 @@ fn extended_flags_ready()->bool {
         match STATE.load(Ordering::Relaxed) {1=>return true,2=>return false,_=>{}}
         let Ok(flags)=(unsafe {eldenring::cs::CSEventFlagMan::instance()}) else{return false;};
         let blocks=&flags.virtual_memory_flag.flag_block_descriptors;
-        let ready=[45018u32,45028].iter().all(|b|blocks.find(b).is_some());
+        let ready=[45018u32,45019,45027,45028,45029].iter().all(|b|blocks.find(b).is_some());
         STATE.store(if ready {1}else{2},Ordering::Relaxed);
-        if !ready {crate::log("POOL_EXPANSION flag blocks 45018/45028 missing; extended enemies stay solo-only");}
+        if !ready {crate::log("POOL_EXPANSION flag blocks 45018/45019/45027/45028/45029 missing; extended enemies stay solo-only");}
         ready
     }
 }
@@ -103,7 +103,17 @@ static POOLS:LazyLock<Vec<Enemy>>=LazyLock::new(||include_str!("../../scene-asse
     // party 为已补齐联机实体的追加敌人；solo 保留用于未移植敌人。DLC 与追加敌人的停用标记在第 7 列（保留联机实体编号）。
     let flag=p.get(5).copied().unwrap_or("");let extra=p.get(6).copied().unwrap_or("");
     assert!(matches!(flag,""|"retired"|"dlc"|"solo"|"party")&&matches!(extra,"")||(matches!(flag,"dlc"|"party")&&matches!(extra,"retired"|"ext")),"Invalid enemy pool flag");
-    Enemy{retired:flag=="retired"||extra=="retired",dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],p[2].parse().unwrap(),p[0].parse().unwrap(),kind)}
+    let mut spec=Enemy{retired:flag=="retired"||extra=="retired",dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],p[2].parse().unwrap(),p[0].parse().unwrap(),kind)};
+    // 扩充怪池的变体：第 8、9 列是原版参数行与 AI 行（同一模型的不同武器 / 打法），塔内参数行是 900000000 + 原版行；
+    // 没有这两列时与原有怪池相同，用模型号×10000（两种写法对基础行算出的编号一样）
+    if let (Some(source),Some(think))=(p.get(7),p.get(8)) {
+        assert!(spec.extended,"Only extended pool rows may name a source row");
+        let source:i32=source.parse().unwrap();assert_eq!(source/10000,spec.model,"Variant source must belong to the model");
+        spec.npc=900000000+source;spec.think=think.parse().unwrap();
+        // AI 行原则上取同模型的；同模型没有 AI 行的少数变体（大白狼、两种白金之子）取同系列（编号前三位相同）的
+        assert_eq!(spec.think/100000,source as u32/100000,"Variant AI must belong to the model family");
+    }
+    spec
 }).collect());
 pub const POOL_NAME_FIRST:i32=9610000;
 pub const BOSS_NAME_FIRST:i32=9600000;
@@ -437,15 +447,16 @@ pub fn map_entities(group:&[Enemy])->Result<Vec<u32>,String> {
         *slot+=1;Ok(id)
     }).collect()
 }
-/// 扩展联机实体：48040000 + e（e < 300，按 party-pool-slots.tsv 顺序跨幕编号）。旗标放在原先没有用到的两组：
-/// 请求 45018000+e、就绪 45018300+e；站位 4 位，e < 250 在 45028000+e×4，其余在 45018600+(e-250)×4。
+/// 扩展联机实体：48040000 + e（e < 600，按 party-pool-slots.tsv 顺序跨幕编号）。旗标放在原先没有用到的几段：
+/// e < 500：请求 45018000+e、就绪 45018500+e；站位 4 位，e < 250 在 45028000+e×4，250–449 在 45019000+(e-250)×4，450–499 在 45029000+(e-450)×4。
+/// 500–599：请求 45027000+(e-500)、就绪 45027100+(e-500)、站位 45027200+(e-500)×4。
 /// 与 scene-builder/PartyEnemyEvents 的扩展段一致
 pub const EXTENDED_FIRST:u32=48040000;
-pub const EXTENDED_SLOTS:u32=300;
+pub const EXTENDED_SLOTS:u32=600;
 pub fn extended_slot(entity:u32)->Option<u32> {entity.checked_sub(EXTENDED_FIRST).filter(|e|*e<EXTENDED_SLOTS)}
-fn extended_position(e:u32)->u32 {if e<250 {45028000+e*4}else{45018600+(e-250)*4}}
+fn extended_position(e:u32)->u32 {match e {0..250=>45028000+e*4,250..450=>45019000+(e-250)*4,450..500=>45029000+(e-450)*4,_=>45027200+(e-500)*4}}
 pub fn map_controls(entity:u32)->Option<(u32,u32)> {
-    if let Some(e)=extended_slot(entity) {return Some((45018000+e,45018300+e));}
+    if let Some(e)=extended_slot(entity) {return Some(if e<500 {(45018000+e,45018500+e)}else{(45027000+e-500,45027100+e-500)});}
     let relative=entity.checked_sub(48000000)?;
     let act=relative/10000;let slot=relative%10000;
     if !(1..=3).contains(&act)||slot>=300{return None;}
@@ -488,7 +499,7 @@ fn legacy_previews()->&'static [&'static str] {
 #[test]
 fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
     let extended:Vec<_>=POOLS.iter().filter(|e|e.extended).copied().collect();
-    assert_eq!(extended.len(),57);
+    assert_eq!(extended.len(),145);
     // 扩充的名字整组在预览名与血条名末尾，旧编号不变；超出 312 的预览名落在 9516000 段
     let tail=&PREVIEW_NAMES[PREVIEW_NAMES.len()-extended.len()..];
     assert_eq!(tail,&extended.iter().map(|e|e.name).collect::<Vec<_>>()[..]);
@@ -507,16 +518,16 @@ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
         assert_eq!(ids.len(),if spec.kind==NodeKind::Monster {4}else{3},"{}",spec.name);
         for &id in ids {
             let (request,ready)=map_controls(id).unwrap();
-            assert!((45018000..45018600).contains(&request)&&(45018000..45018600).contains(&ready));
-            assert!(map_position_flags(id,0).unwrap().iter().all(|(f,_)|(45028000..45029000).contains(f)||(45018600..45018800).contains(f)));
+            assert!([request,ready].iter().all(|f|(45018000..45019000).contains(f)||(45027000..45027200).contains(f)));
+            assert!(map_position_flags(id,0).unwrap().iter().all(|(f,_)|(45028000..45029000).contains(f)||(45019000..45019800).contains(f)||(45029000..45029200).contains(f)||(45027200..45027600).contains(f)));
             assert!(super::map_guards::entity(id).is_err(),"extended enemies have no guard twin");
         }
     }
     assert!(extended.iter().all(|e|map_entities(&vec![*e;if e.kind==NodeKind::Monster {4}else{3}]).is_ok()));
     // 单人与联机都抽得到每一只扩充敌人（DLC 开启时）
     for party in [false,true] {
-        let seen:std::collections::HashSet<_>=(1..=3).flat_map(|act|(0..2000u64).flat_map(move|seed|[NodeKind::Monster,NodeKind::Elite].into_iter().flat_map(move|kind|roster_in(kind,seed,seed as usize%24,seed as usize%12,act,party)))).filter(|e|e.extended).map(|e|e.model).collect();
-        let reachable:std::collections::HashSet<_>=extended.iter().filter(|e|!(e.kind==NodeKind::Elite&&ordinary_strong(e))).map(|e|e.model).collect();
+        let seen:std::collections::HashSet<_>=(1..=3).flat_map(|act|(0..2000u64).flat_map(move|seed|[NodeKind::Monster,NodeKind::Elite].into_iter().flat_map(move|kind|roster_in(kind,seed,seed as usize%24,seed as usize%12,act,party)))).filter(|e|e.extended).map(|e|e.npc).collect();
+        let reachable:std::collections::HashSet<_>=extended.iter().filter(|e|!(e.kind==NodeKind::Elite&&ordinary_strong(e))).map(|e|e.npc).collect();
         assert!(reachable.is_subset(&seen),"party={party}: {:?}",reachable.difference(&seen).collect::<Vec<_>>());
     }
     for party in [false,true] {for act in 1..=3 {for layer in 0..12 {for seed in 0..200 {
@@ -655,7 +666,8 @@ fn choose_in(kind: NodeKind, seed: u64, ordinal: usize,act:u8,party:bool) -> Ene
 }
 fn select(mut pool:Vec<Enemy>,seed:u64,ordinal:usize,party:bool)->Enemy {
     pool.retain(|e|selectable(e,party));
-    pool.sort_by_key(|e|mix(seed ^ (e.model as u64).wrapping_mul(0x9e3779b97f4a7c15)));
+    // 按参数行打乱（同一模型的变体各自独立排序；旧怪池的参数行由模型号决定，效果与按模型相同）
+    pool.sort_by_key(|e|mix(seed ^ (e.npc as u64).wrapping_mul(0x9e3779b97f4a7c15)));
     pool[ordinal % pool.len()]
 }
 
@@ -1068,10 +1080,10 @@ mod tests {
         for act in 2..=3 {for seed in 0..600 {
             for e in roster_in(NodeKind::Monster,seed,seed as usize%24,seed as usize%12,act,false) {
                 assert!(!e.retired);
-                if e.kind==NodeKind::Monster {assert!(!["辉石矿工","巨蚁","圣树士兵","腐败野狗"].contains(&e.name),"{}",e.name);}
+                if e.kind==NodeKind::Monster {assert!(!["巨蚁"].contains(&e.name),"{}",e.name);}
             }
         }}
-        assert_eq!(POOLS.iter().filter(|e|e.retired&&e.kind==NodeKind::Monster&&e.act>=2).count(),25);
+        assert_eq!(POOLS.iter().filter(|e|e.retired&&e.kind==NodeKind::Monster&&e.act>=2).count(),17,"2026-11-29 restored eight weak enemies");
     }
     #[test]
     fn slow_enemies_leave_the_act_two_and_three_pools() {
@@ -1136,7 +1148,7 @@ mod tests {
             println!("PARTY_SLOT={}|{}|{}|{}|{}|{}",spec.act,spec.npc,spec.model,spec.think,slot,id);
         }}
         assert_eq!(MAP_ENTITIES.iter().filter(|(e,_)|!e.extended).map(|(_,ids)|ids.len()).sum::<usize>(),867);
-        assert_eq!(MAP_ENTITIES.iter().filter(|(e,_)|e.extended).map(|(_,ids)|ids.len()).sum::<usize>(),220);
+        assert_eq!(MAP_ENTITIES.iter().filter(|(e,_)|e.extended).map(|(_,ids)|ids.len()).sum::<usize>(),540);
     }
     #[test]
     fn difficult_field_elites_follow_the_same_room_counts() {
@@ -1221,10 +1233,11 @@ mod tests {
         }}
     }
     #[test]
-    fn large_exile_soldiers_never_appear() {
-        for party in [false,true] {for kind in [NodeKind::Monster,NodeKind::Elite] {for seed in 0..300 {for ordinal in 0..24 {
-            assert!(roster_in(kind,seed,ordinal,seed as usize%12,1,party).iter().all(|e|e.model!=3020));
-        }}}}
+    fn large_exile_soldiers_are_back_in_act_one() {
+        // 2026-11-29 恢复：大型流刑士兵重新进第一幕精英池（单人与联机都能抽到）
+        for party in [false,true] {
+            assert!((0..600).any(|seed|(0..24).any(|ordinal|roster_in(NodeKind::Elite,seed,ordinal,seed as usize%12,1,party).iter().any(|e|e.model==3020))),"party={party}");
+        }
     }
     #[test]
     fn first_act_ordinary_pool_excludes_passive_and_fodder_types() {
@@ -1246,7 +1259,7 @@ mod tests {
                 let groups:Vec<_>=(0..4).flat_map(|n|roster(NodeKind::Monster,seed,n,0,act)).collect();
                 // 前四场普通战的 8 只小怪互不相同；第二幕只剩 7 种可抽的小怪（巨型螯虾改为精英），会有一种重复一次
                 let available=POOLS.iter().filter(|e|e.act==act&&e.kind==NodeKind::Monster&&selectable(e,false)).count();
-                assert_eq!(groups.iter().map(|e|e.model).collect::<std::collections::HashSet<_>>().len(),available.min(8));
+                assert_eq!(groups.iter().map(|e|e.npc).collect::<std::collections::HashSet<_>>().len(),available.min(8));
                 assert!(groups.iter().all(|e|!e.retired));
             }
             let sequences:std::collections::HashSet<_>=(0..100).map(|seed|(0..6).map(|n|choose(NodeKind::Monster,seed*100,n,act).model).collect::<Vec<_>>()).collect();
@@ -1466,11 +1479,15 @@ mod tests {
             for (i, pick) in picks.iter().enumerate() {
                 assert_eq!(*pick, choose(kind, 42, i,act));
                 assert!(!picks[..i].contains(pick));
-                assert_eq!(pick.npc, 900000000 + pick.model * 10000);
+                assert_eq!(pick.npc/10000, 90000 + pick.model,"pool rows come from the model's own parameter rows");
+                if !pick.extended {assert_eq!(pick.npc, 900000000 + pick.model * 10000);}
             }
         }}
+        // 同一幕里一个参数行只出现一次；同一模型只有扩充怪池的变体可以有多条
+        let mut rows=std::collections::HashSet::new();
+        assert!(POOLS.iter().all(|e|rows.insert((e.act,e.npc))));
         let mut models=std::collections::HashSet::new();
-        assert!(POOLS.iter().all(|e|models.insert((e.act,e.model))));
+        assert!(POOLS.iter().filter(|e|e.npc==900000000+e.model*10000).all(|e|models.insert((e.act,e.model))));
     }
     #[test]
     fn dlc_enemies_reach_multiplayer_and_keep_existing_name_and_entity_ids() {

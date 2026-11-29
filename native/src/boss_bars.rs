@@ -27,7 +27,7 @@ fn ours(name:i32)->bool {
     (crate::enemies::BOSS_NAME_FIRST..crate::enemies::BOSS_NAME_FIRST+crate::enemies::boss_name_count() as i32).contains(&name)
         ||(crate::enemies::POOL_NAME_FIRST..crate::enemies::POOL_NAME_FIRST+crate::enemies::pool_name_count() as i32).contains(&name)
         ||erdtree_tower::boss_affixes::bar_name_range().contains(&name)
-        ||erdtree_tower::boss_affixes::pool_bar_name_range().contains(&name)
+        ||erdtree_tower::boss_affixes::is_pool_bar_name(name)
         ||name==crate::boss_affixes::BAR_TAG_TEST_NAME
 }
 pub fn sync(active:Vec<(usize,i32,eldenring::cs::FieldInsHandle)>) {
