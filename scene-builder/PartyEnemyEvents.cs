@@ -2,15 +2,26 @@ using SoulsFormats;
 
 static class PartyEnemyEvents {
     public const uint Combat=45007998;
+    // 扩展段（2026-11 扩充怪池）：48040000+e，e < 300，旗标见 native/src/enemies.rs 的 map_controls
+    public const uint ExtendedFirst=48040000,ExtendedSlots=300;
+    public static bool Extended(uint entity)=>entity>=ExtendedFirst&&entity<ExtendedFirst+ExtendedSlots;
+    // 扩展实体的站位区域按幕分开：48049000+(幕-1)×100+站位（原有区域是 48000000+幕×10000+9000+站位）
+    public static uint ExtendedRegion(uint act,uint slot) {if(act is <1 or >3||slot>=12)throw new ArgumentOutOfRangeException(nameof(slot));return 48049000+(act-1)*100+slot;}
     static uint Offset(uint entity) {
+        if(Extended(entity))throw new ArgumentOutOfRangeException(nameof(entity),"Extended slots have their own flag blocks");
         if(entity<48010000||entity>=48040000||(entity-48000000)%10000>=300)throw new ArgumentOutOfRangeException(nameof(entity));
         return ((entity-48000000)/10000-1)*300+(entity-48000000)%10000;
     }
-    public static uint Request(uint entity)=>45008000+Offset(entity);
-    public static uint Ready(uint entity)=>45009000+Offset(entity);
-    public static uint Position(uint entity) {Offset(entity);return 45004000+((entity-48000000)/10000-1)*10000+(entity%10000)*4;}
+    public static uint Request(uint entity)=>Extended(entity)?45018000+(entity-ExtendedFirst):45008000+Offset(entity);
+    public static uint Ready(uint entity)=>Extended(entity)?45018300+(entity-ExtendedFirst):45009000+Offset(entity);
+    public static uint Position(uint entity) {
+        if(Extended(entity)){uint e=entity-ExtendedFirst;return e<250?45028000+e*4:45018600+(e-250)*4;}
+        Offset(entity);return 45004000+((entity-48000000)/10000-1)*10000+(entity%10000)*4;
+    }
     public static uint Region(uint entity,uint slot) {Offset(entity);if(slot>=12)throw new ArgumentOutOfRangeException(nameof(slot));return entity/10000*10000+9000+slot;}
-    public static EMEVD.Event Create(uint entity) {
+    public static EMEVD.Event Create(uint entity)=>Create(entity,0);
+    /// act 只用于扩展实体（站位区域按幕分开）
+    public static EMEVD.Event Create(uint entity,uint act) {
         uint request=Request(entity),ready=Ready(entity);
         var ev=new EMEVD.Event(entity,EMEVD.Event.RestBehaviorType.Restart);
         PersonalEvents.Local(ev);
@@ -28,7 +39,7 @@ static class PartyEnemyEvents {
             sbyte group=(sbyte)(slot+1);
             for(uint bit=0;bit<4;bit++)ev.Instructions.Add(new(3,0,new object[]{group,(byte)((slot>>((int)bit))&1),(byte)0,Position(entity)+bit}));
             ev.Instructions.Add(new(1000,1,new object[]{(byte)1,(byte)0,group}));
-            ev.Instructions.Add(new(2004,42,new object[]{entity,(byte)1,Region(entity,slot),-1,10000u}));
+            ev.Instructions.Add(new(2004,42,new object[]{entity,(byte)1,Extended(entity)?ExtendedRegion(act,slot):Region(entity,slot),-1,10000u}));
         }
         ev.Instructions.Add(new(2003,66,new object[]{(byte)0,ready,(byte)1}));
         ev.Instructions.Add(new(3,0,new object[]{(sbyte)0,(byte)0,(byte)0,request}));

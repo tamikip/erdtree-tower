@@ -1,5 +1,15 @@
 # 更新记录
 
+## 2026-11-28 怪池扩充：57 只新敌人（本体 14、DLC 43），单人与联机都能抽到
+
+- **新敌人**（`scene-assets/enemy-pools.txt`、`scene-assets/regulation.bin`、`scene-assets/team-attack-build.json`）：从两份敌人数据表筛出 57 只怪池与 Boss 池里都没有的敌人（规则与完整名单见 `reference/enemy-pool-expansion.md`），按势力 / 区域分到三幕，原版血量高的作精英。参数沿用原有怪池做法（复制原版基础行、去掉掉落、按池内卢恩），生成时直接套上本幕难度档位，AI 的团队攻击影响力与其他怪池敌人一致。DLC 敌人只在开启 DLC 时出现。
+- **联机扩展段**（`native/src/enemies.rs`、`native/src/map_guards.rs`、`scene-assets/party-pool-slots.tsv`、`scene-builder/PartyEnemyEvents.cs`、`scene-builder/EnemyExpansionAssets.cs`、`scene-builder/PartyPlacement.cs`）：原有三幕实体槽只剩 33 个，新敌人放在新的实体段 48040000 起（220 个，普通怪 4 份、精英 3 份），请求 / 就绪 / 站位旗标用原先没有用到的 45018xxx、45028xxx 两组。扩展敌人没有事件守卫替身，不进事件房守卫与「坚持 30 秒」名单。新增 `pool-expansion-patch`（Windows，需要游戏文件）把这些实体与事件放进各竞技场地图并写三种语言的名字。
+- **名字与预览**（`scene-builder/MelinaAssets.cs`、`scene-assets/enemy-pool-names.tsv`、`localization/enemies-en.json`）：新名字整组排在血条名与预览名末尾，已有编号不变；预览名超过 312 个后放在空着的 9516000 段（原段之后是护符换购文本）。
+- **骨灰**（`src/rewards.rs`）：新敌人借用同族骨灰（捕灵壶抓到时给），例如岩浆史莱姆 → 锻造魔像泰乌尔、铁处女 → 铁少女人偶、大龙虾 → 巨型螯虾。
+- **防撞号**（`scene-builder/EnemyPoolAssets.cs`）：怪池参数行已存在但不是怪池自己生成的就报错（这次发现活死人小鬼 c7000 会撞上史东薇尔卢恩的 970000000，已排除）。
+- **联机兼容**（`native/src/party_compat.rs`、`src/party_handshake.rs`、`src/party_link.rs`）：资源校验加入新槽位表，协议版本 101→102、同步版本 70→71；新旧版本不能组队。
+- **待 Windows**：`pool-expansion-patch`、`party-placement-audit`、`text-update`、native 测试与单人 / 双人实测。
+
 ## 2026-11-29 队友名牌上的称号不显示
 
 - **改名牌的时机挪到界面绘制前**（`native/src/name_tags.rs`、`native/src/runtime.rs`、`native/src/lib.rs`）：称号原先在角色物理更新之后（ChrIns_PostPhysics）写进原版友方名牌，但游戏之后在菜单 / HUD 阶段会用原名重新填一遍名牌数据，所以称号一直显示不出来。现在运行时只整理全队称号，改写放进单独的任务 GameFlowStep_Post（菜单阶段之后、ScaleformStep 画界面之前）。每个称号名牌第一次写上时记 `Name tag title applied: 称号·名字`，实测时可据此确认。称号只显示在联机队友的名牌上（游戏不显示自己的名牌）。

@@ -19,11 +19,15 @@ static class EnemyPoolAssets {
             int model=int.Parse(p[2]),id=900000000+model*10000,runes=int.Parse(p[3]);
             if(!think.Rows.Any(r=>r.ID==model*10000))throw new Exception($"Missing enemy AI: {model}");
             var source=npcs.Rows.SingleOrDefault(r=>r.ID==model*10000)??throw new Exception($"Missing enemy base parameters: {model}");
-            if(npcs.Rows.Any(r=>r.ID==id))continue;
+            // 已有行必须是怪池自己生成的（防止模型号算出的编号撞上别的系统的参数段，例如史东薇尔卢恩的 970000000）
+            var existing=npcs.Rows.SingleOrDefault(r=>r.ID==id);
+            if(existing!=null){if(existing.Name!="Tower rune-only enemy"&&id>=900000000+2000*10000)throw new Exception($"Enemy pool id collides with another parameter row: {id} {existing.Name}");continue;}
             var row=new PARAM.Row(source){ID=id,Name="Tower rune-only enemy"};
             Set(row,"itemLotId_enemy",-1);Set(row,"itemLotId_map",-1);Set(row,"isSoulGetByBoss",0);
             Set(row,"hp",BalanceAssets.ScaleHp(Convert.ToInt64(source["hp"].Value)));Set(row,"getSoul",BalanceAssets.Scale(runes));
-            if(model is 3510 or 4070)TowerScalingAssets.Apply(row,TowerScalingAssets.Tiers(input)[int.Parse(p[0])][0]);
+            // 狼、骷髅与扩充怪池（第 7 列 ext）：生成时直接套上本幕档位（tower-scaling-patch 不再整表重跑）
+            bool ext=p.Length>6&&p[6]=="ext";
+            if(model is 3510 or 4070||ext)TowerScalingAssets.Apply(row,TowerScalingAssets.Tiers(input)[int.Parse(p[0])][p[1]=="elite"?1:0]);
             npcs.Rows.Add(row);added.Add(id);
         }
         npcs.Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));File_("NpcParam").Bytes=npcs.Write();

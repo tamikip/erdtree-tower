@@ -4,6 +4,8 @@ use super::{enemies::{self,Enemy},native_talk::{flag,set_flag}};
 
 pub const COMBAT:u32=45007997;
 pub fn entity(original:u32)->Result<u32,String> {
+    // 扩展怪池实体没有守卫替身
+    if enemies::extended_slot(original).is_some() {return Err("扩展怪池敌人不能作为事件守卫".into());}
     enemies::map_controls(original).ok_or("事件守卫配置无效")?;Ok(original+3000000)
 }
 fn offset(id:u32)->Result<u32,String> {

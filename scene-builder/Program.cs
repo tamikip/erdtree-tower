@@ -300,6 +300,7 @@ modes=modes.Append("portal-arch-patch").ToArray();
 modes=modes.Append("portal-flow-off").ToArray();
 modes=modes.Append("elite-pool-patch").ToArray();
 modes=modes.Append("elite-buff-patch").ToArray();
+modes=modes.Append("pool-expansion-patch").ToArray();
 modes=modes.Append("elite-pool-verify").ToArray();
 modes=modes.Append("boss-bar-name-test").ToArray();
 modes=modes.Append("melina-entrance-patch").ToArray();
@@ -397,6 +398,7 @@ if(args.Contains("ember-patch")){EmberAssets.Patch(cache,output);return;}
 if(args.Contains("class-patch")){ClassAssets.Patch(cache,output);return;}
 if(args.Contains("bout-patch")){BoutAssets.Patch(cache,output);return;}
 if(args.Contains("enemy-pool-patch")){EnemyPoolAssets.Patch(cache,output);return;}
+if(args.Contains("pool-expansion-patch")){EnemyExpansionAssets.PoolExpansion(game,cache,output);return;}
 if(args.Contains("affix-pool-patch")){AffixPoolPatch.Patch(cache,output);return;}
 if(args.Contains("team-attack-patch")){TeamAttackAssets.Patch(cache,output);return;}
 if(args.Contains("tower-scaling-patch")){TowerScalingAssets.Patch(cache,output);return;}
