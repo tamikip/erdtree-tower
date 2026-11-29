@@ -75,11 +75,17 @@ pub const BAR_NAME_ADAPTIVE:i32=9750000;
 pub const BAR_NAME_ADAPTIVE_STRIDE:i32=256;
 pub const POOL_BAR_NAME_FIRST:i32=98000000;
 pub const POOL_BAR_NAME_STRIDE:i32=256;
+/// 怪池名字第 256 个以后（2026-11 扩充怪池）：99000000 + 组合序号 × 64 + (名称序号 − 256)
+pub const POOL_BAR_NAME_SECOND:i32=99000000;
+pub const POOL_BAR_NAME_SECOND_STRIDE:i32=64;
+/// 怪池名字上限
+pub const POOL_NAME_LIMIT:i32=POOL_BAR_NAME_STRIDE+POOL_BAR_NAME_SECOND_STRIDE;
 pub fn pool_bar_name(affixes:&[Affix],name:i32,first:i32)->Option<i32> {
     let offset=name.checked_sub(first)?;
-    if !(0..POOL_BAR_NAME_STRIDE).contains(&offset) {return None;}
-    let index=combos().iter().position(|c|c==affixes)?;
-    Some(POOL_BAR_NAME_FIRST+index as i32*POOL_BAR_NAME_STRIDE+offset)
+    if !(0..POOL_NAME_LIMIT).contains(&offset) {return None;}
+    let index=combos().iter().position(|c|c==affixes)? as i32;
+    Some(if offset<POOL_BAR_NAME_STRIDE {POOL_BAR_NAME_FIRST+index*POOL_BAR_NAME_STRIDE+offset}
+        else {POOL_BAR_NAME_SECOND+index*POOL_BAR_NAME_SECOND_STRIDE+offset-POOL_BAR_NAME_STRIDE})
 }
 fn allowed_with(affixes:&[Affix],group:fn(Affix)->u8,cost:fn(Affix)->u8)->bool {
     affixes.len()<=MAX_AFFIXES&&affixes.iter().map(|a|cost(*a)).sum::<u8>()<=budget(3)&&affixes.iter().filter(|a|group(**a)!=0).all(|a|affixes.iter().filter(|b|group(**b)==group(*a)).count()==1)
@@ -112,6 +118,9 @@ pub fn legacy_combos()->usize {COMBOS.1}
 pub fn bar_name_range()->std::ops::Range<i32> {BAR_NAME_FIRST..BAR_NAME_ADAPTIVE+(combos().len()-PRE_ADAPTIVE_COMBOS) as i32*BAR_NAME_ADAPTIVE_STRIDE}
 /// 所有带词条的怪池精英血条名称编号（98000000 起，每组 256）
 pub fn pool_bar_name_range()->std::ops::Range<i32> {POOL_BAR_NAME_FIRST..POOL_BAR_NAME_FIRST+combos().len() as i32*POOL_BAR_NAME_STRIDE}
+/// 第二段（名称序号 256 起）
+pub fn pool_bar_name_second_range()->std::ops::Range<i32> {POOL_BAR_NAME_SECOND..POOL_BAR_NAME_SECOND+combos().len() as i32*POOL_BAR_NAME_SECOND_STRIDE}
+pub fn is_pool_bar_name(id:i32)->bool {pool_bar_name_range().contains(&id)||pool_bar_name_second_range().contains(&id)}
 pub fn combo_table()->String {combos().iter().enumerate().map(|(i,c)|format!("{i}|{}\n",title(c))).collect()}
 /// 血条名称：最早的组合 9700000 + 序号 × 200 + Boss 名称序号；之后的组合 9722200 + (序号 − 最早组合数) × 144 + Boss 名称序号，
 /// 名称序号 144 起放在第三段 9740000 + (序号 − 最早组合数) × 64 + (Boss 名称序号 − 144)
@@ -182,20 +191,25 @@ mod tests {
         let builder=include_str!("../scene-builder/AffixTextFix.cs");
         assert!(builder.contains(&format!("PoolBarNameFirst={POOL_BAR_NAME_FIRST}")));
         assert!(builder.contains(&format!("PoolBarNameStride={POOL_BAR_NAME_STRIDE}")));
+        assert!(builder.contains(&format!("PoolBarNameSecond={POOL_BAR_NAME_SECOND}")));
+        assert!(builder.contains(&format!("PoolBarNameSecondStride={POOL_BAR_NAME_SECOND_STRIDE}")));
         let pool:std::collections::HashSet<_>=include_str!("../scene-assets/enemy-pools.txt").lines().map(|l|l.split('|').nth(4).unwrap()).collect();
-        assert!(pool.len()<=POOL_BAR_NAME_STRIDE as usize);
+        assert!(pool.len()<=POOL_NAME_LIMIT as usize);
+        assert!(pool_bar_name_range().end<=POOL_BAR_NAME_SECOND,"the two ranges stay apart");
         let mut names=std::collections::HashSet::new();
-        for combo in combos() {for offset in 0..POOL_BAR_NAME_STRIDE {
+        for combo in combos() {for offset in 0..POOL_NAME_LIMIT {
             let id=pool_bar_name(combo,9610000+offset,9610000).unwrap();
             assert!(!bar_name_range().contains(&id));
-            assert!(pool_bar_name_range().contains(&id));
+            assert!(is_pool_bar_name(id));
+            assert_eq!(pool_bar_name_range().contains(&id),offset<POOL_BAR_NAME_STRIDE);
             assert!(names.insert(id));
         }}
         assert!(!pool_bar_name_range().contains(&(POOL_BAR_NAME_FIRST-1)));
         assert!(!pool_bar_name_range().contains(&pool_bar_name_range().end));
         assert_eq!(pool_bar_name(&[],9610000,9610000),None);
         assert_eq!(pool_bar_name(&[Affix::Swift],9609999,9610000),None);
-        assert_eq!(pool_bar_name(&[Affix::Swift],9610256,9610000),None);
+        assert_eq!(pool_bar_name(&[Affix::Swift],9610000+POOL_NAME_LIMIT,9610000),None);
+        assert!(!is_pool_bar_name(POOL_BAR_NAME_SECOND-1)&&!is_pool_bar_name(pool_bar_name_second_range().end));
     }
     #[test]
     fn rolls_respect_budget_groups_and_are_stable() {

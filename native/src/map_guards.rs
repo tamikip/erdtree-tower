@@ -4,6 +4,8 @@ use super::{enemies::{self,Enemy},native_talk::{flag,set_flag}};
 
 pub const COMBAT:u32=45007997;
 pub fn entity(original:u32)->Result<u32,String> {
+    // 扩展怪池实体没有守卫替身
+    if enemies::extended_slot(original).is_some() {return Err("扩展怪池敌人不能作为事件守卫".into());}
     enemies::map_controls(original).ok_or("事件守卫配置无效")?;Ok(original+3000000)
 }
 fn offset(id:u32)->Result<u32,String> {
@@ -168,8 +170,8 @@ mod tests {
     #[test]
     fn event_rosters_for_all_acts_have_unique_guard_slots_in_the_event_map() {
         for act in 1..=3 {for seed in 0..256 {for layer in 0..12 {
-            for kind in [erdtree_tower::NodeKind::Monster,erdtree_tower::NodeKind::Elite] {
-                let roster=enemies::party_roster_for_test(kind,seed,17,layer,act);
+            for altar in [false,true] {
+                let roster=enemies::event_roster_in(seed,17,layer,act,altar,true);
                 assert!(roster.iter().all(|e|!e.retired));
                 let guards=Guards::new(roster).unwrap();
                 assert_eq!(guards.ids.iter().collect::<std::collections::HashSet<_>>().len(),guards.ids.len());

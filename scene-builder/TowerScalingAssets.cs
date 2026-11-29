@@ -27,7 +27,7 @@ static class TowerScalingAssets {
     public static List<Target> Targets(string input) {
         var targets=new List<Target>();
         foreach(var p in File.ReadAllLines(Path.Combine(input,"enemy-pools.txt")).Select(l=>l.Split('|')))
-            targets.Add(new(900000000+int.Parse(p[2])*10000,int.Parse(p[0]),p[1] switch {"weak"=>"weak","elite"=>"elite",_=>"boss"},p[4]));
+            targets.Add(new(900000000+(p.Length>8?int.Parse(p[7]):int.Parse(p[2])*10000),int.Parse(p[0]),p[1] switch {"weak"=>"weak","elite"=>"elite",_=>"boss"},p[4]));
         foreach(var p in BossAssets.Parts(input)) {targets.Add(new(BossAssets.Npc(p,false),p.Act,"boss",p.Name,true));targets.Add(new(BossAssets.Npc(p,true),p.Index==54||p.Name=="坠星成兽"||p.Name=="英雄石像鬼双人组"?3:p.Act,"elite",p.Name));}
         var overrides=File.ReadLines(Path.Combine(input,"party-extra-slots.tsv")).Select(l=>l.Split('|').Select(int.Parse).ToArray())
             .Where(p=>p[5] is >=48030228 and <=48030252).ToDictionary(p=>p[1],p=>p[0]);

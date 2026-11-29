@@ -1,8 +1,8 @@
 use std::{path::Path,sync::{Once,OnceLock}};
 use erdtree_tower::party_compat::{Compatibility,parse_rules};
 
-const ASSETS:[&str;10]=["regulation.bin","arenas-resources.txt","enemy-pools.txt","boss-pool.txt","battlefields.txt",
-    "party-dlc-slots.tsv","party-extra-slots.tsv","hidden-road-resources.txt","event-hosts.txt","party-services.txt"];
+const ASSETS:[&str;11]=["regulation.bin","arenas-resources.txt","enemy-pools.txt","boss-pool.txt","battlefields.txt",
+    "party-dlc-slots.tsv","party-extra-slots.tsv","party-pool-slots.tsv","hidden-road-resources.txt","event-hosts.txt","party-services.txt"];
 fn append(hash:&mut u64,bytes:&[u8]) {for &b in bytes{*hash=(*hash^u64::from(b)).wrapping_mul(0x100000001b3);}}
 fn read(path:&Path)->Result<Vec<u8>,String> {
     std::fs::read(path).map_err(|_|format!("无法读取开局校验文件 {}，请修复整合包后重启游戏",path.file_name().unwrap_or_default().to_string_lossy()))

@@ -29,6 +29,29 @@
 - **修复**（新增 `scene-builder spirit-friendly-fire-patch`，`scene-builder/SpiritFriendlyFireAssets.cs`，Linux 可运行；`scene-assets/regulation.bin`）：从每只自制骨灰的全部行为出发，沿弹体的命中 / 间隔生成链走完，关掉 79 个有伤害或挂特效的攻击行的 `friendlyTarget`、138 个弹体的 `isHitBothTeam`；既没伤害也没特效的“友方”攻击行不影响人，保留。只改这两个字段，其余参数逐字节不变，可重复运行。
 - **副作用**：这些攻击行与弹体与同模型的敌人（含 Boss）共用，敌人版本的范围攻击也不再伤到它自己的同伴；打玩家不变。
 - 待实测：亚人女王等骨灰放魔法 / 范围攻击时不再伤到自己和队友。
+## 2026-11-29 怪池：恢复 9 种停用敌人，再加 29 种（巨型敌人、圣树士兵全系列等）
+
+- **恢复停用**（`scene-assets/enemy-pools.txt`）：鸟身人偶兵、腐败野狗、血腐野狗、辉石矿工、圣树士兵、圣树小兵、银色泪滴、大型流刑士兵、守墓鸟重新进抽取池（它们一直保留着名字与联机实体）。原先专门断言这些敌人不出现的测试改为断言能抽到。
+- **新增 29 种**：圣树士兵（剑盾 / 直剑火把 / 战锤 / 矛 / 大剑）与圣树小兵（自爆矛 / 匕首）；魔像巨人（大弓 / 戟）、巨型拷问官、巨型河马、河马、巨型熊、超巨型指虫、巨型 / 超巨型石头小恶魔（大炮）、巨型骷髅、巨型融泥史莱姆、巨型陆生海鞘、血池巨型乌鸦（巨型敌人一律作精英）；癫火活尸（直剑 / 矛）、狼（白色，大）、长毛狗狗、白金之子（红青蛙，吹笛）、大白金之子（大棍棒）、恶兵（艾拉克河）、梅瑟莫火狗、灵体狮子混种。同模型没有 AI 行的（大白狼、两种白金之子）取同系列最近的 AI 行。骨灰按同族借用（`src/rewards.rs`）。
+- **血条名第二段**（`src/boss_affixes.rs`、`native/src/boss_bars.rs`、`scene-builder/AffixTextFix.cs`、`scene-builder/EnemyExpansionAssets.cs`）：怪池名字超过 256 个，带词条的精英血条名第 256 个起放在 99000000 + 组合 × 64，上限 320 个；现在 280 个。
+- **联机扩展段扩到 600**（`native/src/enemies.rs`、`scene-builder/PartyEnemyEvents.cs`）：共 540 个实体；第 500–599 号的请求 / 就绪 / 站位旗标在 45027000–45027599（原先空闲）。
+- 注意：巨型敌人在龙王平台上可能挤占场地、卡视角，需要实测。
+
+## 2026-11-29 怪池扩充：再加 59 种变体（同模型不同武器 / 打法）
+
+- **变体**（`scene-assets/enemy-pools.txt`、`native/src/enemies.rs`、`scene-builder/EnemyPoolAssets.cs`、`scene-builder/EnemyExpansionAssets.cs`、`scene-builder/TeamAttackAssets.cs`、`scene-builder/TowerScalingAssets.cs`）：怪池表的扩充行可在第 8、9 列写明原版参数行与 AI 行，塔内参数行为 900000000 + 原版行（基础行算出的编号与原来相同，旧怪不受影响）。按表格加入葛瑞克 / 流刑 / 雷卢卡利亚 / 拉塔恩 / 罗德尔 / 灵庙士兵与人偶兵的各种武器、各骑士的矛与特殊招式、重装与红眼失乡骑士、黑骑士、恶兵、骷髅、法姆亚兹拉兽人、矿工、祖灵战士、蛇人、习武修士、拷问官等 59 种（名单见 `reference/enemy-pool-expansion.md`）。幕与档位跟随同模型那只，骨灰按模型借用。抽怪改为按参数行打乱，同一模型的变体各自独立。
+- **联机扩展段扩到 500**（`native/src/enemies.rs`、`scene-builder/PartyEnemyEvents.cs`）：变体再占 218 个实体（共 438）；就绪旗标改到 45018500+e，站位旗标增用 45019xxx、45029xxx 两段空闲区。运行时检查 45018/45019/45028/45029 四组旗标都在才在联机里抽扩充敌人。
+- 名字（`scene-assets/enemy-pool-names.tsv`、`localization/enemies-en.json`）：59 个变体的英文与繁中名；表格里半角右括号统一为全角。血条名共 251 个（上限 256）。
+
+## 2026-11-28 怪池扩充：57 只新敌人（本体 14、DLC 43），单人与联机都能抽到
+
+- **新敌人**（`scene-assets/enemy-pools.txt`、`scene-assets/regulation.bin`、`scene-assets/team-attack-build.json`）：从两份敌人数据表筛出 57 只怪池与 Boss 池里都没有的敌人（规则与完整名单见 `reference/enemy-pool-expansion.md`），按势力 / 区域分到三幕，原版血量高的作精英。参数沿用原有怪池做法（复制原版基础行、去掉掉落、按池内卢恩），生成时直接套上本幕难度档位，AI 的团队攻击影响力与其他怪池敌人一致。DLC 敌人只在开启 DLC 时出现。
+- **联机扩展段**（`native/src/enemies.rs`、`native/src/map_guards.rs`、`scene-assets/party-pool-slots.tsv`、`scene-builder/PartyEnemyEvents.cs`、`scene-builder/EnemyExpansionAssets.cs`、`scene-builder/PartyPlacement.cs`）：原有三幕实体槽只剩 33 个，新敌人放在新的实体段 48040000 起（220 个，普通怪 4 份、精英 3 份），请求 / 就绪 / 站位旗标用原先没有用到的 45018xxx、45028xxx 两组。扩展敌人没有事件守卫替身，不进事件房守卫与「坚持 30 秒」名单。新增 `pool-expansion-patch`（Windows，需要游戏文件）把这些实体与事件放进各竞技场地图并写三种语言的名字。
+- **名字与预览**（`scene-builder/MelinaAssets.cs`、`scene-assets/enemy-pool-names.tsv`、`localization/enemies-en.json`）：新名字整组排在血条名与预览名末尾，已有编号不变；预览名超过 312 个后放在空着的 9516000 段（原段之后是护符换购文本）。
+- **骨灰**（`src/rewards.rs`）：新敌人借用同族骨灰（捕灵壶抓到时给），例如岩浆史莱姆 → 锻造魔像泰乌尔、铁处女 → 铁少女人偶、大龙虾 → 巨型螯虾。
+- **防撞号**（`scene-builder/EnemyPoolAssets.cs`）：怪池参数行已存在但不是怪池自己生成的就报错（这次发现活死人小鬼 c7000 会撞上史东薇尔卢恩的 970000000，已排除）。
+- **联机兼容**（`native/src/party_compat.rs`、`src/party_handshake.rs`、`src/party_link.rs`）：资源校验加入新槽位表，协议版本 101→102、同步版本 70→71；新旧版本不能组队。
+- **待 Windows**：`pool-expansion-patch`、`party-placement-audit`、`text-update`、native 测试与单人 / 双人实测。
 
 ## 2026-11-29 队友名牌上的称号不显示
 

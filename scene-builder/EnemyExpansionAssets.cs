@@ -98,6 +98,60 @@ static class EnemyExpansionAssets {
             var dest=Path.Combine(output,rel);Directory.CreateDirectory(Path.GetDirectoryName(dest)!);binder.Write(dest);
         }
     }
+    /// 2026-11 扩充怪池（enemy-pools.txt 第 7 列 ext）：按 party-pool-slots.tsv 把联机实体放进各竞技场地图（扩展段 48040000 起，
+    /// 没有守卫替身），补怪物参数，并写三种语言的血条名与预览名（名称表 enemy-pool-names.tsv：简中|英文|繁中）。
+    /// 需要游戏文件（模板取自原版地图），在 Windows 上运行；可重复运行，已放过的实体只校验不重放。
+    public static void PoolExpansion(string game,string input,string output) {
+        var rows=File.ReadLines(Path.Combine(input,"party-pool-slots.tsv")).Select(l=>l.Split('|').Select(int.Parse).ToArray()).ToArray();
+        var pool=File.ReadLines(Path.Combine(input,"enemy-pools.txt")).Select(l=>l.Split('|')).Where(p=>p.Length>6&&p[6]=="ext").ToArray();
+        // 每条扩充敌人：(幕, 塔内参数行, 模型, AI)；变体用第 8、9 列
+        var specs=pool.Select(p=>{int model=int.Parse(p[2]);int source=p.Length>8?int.Parse(p[7]):model*10000,think=p.Length>8?int.Parse(p[8]):model*10000;return (act:int.Parse(p[0]),npc:900000000+source,model,think);}).ToHashSet();
+        if(rows.Length==0||rows.Length>PartyEnemyEvents.ExtendedSlots||rows.Select(p=>p[5]).Distinct().Count()!=rows.Length
+            ||rows.Any(p=>!PartyEnemyEvents.Extended((uint)p[5])||p[6]!=0||!specs.Contains((p[0],p[1],p[2],p[3]))))throw new Exception("Invalid pool expansion slots");
+        if(rows.Select(p=>(p[0],p[1])).Distinct().Count()!=specs.Count)throw new Exception("Pool expansion slots do not match enemy-pools.txt");
+        var templates=PartyDlcAssets.Templates(game,rows.Select(p=>p[2]).ToHashSet());
+        var actors=rows.Select(p=>{
+            var e=(MSBE.Part.Enemy)templates[p[2]].DeepCopy();
+            e.EntityID=(uint)p[5];e.NPCParamID=p[1];e.ThinkParamID=p[3];e.EntityGroupIDs=new uint[8];
+            e.TalkID=-1;e.ChrActivateCondParamID=0;e.BackupEventAnimID=-1;Array.Clear(e.SpEffectSetParamID);
+            return (p[0],e);
+        }).ToArray();
+        PatchActors(input,output,actors);
+        EnemyPoolAssets.Patch(input,output);
+        PoolExpansionText(input,output,pool.Select(p=>p[4]).Distinct().ToArray());
+    }
+    static void PoolExpansionText(string input,string output,string[] added) {
+        var table=File.ReadLines(Path.Combine(input,"enemy-pool-names.tsv")).Select(l=>l.Split('|')).ToDictionary(p=>p[0],p=>(en:p[1],tw:p[2]));
+        if(added.Any(n=>!table.ContainsKey(n)))throw new Exception("Missing pool expansion names: "+string.Join(',',added.Where(n=>!table.ContainsKey(n))));
+        var names=AffixTextFix.PoolNames(input);var preview=MelinaAssets.PreviewNames(input);
+        var combos=File.ReadLines(Path.Combine(input,"boss-affix-combos.txt")).Select(l=>int.Parse(l.Split('|')[0])).ToArray();
+        foreach(var lang in new[]{"engus","zhocn","zhotw"})foreach(var pack in new[]{"menu","item"}){
+            var rel=$"msg/{lang}/{pack}_dlc02.msgbnd.dcx";
+            // 前面的步骤（PatchActors 不改文本）没有写过这个文件时从输入读
+            var source=File.Exists(Path.Combine(output,rel))?Path.Combine(output,rel):Path.Combine(input,rel);var binder=BND4.Read(source);
+            var target=pack=="menu"?binder.Files.Single(f=>f.ID==MelinaAssets.PreviewMenu):binder.Files.First(f=>f.Name.Contains("NpcName"));
+            var fmg=FMG.Read(target.Bytes);var entries=fmg.Entries.ToDictionary(e=>e.ID,e=>e.Text);var before=new Dictionary<int,string>(entries);
+            var written=new HashSet<int>();
+            foreach(var name in added) {
+                string text=lang=="engus"?table[name].en:lang=="zhotw"?table[name].tw:name;
+                int index=names.IndexOf(name),pos=Array.IndexOf(preview,name);
+                if(index<0||pos<0)throw new Exception($"Missing new enemy name: {name}");
+                if(pack=="menu"){for(int n=1;n<=15;n++){int id=MelinaAssets.PreviewId(pos,n);entries[id]=$"{text} ×{n}";written.Add(id);}continue;}
+                entries[9610000+index]=text;written.Add(9610000+index);
+                foreach(int combo in combos){
+                    int basis=AffixTextFix.PoolBarNameFirst+combo*AffixTextFix.PoolBarNameStride;
+                    var old=entries[9610000];var reference=entries[basis];
+                    if(string.IsNullOrEmpty(old)||!reference.EndsWith(old))throw new Exception($"Missing localized prefix: {lang}/{combo}");
+                    int id=AffixTextFix.PoolBarName(combo,index);entries[id]=reference[..^old.Length]+text;written.Add(id);
+                }
+            }
+            // 只新增或改写这些编号，其余文本逐条不变
+            foreach(var (id,text) in before)if(!written.Contains(id)&&entries[id]!=text)throw new Exception($"Unexpected text change: {lang}/{pack}/{id}");
+            fmg.Entries.Clear();foreach(var x in entries.OrderBy(x=>x.Key))fmg.Entries.Add(new(x.Key,x.Value));target.Bytes=fmg.Write();
+            var dest=Path.Combine(output,rel);Directory.CreateDirectory(Path.GetDirectoryName(dest)!);binder.Write(dest);
+        }
+        Console.WriteLine($"Wrote bar and preview names for {added.Length} pool expansion enemies in 3 languages");
+    }
     public static void PatchActors(string input,string output,(int act,MSBE.Part.Enemy part)[] actors) {
         int maps=0,total=0;
         foreach(var path in Directory.EnumerateFiles(Path.Combine(input,"map/mapstudio"),"*.msb.dcx")) {
@@ -107,13 +161,16 @@ static class EnemyExpansionAssets {
             var ids=new HashSet<uint>();var modelNames=new HashSet<string>();var eventIds=new HashSet<long>();var regionNames=new HashSet<string>();int prefix=0;
             var init=events.Events.Single(e=>e.ID==0);
             foreach(var (act,source) in actors)foreach(bool guard in new[]{false,true}) {
+                // 扩展段实体没有事件守卫替身（native 端不让它们进守卫名单）
+                bool extended=PartyEnemyEvents.Extended(source.EntityID);
+                if(guard&&extended)continue;
                 uint id=source.EntityID+(guard?3000000u:0u),first=(uint)((guard?51000000:48000000)+act*10000);
                 var anchor=map.Parts.Enemies.FirstOrDefault(e=>e.EntityID==first);
                 if(anchor==null)continue;
                 var present=map.Parts.Enemies.SingleOrDefault(e=>e.EntityID==id);
                 if(present!=null){if(present.NPCParamID!=source.NPCParamID||present.ThinkParamID!=source.ThinkParamID||present.ModelName!=source.ModelName)throw new Exception("Existing enemy mismatch");continue;}
                 if(!guard)for(uint slot=0;slot<12;slot++) {
-                    var regionId=PartyEnemyEvents.Region(id,slot);if(map.Regions.GetEntries().Any(r=>r.EntityID==regionId))continue;
+                    var regionId=extended?PartyEnemyEvents.ExtendedRegion((uint)act,slot):PartyEnemyEvents.Region(id,slot);if(map.Regions.GetEntries().Any(r=>r.EntityID==regionId))continue;
                     var region=map.Regions.GetEntries().Single(r=>r.EntityID==PartyEnemyEvents.Region((uint)(48000000+act*10000),slot)).DeepCopy();
                     region.EntityID=regionId;region.Name="tower_expansion_position_"+regionId;region.ActivationPartName=null;map.Regions.Add(region);regionNames.Add(region.Name);
                 }
@@ -128,7 +185,7 @@ static class EnemyExpansionAssets {
                 init.Instructions.Insert(prefix++,new(2003,66,new object[]{(byte)0,request,(byte)0}));
                 if(!guard)init.Instructions.Insert(prefix++,new(2003,66,new object[]{(byte)0,PartyEnemyEvents.Ready(id),(byte)0}));
                 foreach(bool battle in new[]{false,true}) {
-                    var ev=guard?PartyGuardAssets.ForEntity(source.EntityID,battle):battle?PartyEnemyEvents.Battle(id):PartyEnemyEvents.Create(id);
+                    var ev=guard?PartyGuardAssets.ForEntity(source.EntityID,battle):battle?PartyEnemyEvents.Battle(id):PartyEnemyEvents.Create(id,(uint)act);
                     if(events.Events.Any(e=>e.ID==ev.ID))throw new Exception("Enemy event collision");
                     events.Events.Add(ev);eventIds.Add(ev.ID);init.Instructions.Insert(prefix++,new(2000,0,new object[]{0,(uint)ev.ID,0u}));
                 }

@@ -4,7 +4,10 @@ static class MelinaAssets {
     public const int PreviewFirst=9510000,PreviewMenu=33;
     // 与 native/src/enemies.rs 的 PREVIEW_NAMES 相同：沿用追加顺序，已有名称编号不变。
     public static string[] PreviewNames(string dir) {
-        var pool=File.ReadAllLines(Path.Combine(dir,"enemy-pools.txt")).Select(l=>l.Split('|')).ToArray();
+        var all=File.ReadAllLines(Path.Combine(dir,"enemy-pools.txt")).Select(l=>l.Split('|')).ToArray();
+        // 2026-11 扩充怪池（第 7 列 ext）整组排在最后，与 native/src/enemies.rs 的 extended 一致
+        bool Ext(string[] p)=>p.Length>6&&p[6]=="ext";
+        var pool=all.Where(p=>!Ext(p)).ToArray();
         bool Solo(string[] p)=>p.Length>5&&p[5]=="dlc";
         // 新 Boss、新普通怪依次放在 DLC 小怪之后，不因多人支持改变排序。
         var bosses=File.ReadAllLines(Path.Combine(dir,"boss-pool.txt")).Select(l=>l.Split('|')).ToArray();
@@ -20,10 +23,16 @@ static class MelinaAssets {
             .Concat(bosses.Where(p=>SoloBoss(p)&&!Late(p)).Select(p=>p[7]))
             .Concat(pool.Where(p=>SoloEnemy(p)&&!Latest(p)&&!WolfOrSkeleton(p)).Select(p=>p[4]))
             .Concat(bosses.Where(p=>Late(p)&&int.Parse(p[2])<159).Select(p=>p[7])).Concat(new[]{"英雄石像鬼"})
-            .Concat(bosses.Where(p=>int.Parse(p[2]) is >=159 and <164).Select(p=>p[7])).Concat(pool.Where(Latest).Select(p=>p[4])).Concat(bosses.Where(p=>int.Parse(p[2])>=164).Select(p=>p[7])).Concat(pool.Where(WolfOrSkeleton).Select(p=>p[4])).Distinct().ToArray();
+            .Concat(bosses.Where(p=>int.Parse(p[2]) is >=159 and <164).Select(p=>p[7])).Concat(pool.Where(Latest).Select(p=>p[4])).Concat(bosses.Where(p=>int.Parse(p[2])>=164).Select(p=>p[7])).Concat(pool.Where(WolfOrSkeleton).Select(p=>p[4])).Concat(all.Where(Ext).Select(p=>p[4])).Distinct().ToArray();
+    }
+    // 前 312 个预览名在 9510000 起，之后的 9515000 是护符换购文本；再往后放在空着的 9516000～9518999（与 enemies.rs 的 preview_text 一致）
+    public const int PreviewFirstLimit=312,PreviewOverflowFirst=9516000;
+    public static int PreviewId(int index,int count) {
+        if(index<0||count<1||count>15||index>=PreviewFirstLimit+187)throw new ArgumentOutOfRangeException(nameof(index));
+        return (index<PreviewFirstLimit?PreviewFirst+index*16:PreviewOverflowFirst+(index-PreviewFirstLimit)*16)+count;
     }
     public static IEnumerable<(int id,string text)> PreviewTexts(string[] names) {
-        for(int i=0;i<names.Length;i++)for(int n=1;n<=15;n++)yield return (PreviewFirst+i*16+n,$"{names[i]} ×{n}");
+        for(int i=0;i<names.Length;i++)for(int n=1;n<=15;n++)yield return (PreviewId(i,n),$"{names[i]} ×{n}");
     }
     public static void Patch(string input,string output) {
         var template=MSBE.Read("work/boss-report/maps/m11_00_00_00.msb.dcx").Parts.Enemies.Single(e=>e.ModelName=="c2180");
