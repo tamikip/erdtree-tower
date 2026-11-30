@@ -82,6 +82,33 @@ impl SpiritAffix {
         ([10, 15, 20, 30][idx], [4.0, 6.0, 8.0, 12.0][idx])
     }
 
+    /// 词条短名称（用于骨灰名前缀：lang 0 = 简体中文，1 = 繁體中文，2 = English）
+    pub const fn name(self, lang: usize) -> &'static str {
+        match (self, lang) {
+            (Self::Taunt, 1) => "挑釁",
+            (Self::Taunt, 2) => "Taunt",
+            (Self::Taunt, _) => "挑衅",
+            (Self::Swift, 2) => "Swift",
+            (Self::Swift, _) => "迅捷",
+            (Self::Fury, 2) => "Fury",
+            (Self::Fury, _) => "激昂",
+            (Self::Regen, 2) => "Regen",
+            (Self::Regen, _) => "再生",
+            (Self::Unyielding, 2) => "Unyielding",
+            (Self::Unyielding, _) => "不屈",
+            (Self::Martyr, 2) => "Martyr",
+            (Self::Martyr, _) => "殉道",
+            (Self::Blast, 2) => "Blast",
+            (Self::Blast, _) => "爆裂",
+            (Self::Zeal, 1) => "戰意",
+            (Self::Zeal, 2) => "Zeal",
+            (Self::Zeal, _) => "战意",
+            (Self::Aegis, 1) => "庇護",
+            (Self::Aegis, 2) => "Aegis",
+            (Self::Aegis, _) => "庇护",
+        }
+    }
+
     /// 词条说明：lang 0 = 简体中文，1 = 繁體中文，2 = English
     pub fn label(self, tier: u8, lang: usize) -> String {
         let t = usize::from(tier.min(3));
@@ -152,18 +179,33 @@ impl SpiritRoll {
         }
     }
 
-    pub fn lines(&self, lang: usize) -> Vec<String> {
-        let mut out = Vec::with_capacity(self.affixes.len() + 1);
-        let header = match lang {
-            1 => format!("【骨灰詞條 · {}】", self.tier_name(lang)),
-            2 => format!("[Spirit Affixes · {}]", self.tier_name(lang)),
-            _ => format!("【骨灰词条 · {}】", self.tier_name(lang)),
-        };
-        out.push(header);
-        for &affix in &self.affixes {
-            out.push(affix.label(self.tier, lang));
+    /// 词条前缀组合（如 `不屈` 或 `不屈/战意`）
+    pub fn affix_tag(&self, lang: usize) -> String {
+        self.affixes
+            .iter()
+            .map(|a| a.name(lang))
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// 按武器同款格式装饰骨灰名称：`稀有·不屈·恶兵的骨灰 +4` / `史诗·不屈/战意·恶兵的骨灰 +4`
+    pub fn decorate_name(&self, original: &str, lang: usize) -> String {
+        let sep = if lang == 2 { " · " } else { "·" };
+        let tier = self.tier_name(lang);
+        let head = format!("{tier}{sep}");
+        if original.starts_with(&head) {
+            return original.to_owned();
         }
-        out
+        let tag = self.affix_tag(lang);
+        if tag.is_empty() {
+            format!("{head}{original}")
+        } else {
+            format!("{tier}{sep}{tag}{sep}{original}")
+        }
+    }
+
+    pub fn lines(&self, lang: usize) -> Vec<String> {
+        self.affixes.iter().map(|&affix| affix.label(self.tier, lang)).collect()
     }
 
     pub fn has(&self, affix: SpiritAffix) -> bool {
@@ -243,5 +285,16 @@ mod tests {
         }
         assert!(tiers.iter().all(|&c| c > 0), "all 4 tiers should roll: {tiers:?}");
         assert_eq!(kinds.len(), SpiritAffix::ALL.len(), "all 9 spirit affixes should roll");
+
+        let rare = SpiritRoll { base: first, tier: 1, affixes: vec![SpiritAffix::Unyielding] };
+        assert_eq!(rare.decorate_name("恶兵的骨灰 +4", 0), "稀有·不屈·恶兵的骨灰 +4");
+        assert_eq!(rare.decorate_name("稀有·不屈·恶兵的骨灰 +4", 0), "稀有·不屈·恶兵的骨灰 +4");
+        assert_eq!(rare.decorate_name("Vulgar Militia Ashes +4", 2), "Rare · Unyielding · Vulgar Militia Ashes +4");
+        assert_eq!(rare.lines(0).len(), 1);
+        assert!(!rare.lines(0)[0].contains("骨灰词条"));
+
+        let epic = SpiritRoll { base: first, tier: 2, affixes: vec![SpiritAffix::Unyielding, SpiritAffix::Zeal] };
+        assert_eq!(epic.decorate_name("恶兵的骨灰 +4", 0), "史诗·不屈/战意·恶兵的骨灰 +4");
+        assert_eq!(epic.lines(0).len(), 2);
     }
 }

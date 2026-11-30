@@ -299,6 +299,7 @@ static class WeaponBgAssets {
         BitConverter.GetBytes((uint)height).CopyTo(dds, 12);
         BitConverter.GetBytes((uint)width).CopyTo(dds, 16);
         BitConverter.GetBytes((uint)dataSize).CopyTo(dds, 20);
+        BitConverter.GetBytes(1u).CopyTo(dds, 28); // dwMipMapCount = 1
 
         Parallel.For(0, byCount, by => {
             for (int bx = 0; bx < bxCount; bx++) {
@@ -411,61 +412,136 @@ static class WeaponBgAssets {
     public static void PatchParams(string input, string output) {
         if (Path.GetFullPath(input) == Path.GetFullPath(output)) throw new Exception("Separate staging output required");
         var map = LoadMap(input);
-        var rarity = new Dictionary<int, int>();
-        foreach (var line in File.ReadAllLines(Path.Combine(input, "reward-rarities.tsv"))) {
-            var p = line.Split('\t');
-            if (p.Length >= 2 && uint.TryParse(p[0], out var id) && (id >> 28) == 0)
-                rarity[(int)id] = Math.Clamp(int.Parse(p[1]), 0, 3);
+        var weaponRarity = new Dictionary<int, int>();
+        var armorRarity = new Dictionary<int, int>();
+        var talismanRarity = new Dictionary<int, int>();
+        foreach (var name in new[] { "reward-rarities.tsv", "affix-rarities.tsv", "affix-v2-rarities.tsv", "talisman-rarities.tsv", "talisman-passive-rarities.tsv" }) {
+            var p = Path.Combine(input, name);
+            if (!File.Exists(p)) continue;
+            foreach (var line in File.ReadAllLines(p)) {
+                var cols = line.Split('\t');
+                if (cols.Length < 2 || !uint.TryParse(cols[0], out var id)) continue;
+                int tier = Math.Clamp(int.Parse(cols[1]), 0, 3);
+                int raw = (int)(id & 0x0fffffff);
+                switch (id >> 28) {
+                    case 0: weaponRarity[raw] = tier; break;
+                    case 1: armorRarity[raw] = tier; break;
+                    case 2: talismanRarity[raw] = tier; break;
+                }
+            }
         }
         foreach (var name in new[] { "affix-catalog.txt", "affix-v2-catalog.txt" }) {
-            foreach (var line in File.ReadAllLines(Path.Combine(input, name))) {
-                var p = line.Split('|');
-                if (p.Length >= 4 && p[0] == "weapon")
-                    rarity[int.Parse(p[1])] = Math.Clamp(int.Parse(p[3]), 0, 3);
+            var p = Path.Combine(input, name);
+            if (!File.Exists(p)) continue;
+            foreach (var line in File.ReadAllLines(p)) {
+                var cols = line.Split('|');
+                if (cols.Length < 4 || !int.TryParse(cols[1], out var raw)) continue;
+                int tier = Math.Clamp(int.Parse(cols[3]), 0, 3);
+                if (cols[0] == "weapon") weaponRarity[raw] = tier;
+                else if (cols[0] == "armor") armorRarity[raw] = tier;
             }
         }
 
         var reg = SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(Path.Combine(input, "regulation.bin"));
-        var file = reg.Files.Single(f => Path.GetFileNameWithoutExtension(f.Name.Replace('\\', '/')) == "EquipParamWeapon");
         var defs = Environment.GetEnvironmentVariable("TOWER_PARAMDEFS") ?? "work/SoulsRandomizers/diste/Defs";
-        var def = PARAMDEF.XmlDeserialize(Path.Combine(defs, "EquipParamWeapon.xml"));
-        var table = PARAM.Read(file.Bytes); table.ApplyParamdef(def);
-        var original = PARAM.Read(file.Bytes); original.ApplyParamdef(def);
 
-        var expected = new Dictionary<int, ushort>();
-        int changed = 0;
-        foreach (var row in table.Rows) {
+        void LoadTable(string tableName, out BinderFile bf, out PARAMDEF def, out PARAM original, out PARAM table) {
+            bf = reg.Files.Single(f => Path.GetFileNameWithoutExtension(f.Name.Replace('\\', '/')) == tableName);
+            def = PARAMDEF.XmlDeserialize(Path.Combine(defs, tableName + ".xml"));
+            table = PARAM.Read(bf.Bytes); table.ApplyParamdef(def);
+            original = PARAM.Read(bf.Bytes); original.ApplyParamdef(def);
+        }
+
+        LoadTable("EquipParamWeapon", out var wepFile, out var wepDef, out var wepOrig, out var wepTable);
+        LoadTable("EquipParamProtector", out var armFile, out var armDef, out var armOrig, out var armTable);
+        LoadTable("EquipParamAccessory", out var talFile, out var talDef, out var talOrig, out var talTable);
+
+        var expectedWep = new Dictionary<int, ushort>();
+        int changedWep = 0;
+        foreach (var row in wepTable.Rows) {
             int variant = row.ID / 10000 * 10000;
-            if (!rarity.TryGetValue(variant, out int tier)) continue;
+            if (!weaponRarity.TryGetValue(variant, out int tier)) continue;
             int current = Convert.ToInt32(row["iconId"].Value);
             if (!map.TryGetValue(current, out var framed)) continue;
             ushort target = (ushort)framed[tier];
-            expected[row.ID] = target;
+            expectedWep[row.ID] = target;
             if (current != target) {
                 row["iconId"].Value = Convert.ChangeType(target, row["iconId"].Value.GetType());
-                changed++;
+                changedWep++;
             }
         }
-        if (changed > 0) file.Bytes = table.Write();
+        if (changedWep > 0) wepFile.Bytes = wepTable.Write();
 
-        var others = reg.Files.Where(f => f != file).ToDictionary(f => f.Name, f => f.Bytes.ToArray());
+        var expectedArm = new Dictionary<int, (ushort m, ushort f)>();
+        int changedArm = 0;
+        foreach (var row in armTable.Rows) {
+            if (!armorRarity.TryGetValue(row.ID, out int tier)) continue;
+            int curM = Convert.ToInt32(row["iconIdM"].Value);
+            int curF = Convert.ToInt32(row["iconIdF"].Value);
+            ushort targetM = map.TryGetValue(curM, out var fm) ? (ushort)fm[tier] : (ushort)curM;
+            ushort targetF = curF != 0
+                ? (map.TryGetValue(curF, out var ff) ? (ushort)ff[tier] : (map.ContainsKey(curM) ? targetM : (ushort)curF))
+                : (ushort)curF;
+            if (targetM == curM && targetF == curF) continue;
+            expectedArm[row.ID] = (targetM, targetF);
+            if (curM != targetM) { row["iconIdM"].Value = Convert.ChangeType(targetM, row["iconIdM"].Value.GetType()); changedArm++; }
+            if (curF != targetF) { row["iconIdF"].Value = Convert.ChangeType(targetF, row["iconIdF"].Value.GetType()); changedArm++; }
+        }
+        if (changedArm > 0) armFile.Bytes = armTable.Write();
+
+        var expectedTal = new Dictionary<int, ushort>();
+        int changedTal = 0;
+        foreach (var row in talTable.Rows) {
+            if (!talismanRarity.TryGetValue(row.ID, out int tier)) continue;
+            int current = Convert.ToInt32(row["iconId"].Value);
+            if (!map.TryGetValue(current, out var framed)) continue;
+            ushort target = (ushort)framed[tier];
+            expectedTal[row.ID] = target;
+            if (current != target) {
+                row["iconId"].Value = Convert.ChangeType(target, row["iconId"].Value.GetType());
+                changedTal++;
+            }
+        }
+        if (changedTal > 0) talFile.Bytes = talTable.Write();
+
+        var touched = new HashSet<string> { wepFile.Name, armFile.Name, talFile.Name };
+        var others = reg.Files.Where(f => !touched.Contains(f.Name)).ToDictionary(f => f.Name, f => f.Bytes.ToArray());
         Directory.CreateDirectory(output);
         var path = Path.Combine(output, "regulation.bin");
         SoulsFormats.Cryptography.RegulationDecryptor.EncryptERRegulation(path, reg);
         var check = SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(path);
-        foreach (var f in check.Files.Where(f => f.Name != file.Name))
+        foreach (var f in check.Files.Where(f => !touched.Contains(f.Name)))
             if (!f.Bytes.SequenceEqual(others[f.Name])) throw new Exception($"Unrelated param changed: {f.Name}");
-        var actual = PARAM.Read(check.Files.Single(f => f.Name == file.Name).Bytes); actual.ApplyParamdef(def);
-        var rows = actual.Rows.ToDictionary(r => r.ID);
-        foreach (var row in original.Rows) foreach (var cell in row.Cells) {
-            var value = rows[row.ID][cell.Def.InternalName].Value;
-            if (expected.TryGetValue(row.ID, out var icon) && cell.Def.InternalName == "iconId") {
-                if (Convert.ToUInt16(value) != icon) throw new Exception($"Weapon icon not written: {row.ID}");
-                continue;
+
+        void VerifySingle(string fileName, PARAMDEF def, PARAM orig, Dictionary<int, ushort> exp, string col) {
+            var actual = PARAM.Read(check.Files.Single(f => f.Name == fileName).Bytes); actual.ApplyParamdef(def);
+            var rows = actual.Rows.ToDictionary(r => r.ID);
+            foreach (var row in orig.Rows) foreach (var cell in row.Cells) {
+                var value = rows[row.ID][cell.Def.InternalName].Value;
+                if (exp.TryGetValue(row.ID, out var icon) && cell.Def.InternalName == col) {
+                    if (Convert.ToUInt16(value) != icon) throw new Exception($"{fileName} icon not written: {row.ID}");
+                    continue;
+                }
+                if (!System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(cell.Value, value))
+                    throw new Exception($"Unrelated field changed: {fileName}/{row.ID}/{cell.Def.InternalName}");
             }
-            if (!System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(cell.Value, value))
-                throw new Exception($"Unrelated weapon field changed: {row.ID}/{cell.Def.InternalName}");
         }
-        Console.WriteLine($"Weapon rarity backgrounds: {changed} weapon rows updated across {expected.Count} tracked rows; other params preserved");
+        VerifySingle(wepFile.Name, wepDef, wepOrig, expectedWep, "iconId");
+        VerifySingle(talFile.Name, talDef, talOrig, expectedTal, "iconId");
+        {
+            var actual = PARAM.Read(check.Files.Single(f => f.Name == armFile.Name).Bytes); actual.ApplyParamdef(armDef);
+            var rows = actual.Rows.ToDictionary(r => r.ID);
+            foreach (var row in armOrig.Rows) foreach (var cell in row.Cells) {
+                var value = rows[row.ID][cell.Def.InternalName].Value;
+                if (expectedArm.TryGetValue(row.ID, out var icons) && (cell.Def.InternalName == "iconIdM" || cell.Def.InternalName == "iconIdF")) {
+                    ushort want = cell.Def.InternalName == "iconIdM" ? icons.m : icons.f;
+                    if (Convert.ToUInt16(value) != want) throw new Exception($"EquipParamProtector {cell.Def.InternalName} not written: {row.ID}");
+                    continue;
+                }
+                if (!System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(cell.Value, value))
+                    throw new Exception($"Unrelated armor field changed: {row.ID}/{cell.Def.InternalName}");
+            }
+        }
+        Console.WriteLine($"Equipment rarity backgrounds: weapons={changedWep}/{expectedWep.Count}, armors={changedArm}/{expectedArm.Count}, talismans={changedTal}/{expectedTal.Count}; other params preserved");
     }
 }

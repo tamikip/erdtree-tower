@@ -244,14 +244,122 @@ fn shop_fallback(query: u32) -> Option<(u32, u32, u32)> {
     Some((a, item, b))
 }
 
+/// 非菜单界面（如战斗 HUD / 拾取横幅）下的轻量回退：仅查已装备的 6 个武器槽位
+fn equipped_weapon_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> {
+    let game = ptr(base + 0x3d64fb8)?;
+    let player = ptr(game + 8)?;
+    let equip = player + offset_of!(PlayerGameData, equipment);
+    let bag = equip
+        + offset_of!(EquipGameData, equip_inventory_data)
+        + offset_of!(EquipInventoryData, items_data);
+    let key_cap = word(bag + offset_of!(InventoryItemsData, key_items_capacity))?;
+    let len = word(bag + offset_of!(InventoryItemsData, normal_items_len))?;
+    let capacity = word(bag + offset_of!(InventoryItemsData, normal_items_capacity))?;
+    if len == 0 || len > capacity || len > 16384 {
+        return None;
+    }
+    let head = ptr(bag + offset_of!(InventoryItemsData, normal_items_head))?;
+    let idx_bytes = read::<24>(equip + offset_of!(EquipGameData, equipment_item_idx_list))?;
+    let character = word(player + offset_of!(PlayerGameData, character_id))?;
+    let stride = size_of::<EquipInventoryDataListEntry>();
+    let mut exact = Vec::new();
+    let mut same_var = Vec::new();
+    for slot in 0..6usize {
+        let raw_slot = u32::from_le_bytes(idx_bytes[slot * 4..(slot + 1) * 4].try_into().unwrap());
+        let Some(normal) = raw_slot.checked_sub(key_cap) else { continue };
+        if normal >= len {
+            continue;
+        }
+        let entry_addr = head + normal as usize * stride;
+        let Some(id) = word(entry_addr + offset_of!(EquipInventoryDataListEntry, item_id)) else { continue };
+        let Some(qty) = word(entry_addr + offset_of!(EquipInventoryDataListEntry, quantity)) else { continue };
+        let Some(sort) = word(entry_addr + offset_of!(EquipInventoryDataListEntry, sort_id)) else { continue };
+        if qty == 0 || (id >> 28) != 0 {
+            continue;
+        }
+        if id == query {
+            exact.push((id, sort));
+        } else if id / 10000 == query / 10000 {
+            same_var.push((id, sort));
+        }
+    }
+    if !exact.is_empty() {
+        common_identity(exact, character, &super::card_affixes::identity)
+    } else {
+        common_identity(same_var, character, &super::card_affixes::identity)
+    }
+}
+
+static SPECIAL: LazyLock<Vec<Vec<&'static str>>> = LazyLock::new(|| {
+    include_str!("../../scene-assets/weapon-trait-text.tsv")
+        .lines()
+        .map(|l| l.split('\t').collect())
+        .collect()
+});
+
+pub fn weapon_prefix_text(prefix: erdtree_tower::weapon_rolls::WeaponPrefix, tier: u8, lang: usize) -> Option<String> {
+    let effect = prefix.effect_id(tier);
+    SPECIAL.get((effect - 9875100) as usize)?.get(lang).map(|s| (*s).to_owned())
+}
+
+pub fn weapon_prefix_info(character: u32, id: u32, sort: u32, lang: usize) -> Option<(&'static str, String)> {
+    let roll = erdtree_tower::weapon_rolls::instance(character, sort, id)?;
+    let prefix = roll.prefix?;
+    let line = weapon_prefix_text(prefix, roll.tier, lang)?;
+    Some((prefix.name(lang), line))
+}
+
+fn is_weapon_name_text(text: &str) -> bool {
+    if text.contains('\n') {
+        return false;
+    }
+    [
+        "普通", "稀有", "史诗", "传说", "史詩", "傳說",
+        "Common · ", "Rare · ", "Epic · ", "Legendary · ",
+    ]
+    .into_iter()
+    .any(|p| text.starts_with(p))
+}
+
+fn detect_name_lang(text: &str) -> usize {
+    if ["Common · ", "Rare · ", "Epic · ", "Legendary · "]
+        .into_iter()
+        .any(|p| text.starts_with(p))
+    {
+        2
+    } else if text.starts_with("史詩")
+        || text.starts_with("傳說")
+        || crate::options::get().language == erdtree_tower::localization::Language::TraditionalChinese
+    {
+        1
+    } else {
+        0
+    }
+}
+
 fn replace_note(original: &str, character: u32, id: u32, sort: u32) -> Option<String> {
-    let (start, lang) = ["随机附加词条 ×", "隨機附加詞條 ×", "Random affixes: "]
+    if let Some((start, lang)) = ["随机附加词条 ×", "隨機附加詞條 ×", "Random affixes: "]
         .iter()
         .enumerate()
-        .find_map(|(i, marker)| original.rfind(marker).map(|p| (p, i)))?;
-    let lines = roll_lines(character, id, sort, lang)?;
-    let suffix = original[start..].find(['<', '\n', '\r']).map_or("", |end| &original[start + end..]);
-    Some(format!("{}{}{}", &original[..start], lines.join("\n"), suffix))
+        .find_map(|(i, marker)| original.rfind(marker).map(|p| (p, i)))
+    {
+        let lines = roll_lines(character, id, sort, lang)?;
+        let suffix = original[start..].find(['<', '\n', '\r']).map_or("", |end| &original[start + end..]);
+        let mut out = format!("{}{}{}", &original[..start], lines.join("\n"), suffix);
+        if (id >> 28) == 0
+            && let Some((_, pline)) = weapon_prefix_info(character, id, sort, lang)
+            && let Some(replaced) = erdtree_tower::weapon_rolls::replace_scaling_line(&out, &pline)
+        {
+            out = replaced;
+        }
+        return Some(out);
+    }
+    if (id >> 28) == 0 && is_weapon_name_text(original) {
+        let lang = detect_name_lang(original);
+        let (pname, _) = weapon_prefix_info(character, id, sort, lang)?;
+        return erdtree_tower::weapon_rolls::replace_name_prefix(original, pname);
+    }
+    None
 }
 
 pub fn roll_lines(character: u32, id: u32, sort: u32, lang: usize) -> Option<Vec<String>> {
@@ -262,12 +370,6 @@ pub fn roll_lines(character: u32, id: u32, sort: u32, lang: usize) -> Option<Vec
     } else {
         erdtree_tower::weapon_rolls::instance(character, sort, id)?.effects
     };
-    static SPECIAL: LazyLock<Vec<Vec<&str>>> = LazyLock::new(|| {
-        include_str!("../../scene-assets/weapon-trait-text.tsv")
-            .lines()
-            .map(|l| l.split('\t').collect())
-            .collect()
-    });
     let mut lines = Vec::new();
     for effect in effects {
         let label = if effect >= 9875100 {
@@ -291,11 +393,22 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 type TextKey = (usize, u32, u32, u32);
 static TEXT: LazyLock<Mutex<HashMap<TextKey, Box<[u16]>>>> = LazyLock::new(Default::default);
 
-fn append_spirit_note(original: &str, seed: u64, id: u32) -> Option<String> {
-    // 跳过短物品名称（GoodsName），仅给物品说明（GoodsInfo / GoodsCaption）追加词条块
-    if !original.contains('\n') && original.chars().count() < 18 {
-        return None;
-    }
+fn is_spirit_name(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty()
+        && !t.contains('\n')
+        && !t.ends_with('。')
+        && !t.ends_with('.')
+        && !t.starts_with("能召唤")
+        && !t.starts_with("能召喚")
+        && !t.starts_with("召唤")
+        && !t.starts_with("召喚")
+        && !t.starts_with("Summon")
+        && !t.starts_with("Ashen remains")
+        && !t.starts_with("寄宿")
+}
+
+fn format_spirit_text(original: &str, seed: u64, id: u32) -> Option<String> {
     let roll = erdtree_tower::spirit_affixes::roll(seed, id)?;
     let has_cjk = original.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
     let lang = if !has_cjk {
@@ -305,11 +418,16 @@ fn append_spirit_note(original: &str, seed: u64, id: u32) -> Option<String> {
     } else {
         0
     };
+    if is_spirit_name(original) {
+        let decorated = roll.decorate_name(original, lang);
+        return (decorated != original).then_some(decorated);
+    }
     let block = roll.lines(lang).join("\n");
     if original.contains(&block) {
         return None;
     }
-    Some(format!("{}\n\n{block}", original.trim_end()))
+    let sep = if original.contains('\n') { "\n\n" } else { "\n" };
+    Some(format!("{}{sep}{block}", original.trim_end()))
 }
 
 unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
@@ -329,7 +447,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
         }
         let Some(len) = (0..8192).position(|i| unsafe { *raw.add(i) == 0 }) else { return raw; };
         let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
-        let Some(value) = append_spirit_note(&text, seed, id) else { return raw; };
+        let Some(value) = format_spirit_text(&text, seed, id) else { return raw; };
         if cache.len() >= 8192 {
             return raw;
         }
@@ -338,22 +456,24 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
             .or_insert_with(|| value.encode_utf16().chain([0]).collect())
             .as_ptr();
     }
-    if erdtree_tower::weapon_rolls::slot_count(id / 10000 * 10000).is_none()
-        && erdtree_tower::talisman_passives::variant(id | 0x20000000).is_none()
-    {
+    let is_weapon = erdtree_tower::weapon_rolls::slot_count(id / 10000 * 10000).is_some();
+    if !is_weapon && erdtree_tower::talisman_passives::variant(id | 0x20000000).is_none() {
         return raw;
     }
     let base = BASE.load(Ordering::Relaxed);
     let selected = selection(base, id).or_else(|| {
         let len = (0..8192).position(|i| unsafe { *raw.add(i) == 0 })?;
         let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
-        if !["随机附加词条 ×", "隨機附加詞條 ×", "Random affixes: "]
+        let is_note = ["随机附加词条 ×", "隨機附加詞條 ×", "Random affixes: "]
             .iter()
-            .any(|s| text.contains(s))
-        {
+            .any(|s| text.contains(s));
+        let is_name = is_weapon && is_weapon_name_text(&text);
+        if !is_note && !is_name {
             return None;
         }
-        shop_fallback(id).or_else(|| inventory_fallback(base, id))
+        shop_fallback(id)
+            .or_else(|| inventory_fallback(base, id))
+            .or_else(|| is_name.then(|| equipped_weapon_fallback(base, id)).flatten())
     });
     let Some((character, item, sort)) = selected else {
         return raw;
@@ -467,17 +587,38 @@ mod tests {
 
     #[test]
     fn selected_copy_uses_its_own_roll_and_keeps_native_text() {
-        for (item, note) in [
-            (537970914, "能提升血量的上限\n随机附加词条 ×2，装备后查看。"),
-            (160030000, "补正组合：灵巧/智力\n随机附加词条 ×3，装备后查看。</font>"),
-        ] {
-            let a = replace_note(note, 0, item, 2598).unwrap();
-            let b = replace_note(note, 0, item, 2599).unwrap();
-            assert_ne!(a, b);
-            assert_eq!(a, replace_note(note, 0, item, 2598).unwrap());
-            assert!(a.starts_with(note.lines().next().unwrap()));
-            assert_eq!(a.ends_with("</font>"), note.ends_with("</font>"));
-            assert!(!a.contains("装备后查看"));
-        }
+        let talisman_note = "能提升血量的上限\n随机附加词条 ×2，装备后查看。";
+        let ta = replace_note(talisman_note, 0, 537970914, 2598).unwrap();
+        let tb = replace_note(talisman_note, 0, 537970914, 2599).unwrap();
+        assert_ne!(ta, tb);
+        assert_eq!(ta, replace_note(talisman_note, 0, 537970914, 2598).unwrap());
+        assert!(ta.starts_with("能提升血量的上限"));
+        assert!(!ta.contains("装备后查看"));
+
+        let weapon_note = "补正组合：灵巧/智力\n随机附加词条 ×3，装备后查看。</font>";
+        let wa = replace_note(weapon_note, 0, 160030000, 2598).unwrap();
+        let wb = replace_note(weapon_note, 0, 160030000, 2599).unwrap();
+        assert_ne!(wa, wb);
+        assert_eq!(wa, replace_note(weapon_note, 0, 160030000, 2598).unwrap());
+        assert!(!wa.contains("补正组合"));
+        assert!(wa.ends_with("</font>"));
+        assert!(!wa.contains("装备后查看"));
+        let (pname, pline) = weapon_prefix_info(0, 160030000, 2598, 0).unwrap();
+        assert!(wa.starts_with(&pline));
+
+        let name = replace_note("传说 · 灵巧/智力 · 匕首", 0, 160030000, 2598).unwrap();
+        assert_eq!(name, format!("传说 · {pname} · 匕首"));
+
+        // 骨灰名与说明装饰（无【骨灰词条】标题行）
+        let spirit_id = 200000u32;
+        let roll = erdtree_tower::spirit_affixes::roll(12345, spirit_id).unwrap();
+        assert_eq!(
+            format_spirit_text("恶兵的骨灰＋4", 12345, spirit_id).as_deref(),
+            Some(roll.decorate_name("恶兵的骨灰＋4", 0).as_str())
+        );
+        let short_info = format_spirit_text("能召唤壶男的灵魂", 12345, spirit_id).unwrap();
+        assert!(short_info.starts_with("能召唤壶男的灵魂\n"));
+        assert!(!short_info.contains("骨灰词条"));
+        assert!(short_info.contains(&roll.lines(0)[0]));
     }
 }

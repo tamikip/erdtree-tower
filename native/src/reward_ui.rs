@@ -13,6 +13,17 @@ pub fn known_weapon_quality(id:u32)->Option<u8> {
     if id>>28!=0 {return None;}
     erdtree_tower::affixes::tier(id).or_else(||RARITIES.get(&id).copied()).map(|t|t.min(3))
 }
+pub fn known_armor_quality(id:u32)->Option<u8> {
+    let tagged=0x10000000|(id&0x0fffffff);
+    erdtree_tower::affixes::tier(tagged).or_else(||RARITIES.get(&tagged).copied()).map(|t|t.min(3))
+}
+pub fn known_talisman_quality(id:u32)->Option<u8> {
+    let tagged=0x20000000|(id&0x0fffffff);
+    erdtree_tower::talisman_passives::variant(tagged).map(|v|v.tier)
+        .or_else(||erdtree_tower::talismans::tier(tagged))
+        .or_else(||RARITIES.get(&tagged).copied())
+        .map(|t|t.min(3))
+}
 pub(crate) fn rarity_color(tier:usize)->[f32;4] {
     static COLORS:LazyLock<[[f32;4];4]>=LazyLock::new(|| {
         let rows:Vec<_>=include_str!("../../scene-assets/equipment-colors.txt").lines().enumerate().map(|(index,line)| {
@@ -60,6 +71,9 @@ fn quality(run:&Run,reward:&Reward)->usize {
     if matches!(reward,Reward::MemorySlot){return 1;}
     if let Reward::Ember(ember)=reward {return usize::from(ember.quality());}
     if matches!(reward,Reward::StarStream|Reward::UpgradeStone){return 2;}
+    if let Some(id)=item_id(run,reward) && let Some(roll)=erdtree_tower::spirit_affixes::roll(run.reward_seed(),id) {
+        return usize::from(roll.tier);
+    }
     item_id(run,reward).map_or(0,item_quality) as usize
 }
 /// 三选一离场动画的长度（秒），播完才提交领取 / 放弃
@@ -211,11 +225,21 @@ pub fn weapon_summary(roll: super::affix_stack::WeaponInstance) -> Option<Gear> 
     static SPECIAL: LazyLock<Vec<&str>> = LazyLock::new(|| include_str!("../../scene-assets/weapon-trait-text.tsv")
         .lines().map(|line| line.split('\t').next().unwrap()).collect());
     let detail = DETAILS.get(&roll.variant)?;
-    let lines = roll.effects.into_iter().filter(|&id| id != 0).map(|id| {
-        if id >= 9875100 { SPECIAL.get((id-9875100) as usize) } else { TALISMAN_EFFECT_TEXT.get(&(id as i32)) }
-            .map(|s|s.to_string())
-    }).collect::<Option<_>>()?;
-    Some(Gear { icon:detail.icon, quality:erdtree_tower::affixes::tier(roll.variant)?, name:detail.name.clone(), lines })
+    let mut name = detail.name.clone();
+    let mut lines = Vec::new();
+    if let Some(prefix) = roll.prefix {
+        if let Some(renamed) = erdtree_tower::weapon_rolls::replace_name_prefix(&name, prefix.name(0)) {
+            name = renamed;
+        }
+        if let Some(line) = super::instance_description::weapon_prefix_text(prefix, roll.tier, 0) {
+            lines.push(line);
+        }
+    }
+    for id in roll.effects.into_iter().filter(|&id| id != 0) {
+        let label = if id >= 9875100 { SPECIAL.get((id-9875100) as usize) } else { TALISMAN_EFFECT_TEXT.get(&(id as i32)) }?;
+        lines.push((*label).to_string());
+    }
+    Some(Gear { icon:detail.icon, quality:erdtree_tower::affixes::tier(roll.variant)?, name, lines })
 }
 
 pub fn affix_summary(id:u32)->Option<Gear> {
@@ -389,7 +413,23 @@ fn offer_detail(run:&Run,node:usize,slot:usize,reward:&Reward)->Option<Detail> {
             lines.extend(rolled.iter().map(String::as_str));
             *field=lines.join("\n");
         }
+        if id>>28==0
+            && let Some((pname,pline))=super::instance_description::weapon_prefix_info(character,id,sort,0)
+        {
+            if let Some(renamed)=erdtree_tower::weapon_rolls::replace_name_prefix(&detail.name,pname) {
+                detail.name=renamed;
+            }
+            for field in [&mut detail.info,&mut detail.caption] {
+                if let Some(replaced)=erdtree_tower::weapon_rolls::replace_scaling_line(field,&pline) {
+                    *field=replaced;
+                }
+            }
+            if let Some(replaced)=erdtree_tower::weapon_rolls::replace_scaling_line(&detail.stats,&format!("补正方式：原版补正\n主词条：{pline}")) {
+                detail.stats=replaced;
+            }
+        }
     } else if let Some(roll)=erdtree_tower::spirit_affixes::roll(run.reward_seed(),id) {
+        detail.name=roll.decorate_name(&detail.name,0);
         let block=roll.lines(0).join("\n");
         for field in [&mut detail.info,&mut detail.caption] {
             if !field.trim().is_empty() {field.push('\n');}
@@ -761,7 +801,7 @@ impl Panel {
                 let (category,title,summary)=match reward {
                     Reward::Item(id)=>{
                         let item=erdtree_tower::rewards::lookup(*id);let base=erdtree_tower::affixes::base(*id);let legendary=erdtree_tower::spell_affixes::variant(*id).is_none()&&erdtree_tower::elite::LEGENDARY.contains(&base);
-                        let category=item.map_or("物品",|v|if let Some(tier)=erdtree_tower::affixes::tier(*id).filter(|_|v.kind==erdtree_tower::rewards::ItemKind::Weapon){["普通武器","稀有武器","史诗武器","传说武器"][tier as usize]}else if legendary {match v.kind {erdtree_tower::rewards::ItemKind::Sorcery=>"传说魔法",erdtree_tower::rewards::ItemKind::Incantation=>"传说祷告",_=>"传说武器"}}else if erdtree_tower::elite::EPIC.contains(&base){"史诗武器"}else{v.kind.label()});
+                        let category=item.map_or("物品",|v|if let Some(tier)=erdtree_tower::affixes::tier(*id).filter(|_|v.kind==erdtree_tower::rewards::ItemKind::Weapon){["普通武器","稀有武器","史诗武器","传说武器"][tier as usize]}else if let Some(roll)=erdtree_tower::spirit_affixes::roll(run.reward_seed(),*id){["普通骨灰","稀有骨灰","史诗骨灰","传说骨灰"][usize::from(roll.tier.min(3))]}else if legendary {match v.kind {erdtree_tower::rewards::ItemKind::Sorcery=>"传说魔法",erdtree_tower::rewards::ItemKind::Incantation=>"传说祷告",_=>"传说武器"}}else if erdtree_tower::elite::EPIC.contains(&base){"史诗武器"}else{v.kind.label()});
                         (category,detail.map_or("未知物品".into(),|v|v.name.clone()),detail.map_or(String::new(),card_summary))
                     },
                     Reward::Blessing(_)=>("护符",detail.map_or("护符".into(),|v|v.name.clone()),detail.map_or(String::new(),|v|v.info.clone())),

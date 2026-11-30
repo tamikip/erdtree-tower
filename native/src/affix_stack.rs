@@ -34,6 +34,7 @@ pub fn equipped_talismans(data: &PlayerGameData) -> impl Iterator<Item = (&'stat
 #[derive(Clone, Copy, Default)]
 pub struct WeaponInstance {
     pub variant: u32,
+    pub prefix: Option<erdtree_tower::weapon_rolls::WeaponPrefix>,
     pub effects: [u32; 3],
     pub mask: u16,
     pub tier: u8,
@@ -56,7 +57,15 @@ fn weapon_instance_for(data:&PlayerGameData,slot:usize,id:u32)->Option<WeaponIns
             if previous == key { return result; }
         }
         let result = erdtree_tower::weapon_rolls::instance(key.0, key.1, id).map(|roll| {
-            let mut result = WeaponInstance { variant: roll.variant, ..Default::default() };
+            let mut result = WeaponInstance {
+                variant: roll.variant,
+                prefix: roll.prefix,
+                tier: roll.tier,
+                ..Default::default()
+            };
+            if let Some(prefix) = roll.prefix {
+                result.mask |= 1 << prefix.kind();
+            }
             for (dest, effect) in result.effects.iter_mut().zip(roll.effects) {
                 *dest = effect;
                 if effect >= 9875100 {
