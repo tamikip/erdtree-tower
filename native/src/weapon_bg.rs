@@ -1,19 +1,21 @@
-//! 武器品质背景贴图（方案 A · 圣环铭刻碑框）：
-//! 1. 加载 scene-assets/weapon-bg/weapon-bg-{0..3}.rgba，供构筑面板等 ImGui 界面在武器图标后叠加品质底图；
+//! 装备品质背景贴图（方案 A · 圣环铭刻碑框，覆盖武器、防具与护符）：
+//! 1. 加载 scene-assets/weapon-bg/weapon-bg-{0..3}.rgba，供构筑面板等 ImGui 界面在装备图标后叠加品质底图；
 //! 2. 检测到 scene-assets/weapon-bg/menu-ready.txt（由 Windows 端 SceneBuilder weapon-bg-menu 打包 01_common 后生成）时，
-//!    在运行时一次性将 EquipParamWeapon 中全部词条/奖励武器行的 iconId 切换到带品质底图的 50000..=51911 编号，
-//!    让背包、装备栏、左下角快捷武器格、商店与拾取提示全局生效；若未跑过 weapon-bg-menu 则安全保留原版图标，绝不出空图。
+//!    按其中实际打包的 `icons=` 上限，在运行时一次性将 EquipParamWeapon / EquipParamProtector / EquipParamAccessory
+//!    中全部有品质分级的装备行切换到带品质底图的 50000..=55875 编号（武器占 50000..=51911，防具与护符占 51912..=55875）；
+//!    若 menu-ready.txt 不存在或仅打包了旧版武器段，则只切换已打包范围内的图标，绝不出空图。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use eldenring::cs::{EquipParamWeapon, SoloParamRepository};
+use eldenring::cs::{EquipParamAccessory, EquipParamProtector, EquipParamWeapon, SoloParamRepository};
 use fromsoftware_shared::FromStatic;
 use hudhook::{RenderContext, imgui::TextureId};
 
 const TILE_SIZE: u32 = 160;
 const TILE_BYTES: usize = (TILE_SIZE * TILE_SIZE * 4) as usize;
+const ICON_BASE: u16 = 50_000;
 
 static ICON_MAP: LazyLock<HashMap<u16, [u16; 4]>> = LazyLock::new(|| {
     let mut map = HashMap::new();
@@ -38,16 +40,23 @@ static ICON_MAP: LazyLock<HashMap<u16, [u16; 4]>> = LazyLock::new(|| {
 static BG_TEXTURES: Mutex<[Option<TextureId>; 4]> = Mutex::new([None; 4]);
 static PATCH_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 
-/// 是否属于已建档的武器基础图标编号
-pub fn is_weapon_icon(icon: u32) -> bool {
-    u16::try_from(icon)
-        .ok()
-        .is_some_and(|id| ICON_MAP.contains_key(&id))
-}
-
-/// 查询基础武器图标在指定品质（0 普通 / 1 稀有 / 2 史诗 / 3 传说）对应的带背景图标编号
+/// 查询基础装备图标在指定品质（0 普通 / 1 稀有 / 2 史诗 / 3 传说）对应的带背景图标编号
 pub fn framed_icon_id(base_icon: u16, tier: u8) -> Option<u16> {
     ICON_MAP.get(&base_icon).map(|ids| ids[usize::from(tier.min(3))])
+}
+
+/// 仅当目标带背景编号确实位于已打包的 `01_common` 图集范围内时才返回
+fn packed_framed_icon_id(base_icon: u16, tier: u8, limit_exclusive: u16) -> Option<u16> {
+    framed_icon_id(base_icon, tier).filter(|&id| id < limit_exclusive)
+}
+
+fn parse_packed_limit(stamp_text: &str) -> u16 {
+    let count = stamp_text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("icons="))
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(0);
+    ICON_BASE.saturating_add(count)
 }
 
 /// 上传 4 张 160×160 方案 A 品质底图纹理供 ImGui 叠加
@@ -79,7 +88,7 @@ pub fn texture(tier: u8) -> Option<TextureId> {
         .and_then(|g| g[usize::from(tier.min(3))])
 }
 
-/// 游戏参数表就绪后尝试一次：仅在 01_common 已由 weapon-bg-menu 打包时切换 EquipParamWeapon.iconId
+/// 游戏参数表就绪后尝试一次：仅在 01_common 已由 weapon-bg-menu 打包时切换武器/防具/护符 iconId
 pub fn ensure_patched() {
     if PATCH_ATTEMPTED.load(Ordering::Relaxed) {
         return;
@@ -93,30 +102,78 @@ pub fn ensure_patched() {
         .with_file_name("scene-assets")
         .join("weapon-bg")
         .join("menu-ready.txt");
-    if !stamp.is_file() {
-        crate::log("WEAPON_BG menu-ready.txt absent; keeping vanilla weapon iconIds (ImGui build panel backgrounds active)");
+    let Ok(stamp_text) = std::fs::read_to_string(&stamp) else {
+        crate::log("WEAPON_BG menu-ready.txt absent; keeping vanilla equipment iconIds (ImGui build panel backgrounds active)");
+        return;
+    };
+    let limit = parse_packed_limit(&stamp_text);
+    if limit <= ICON_BASE {
+        crate::log("WEAPON_BG menu-ready.txt has no packed icons; keeping vanilla equipment iconIds");
         return;
     }
 
-    let mut changed = 0usize;
-    let mut matched = 0usize;
+    let (mut wep_changed, mut wep_matched) = (0usize, 0usize);
     for (id, row) in repo.rows_mut::<EquipParamWeapon>() {
         let variant = id / 10_000 * 10_000;
         let Some(tier) = super::reward_ui::known_weapon_quality(variant) else {
             continue;
         };
         let cur = row.icon_id();
-        let Some(target) = framed_icon_id(cur, tier) else {
+        let Some(target) = packed_framed_icon_id(cur, tier, limit) else {
             continue;
         };
-        matched += 1;
+        wep_matched += 1;
         if cur != target {
             row.set_icon_id(target);
-            changed += 1;
+            wep_changed += 1;
         }
     }
+
+    let (mut arm_changed, mut arm_matched) = (0usize, 0usize);
+    for (id, row) in repo.rows_mut::<EquipParamProtector>() {
+        let Some(tier) = super::reward_ui::known_armor_quality(id) else {
+            continue;
+        };
+        let cur_m = row.icon_id_m();
+        let cur_f = row.icon_id_f();
+        let target_m = packed_framed_icon_id(cur_m, tier, limit);
+        let target_f = if cur_f != 0 {
+            packed_framed_icon_id(cur_f, tier, limit).or(target_m)
+        } else {
+            None
+        };
+        if target_m.is_none() && target_f.is_none() {
+            continue;
+        }
+        arm_matched += 1;
+        if let Some(tm) = target_m && cur_m != tm {
+            row.set_icon_id_m(tm);
+            arm_changed += 1;
+        }
+        if let Some(tf) = target_f && cur_f != tf {
+            row.set_icon_id_f(tf);
+            arm_changed += 1;
+        }
+    }
+
+    let (mut tal_changed, mut tal_matched) = (0usize, 0usize);
+    for (id, row) in repo.rows_mut::<EquipParamAccessory>() {
+        let Some(tier) = super::reward_ui::known_talisman_quality(id) else {
+            continue;
+        };
+        let cur = row.icon_id();
+        let Some(target) = packed_framed_icon_id(cur, tier, limit) else {
+            continue;
+        };
+        tal_matched += 1;
+        if cur != target {
+            row.set_icon_id(target);
+            tal_changed += 1;
+        }
+    }
+
     crate::log(format!(
-        "WEAPON_BG Style A applied: {changed} updated / {matched} tracked EquipParamWeapon rows"
+        "WEAPON_BG Style A applied (limit={limit}): weapons={wep_changed}/{wep_matched}, armors={arm_changed}/{arm_matched}, talismans={tal_changed}/{tal_matched}"
     ));
 }
 
@@ -127,12 +184,22 @@ mod tests {
 
     #[test]
     fn weapon_bg_map_is_complete_and_collision_free() {
-        assert_eq!(ICON_MAP.len(), 478);
-        assert!(is_weapon_icon(10000));
-        assert!(!is_weapon_icon(999999));
+        assert_eq!(ICON_MAP.len(), 1469);
+        assert!(framed_icon_id(10000, 0).is_some()); // weapon
+        assert!(framed_icon_id(6000, 2).is_some()); // armor
+        assert!(framed_icon_id(18000, 3).is_some()); // talisman
+        assert!(framed_icon_id(65100, 3).is_some()); // custom trigger talisman
+        assert_eq!(parse_packed_limit("style=A\nicons=1912\n"), 51_912);
+        assert_eq!(parse_packed_limit("style=A\nicons=5876\n"), 55_876);
+        assert!(packed_framed_icon_id(10000, 3, 51_912).is_some());
+        assert!(packed_framed_icon_id(18000, 3, 51_912).is_none());
+        assert!(packed_framed_icon_id(18000, 3, 55_876).is_some());
         let mut seen = HashSet::new();
         for (&base, ids) in ICON_MAP.iter() {
-            assert!(base < 50_000, "base icon {base} overlaps framed range");
+            assert!(
+                !(50_000..65_000).contains(&base),
+                "base icon {base} overlaps framed range"
+            );
             for (tier, &framed) in ids.iter().enumerate() {
                 assert!(
                     (50_000..65_000).contains(&framed),
@@ -142,6 +209,6 @@ mod tests {
                 assert!(seen.insert(framed), "duplicate framed icon {framed}");
             }
         }
-        assert_eq!(seen.len(), 478 * 4);
+        assert_eq!(seen.len(), 1469 * 4);
     }
 }

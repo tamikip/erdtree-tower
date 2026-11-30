@@ -199,7 +199,8 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
                 for id in &run.elite_buffs {
                     let (name, info) = crate::reward_ui::talisman_description(*id);
                     let lines: Vec<_> = (!info.is_empty()).then(|| (erdtree_tower::localization::inline(&info), BOON)).into_iter().collect();
-                    entry(ui, s, Badge::Icon(crate::reward_ui::talisman_icon(*id).and_then(&mut *icon), None), &name, WHITE, &lines);
+                    let bg = crate::reward_ui::known_talisman_quality(*id).and_then(crate::weapon_bg::texture);
+                    entry(ui, s, Badge::Icon(crate::reward_ui::talisman_icon(*id).and_then(&mut *icon), bg), &name, WHITE, &lines);
                 }
             }
             heading(ui, s, "苦难律法", None);
@@ -241,7 +242,7 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
                 let lines: Vec<_> = gear.lines.iter().map(|line| (format!("· {line}"), WHITE)).collect();
                 // 名字由下面单独用品质特效画，这里留空标题占位
                 let start = ui.cursor_screen_pos();
-                let bg = crate::weapon_bg::is_weapon_icon(gear.icon).then(|| crate::weapon_bg::texture(gear.quality)).flatten();
+                let bg = crate::weapon_bg::texture(gear.quality);
                 entry(ui, s, Badge::Icon(icon(gear.icon), bg), "　", WHITE, &lines);
                 let font = crate::fancy_text::title_font().map(|f| ui.push_font(f));
                 ui.set_window_font_scale(s * if font.is_some() {0.62} else {0.95});

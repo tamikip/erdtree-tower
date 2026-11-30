@@ -420,15 +420,84 @@ fn active_weapon_trait_tier(player: &PlayerIns, kind: u8) -> Option<u8> {
         return None;
     }
     let data = unsafe { player.player_game_data.as_ref() };
-    let bit = 1u16 << kind;
     [ChrAsmHand::Left, ChrAsmHand::Right]
         .into_iter()
         .filter_map(|hand| {
             let slot = asm.equipment.active_weapon_slot(hand) as usize;
             let inst = super::affix_stack::weapon_instance(data, slot)?;
-            (inst.mask & bit != 0).then_some(inst.tier)
+            inst.prefix.is_some_and(|p| p.kind() == kind).then_some(inst.tier)
         })
         .max()
+}
+
+static VANILLA_SCALING_PATCHED: AtomicBool = AtomicBool::new(false);
+
+/// 启动后一次性将所有 affix-v2 词条武器的属性补正还原为对应原版武器比例（保留品质档位补正加成与随机元素伤害）
+pub fn ensure_vanilla_weapon_scaling() {
+    if VANILLA_SCALING_PATCHED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(repo) = (unsafe { SoloParamRepository::instance_mut() }) else {
+        return;
+    };
+    VANILLA_SCALING_PATCHED.store(true, Ordering::Relaxed);
+
+    let mut vanilla: HashMap<u32, ([f32; 5], i32)> = HashMap::new();
+    for (id, row) in repo.rows::<EquipParamWeapon>() {
+        if id < 100_000_000 {
+            vanilla.insert(
+                id,
+                (
+                    [
+                        row.correct_strength(),
+                        row.correct_agility(),
+                        row.correct_magic(),
+                        row.correct_faith(),
+                        row.correct_luck(),
+                    ],
+                    row.attack_element_correct_id(),
+                ),
+            );
+        }
+    }
+
+    let mut updated = 0usize;
+    for (id, row) in repo.rows_mut::<EquipParamWeapon>() {
+        let Some(spec) = weapon_rolls::weapon_spec(id) else {
+            continue;
+        };
+        let delta = id - (id / 10_000 * 10_000);
+        let Some(&(orig_scaling, orig_correct_id)) = vanilla
+            .get(&(spec.base_id + delta))
+            .or_else(|| vanilla.get(&spec.base_id))
+        else {
+            continue;
+        };
+        let mult = 1.0 + f32::from(spec.tier) * 0.06;
+        row.set_correct_strength(orig_scaling[0] * mult);
+        row.set_correct_agility(orig_scaling[1] * mult);
+        row.set_correct_magic(orig_scaling[2] * mult);
+        row.set_correct_faith(orig_scaling[3] * mult);
+        row.set_correct_luck(orig_scaling[4] * mult);
+
+        let mut mask = 0i32;
+        for (i, &v) in orig_scaling.iter().enumerate() {
+            if v > 0.0 {
+                mask |= 1 << i;
+            }
+        }
+        // 未质变且带随机元素伤害的武器使用 9860000 + 原版补正掩码，确保随机魔/火/雷/圣伤害能正常吃到原版属性补正
+        if delta == 0 && spec.damage_mode != 0 && mask != 0 {
+            row.set_attack_element_correct_id(9_860_000 + mask);
+        } else {
+            row.set_attack_element_correct_id(orig_correct_id);
+        }
+        updated += 1;
+    }
+
+    crate::log(format!(
+        "DARKMOD vanilla weapon scaling restored: {updated} EquipParamWeapon rows"
+    ));
 }
 
 fn grip_is_two_handed(style: ChrAsmArmStyle) -> Option<bool> {

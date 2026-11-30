@@ -375,7 +375,7 @@ fn legendary_parts(text:&str,time:f32)->Vec<(&str,[u8;3])> {
     if let Some((word,name))=rest.split_once(separator) {
         let dot=&rest[word.len()..word.len()+separator.len()];
         let mut middle=Vec::new();
-        if let Some(style)=armor(word) {middle.push((word,style.color));}
+        if let Some(style)=armor(word).or_else(||weapon_prefix(word)) {middle.push((word,style.color));}
         else if matches!(word,"全属性"|"All Attributes") {
             let colors=["力气","灵巧","智力","信仰","感应"].map(|w|attribute(w).unwrap());
             for (i,(at,ch)) in word.char_indices().enumerate() {
@@ -383,11 +383,11 @@ fn legendary_parts(text:&str,time:f32)->Vec<(&str,[u8;3])> {
                 let (a,b)=(colors[k%5],colors[(k+1)%5]);let t=phase.fract();
                 middle.push((&word[at..at+ch.len_utf8()],[0,1,2].map(|c|(f32::from(a[c])*(1.0-t)+f32::from(b[c])*t) as u8)));
             }
-        } else if word.split('/').all(|w|attribute(w).is_some()) {
+        } else if word.split('/').all(|w|attribute(w).or_else(||spirit_affix(w)).is_some()) {
             let mut start=0;
             for (i,w) in word.split('/').enumerate() {
                 if i>0 {middle.push((&word[start-1..start],[150,142,126]));}
-                middle.push((&word[start..start+w.len()],attribute(w).unwrap()));start+=w.len()+1;
+                middle.push((&word[start..start+w.len()],attribute(w).or_else(||spirit_affix(w)).unwrap()));start+=w.len()+1;
             }
         }
         if !middle.is_empty() {parts.extend(middle);parts.push((dot,RIM));parts.push((name,RIM));return parts;}
@@ -409,10 +409,36 @@ fn armor(word:&str)->Option<Style> {
         _=>return None,
     })
 }
+/// 暗黑重铸武器机制主词条的样式
+fn weapon_prefix(word:&str)->Option<Style> {
+    Some(match word {
+        "巨人杀手"|"巨人殺手"|"Giant Slayer"=>Style{color:[236,96,76],accent:[255,204,142],effect:Effect::Shimmer,glow:true},
+        "寸劲"|"寸勁"|"Quick Charge"=>Style{color:[242,168,72],accent:[255,236,176],effect:Effect::Pulse,glow:false},
+        "飞鸿"|"飛鴻"|"Skybound Leap"=>Style{color:[116,204,244],accent:[214,244,255],effect:Effect::Wave,glow:false},
+        "转念"|"轉念"|"Fluid Stance"=>Style{color:[96,214,174],accent:[200,255,232],effect:Effect::Shimmer,glow:false},
+        "巧手"|"Deft Hands"=>Style{color:[164,224,118],accent:[232,255,204],effect:Effect::Shimmer,glow:false},
+        _=>return None,
+    })
+}
+/// 骨灰词条短名的颜色
+fn spirit_affix(word:&str)->Option<[u8;3]> {
+    match word {
+        "挑衅"|"挑釁"|"Taunt"=>Some([232,112,74]),
+        "迅捷"|"Swift"=>Some([108,206,242]),
+        "激昂"|"Fury"=>Some([238,86,78]),
+        "再生"|"Regen"=>Some([106,214,138]),
+        "不屈"|"Unyielding"=>Some([242,198,92]),
+        "殉道"|"Martyr"=>Some([224,112,178]),
+        "爆裂"|"Blast"=>Some([246,146,66]),
+        "战意"|"戰意"|"Zeal"=>Some([196,112,232]),
+        "庇护"|"庇護"|"Aegis"=>Some([148,214,246]),
+        _=>None,
+    }
+}
 fn lighter(c:[u8;3])->[u8;3] {c.map(|v|(u16::from(v)+(255-u16::from(v))*3/5) as u8)}
-/// 名字中间的补正组合或防具类型；认不出来时返回 false，由调用方按普通文字画
+/// 名字中间的补正组合、武器机制主词条、骨灰词条或防具类型；认不出来时返回 false，由调用方按普通文字画
 fn middle(layer:Layer,x:&mut f32,y:f32,size:f32,word:&str,time:f32,alpha:f32)->bool {
-    if let Some(style)=armor(word) {*x+=draw(layer,[*x,y],size,word,&style,time,alpha);return true;}
+    if let Some(style)=armor(word).or_else(||weapon_prefix(word)) {*x+=draw(layer,[*x,y],size,word,&style,time,alpha);return true;}
     if matches!(word,"全属性"|"All Attributes") {
         // 五色轮转：每个字的颜色随时间在五种属性色之间流动
         let colors=["力气","灵巧","智力","信仰","感应"].map(|w|attribute(w).unwrap());
@@ -426,11 +452,11 @@ fn middle(layer:Layer,x:&mut f32,y:f32,size:f32,word:&str,time:f32,alpha:f32)->b
         return true;
     }
     let words:Vec<&str>=word.split('/').collect();
-    if words.iter().any(|w|attribute(w).is_none()) {return false;}
+    if words.iter().any(|w|attribute(w).or_else(||spirit_affix(w)).is_none()) {return false;}
     let slash=Style{color:[150,142,126],accent:[150,142,126],effect:Effect::Plain,glow:false};
     for (i,w) in words.into_iter().enumerate() {
         if i>0 {*x+=draw(layer,[*x,y],size,"/",&slash,time,alpha);}
-        let color=attribute(w).unwrap();
+        let color=attribute(w).or_else(||spirit_affix(w)).unwrap();
         *x+=draw(layer,[*x,y],size,w,&Style{color,accent:lighter(color),effect:Effect::Gradient,glow:false},time,alpha);
     }
     true
