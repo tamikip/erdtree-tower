@@ -313,6 +313,7 @@ fn is_weapon_name_text(text: &str) -> bool {
     if text.contains('\n') {
         return false;
     }
+    let text = erdtree_tower::weapon_rolls::split_leading_tags(text).1;
     [
         "普通", "稀有", "史诗", "传说", "史詩", "傳說",
         "Common · ", "Rare · ", "Epic · ", "Legendary · ",
@@ -322,6 +323,7 @@ fn is_weapon_name_text(text: &str) -> bool {
 }
 
 fn detect_name_lang(text: &str) -> usize {
+    let text = erdtree_tower::weapon_rolls::split_leading_tags(text).1;
     if ["Common · ", "Rare · ", "Epic · ", "Legendary · "]
         .into_iter()
         .any(|p| text.starts_with(p))
@@ -353,6 +355,12 @@ fn replace_note(original: &str, character: u32, id: u32, sort: u32) -> Option<St
             out = replaced;
         }
         return Some(out);
+    }
+    // 没有「随机附加词条」标记、但写着「补正组合」的武器说明（商店界面只能靠文字内容识别）
+    if (id >> 28) == 0 && erdtree_tower::weapon_rolls::has_scaling_line(original) {
+        let lang = if original.contains("補正組合") { 1 } else if original.contains("Scaling") { 2 } else { 0 };
+        let (_, pline) = weapon_prefix_info(character, id, sort, lang)?;
+        return erdtree_tower::weapon_rolls::replace_scaling_line(original, &pline);
     }
     if (id >> 28) == 0 && is_weapon_name_text(original) {
         let lang = detect_name_lang(original);
@@ -468,6 +476,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
             .iter()
             .any(|s| text.contains(s));
         let is_name = is_weapon && is_weapon_name_text(&text);
+        let is_note = is_note || (is_weapon && erdtree_tower::weapon_rolls::has_scaling_line(&text));
         if !is_note && !is_name {
             return None;
         }
