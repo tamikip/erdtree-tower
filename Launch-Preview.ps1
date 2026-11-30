@@ -6,7 +6,7 @@ if(!(Test-Path -LiteralPath $loaderSupport)){$loaderSupport=Join-Path $PSScriptR
 $exePath = Join-Path $GameDir 'eldenring.exe'
 if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw '找不到游戏，请传入 -GameDir' }
 $exeVersion = (Get-Item -LiteralPath $exePath).VersionInfo.FileVersion
-if ($exeVersion -notmatch '^2\.7\.2\.0$') { throw "验证包只支持 Steam 国际版 1.17.2（游戏文件版本 2.7.2.0），当前为：$exeVersion" }
+if ($exeVersion -notmatch '^2\.7\.2\.[01]$') { throw "验证包只支持 1.17.2 的国际版（游戏文件版本 2.7.2.0）和日区版（2.7.2.1），当前为：$exeVersion" }
 function Get-NativeDllName([string]$Root) {
     $profilePath = Join-Path $Root 'preview.me3'
     if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) { return $null }

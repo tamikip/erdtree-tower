@@ -10,7 +10,7 @@ function Get-TowerStartupFailure([string]$Message, [string]$ErrorId = '') {
             $code='T002';$cause='选择的位置不是法环的 Game 目录，或保存的游戏路径已失效。';$fix='在 Steam 中浏览艾尔登法环的本地文件，再进入 Game 文件夹并复制路径。以后更换位置时，双击 Reset-GamePath.cmd 重新选择。';$detail='示例：D:\SteamLibrary\steamapps\common\ELDEN RING\Game';$retry=$true;break
         }
         '^Game version mismatch\.' {
-            $code='T003';$cause='游戏程序与当前爬塔包支持的版本不一致。';$fix='本包只支持 Steam 国际版 1.17.2（eldenring.exe 文件版本 2.7.2.0）；日区或其他小修订版本的程序暂不支持，强行启动会直接进入原版礼拜堂。请在 Steam 中验证游戏文件的完整性后重试。';$detail=''
+            $code='T003';$cause='游戏程序与当前爬塔包支持的版本不一致。';$fix='本包只支持 1.17.2 的国际版（eldenring.exe 文件版本 2.7.2.0）和日区版（2.7.2.1）；其他小修订版本的程序暂不支持，强行启动会直接进入原版礼拜堂。请在 Steam 中验证游戏文件的完整性后重试。';$detail=''
             if($Message -match 'Current file version: ([0-9.]+)') {$detail='检测到的游戏文件版本：'+$Matches[1]};break
         }
         '^Unsupported quote in (game|test) path\.' {
@@ -94,8 +94,8 @@ while ($true) {
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Select the Game folder containing eldenring.exe.' }
         $GameDirectory = (Resolve-Path -LiteralPath $GameDirectory).Path
         $exeVer = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
-        # 只有国际版 2.7.2.0 有函数地址表；2.7.2.1 等修订版启动后模组无法加载
-        if ($exeVer -notmatch '^2\.7\.2\.0$') { throw "Game version mismatch. Select the 2.7.2.0 build. Current file version: $exeVer" }
+        # 只有国际版 2.7.2.0 和日区 2.7.2.1 有函数地址表；其他修订版启动后模组无法加载（日区以外的 2.7.2.1 由模组在游戏内拦下）
+        if ($exeVer -notmatch '^2\.7\.2\.[01]$') { throw "Game version mismatch. Select the 2.7.2.0 or Japanese 2.7.2.1 build. Current file version: $exeVer" }
         break
     } catch {
         if ($CheckOnly) { throw }

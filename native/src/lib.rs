@@ -1,4 +1,4 @@
-use std::{
+﻿use std::{
     ffi::c_void,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -197,6 +197,7 @@ fn log_repeating(message: impl std::fmt::Display) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SupportedVersion {
     Ww2720,
+    Jp2721,
     Build272,
 }
 
@@ -217,7 +218,11 @@ impl GameVersion for SupportedVersion {
         if lang == LANG_ID_EN && version == "2.7.2.0" {
             return Some(Self::Ww2720);
         }
-        // 同 1.17.2 游戏版本的不同区域/小修订 exe（如日区 2.7.2.1）放行 2.7.2.*，由运行时函数字节校验兜底
+        // 日区 1.17.2（2.7.2.1）：代码与国际版 2.7.2.0 同址，只有 17 个虚表前移 0x10，vendor 里有单独的地址表
+        if lang == LANG_ID_JP && version == "2.7.2.1" {
+            return Some(Self::Jp2721);
+        }
+        // 其他 2.7.2.* 修订没有地址表：识别出来，在画面上说明不支持
         version
             .strip_prefix("2.7.2.")
             .filter(|rev| !rev.is_empty() && rev.bytes().all(|b| b.is_ascii_digit()))
@@ -835,11 +840,11 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
             return;
         };
         let exe=exe_version(&mapping);
-        // 2.7.2.x 里只有国际版 2.7.2.0 有函数地址表（vendor/fromsoftware-rs 的 rva.rs）；其他区域 / 小修订 exe 在等待游戏系统初始化时
+        // 2.7.2.x 里只有国际版 2.7.2.0 与日区 2.7.2.1 有函数地址表（vendor/fromsoftware-rs 的 rva.rs）；其他区域 / 小修订 exe 在等待游戏系统初始化时
         // 取地址表会 panic，初始化线程悄悄停掉，塔一项都没装上，游戏照原版流程把人放进礼拜堂。这类 exe 改为明确停下并在画面上说明
         let unsupported=match SupportedVersion::detect(&mapping) {
             Ok(SupportedVersion::Build272) => {
-                log(format!("Initialization stopped: game executable {exe} has no address table (only the international 2.7.2.0 build is supported); the game would otherwise start in the Chapel of Anticipation without the tower"));
+                log(format!("Initialization stopped: game executable {exe} has no address table (only international 2.7.2.0 and Japanese 2.7.2.1 are supported); the game would otherwise start in the Chapel of Anticipation without the tower"));
                 true
             }
             Ok(version) => {log(format!("Detected game version: {version:?} ({exe})"));false},
@@ -873,7 +878,7 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         } else if !install_dx12(address) {return;}
         if unsupported {
             // 界面已经装好：在画面上说明原因，不再安装任何游戏逻辑
-            run_screen::party_notice(format!("当前游戏程序版本（{exe}）暂不支持，爬塔模组没有加载，所以会直接进入原版的礼拜堂。\n\n爬塔目前只支持 Steam 国际版 1.17.2（文件版本 2.7.2.0）。请在 Steam 里「验证游戏文件的完整性」，并确认没有使用日区、修改版或其他小修订的 eldenring.exe，然后重启启动器。"));
+            run_screen::party_notice(format!("当前游戏程序版本（{exe}）暂不支持，爬塔模组没有加载，所以会直接进入原版的礼拜堂。\n\n爬塔目前只支持 1.17.2 的国际版（文件版本 2.7.2.0）和日区版（文件版本 2.7.2.1）。请在 Steam 里「验证游戏文件的完整性」，并确认没有使用修改版或其他小修订的 eldenring.exe，然后重启启动器。"));
             return;
         }
         log("Renderer selected; waiting for game systems");
@@ -989,7 +994,7 @@ mod tests {
     fn unknown_versions_are_rejected() {
         assert_eq!(SupportedVersion::from_lang_version(LANG_ID_EN, "2.7.2.0"), Some(SupportedVersion::Ww2720));
         assert_eq!(SupportedVersion::from_lang_version(LANG_ID_EN, "2.7.2.1"), Some(SupportedVersion::Build272));
-        assert_eq!(SupportedVersion::from_lang_version(LANG_ID_JP, "2.7.2.1"), Some(SupportedVersion::Build272));
+        assert_eq!(SupportedVersion::from_lang_version(LANG_ID_JP, "2.7.2.1"), Some(SupportedVersion::Jp2721));
         assert_eq!(SupportedVersion::from_lang_version(LANG_ID_JP, "2.7.2.0"), Some(SupportedVersion::Build272));
         assert!(SupportedVersion::from_lang_version(LANG_ID_EN, "2.7.1.0").is_none());
         assert!(SupportedVersion::from_lang_version(LANG_ID_EN, "2.7.3.0").is_none());
