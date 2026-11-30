@@ -13,7 +13,7 @@ const WHITE: [f32; 4] = [0.93, 0.9, 0.81, 1.0];
 const BOON: [f32; 4] = [0.84, 0.79, 0.66, 1.0];
 const MUTED: [f32; 4] = [0.62, 0.59, 0.51, 1.0];
 const RED: [f32; 4] = [0.92, 0.47, 0.38, 1.0];
-enum Badge {Icon(Option<TextureId>), Level(&'static str)}
+enum Badge {Icon(Option<TextureId>, Option<TextureId>), Level(&'static str)}
 fn content_right(ui:&Ui)->f32 {ui.cursor_screen_pos()[0]+ui.content_region_avail()[0]}
 fn role_heading(role:&crate::class_ui::Role)->String {
     // Each component has its own catalog entry, including role descriptions with middle dots.
@@ -38,8 +38,14 @@ fn entry(ui: &Ui, s: f32, badge: Badge, title: &str, title_color: [f32; 4], line
     let draw = ui.get_window_draw_list();
     draw.add_rect(start, [start[0] + side, start[1] + side], ImColor32::from_rgba(0, 0, 0, 150)).filled(true).rounding(4.0 * s).build();
     match &badge {
-        Badge::Icon(Some(texture)) => {draw.add_image(*texture, [start[0] + 2.0 * s, start[1] + 2.0 * s], [start[0] + side - 2.0 * s, start[1] + side - 2.0 * s]).build();}
-        Badge::Icon(None) => {}
+        Badge::Icon(texture, bg) => {
+            if let Some(bg) = bg {
+                draw.add_image(*bg, [start[0] + 1.0 * s, start[1] + 1.0 * s], [start[0] + side - 1.0 * s, start[1] + side - 1.0 * s]).build();
+            }
+            if let Some(texture) = texture {
+                draw.add_image(*texture, [start[0] + 2.0 * s, start[1] + 2.0 * s], [start[0] + side - 2.0 * s, start[1] + side - 2.0 * s]).build();
+            }
+        }
         Badge::Level(_) => {
             let (c, h) = ([start[0] + side * 0.5, start[1] + side * 0.5], 17.0 * s);
             let diamond = vec![[c[0], c[1] - h], [c[0] + h, c[1]], [c[0], c[1] + h], [c[0] - h, c[1]]];
@@ -186,14 +192,14 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
                 }
                 lines.push((erdtree_tower::localization::inline(&ember.effect()), BOON));
                 if let Some(label)=crate::reward_ui::ember_class_label(*ember) {lines.push((label, MUTED));}
-                entry(ui, s, Badge::Icon(crate::reward_ui::ember_icon(*ember).and_then(&mut *icon)), &name, crate::reward_ui::rarity_color(usize::from(ember.quality())), &lines);
+                entry(ui, s, Badge::Icon(crate::reward_ui::ember_icon(*ember).and_then(&mut *icon), None), &name, crate::reward_ui::rarity_color(usize::from(ember.quality())), &lines);
             }
             if !run.elite_buffs.is_empty() {
                 heading(ui, s, "护符赐福", Some(run.elite_buffs.len()));
                 for id in &run.elite_buffs {
                     let (name, info) = crate::reward_ui::talisman_description(*id);
                     let lines: Vec<_> = (!info.is_empty()).then(|| (erdtree_tower::localization::inline(&info), BOON)).into_iter().collect();
-                    entry(ui, s, Badge::Icon(crate::reward_ui::talisman_icon(*id).and_then(&mut *icon)), &name, WHITE, &lines);
+                    entry(ui, s, Badge::Icon(crate::reward_ui::talisman_icon(*id).and_then(&mut *icon), None), &name, WHITE, &lines);
                 }
             }
             heading(ui, s, "苦难律法", None);
@@ -235,7 +241,8 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
                 let lines: Vec<_> = gear.lines.iter().map(|line| (format!("· {line}"), WHITE)).collect();
                 // 名字由下面单独用品质特效画，这里留空标题占位
                 let start = ui.cursor_screen_pos();
-                entry(ui, s, Badge::Icon(icon(gear.icon)), "　", WHITE, &lines);
+                let bg = crate::weapon_bg::is_weapon_icon(gear.icon).then(|| crate::weapon_bg::texture(gear.quality)).flatten();
+                entry(ui, s, Badge::Icon(icon(gear.icon), bg), "　", WHITE, &lines);
                 let font = crate::fancy_text::title_font().map(|f| ui.push_font(f));
                 ui.set_window_font_scale(s * if font.is_some() {0.62} else {0.95});
                 let size = ui.current_font_size();

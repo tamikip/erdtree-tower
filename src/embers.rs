@@ -2,7 +2,7 @@ use serde::{Deserialize,Serialize};
 
 /// 余烬：誓约三选一里的机制增益，没有代价，不能深化；选过的整局生效
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,Serialize,Deserialize)]
-pub enum Ember {Execution,Bloodlord,Frost,Deathflame,Miquella,Rise,DragonHeart,Revenge,Frenzy,Echo,Feast,Thorns,SpiritLink,SpiritBurst,SpiritFeast,SpiritCommand,SpiritTwin,SoulEater,Chain,Godslayer,SpiritKeeper,Barrier,Meditation,Glintstone,FullMoon,Footwork,SpiritResonance,Pouch,Arts,Bulwark,Breaker,Harvest,LastStand,Martyr,Mercy,Battlemage,Stride,FrostShackle,Tent,Capture,Glintblade,Mind,Phalanx,HeavyCast,HunterMark,VenomFletch}
+pub enum Ember {Execution,Bloodlord,Frost,Deathflame,Miquella,Rise,DragonHeart,Revenge,Frenzy,Echo,Feast,Thorns,SpiritLink,SpiritBurst,SpiritFeast,SpiritCommand,SpiritTwin,SoulEater,Chain,Godslayer,SpiritKeeper,Barrier,Meditation,Glintstone,FullMoon,Footwork,SpiritResonance,Pouch,Arts,Bulwark,Breaker,Harvest,LastStand,Martyr,Mercy,Battlemage,Stride,FrostShackle,Tent,Capture,Glintblade,Mind,Phalanx,HeavyCast,HunterMark,VenomFletch,Unseen,Plague,FatalDance,Mikiri,Shatter}
 
 // 运行时数值（参数类的数值见 scene-builder/EmberAssets.cs，说明文字同步引用这些常量）
 pub const EXECUTION_SECONDS:u32=10;
@@ -154,17 +154,42 @@ pub fn capture_chance_permille(hp:i32,max:i32)->Option<u32> {
 /// 倍率计算的点数上限：只防浮点溢出（1.01^1000 约 2 万倍），正常一局远远到不了，规则上视为不设上限
 pub const HARVEST_POINT_CAP:u32=1000;
 
+/// 致命舞步：空载最高动作速度加成（百分比），按装备负重比例线性递减至 0
+pub const FATAL_DANCE_MAX_PERCENT:u32=30;
+pub fn fatal_dance_speed(weight:f32,max_load:f32)->f32 {
+    if !weight.is_finite()||!max_load.is_finite()||max_load<=0.0 {return 1.0;}
+    1.0+(FATAL_DANCE_MAX_PERCENT as f32/100.0)*(1.0-(weight/max_load).clamp(0.0,1.0))
+}
+/// 见切·时隙：翻滚/后撤无敌帧擦过敌人攻击时，周围 8 米敌人减速至 15%，自身动作加速 35%，持续 2.5 秒，冷却 6 秒
+pub const MIKIRI_RADIUS:f32=8.0;
+pub const MIKIRI_SLOW_PERCENT:u32=85;
+pub const MIKIRI_HASTE_PERCENT:u32=35;
+pub const MIKIRI_DURATION_MS:u64=2500;
+pub const MIKIRI_COOLDOWN_MS:u64=6000;
+/// 碎冰裂血：冻伤中的敌人触发出血时追加的最大生命伤害（百分比），Boss 有独立上限
+pub const SHATTER_PERCENT:u32=8;
+pub const SHATTER_BOSS_PERCENT:u32=2;
+pub fn shatter_damage(max_hp:i32,boss:bool)->i32 {
+    let pct=if boss {SHATTER_BOSS_PERCENT} else {SHATTER_PERCENT};
+    (i64::from(max_hp.max(0))*i64::from(pct)/100) as i32
+}
+
 impl Ember {
-    pub const ALL:[Self;45]=[Self::Execution,Self::Bloodlord,Self::Frost,Self::Deathflame,Self::Miquella,Self::Rise,Self::DragonHeart,Self::Revenge,Self::Frenzy,Self::Echo,Self::Feast,Self::Thorns,
+    pub const ALL:[Self;50]=[Self::Execution,Self::Bloodlord,Self::Frost,Self::Deathflame,Self::Miquella,Self::Rise,Self::DragonHeart,Self::Revenge,Self::Frenzy,Self::Echo,Self::Feast,Self::Thorns,
         Self::SpiritLink,Self::SpiritBurst,Self::SpiritFeast,Self::SpiritCommand,Self::SpiritTwin,Self::SoulEater,Self::Chain,Self::Godslayer,Self::SpiritKeeper,
-        Self::Barrier,Self::Meditation,Self::Glintstone,Self::FullMoon,Self::Footwork,Self::SpiritResonance,Self::Pouch,Self::Arts,Self::Bulwark,Self::Breaker,Self::Harvest,Self::LastStand,Self::Martyr,Self::Mercy,Self::Battlemage,Self::FrostShackle,Self::Tent,Self::Capture,Self::Glintblade,Self::Mind,Self::Phalanx,Self::HeavyCast,Self::HunterMark,Self::VenomFletch];
+        Self::Barrier,Self::Meditation,Self::Glintstone,Self::FullMoon,Self::Footwork,Self::SpiritResonance,Self::Pouch,Self::Arts,Self::Bulwark,Self::Breaker,Self::Harvest,Self::LastStand,Self::Martyr,Self::Mercy,Self::Battlemage,Self::FrostShackle,Self::Tent,Self::Capture,Self::Glintblade,Self::Mind,Self::Phalanx,Self::HeavyCast,Self::HunterMark,Self::VenomFletch,Self::Unseen,Self::Plague,Self::FatalDance,Self::Mikiri,Self::Shatter];
     // Retained only for old saves and archived runs.
     pub fn retired(self)->bool {matches!(self,Self::Stride)}
-    pub fn index(self)->usize {match self {Self::Stride=>36,Self::FrostShackle=>37,Self::Tent=>38,Self::Capture=>39,Self::Glintblade=>40,Self::Mind=>41,Self::Phalanx=>42,Self::HeavyCast=>43,Self::HunterMark=>44,Self::VenomFletch=>45,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
-    /// 奖励卡徽记使用独立序号；原生拾取图集暂未重打时，新增余烬复用相近原生图标号。
-    pub fn emblem_index(self)->usize {self.index()}
-    pub fn icon_index(self)->usize {match self {Self::Phalanx=>40,Self::HeavyCast=>23,Self::HunterMark=>25,Self::VenomFletch=>1,_=>self.index()}}
+    pub fn index(self)->usize {match self {Self::Stride=>36,Self::FrostShackle=>37,Self::Tent=>38,Self::Capture=>39,Self::Glintblade=>40,Self::Mind=>41,Self::Phalanx=>42,Self::HeavyCast=>43,Self::HunterMark=>44,Self::VenomFletch=>45,Self::Unseen=>46,Self::Plague=>47,Self::FatalDance=>48,Self::Mikiri=>49,Self::Shatter=>50,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
+    /// 奖励卡徽记使用独立序号；新增余烬暂未独立绘制徽记前复用相近徽记号，保证图集完整可用。
+    pub fn emblem_index(self)->usize {match self {Self::Unseen|Self::Mikiri=>25,Self::Plague=>1,Self::FatalDance=>0,Self::Shatter=>2,_=>self.index()}}
+    pub fn icon_index(self)->usize {match self {Self::Phalanx=>40,Self::HeavyCast=>23,Self::HunterMark=>25,Self::VenomFletch=>1,Self::Unseen|Self::Mikiri=>25,Self::Plague=>1,Self::FatalDance=>0,Self::Shatter=>2,_=>self.index()}}
     pub fn name(self)->&'static str {match self {
+        Self::Unseen=>"无形之幕",
+        Self::Plague=>"万疫之源",
+        Self::FatalDance=>"致命舞步",
+        Self::Mikiri=>"见切·时隙",
+        Self::Shatter=>"碎冰裂血",
         Self::FrostShackle=>"寒霜枷锁",
         Self::Tent=>"帐篷",
         Self::Capture=>"捕灵壶",
@@ -183,6 +208,11 @@ impl Ember {
         Self::Footwork=>"黑刀刺客的身法",Self::SpiritResonance=>"灵唤师的共鸣",Self::Pouch=>"行商的无底囊",Self::Arts=>"战技的精粹",Self::Bulwark=>"坩埚骑士的铁壁",Self::Breaker=>"鲜血骑士的破势",Self::Harvest=>"处刑者的血宴",Self::LastStand=>"红狮子的不退",Self::Martyr=>"殉道者的苦修",Self::Mercy=>"黄金树的恩泽",Self::Battlemage=>"战斗法师",Self::Stride=>"已移除的余烬",
     }}
     pub fn effect(self)->String {match self {
+        Self::Unseen=>"魔法、祷告、箭矢与投掷道具\n不再触发敌人读指令闪避".into(),
+        Self::Plague=>"破除敌人与 Boss 的异常免疫\n异常反复发作时抗性不再上涨".into(),
+        Self::FatalDance=>format!("装备负重越轻，全部动作越快\n空载时动作速度最高 +{FATAL_DANCE_MAX_PERCENT}%"),
+        Self::Mikiri=>format!("翻滚无敌帧擦过敌人攻击时\n8 米内敌人减速 {MIKIRI_SLOW_PERCENT}%（2.5 秒）\n自身加速 {MIKIRI_HASTE_PERCENT}%（冷却 6 秒）"),
+        Self::Shatter=>format!("冻伤中的敌人触发出血时\n追加 {SHATTER_PERCENT}% 生命伤害（Boss {SHATTER_BOSS_PERCENT}%）\n并解除冻伤以便再次叠满"),
         Self::VenomFletch=>format!("弓弩命中随机附加 {VENOM_BUILDUP} 点异常\n目标每存在 1 种异常状态\n弓弩伤害 +{VENOM_STEP_PERCENT}%"),
         Self::HunterMark=>format!("弓弩命中同一目标 {HUNTER_MARK_HITS} 次标记猎物\n持续 {HUNTER_MARK_SECONDS} 秒，猎物受伤 +{HUNTER_MARK_DAMAGE_PERCENT}%\n击杀被标记目标回复 {HUNTER_MARK_HEAL_PERCENT}% 生命\n与 {HUNTER_MARK_FP_PERCENT}% 专注"),
         Self::HeavyCast=>format!("施放魔法或祷告时\n基础消耗每有 1 点专注\n伤害提高 {}%",HEAVY_CAST_PERMILLE as f32/10.0),
@@ -232,7 +262,7 @@ impl Ember {
     }}
     /// 品质：余烬只有史诗（2）与传说（3），按强度定，决定抽到的概率与奖励卡的颜色
     pub fn quality(self)->u8 {match self {
-        Self::Rise|Self::SpiritTwin|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind=>3,
+        Self::Rise|Self::SpiritTwin|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind|Self::Unseen|Self::Plague|Self::Mikiri=>3,
         _=>2,
     }}
     /// 只影响敌人的余烬：联机客机上不生效（敌人由房主计算）
@@ -498,6 +528,11 @@ pub fn carries_catalyst(run:&crate::Run)->bool {
 }
 /// 借用原版护符的图标
 pub fn icon_talisman(ember:Ember)->u32 {match ember {
+    Ember::Unseen=>5050,
+    Ember::Plague=>2160,
+    Ember::FatalDance=>5050,
+    Ember::Mikiri=>5050,
+    Ember::Shatter=>1140,
     Ember::FrostShackle=>1140,
     Ember::Tent=>5000,
     Ember::Capture=>3060,
@@ -665,7 +700,7 @@ mod tests {
     #[test]
     fn every_quality_has_embers_and_rolls_follow_the_odds() {
         assert!(Ember::ALL.iter().all(|e|matches!(e.quality(),2|3)),"embers are only epic or legendary");
-        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),15);
+        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),18);
         assert_eq!(odds(crate::affixes::QUALITY_START),[0,0,85,15]);assert_eq!(odds(crate::affixes::QUALITY_END),[0,0,72,28]);
         let mut counts=[0u32;4];
         for seed in 0..20000u64 {counts[usize::from(offer_by_quality(seed,&[],true,true,None,[0,0,50,50]).unwrap().quality())]+=1;}
@@ -743,7 +778,7 @@ mod tests {
     fn class_embers_only_reach_their_own_classes() {
         use crate::Class;
         let general=Ember::ALL.iter().filter(|e|e.classes().is_none()).count();
-        assert_eq!(general,18);
+        assert_eq!(general,23);
         assert_eq!(Ember::Thorns.classes(),Some(&[Class::Vagabond,Class::Hero][..]));
         assert_eq!(Ember::LastStand.classes(),Some(&[Class::Vagabond,Class::Hero][..]));
         assert_eq!(Ember::Chain.classes(),Some(&[Class::Vagabond,Class::Hero,Class::Samurai][..]));
@@ -769,10 +804,10 @@ mod tests {
         for _ in 0..Ember::ALL.iter().filter(|e|!e.retired()).count() {let e=offer(held.len() as u64*31,&held,true,true,None).unwrap();assert!(!held.contains(&e));held.push(e);}
         assert_eq!(offer(1,&held,true,true,None),None);
         assert_eq!(offer(5,&[],true,true,None),offer(5,&[],true,true,None));
-        // 没有骨灰、也没有法杖圣印记时只出 33 枚（不分职业时），抽完就没有了
+        // 没有骨灰、也没有法杖圣印记时只出 38 枚（不分职业时），抽完就没有了
         let mut plain=vec![];
         while let Some(e)=offer(plain.len() as u64*17,&plain,false,false,None) {assert!(!e.needs_spirit()&&!e.needs_casting());plain.push(e);}
-        assert_eq!(plain.len(),33);
+        assert_eq!(plain.len(),38);
     }
     #[test]
     fn enemy_damage_is_capped_for_bosses() {

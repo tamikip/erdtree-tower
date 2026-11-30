@@ -260,6 +260,11 @@ if(args.Length==4&&args[3]=="talisman-icon-menu") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     TalismanIconAssets.PatchMenu(args[2],args[1]);return;
 }
+if(args.Length==4&&args[3]=="weapon-bg-menu") {
+    Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
+    WeaponBgAssets.PatchMenu(args[2],args[1]);return;
+}
+if(args.Length==4&&args[3]=="weapon-bg-patch") {WeaponBgAssets.PatchParams(args[2],args[1]);return;}
 if(args.Length==4&&args[3]=="melina-text-patch") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     MelinaAssets.PatchText(args[2],args[1]);return;

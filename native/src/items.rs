@@ -31,6 +31,78 @@ unsafe fn pe_text_range(base: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// 在给定字节切片内查找含通配符特征码的唯一匹配：Ok(Some(off)) 唯一命中，Ok(None) 未命中，Err(()) 命中不止一处
+pub(crate) fn find_unique_pattern(haystack: &[u8], pattern: &[Option<u8>]) -> Result<Option<usize>, ()> {
+    if pattern.is_empty() || haystack.len() < pattern.len() {
+        return Ok(None);
+    }
+    let anchor = pattern.iter().enumerate().find_map(|(i, b)| b.map(|v| (i, v)));
+    let mut found = None;
+    let end = haystack.len() - pattern.len();
+    for i in 0..=end {
+        if let Some((off, byte)) = anchor
+            && haystack[i + off] != byte
+        {
+            continue;
+        }
+        if pattern.iter().enumerate().all(|(j, p)| p.is_none_or(|b| haystack[i + j] == b)) {
+            if found.is_some() {
+                return Err(());
+            }
+            found = Some(i);
+        }
+    }
+    Ok(found)
+}
+
+/// 在当前主模块所有可执行 PE 段内查找唯一匹配特征码的地址（支持通配符 None）
+pub(crate) fn aob_scan_unique(pattern: &[Option<u8>]) -> Result<usize, String> {
+    if pattern.is_empty() {
+        return Err("特征码为空".into());
+    }
+    let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+    if base == 0 {
+        return Err("游戏模块未就绪".into());
+    }
+    let dos = unsafe { std::slice::from_raw_parts(base as *const u8, 0x40) };
+    if &dos[0..2] != b"MZ" {
+        return Err("PE DOS 头无效".into());
+    }
+    let pe_off = u32::from_le_bytes(dos[0x3c..0x40].try_into().map_err(|_| "PE 偏移无效")?) as usize;
+    let nt = unsafe { std::slice::from_raw_parts((base + pe_off) as *const u8, 0x18) };
+    if &nt[0..4] != b"PE\0\0" {
+        return Err("PE NT 头无效".into());
+    }
+    let sections = u16::from_le_bytes(nt[6..8].try_into().map_err(|_| "节数量无效")?) as usize;
+    let opt_size = u16::from_le_bytes(nt[20..22].try_into().map_err(|_| "可选头大小无效")?) as usize;
+    let table = base + pe_off + 24 + opt_size;
+    let mut hit = None;
+    for s in 0..sections {
+        let hdr = unsafe { std::slice::from_raw_parts((table + s * 40) as *const u8, 40) };
+        let characteristics = u32::from_le_bytes(hdr[36..40].try_into().unwrap_or([0; 4]));
+        if characteristics & 0x2000_0000 == 0 {
+            continue;
+        }
+        let vsize = u32::from_le_bytes(hdr[8..12].try_into().unwrap_or([0; 4])) as usize;
+        let vaddr = u32::from_le_bytes(hdr[12..16].try_into().unwrap_or([0; 4])) as usize;
+        if vsize < pattern.len() {
+            continue;
+        }
+        let mem = unsafe { std::slice::from_raw_parts((base + vaddr) as *const u8, vsize) };
+        match find_unique_pattern(mem, pattern) {
+            Ok(Some(off)) => {
+                if hit.is_some() {
+                    return Err("特征码命中不止一处".into());
+                }
+                hit = Some(base + vaddr + off);
+            }
+            Ok(None) => {}
+            Err(()) => return Err("特征码命中不止一处".into()),
+        }
+    }
+    hit.ok_or_else(|| "未找到特征码".into())
+}
+
 /// 在给定字节切片内查找唯一匹配；返回 None 表示未命中或命中多处（存在歧义，拒绝盲跳）
 fn find_unique(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() { return None; }

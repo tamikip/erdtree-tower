@@ -90,6 +90,7 @@ mod transmog;
 mod transmog_ui;
 mod archive_style;
 mod weapon_ui;
+mod weapon_bg;
 mod class_ui;
 mod legacy;
 mod law_ui;
@@ -133,6 +134,7 @@ mod star_stream;
 mod bgm;
 mod ailments;
 mod diagnostics;
+mod perf;
 mod landing_probe;
 mod render_diagnostics;
 mod rest_end;
@@ -149,11 +151,16 @@ mod lobby;
 mod material_award;
 mod law_art;
 mod scenery;
+mod spirit_affixes;
 mod spirit_tune;
 mod dual_bosses;
 mod affix_stack;
 mod instance_description;
 mod card_affixes;
+mod catalyst_tip;
+mod dark_mechanics;
+mod nightmare;
+mod weapon_panel;
 mod weapon_traits;
 mod sfx;
 
@@ -220,7 +227,9 @@ impl GameVersion for SupportedVersion {
 
 fn capture(_: &FD4TaskData) {
     diagnostics::task();
+    perf::frame();
     runtime::tick();
+    let t_snap = Instant::now();
     static FIRST_CAPTURE: AtomicBool = AtomicBool::new(true);
     static FIRST_PLAYER: AtomicBool = AtomicBool::new(true);
     if FIRST_CAPTURE.swap(false, Ordering::Relaxed) {
@@ -252,6 +261,7 @@ fn capture(_: &FD4TaskData) {
     if let Ok(mut guard) = SNAPSHOT.try_lock() {
         *guard = snapshot;
     }
+    perf::add("快照", t_snap.elapsed());
 }
 
 fn class_from_archetype(archetype: u8) -> Option<Class> {Class::from_archetype(archetype)}
@@ -557,6 +567,7 @@ impl ImguiRenderLoop for TowerPreview {
         fancy_text::reset_fonts();
         log("UI_INIT stage=rewards");
         self.rewards.initialize(renderer);
+        weapon_bg::initialize(renderer);
         log("UI_INIT stage=map_art");
         map_art::initialize(renderer);
         log("UI_INIT stage=oath_art");
@@ -708,6 +719,7 @@ impl ImguiRenderLoop for TowerPreview {
             top_y+=52.0*s;
         }
         top_y=custom_event_ui::draw_hud(ui,top_y);
+        top_y=nightmare::draw_hud(ui,top_y,hud_visible&&!run_screen);
         if run_screen {return;}
         // 右上角双计时器（本局用时 + 本场/上场用时）：非全屏结算/开局页且 HUD 显示时常驻；打开路线图时自动避让右侧边栏
         let showing_map=self.map_preview&&view.as_ref().is_some_and(|v|map_preview_available(v)&&v.run.is_some())
@@ -875,6 +887,7 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         if let Err(error)=unsafe {level_cost::install()} {log(format!("Linear leveling unavailable: {error}"));}
         if let Err(error)=unsafe {smith::install()} {log(format!("Smith reinforcement unavailable: {error}"));}
         if let Err(error)=instance_description::install() {log(format!("Instance descriptions unavailable: {error}"));}
+        weapon_panel::install();
         if let Err(error)=unsafe {spirits::install()} {log(format!("Spirit use trace unavailable: {error}"));}
         if let Err(error)=unsafe {star_stream::install()} {log(format!("Star stream unavailable: {error}"));}
         if let Err(error)=unsafe {radahn_entity::install()} {log(format!("Radahn event binding unavailable: {error}"));}
@@ -913,6 +926,16 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
             CSTaskGroupIndex::ChrIns_PostPhysics,
         );
         std::mem::forget(recurring);
+        let pre_behavior_task = task.run_recurring(
+            dark_mechanics::pre_behavior as fn(&FD4TaskData),
+            CSTaskGroupIndex::ChrIns_PreBehavior,
+        );
+        std::mem::forget(pre_behavior_task);
+        let pre_physics_task = task.run_recurring(
+            dark_mechanics::pre_physics as fn(&FD4TaskData),
+            CSTaskGroupIndex::ChrIns_PrePhysicsSafe,
+        );
+        std::mem::forget(pre_physics_task);
         log("Character capture task registered");
         let camera_task=task.run_recurring(dance_camera::tick as fn(&FD4TaskData),CSTaskGroupIndex::CameraStep);
         std::mem::forget(camera_task);

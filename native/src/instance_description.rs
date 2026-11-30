@@ -291,6 +291,27 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 type TextKey = (usize, u32, u32, u32);
 static TEXT: LazyLock<Mutex<HashMap<TextKey, Box<[u16]>>>> = LazyLock::new(Default::default);
 
+fn append_spirit_note(original: &str, seed: u64, id: u32) -> Option<String> {
+    // 跳过短物品名称（GoodsName），仅给物品说明（GoodsInfo / GoodsCaption）追加词条块
+    if !original.contains('\n') && original.chars().count() < 18 {
+        return None;
+    }
+    let roll = erdtree_tower::spirit_affixes::roll(seed, id)?;
+    let has_cjk = original.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+    let lang = if !has_cjk {
+        2
+    } else if crate::options::get().language == erdtree_tower::localization::Language::TraditionalChinese {
+        1
+    } else {
+        0
+    };
+    let block = roll.lines(lang).join("\n");
+    if original.contains(&block) {
+        return None;
+    }
+    Some(format!("{}\n\n{block}", original.trim_end()))
+}
+
 unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     let original: Lookup = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     let raw = unsafe { original(table, query) };
@@ -304,6 +325,25 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
         return raw;
     }
     let id = query as u32;
+    if let Some(seed) = super::spirit_affixes::active_seed()
+        && erdtree_tower::spirit_affixes::spirit_base_id(id).is_some()
+    {
+        let key = (raw as usize, (seed >> 32) as u32, seed as u32, id);
+        let Ok(mut cache) = TEXT.lock() else { return raw; };
+        if let Some(text) = cache.get(&key) {
+            return text.as_ptr();
+        }
+        let Some(len) = (0..8192).position(|i| unsafe { *raw.add(i) == 0 }) else { return raw; };
+        let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
+        let Some(value) = append_spirit_note(&text, seed, id) else { return raw; };
+        if cache.len() >= 8192 {
+            return raw;
+        }
+        return cache
+            .entry(key)
+            .or_insert_with(|| value.encode_utf16().chain([0]).collect())
+            .as_ptr();
+    }
     if erdtree_tower::weapon_rolls::slot_count(id / 10000 * 10000).is_none()
         && erdtree_tower::talisman_passives::variant(id | 0x20000000).is_none()
     {

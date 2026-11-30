@@ -105,5 +105,15 @@
   "弓弩命中同一目标 4 次标记猎物\n持续 12 秒，猎物受伤 +30%\n击杀被标记目标回复 15% 生命\n与 20% 专注": "4 bow/crossbow hits on the same target\nmark it as Prey for 12s (+30% damage taken).\nKilling a marked target restores\n15% max HP and 20% max FP.",
   "百毒淬羽": "Venomed Fletching",
   "弓弩命中随机附加 40 点异常\n目标每存在 1 种异常状态\n弓弩伤害 +15%": "Bow/crossbow hits randomly inflict 40 buildup;\ngain +15% bow/crossbow damage per active\nailment on the target.",
-  "余烬「帐篷」：这次补瓶免费，营地送的强化石还在，仍可强化或再补一次瓶。": "Tent ember: this refill was free. The camp's smithing stone is still yours: upgrade with it, or refill once more."
+  "余烬「帐篷」：这次补瓶免费，营地送的强化石还在，仍可强化或再补一次瓶。": "Tent ember: this refill was free. The camp's smithing stone is still yours: upgrade with it, or refill once more.",
+  "无形之幕": "Veil of the Unseen",
+  "魔法、祷告、箭矢与投掷道具\n不再触发敌人读指令闪避": "Sorceries, incantations, arrows, and thrown items\nno longer trigger enemy input-reading dodges.",
+  "万疫之源": "Source of All Plagues",
+  "破除敌人与 Boss 的异常免疫\n异常反复发作时抗性不再上涨": "Strips status immunities from all enemies and bosses\nand stops resistance buildup on repeated procs.",
+  "致命舞步": "Fatal Dance",
+  "装备负重越轻，全部动作越快\n空载时动作速度最高 +30%": "Lighter equip load accelerates all actions,\nup to +30% speed at zero load.",
+  "见切·时隙": "Mikiri Time-Slip",
+  "翻滚无敌帧擦过敌人攻击时\n8 米内敌人减速 85%（2.5 秒）\n自身加速 35%（冷却 6 秒）": "Grazing an enemy attack during dodge i-frames\nslows enemies within 8m by 85% (2.5s)\nand speeds yourself up by 35% (6s cooldown).",
+  "碎冰裂血": "Shattering Hemorrhage",
+  "冻伤中的敌人触发出血时\n追加 8% 生命伤害（Boss 2%）\n并解除冻伤以便再次叠满": "Triggering Hemorrhage on a frostbitten foe\ndeals 8% max HP bonus damage (2% on bosses)\nand clears Frostbite so it can build up again."
 }

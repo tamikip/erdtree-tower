@@ -1,0 +1,21 @@
+Weapon Rarity Background Atlas — Style A ("圣环铭刻碑框")
+Generated with the built-in image-generator tool as a 1024x1024 2x2 orthographic atlas
+matching the weathered stonework and four-pointed filigree language of
+scene-assets/reward-art/rarity-cards.png and scene-assets/reward-art/rare-blue.png.
+
+Quadrants:
+  TOP-LEFT     (Tier 0, Common   #D4D9DE): Tarnished antique silver stone plaque
+  TOP-RIGHT    (Tier 1, Rare     #85BFFF): Carian glintstone blue single sacred ring & corner filigree
+  BOTTOM-LEFT  (Tier 2, Epic     #D1A3F5): Shadow amethyst gothic pointed-star ring & corner flourishes
+  BOTTOM-RIGHT (Tier 3, Legendary #E1CC8F): Ancient Erdtree double-concentric rune ring & warm gold sanctum glow
+
+Pipeline:
+  1. python3 scene-builder/weapon_bg.py
+     -> generates scene-assets/weapon-bg/weapon-bg-{0..3}.rgba, preview.png, and scene-assets/weapon-bg-icons.tsv
+  2. On Windows (with oo2core_6_win64.dll):
+     SceneBuilder <gameDir> <outputDir> <assetsDir> weapon-bg-menu
+     -> composites all weapon icons with Style A backgrounds + subtle weapon drop shadow,
+        BC7-encodes into SB_Icon_TowerWeapons_00..NN inside menu/{hi,low}/01_common.tpf.dcx
+        and 01_common.sblytbnd.dcx, and writes scene-assets/weapon-bg/menu-ready.txt.
+  3. Optional (static regulation.bin iconId update; native DLL also applies iconId at runtime when menu-ready.txt is present):
+     SceneBuilder <gameDir> <outputDir> <assetsDir> weapon-bg-patch

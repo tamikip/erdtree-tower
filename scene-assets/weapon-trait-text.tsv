@@ -34,3 +34,23 @@
 受击失血后 2 秒减伤 6%	受擊失血後 2 秒減傷 6%	take 6% less damage for 2s after a damaging hit
 受击失血后 2 秒减伤 8%	受擊失血後 2 秒減傷 8%	take 8% less damage for 2s after a damaging hit
 受击失血后 2 秒减伤 10%	受擊失血後 2 秒減傷 10%	take 10% less damage for 2s after a damaging hit
+寸劲：重击蓄力时间缩短 15%	寸勁：重擊蓄力時間縮短 15%	Quick Charge: heavy attack charge time -15%
+寸劲：重击蓄力时间缩短 22%	寸勁：重擊蓄力時間縮短 22%	Quick Charge: heavy attack charge time -22%
+寸劲：重击蓄力时间缩短 30%	寸勁：重擊蓄力時間縮短 30%	Quick Charge: heavy attack charge time -30%
+寸劲：重击蓄力时间缩短 40%	寸勁：重擊蓄力時間縮短 40%	Quick Charge: heavy attack charge time -40%
+飞鸿：起跳后 0.18 秒内处于无敌状态	飛鴻：起跳後 0.18 秒內處於無敵狀態	Skybound Leap: invincible for 0.18s after jumping
+飞鸿：起跳后 0.25 秒内处于无敌状态	飛鴻：起跳後 0.25 秒內處於無敵狀態	Skybound Leap: invincible for 0.25s after jumping
+飞鸿：起跳后 0.33 秒内处于无敌状态	飛鴻：起跳後 0.33 秒內處於無敵狀態	Skybound Leap: invincible for 0.33s after jumping
+飞鸿：起跳后 0.42 秒内处于无敌状态	飛鴻：起跳後 0.42 秒內處於無敵狀態	Skybound Leap: invincible for 0.42s after jumping
+巨人杀手：每第 3 击追加 1.5% 最大生命伤害	巨人殺手：每第 3 擊追加 1.5% 最大生命傷害	Giant Slayer: every 3rd hit deals +1.5% target max HP
+巨人杀手：每第 3 击追加 2.2% 最大生命伤害	巨人殺手：每第 3 擊追加 2.2% 最大生命傷害	Giant Slayer: every 3rd hit deals +2.2% target max HP
+巨人杀手：每第 3 击追加 3.0% 最大生命伤害	巨人殺手：每第 3 擊追加 3.0% 最大生命傷害	Giant Slayer: every 3rd hit deals +3.0% target max HP
+巨人杀手：每第 3 击追加 4.0% 最大生命伤害	巨人殺手：每第 3 擊追加 4.0% 最大生命傷害	Giant Slayer: every 3rd hit deals +4.0% target max HP
+转念：切换单双持后下击动作加快 15%	轉念：切換單雙持後下擊動作加快 15%	Fluid Stance: next attack +15% speed after grip switch
+转念：切换单双持后下击动作加快 25%	轉念：切換單雙持後下擊動作加快 25%	Fluid Stance: next attack +25% speed after grip switch
+转念：切换单双持后下击动作加快 35%	轉念：切換單雙持後下擊動作加快 35%	Fluid Stance: next attack +35% speed after grip switch
+转念：切换单双持后下击动作加快 45%	轉念：切換單雙持後下擊動作加快 45%	Fluid Stance: next attack +45% speed after grip switch
+巧手：弓拉弦与弩装填速度提高 15%	巧手：弓拉弦與弩裝填速度提高 15%	Deft Hands: +15% bow draw & crossbow reload speed
+巧手：弓拉弦与弩装填速度提高 22%	巧手：弓拉弦與弩裝填速度提高 22%	Deft Hands: +22% bow draw & crossbow reload speed
+巧手：弓拉弦与弩装填速度提高 30%	巧手：弓拉弦與弩裝填速度提高 30%	Deft Hands: +30% bow draw & crossbow reload speed
+巧手：弓拉弦与弩装填速度提高 40%	巧手：弓拉弦與弩裝填速度提高 40%	Deft Hands: +40% bow draw & crossbow reload speed

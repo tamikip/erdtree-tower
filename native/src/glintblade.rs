@@ -87,9 +87,8 @@ pub fn take_cast()->bool {
 }
 pub fn reset() {if let Ok(mut casts)=CASTS.lock(){casts.pending.clear();casts.last=None;}}
 
-/// 按模板改出一发辉剑：从 origin 飞向 target_pos，追踪 target
-fn blade(template:&SpawnData,target:u64,origin:[f32;3],target_pos:[f32;3])->Option<SpawnData> {
-    let start=[origin[0],origin[1]+LIFT,origin[2]];
+/// 按模板改出一发辉剑：从 start 飞向 target_pos，追踪 target
+fn blade_from(template:&SpawnData,target:u64,start:[f32;3],target_pos:[f32;3])->Option<SpawnData> {
     let to=[target_pos[0]-start[0],target_pos[1]+1.0-start[1],target_pos[2]-start[2]];
     let length=to.iter().map(|v|v*v).sum::<f32>().sqrt();
     if !(length.is_finite()&&length>0.01)||start.iter().any(|v|!v.is_finite()) {return None;}
@@ -107,10 +106,19 @@ fn blade(template:&SpawnData,target:u64,origin:[f32;3],target_pos:[f32;3])->Opti
     Some(data)
 }
 
-/// 射出一把辉剑（游戏线程）
+/// 按模板改出一发辉剑：从 origin 头顶 LIFT 处飞向 target_pos，追踪 target
+fn blade(template:&SpawnData,target:u64,origin:[f32;3],target_pos:[f32;3])->Option<SpawnData> {
+    blade_from(template,target,[origin[0],origin[1]+LIFT,origin[2]],target_pos)
+}
+
+/// 射出一把辉剑（游戏线程）：优先从最近施法模板记录的法器尖端坐标射出，否则退回玩家头顶 LIFT
 pub fn spawn(origin:[f32;3],target:&FieldInsHandle,target_pos:[f32;3])->Result<(),String> {
     let template=CASTS.lock().ok().and_then(|c|c.template.clone()).ok_or("还没有记录到施法")?;
-    let data=blade(&template,handle_bits(target),origin,target_pos).ok_or("辉剑方向无效")?;
+    let template_pos=[0x80,0x84,0x88].map(|o|f32::from_le_bytes(template.0[o..o+4].try_into().unwrap()));
+    let data=super::catalyst_tip::tip_origin_from_template(template_pos,origin)
+        .and_then(|start|blade_from(&template,handle_bits(target),start,target_pos))
+        .or_else(||blade(&template,handle_bits(target),origin,target_pos))
+        .ok_or("辉剑方向无效")?;
     let original=super::star_stream::original().ok_or("弹体生成接口未就绪")?;
     let manager=unsafe {CSBulletManager::instance_mut()}.map_err(|_|"弹体管理器未就绪")? as *mut CSBulletManager as *mut c_void;
     let (mut out,mut error)=(0i32,0i32);
