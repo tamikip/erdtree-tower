@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-01 骨灰词条接到了别的文字上（串号）
+
+- **问题**：骨灰词条的文本钩子只看文本编号，菜单、对话框里编号碰巧和某个骨灰物品相同的文字也被接上骨灰词条，比如商店购买确认框多出一行「激昂：……」。
+- **修复**（`native/src/instance_description.rs`）：只在骨灰物品文本表里装饰（同一张表里要有这只骨灰的另一个等级），并且文字本身要是这只骨灰的：名字须以它的名字开头（简 / 繁 / 英），说明里须有召唤、骨灰之类的词。
+- **奖励卡**（`src/spirit_affixes.rs`、`native/src/reward_ui.rs`）：判断是不是骨灰时只认道具类别的编号（新增 `roll_item`）。原来按裸编号判断，米凯拉骑士剑（2200000）、手杖剑（2210000）、欧赫宝剑（2220000）和三只 DLC 骨灰同号，作为奖励出现时会显示成骨灰品质并接上骨灰词条。
+
 ## 2026-11-23 弓箭流派余烬、无缝联机 Boss 血量缩放修复与奖励优化
 
 - **修复篝火营地补瓶与强化石的 4 处缺陷，并统一 PS 5.1 / PS 7 兼容细节**（`src/lib.rs`、`native/src/flasks.rs`、`native/src/native_talk.rs`、`native/src/rooms.rs`、`native/src/runtime.rs`、`distribution/manual-network/`、`distribution/Tower-Network.ps1`、`distribution/启动崩溃诊断.cmd`、`distribution/AssetDiagnose/Diagnose-Resources.ps1`）：
