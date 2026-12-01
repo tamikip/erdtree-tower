@@ -88,6 +88,7 @@ static CATALOG:LazyLock<Catalog>=LazyLock::new(||{
         let mut fields=line.split('\t');
         if let (Some(zh),Some(en))=(fields.next(),fields.nth(1)) { exact.insert(zh.into(),en.into()); }
     }
+    exact.extend(crate::weapon_rolls::body_line_translations());
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/items-en.json")).expect("Invalid item English catalog"));
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/enemy-aliases-en.json")).expect("Invalid enemy English aliases"));
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/enemies-en.json")).expect("Invalid enemy English catalog"));

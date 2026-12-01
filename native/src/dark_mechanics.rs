@@ -13,6 +13,7 @@
 //! - `k=11` 巨人杀手：命中同一目标每第 3 击额外造成 1.5%~4.0% 最大生命伤害（Boss 1.0%~2.5%）。
 //! - `k=12` 转念：切换单/双手持握后 3 秒内下次攻击动作加快 15%~45%。
 //! - `k=13` 巧手：弓拉弦与弩装填动作加快 15%~40%。
+//! - `k=14..18` 血狂 / 渴血 / 瘟疫爆发 / 惊醒 / 积蓄：见 `weapon_mechanics.rs`。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -392,6 +393,19 @@ fn equip_load(pgd: &PlayerGameData) -> Option<(f32, f32)> {
 fn is_jump_start_anim(anim: i32) -> bool {
     let motion = anim % 1_000_000;
     matches!(motion, 50000..=50199 | 50500..=50699)
+}
+
+pub(crate) fn is_jump_start(anim: i32) -> bool {
+    is_jump_start_anim(anim)
+}
+
+/// 上一帧原版翻滚 / 后撤无敌是否生效（`pre_physics` 写入）
+pub(crate) fn vanilla_dodging() -> bool {
+    VANILLA_DODGING.load(Ordering::Relaxed)
+}
+
+pub(crate) fn weapon_trait_tier(player: &PlayerIns, kind: u8) -> Option<u8> {
+    active_weapon_trait_tier(player, kind)
 }
 
 pub(crate) fn is_attack_anim(anim: i32) -> bool {

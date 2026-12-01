@@ -305,7 +305,12 @@ pub fn weapon_prefix_text(prefix: erdtree_tower::weapon_rolls::WeaponPrefix, tie
 pub fn weapon_prefix_info(character: u32, id: u32, sort: u32, lang: usize) -> Option<(&'static str, String)> {
     let roll = erdtree_tower::weapon_rolls::instance(character, sort, id)?;
     let prefix = roll.prefix?;
-    let line = weapon_prefix_text(prefix, roll.tier, lang)?;
+    let mut line = weapon_prefix_text(prefix, roll.tier, lang)?;
+    // 强攻、命中异常跟在主词条后面
+    for extra in erdtree_tower::weapon_rolls::body_lines(id, lang) {
+        line.push('\n');
+        line.push_str(&extra);
+    }
     Some((prefix.name(lang), line))
 }
 

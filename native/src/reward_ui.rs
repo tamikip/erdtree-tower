@@ -246,6 +246,7 @@ pub fn weapon_summary(roll: super::affix_stack::WeaponInstance) -> Option<Gear> 
             lines.push(line);
         }
     }
+    lines.extend(erdtree_tower::weapon_rolls::body_lines(roll.variant, 0));
     for id in roll.effects.into_iter().filter(|&id| id != 0) {
         let label = if id >= 9875100 { SPECIAL.get((id-9875100) as usize) } else { TALISMAN_EFFECT_TEXT.get(&(id as i32)) }?;
         lines.push((*label).to_string());

@@ -1908,6 +1908,8 @@ pub fn tick() {
             super::dark_mechanics::sync_player(world,&active_embers,in_active_run);
             super::dark_mechanics::ensure_vanilla_weapon_scaling();
             super::dark_mechanics::ensure_neutral_armor();
+            super::weapon_mechanics::ensure_weapon_extras();
+            super::weapon_mechanics::sync(world,in_active_run);
             super::weapon_bg::ensure_patched();
             super::starsurge::debug_tick(world);
             let clear_fx=state.view.travelling||state.view.run.is_none();
@@ -3791,6 +3793,7 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         super::frost_shackle::observe(world,key,&foes,enabled);
         super::spirit_affixes::tick(world,&foes,true);
         super::armor_mechanics::observe(world,&foes);
+        super::weapon_mechanics::observe(world,&foes,true);
         let shatter=erdtree_tower::embers::Ember::Shatter;
         let shatter_on=embers.contains(&shatter)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&shatter));
         super::dark_mechanics::observe_combat(world,key,&foes,shatter_on,true);
@@ -3892,6 +3895,7 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     if let Some(link)=state.party.as_ref(){super::frost_shackle::receive(world,key,&foes,&link.event.frost_shackles);}
     super::spirit_affixes::tick(world,&foes,false);
     super::armor_mechanics::observe(world,&foes);
+    super::weapon_mechanics::observe(world,&foes,false);
     let keeper=run.ember_stacks.level(erdtree_tower::embers::Ember::SpiritKeeper);
     let flasks=state.flasks.as_ref().map(|f|f.total());
     let thinks:Vec<u32>=roster.iter().map(|spec|spec.think).collect();
