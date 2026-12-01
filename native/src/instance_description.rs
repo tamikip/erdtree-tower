@@ -305,7 +305,12 @@ pub fn weapon_prefix_text(prefix: erdtree_tower::weapon_rolls::WeaponPrefix, tie
 pub fn weapon_prefix_info(character: u32, id: u32, sort: u32, lang: usize) -> Option<(&'static str, String)> {
     let roll = erdtree_tower::weapon_rolls::instance(character, sort, id)?;
     let prefix = roll.prefix?;
-    let line = weapon_prefix_text(prefix, roll.tier, lang)?;
+    let mut line = weapon_prefix_text(prefix, roll.tier, lang)?;
+    // 强攻、命中异常跟在主词条后面
+    for extra in erdtree_tower::weapon_rolls::body_lines(id, lang) {
+        line.push('\n');
+        line.push_str(&extra);
+    }
     Some((prefix.name(lang), line))
 }
 
@@ -459,9 +464,30 @@ fn format_spirit_text(original: &str, seed: u64, id: u32) -> Option<String> {
     Some(format!("{}{sep}{block}", original.trim_end()))
 }
 
+/// 这张表是不是骨灰（物品）文本表：同一只骨灰的另一个等级也在这张表里（原版 +0～+10 在本体表，爬塔 +11～+39 在 DLC 表）
+fn spirit_table(table: usize, id: u32, lookup: &dyn Fn(usize, i32) -> *const u16) -> bool {
+    let Some(level) = erdtree_tower::rewards::spirit_level(0x40000000 | id) else { return false };
+    let base = id - u32::from(level);
+    let neighbor = match level { 0 => 1, 11 => 12, n => n - 1 };
+    !lookup(table, (base + u32::from(neighbor)) as i32).is_null()
+}
+
 /// 文本包里说明写死了词条数字的物品：词条防具（旧版 1000 万段、高级 2000 万段）和旧版词条武器（1 亿段）
 fn legacy_affix_text(id: u32) -> bool {
     (10_000_000..40_000_000).contains(&id) || (100_000_000..160_000_000).contains(&id)
+}
+
+/// 防具主词条：名字里的类型换成主词条名；简介 / 说明里的「防具类型」两行换成主词条说明（只认带类型的文字）
+fn armor_text(text: &str, id: u32) -> Option<String> {
+    let (prefix, tier) = erdtree_tower::armor_prefix::for_item(id)?;
+    let lang = if text.contains("防具類型") { 1 } else if text.contains("Armor Type") { 2 } else if text.contains("防具类型") { 0 } else { detect_name_lang(text) };
+    if let Some(out) = erdtree_tower::armor_prefix::replace_type_lines(text, &prefix.text(tier, lang)) {
+        return Some(out);
+    }
+    if is_weapon_name_text(text) {
+        return erdtree_tower::armor_prefix::replace_name(text, prefix, lang);
+    }
+    None
 }
 
 /// 减伤小词条 2026-12-01 放宽后，文本包里的旧数字在这里换成新数字（Windows 上重新生成文本前的过渡）
@@ -477,21 +503,18 @@ fn legacy_defense(raw: *const u16, id: u32) -> *const u16 {
     if cache.len() >= 8192 {
         return raw;
     }
-    match erdtree_tower::affixes::legacy_defense_text(&text) {
+    let armor = armor_text(&text, id);
+    let value = match armor {
+        Some(t) => Some(erdtree_tower::affixes::legacy_defense_text(&t).unwrap_or(t)),
+        None => erdtree_tower::affixes::legacy_defense_text(&text),
+    };
+    match value {
         Some(value) => cache.entry(key).or_insert_with(|| value.encode_utf16().chain([0]).collect()).as_ptr(),
         None => {
             cache.insert(key, Box::new([]));
             raw
         }
     }
-}
-
-/// 这张表是不是骨灰（物品）文本表：同一只骨灰的另一个等级也在这张表里（原版 +0～+10 在本体表，爬塔 +11～+39 在 DLC 表）
-fn spirit_table(table: usize, id: u32, lookup: &dyn Fn(usize, i32) -> *const u16) -> bool {
-    let Some(level) = erdtree_tower::rewards::spirit_level(0x40000000 | id) else { return false };
-    let base = id - u32::from(level);
-    let neighbor = match level { 0 => 1, 11 => 12, n => n - 1 };
-    !lookup(table, (base + u32::from(neighbor)) as i32).is_null()
 }
 
 unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {

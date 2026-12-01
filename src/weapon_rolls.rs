@@ -37,16 +37,36 @@ pub enum WeaponPrefix {
     GiantSlayer,
     StanceSwift,
     QuickDraw,
+    /// 血狂：攻击时扣血并叠增伤
+    BloodRage,
+    /// 渴血：周围出血后命中回血
+    Thirst,
+    /// 瘟疫爆发（仅传说）：命中中毒 / 腐败的敌人时一次结算剩余伤害
+    PlagueBurst,
+    /// 惊醒（仅传说）：命中睡眠中的敌人，叫醒并附加随机异常
+    Awaken,
+    /// 积蓄（仅传说）：跳跃或翻滚后的下一击附加随机异常
+    Accrue,
 }
 
 impl WeaponPrefix {
-    pub const ALL: [WeaponPrefix; 5] = [
+    pub const ALL: [WeaponPrefix; 10] = [
         WeaponPrefix::QuickCharge,
         WeaponPrefix::LeapIframe,
         WeaponPrefix::GiantSlayer,
         WeaponPrefix::StanceSwift,
         WeaponPrefix::QuickDraw,
+        WeaponPrefix::BloodRage,
+        WeaponPrefix::Thirst,
+        WeaponPrefix::PlagueBurst,
+        WeaponPrefix::Awaken,
+        WeaponPrefix::Accrue,
     ];
+
+    /// 只出在传说武器上
+    pub const fn legendary_only(self) -> bool {
+        matches!(self, WeaponPrefix::PlagueBurst | WeaponPrefix::Awaken | WeaponPrefix::Accrue)
+    }
 
     pub const fn kind(self) -> u8 {
         match self {
@@ -55,6 +75,11 @@ impl WeaponPrefix {
             WeaponPrefix::GiantSlayer => GIANT_SLAYER_KIND,
             WeaponPrefix::StanceSwift => STANCE_SWIFT_KIND,
             WeaponPrefix::QuickDraw => QUICK_DRAW_KIND,
+            WeaponPrefix::BloodRage => BLOOD_RAGE_KIND,
+            WeaponPrefix::Thirst => THIRST_KIND,
+            WeaponPrefix::PlagueBurst => PLAGUE_BURST_KIND,
+            WeaponPrefix::Awaken => AWAKEN_KIND,
+            WeaponPrefix::Accrue => ACCRUE_KIND,
         }
     }
 
@@ -65,6 +90,11 @@ impl WeaponPrefix {
             GIANT_SLAYER_KIND => Some(WeaponPrefix::GiantSlayer),
             STANCE_SWIFT_KIND => Some(WeaponPrefix::StanceSwift),
             QUICK_DRAW_KIND => Some(WeaponPrefix::QuickDraw),
+            BLOOD_RAGE_KIND => Some(WeaponPrefix::BloodRage),
+            THIRST_KIND => Some(WeaponPrefix::Thirst),
+            PLAGUE_BURST_KIND => Some(WeaponPrefix::PlagueBurst),
+            AWAKEN_KIND => Some(WeaponPrefix::Awaken),
+            ACCRUE_KIND => Some(WeaponPrefix::Accrue),
             _ => None,
         }
     }
@@ -93,6 +123,18 @@ impl WeaponPrefix {
             (WeaponPrefix::QuickDraw, 1) => "巧手",
             (WeaponPrefix::QuickDraw, 2) => "Deft Hands",
             (WeaponPrefix::QuickDraw, _) => "巧手",
+            (WeaponPrefix::BloodRage, 2) => "Blood Frenzy",
+            (WeaponPrefix::BloodRage, _) => "血狂",
+            (WeaponPrefix::Thirst, 2) => "Bloodlust",
+            (WeaponPrefix::Thirst, _) => "渴血",
+            (WeaponPrefix::PlagueBurst, 1) => "瘟疫爆發",
+            (WeaponPrefix::PlagueBurst, 2) => "Plague Burst",
+            (WeaponPrefix::PlagueBurst, _) => "瘟疫爆发",
+            (WeaponPrefix::Awaken, 2) => "Rude Awakening",
+            (WeaponPrefix::Awaken, _) => "惊醒",
+            (WeaponPrefix::Accrue, 1) => "積蓄",
+            (WeaponPrefix::Accrue, 2) => "Pent-up",
+            (WeaponPrefix::Accrue, _) => "积蓄",
         }
     }
 
@@ -100,14 +142,24 @@ impl WeaponPrefix {
     pub const fn pool(family: u32) -> &'static [WeaponPrefix] {
         match family {
             33 | 34 => &[WeaponPrefix::LeapIframe, WeaponPrefix::GiantSlayer],
-            40..=44 => &[WeaponPrefix::LeapIframe, WeaponPrefix::GiantSlayer, WeaponPrefix::QuickDraw],
+            40..=44 => &[WeaponPrefix::LeapIframe, WeaponPrefix::GiantSlayer, WeaponPrefix::QuickDraw, WeaponPrefix::Thirst, WeaponPrefix::Accrue],
             _ => &[
                 WeaponPrefix::QuickCharge,
                 WeaponPrefix::LeapIframe,
                 WeaponPrefix::GiantSlayer,
                 WeaponPrefix::StanceSwift,
+                WeaponPrefix::BloodRage,
+                WeaponPrefix::Thirst,
+                WeaponPrefix::PlagueBurst,
+                WeaponPrefix::Awaken,
+                WeaponPrefix::Accrue,
             ],
         }
+    }
+
+    /// 这个品质能出的主词条（仅传说的只在传说武器上出）
+    pub fn pool_for(family: u32, tier: u8) -> Vec<WeaponPrefix> {
+        Self::pool(family).iter().copied().filter(|p| !p.legendary_only() || tier >= 3).collect()
     }
 }
 
@@ -235,7 +287,7 @@ pub fn talisman_offer(run:&Run,source:Source,node:usize,slot:usize,item:u32)->Op
 pub fn offer(run: &Run, source: Source, node: usize, slot: usize, weapon: u32, charged_slash: bool) -> Option<Roll> {
     let variant = weapon / 10_000 * 10_000;
     let spec = SPECS.get(&variant)?;
-    Some(draw_offer(run, source, node, slot, variant, spec.tier, Some(WeaponPrefix::pool(spec.family)), spec.slots, weapon_pool(*spec, charged_slash)))
+    Some(draw_offer(run, source, node, slot, variant, spec.tier, Some(&WeaponPrefix::pool_for(spec.family, spec.tier)), spec.slots, weapon_pool(*spec, charged_slash)))
 }
 
 pub fn instance(character: u32, sort: u32, weapon: u32) -> Option<Roll> {
@@ -244,7 +296,7 @@ pub fn instance(character: u32, sort: u32, weapon: u32) -> Option<Roll> {
     static ICE: LazyLock<std::collections::HashSet<u32>> = LazyLock::new(||
         include_str!("../scene-assets/weapon-instance-ice.tsv").lines().map(|id| id.parse().unwrap()).collect());
     let seed = crate::mix((u64::from(character) << 32) | u64::from(sort)) ^ u64::from(variant);
-    Some(draw(seed, variant, spec.tier, Some(WeaponPrefix::pool(spec.family)), spec.slots, weapon_pool(spec, ICE.contains(&(weapon / 100 * 100)))))
+    Some(draw(seed, variant, spec.tier, Some(&WeaponPrefix::pool_for(spec.family, spec.tier)), spec.slots, weapon_pool(spec, ICE.contains(&(weapon / 100 * 100)))))
 }
 
 pub fn card_identity(run: &Run, node: usize, slot: usize, item: u32) -> Option<(u32,u32)> {
@@ -273,6 +325,124 @@ pub const LEAP_IFRAME_KIND: u8 = 10;
 pub const GIANT_SLAYER_KIND: u8 = 11;
 pub const STANCE_SWIFT_KIND: u8 = 12;
 pub const QUICK_DRAW_KIND: u8 = 13;
+pub const BLOOD_RAGE_KIND: u8 = 14;
+pub const THIRST_KIND: u8 = 15;
+pub const PLAGUE_BURST_KIND: u8 = 16;
+pub const AWAKEN_KIND: u8 = 17;
+pub const ACCRUE_KIND: u8 = 18;
+
+/// 血狂：每层攻击力提高（%），最多 10 层；每次攻击扣 1% 最大血量
+pub fn blood_rage_percent(tier: u8) -> f32 {
+    [2.0, 3.0, 4.0, 5.0][usize::from(tier.min(3))]
+}
+pub const BLOOD_RAGE_MAX: u8 = 10;
+/// 渴血：命中回复的最大血量百分比
+pub fn thirst_percent(tier: u8) -> f32 {
+    [1.5, 2.0, 2.5, 3.0][usize::from(tier.min(3))]
+}
+/// 瘟疫爆发：(中毒, 腐败) 引爆伤害占敌人最大血量的百分比（首领减半）
+pub fn plague_burst_percent(tier: u8) -> (f32, f32) {
+    let t = usize::from(tier.min(3));
+    ([3.0, 4.0, 5.0, 6.0][t], [5.0, 6.0, 7.0, 9.0][t])
+}
+/// 积蓄：下一击附加的异常累积
+pub fn accrue_buildup(tier: u8) -> u32 {
+    [100, 130, 160, 200][usize::from(tier.min(3))]
+}
+/// 惊醒：叫醒时附加的异常累积
+pub const AWAKEN_BUILDUP: u32 = 750;
+
+/// 命中附加的异常（每把高级词条武器按编号固定，约三分之一的近战武器带）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HitStatus { Bleed, Poison, Rot, Frost, Sleep, Madness }
+impl HitStatus {
+    pub const ALL: [Self; 6] = [Self::Bleed, Self::Poison, Self::Rot, Self::Frost, Self::Sleep, Self::Madness];
+    pub fn index(self) -> u32 { Self::ALL.iter().position(|s| *s == self).unwrap() as u32 }
+    pub fn name(self, lang: usize) -> &'static str {
+        match (self, lang) {
+            (Self::Bleed, 2) => "blood loss", (Self::Bleed, _) => "出血",
+            (Self::Poison, 2) => "poison", (Self::Poison, _) => "中毒",
+            (Self::Rot, 2) => "scarlet rot", (Self::Rot, 1) => "腐敗", (Self::Rot, _) => "腐败",
+            (Self::Frost, 2) => "frostbite", (Self::Frost, 1) => "凍傷", (Self::Frost, _) => "冻伤",
+            (Self::Sleep, 2) => "sleep", (Self::Sleep, _) => "睡眠",
+            (Self::Madness, 2) => "madness", (Self::Madness, 1) => "發狂", (Self::Madness, _) => "发狂",
+        }
+    }
+}
+/// 异常累积量的档位（与 WeaponMechanicAssets.cs 的 Amounts 一致）：0~3 命中异常（出血 / 中毒 / 腐败 / 冻伤），
+/// 4~7 命中异常（睡眠 / 发狂），8~11 积蓄，12 惊醒
+pub const BUILDUP_AMOUNTS: [u32; 13] = [45, 55, 65, 80, 50, 60, 72, 85, 100, 130, 160, 200, 750];
+/// 异常累积特效行：9899500 + 异常 × 20 + 档位
+pub const BUILDUP_FIRST: u32 = 9_899_500;
+pub fn buildup_row(status: HitStatus, amount: u32) -> Option<u32> {
+    let a = BUILDUP_AMOUNTS.iter().position(|&x| x == amount)? as u32;
+    Some(BUILDUP_FIRST + status.index() * 20 + a)
+}
+/// 血狂叠层特效行：9899700 + 品质 × 10 + (层数 − 1)
+pub fn blood_rage_row(tier: u8, layers: u8) -> u32 {
+    9_899_700 + u32::from(tier.min(3)) * 10 + u32::from(layers.clamp(1, BLOOD_RAGE_MAX) - 1)
+}
+
+/// 命中异常：(异常, 累积量)。法杖、圣印记、弓弩不带
+pub fn hit_status(variant: u32) -> Option<(HitStatus, u32)> {
+    let base = variant / 10_000 * 10_000;
+    let spec = weapon_spec(base)?;
+    if matches!(spec.family, 33 | 34 | 40..=44) {
+        return None;
+    }
+    let roll = crate::mix(u64::from(base) ^ 0x5741_5455_5321);
+    if roll % 3 != 0 {
+        return None;
+    }
+    let status = HitStatus::ALL[((roll >> 8) % 6) as usize];
+    let t = usize::from(spec.tier.min(3));
+    let amount = if matches!(status, HitStatus::Sleep | HitStatus::Madness) { BUILDUP_AMOUNTS[4 + t] } else { BUILDUP_AMOUNTS[t] };
+    Some((status, amount))
+}
+
+/// 强攻：基础攻击力提高的百分比（按品质 10 / 15 / 20 / 25% 的几率出现，+5 / 10 / 15 / 20%）
+pub fn assault(variant: u32) -> Option<u32> {
+    let base = variant / 10_000 * 10_000;
+    let spec = weapon_spec(base)?;
+    let t = usize::from(spec.tier.min(3));
+    let roll = crate::mix(u64::from(base) ^ 0x4153_5341_554c);
+    (roll % 100 < [10, 15, 20, 25][t]).then_some([5, 10, 15, 20][t])
+}
+
+pub fn assault_line(p: u32, lang: usize) -> String {
+    match lang {
+        1 => format!("強攻：基礎攻擊力 +{p}%"),
+        2 => format!("Assault: base attack power +{p}%"),
+        _ => format!("强攻：基础攻击力 +{p}%"),
+    }
+}
+
+pub fn hit_status_line(status: HitStatus, amount: u32, lang: usize) -> String {
+    match lang {
+        1 => format!("命中附加{}累積 {amount}", status.name(1)),
+        2 => format!("Inflicts {} buildup on hit ({amount})", status.name(2)),
+        _ => format!("命中附加{}累积 {amount}", status.name(0)),
+    }
+}
+
+/// 命中异常与强攻的说明行（武器说明、奖励卡、构筑面板共用）
+pub fn body_lines(variant: u32, lang: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.extend(assault(variant).map(|p| assault_line(p, lang)));
+    lines.extend(hit_status(variant).map(|(s, a)| hit_status_line(s, a, lang)));
+    lines
+}
+
+/// 所有可能出现的说明行（简中, 英文），给英文翻译表用
+pub fn body_line_translations() -> Vec<(String, String)> {
+    let mut out: Vec<_> = [5, 10, 15, 20].into_iter().map(|p| (assault_line(p, 0), assault_line(p, 2))).collect();
+    for s in HitStatus::ALL {
+        for a in BUILDUP_AMOUNTS {
+            out.push((hit_status_line(s, a, 0), hit_status_line(s, a, 2)));
+        }
+    }
+    out
+}
 
 /// 寸劲：重击蓄力时间缩短百分比对应的动画加速倍率（1 / (1 - pct)）
 pub fn quick_charge_rate(tier: u8) -> f32 {
@@ -432,5 +602,50 @@ mod tests {
             ).as_deref(),
             Some("巨人杀手：每第 3 击追加 4.0% 最大生命伤害\n耐力恢复速度 +4")
         );
+    }
+
+    #[test]
+    fn weapon_extras_cover_a_share_of_melee_and_skip_casters() {
+        let (mut melee, mut status, mut strong) = (0, 0, 0);
+        let mut kinds = std::collections::HashSet::new();
+        for (&variant, spec) in SPECS.iter() {
+            let hit = hit_status(variant);
+            if matches!(spec.family, 33 | 34 | 40..=44) {
+                assert!(hit.is_none(), "{variant}");
+            } else {
+                melee += 1;
+            }
+            if let Some((s, a)) = hit {
+                status += 1;
+                kinds.insert(s);
+                assert!(buildup_row(s, a).is_some());
+                assert_eq!(hit_status(variant + 312), hit, "infusions and levels share the variant's status");
+            }
+            if assault(variant).is_some() { strong += 1; }
+        }
+        assert!(status * 4 > melee && status * 2 < melee, "{status}/{melee}");
+        assert_eq!(kinds.len(), 6);
+        assert!(strong > 0 && strong * 4 < SPECS.len(), "{strong}");
+        assert_eq!(buildup_row(HitStatus::Sleep, AWAKEN_BUILDUP), Some(9_899_500 + 4 * 20 + 12));
+        assert_eq!(blood_rage_row(3, 10), 9_899_739);
+    }
+
+    #[test]
+    fn legendary_prefixes_stay_on_legendaries_and_have_text() {
+        for family in [1, 33, 41] {
+            for tier in 0..3 {
+                assert!(WeaponPrefix::pool_for(family, tier).iter().all(|p| !p.legendary_only()));
+            }
+        }
+        assert!(WeaponPrefix::pool_for(1, 3).contains(&WeaponPrefix::PlagueBurst));
+        let text: Vec<&str> = include_str!("../scene-assets/weapon-trait-text.tsv").lines().collect();
+        for p in WeaponPrefix::ALL {
+            assert_eq!(WeaponPrefix::from_kind(p.kind()), Some(p));
+            for tier in 0..4 {
+                let line = text[(p.effect_id(tier) - 9_875_100) as usize];
+                assert!(line.starts_with(p.name(0)), "{line}");
+                assert_eq!(line.split('\t').count(), 3);
+            }
+        }
     }
 }

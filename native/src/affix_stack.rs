@@ -125,7 +125,6 @@ fn equipped(data:&PlayerGameData,params:&SoloParamRepository)->Vec<i32> {
         let (character,sort)=super::card_affixes::identity(data.character_id,variant.item.id,sort_id);
         effects.extend(erdtree_tower::talisman_passives::instance_effects(variant,character,sort));
     }
-    effects.extend(super::nightmare::active_passive_effects());
     effects
 }
 /// 每帧：按身上的重复词条挂上或撤下复制效果（参数缺失时不挂）

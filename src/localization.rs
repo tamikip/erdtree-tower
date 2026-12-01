@@ -88,6 +88,7 @@ static CATALOG:LazyLock<Catalog>=LazyLock::new(||{
         let mut fields=line.split('\t');
         if let (Some(zh),Some(en))=(fields.next(),fields.nth(1)) { exact.insert(zh.into(),en.into()); }
     }
+    exact.extend(crate::weapon_rolls::body_line_translations());
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/items-en.json")).expect("Invalid item English catalog"));
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/enemy-aliases-en.json")).expect("Invalid enemy English aliases"));
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/enemies-en.json")).expect("Invalid enemy English catalog"));
@@ -123,6 +124,7 @@ fn translate_en_inner(text:&str,patterns:bool)->Cow<'_,str> {
 fn translate_en_uncached(text:&str,patterns:bool)->Cow<'_,str> {
     if !cjk(text){return Cow::Borrowed(text);}
     if let Some(translation)=CATALOG.exact.get(text){return Cow::Borrowed(translation);}
+    if let Some(armor)=crate::armor_prefix::translate(text){return Cow::Owned(armor);}
     if patterns&&(text.contains('。')||text.contains('\n')) {
         for pattern in &CATALOG.patterns {
             if let Some(result)=pattern.apply(text) {if !cjk(&result){return Cow::Owned(result);}}

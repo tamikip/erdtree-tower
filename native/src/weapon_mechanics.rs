@@ -1,0 +1,374 @@
+//! 武器词缀扩充（移植/改编自 xp271/darkforge，已获作者授权）：
+//!
+//! - 强攻：一次性把带强攻的高级词条武器的五项基础攻击力乘上 1 + p%。
+//! - 命中异常：一次性把武器的一个空闲命中特效栏（`spEffectBehaviorId0..2`，且强化表对该栏的偏移在所有等级都是 0）
+//!   指到 `WeaponMechanicAssets.cs` 生成的异常累积行。
+//! - 主词条 血狂 / 渴血 / 瘟疫爆发 / 惊醒 / 积蓄：每帧按持有武器的词条结算（`sync` 管玩家侧，`observe` 管命中）。
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use eldenring::cs::{
+    ChrIns, ChrInsExt, EquipParamWeapon, FieldInsHandle, ReinforceParamWeapon, SoloParamRepository,
+    SpEffectParam, WorldChrMan,
+};
+use erdtree_tower::weapon_rolls::{
+    self, HitStatus, ACCRUE_KIND, AWAKEN_BUILDUP, AWAKEN_KIND, BLOOD_RAGE_KIND, BLOOD_RAGE_MAX,
+    PLAGUE_BURST_KIND, THIRST_KIND,
+};
+use fromsoftware_shared::FromStatic;
+
+/// 渴血窗口
+const THIRST_WINDOW: Duration = Duration::from_secs(30);
+/// 积蓄窗口
+const ACCRUE_WINDOW: Duration = Duration::from_secs(3);
+/// 血狂：停手多久清空
+const RAGE_IDLE: Duration = Duration::from_secs(5);
+/// 同一敌人两次命中至少隔这么久才算两下（多段判定的同一刀只算一次）
+const HIT_DEBOUNCE: Duration = Duration::from_millis(120);
+
+static EXTRAS_PATCHED: AtomicBool = AtomicBool::new(false);
+
+/// 启动后一次性写入强攻与命中异常
+pub fn ensure_weapon_extras() {
+    if EXTRAS_PATCHED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(repo) = (unsafe { SoloParamRepository::instance_mut() }) else { return };
+    // 先只读收集：每行武器的强化类型与已用的命中特效栏
+    let mut plan: Vec<(u32, Option<u32>, Option<usize>)> = Vec::new();
+    for (id, row) in repo.rows::<EquipParamWeapon>() {
+        if weapon_rolls::weapon_spec(id).is_none() {
+            continue;
+        }
+        let assault = weapon_rolls::assault(id);
+        let status = weapon_rolls::hit_status(id).and_then(|(s, a)| weapon_rolls::buildup_row(s, a));
+        if assault.is_none() && status.is_none() {
+            continue;
+        }
+        let slot = status.and_then(|_| {
+            let used = [row.sp_effect_behavior_id0(), row.sp_effect_behavior_id1(), row.sp_effect_behavior_id2()];
+            let reinforce = i32::from(row.reinforce_type_id());
+            (0..3).find(|&k| {
+                used[k] <= 0
+                    && (0..=25).all(|level| {
+                        repo.get::<ReinforceParamWeapon>((reinforce + level) as u32).is_none_or(|r| {
+                            [r.sp_effect_id1(), r.sp_effect_id2(), r.sp_effect_id3()][k] == 0
+                        })
+                    })
+            })
+        });
+        plan.push((id, assault, slot));
+    }
+    if plan.is_empty() {
+        return;
+    }
+    let plan: HashMap<u32, (Option<u32>, Option<usize>)> = plan.into_iter().map(|(id, a, s)| (id, (a, s))).collect();
+    let (mut strong, mut status_rows, mut no_slot) = (0usize, 0usize, 0usize);
+    for (id, row) in repo.rows_mut::<EquipParamWeapon>() {
+        let Some(&(assault, slot)) = plan.get(&id) else { continue };
+        if let Some(p) = assault {
+            let scale = |v: u16| ((f32::from(v) * (100 + p) as f32 / 100.0).round() as u32).min(u32::from(u16::MAX)) as u16;
+            row.set_attack_base_physics(scale(row.attack_base_physics()));
+            row.set_attack_base_magic(scale(row.attack_base_magic()));
+            row.set_attack_base_fire(scale(row.attack_base_fire()));
+            row.set_attack_base_thunder(scale(row.attack_base_thunder()));
+            row.set_attack_base_dark(scale(row.attack_base_dark()));
+            strong += 1;
+        }
+        if let Some((s, a)) = weapon_rolls::hit_status(id) {
+            let effect = weapon_rolls::buildup_row(s, a).map_or(-1, |r| r as i32);
+            match slot {
+                Some(0) => row.set_sp_effect_behavior_id0(effect),
+                Some(1) => row.set_sp_effect_behavior_id1(effect),
+                Some(2) => row.set_sp_effect_behavior_id2(effect),
+                _ => {
+                    no_slot += 1;
+                    continue;
+                }
+            }
+            status_rows += 1;
+        }
+    }
+    EXTRAS_PATCHED.store(true, Ordering::Relaxed);
+    crate::log(format!(
+        "DARKMOD weapon extras: assault on {strong} rows, hit status on {status_rows} rows ({no_slot} without a free on-hit slot)"
+    ));
+}
+
+struct Foe {
+    hp: i32,
+    hit_at: Option<Instant>,
+    bleeds: Vec<(i32, f32)>,
+}
+
+#[derive(Default)]
+struct State {
+    owner: Option<FieldInsHandle>,
+    // 血狂
+    rage_layers: u8,
+    rage_row: Option<i32>,
+    rage_last: Option<Instant>,
+    rage_hp: i32,
+    last_anim: i32,
+    // 渴血
+    thirst_until: Option<Instant>,
+    // 积蓄
+    was_evading: bool,
+    accrue_until: Option<Instant>,
+    foes: HashMap<usize, Foe>,
+    rng: u64,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(State::default))
+}
+
+impl State {
+    fn next(&mut self) -> u64 {
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn random_status(&mut self, allow_sleep: bool) -> HitStatus {
+        let pool: Vec<HitStatus> = HitStatus::ALL.into_iter().filter(|s| allow_sleep || *s != HitStatus::Sleep).collect();
+        pool[(self.next() % pool.len() as u64) as usize]
+    }
+}
+
+fn current_anim(chr: &ChrIns) -> i32 {
+    let t = &chr.modules.time_act;
+    t.anim_queue.get(t.read_idx as usize).map_or(-1, |a| a.anim_id)
+}
+
+fn drop_rage(s: &mut State, chr: &mut ChrIns) {
+    if let Some(id) = s.rage_row.take() {
+        chr.remove_speffect(id);
+    }
+    s.rage_layers = 0;
+    s.rage_last = None;
+}
+
+/// 玩家侧：血狂叠层 / 清空，积蓄窗口
+pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
+    let Some(player) = world.main_player.as_mut() else {
+        with(|s| *s = State { rng: s.rng, ..State::default() });
+        return;
+    };
+    let now = Instant::now();
+    let handle = player.chr_ins.field_ins_handle;
+    let anim = current_anim(&player.chr_ins);
+    let rage = if in_active_run { super::dark_mechanics::weapon_trait_tier(player, BLOOD_RAGE_KIND) } else { None };
+    let accrue = if in_active_run { super::dark_mechanics::weapon_trait_tier(player, ACCRUE_KIND) } else { None };
+    let evading = super::dark_mechanics::is_jump_start(anim) || super::dark_mechanics::vanilla_dodging();
+    with(|s| {
+        if s.owner != Some(handle) {
+            *s = State { owner: Some(handle), rng: s.rng ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64), ..State::default() };
+        }
+        let chr = &mut player.chr_ins;
+        let (hp, max_hp) = (chr.modules.data.hp, chr.modules.data.max_hp.max(1));
+        let alive = hp > 0 && !chr.chr_flags1c5.death_flag();
+
+        // 血狂
+        match rage {
+            Some(tier) if alive => {
+                if s.rage_layers > 0 && (hp < s.rage_hp || s.rage_last.is_none_or(|t| now.duration_since(t) >= RAGE_IDLE)) {
+                    drop_rage(s, chr);
+                }
+                let attacking = super::dark_mechanics::is_attack_anim(anim);
+                if attacking && anim != s.last_anim {
+                    let cost = (max_hp / 100).max(1);
+                    chr.modules.data.hp = (hp - cost).max(1);
+                    s.rage_layers = (s.rage_layers + 1).min(BLOOD_RAGE_MAX);
+                    s.rage_last = Some(now);
+                    let row = weapon_rolls::blood_rage_row(tier, s.rage_layers) as i32;
+                    if s.rage_row != Some(row) {
+                        if let Some(old) = s.rage_row.replace(row) {
+                            chr.remove_speffect(old);
+                        }
+                        chr.apply_speffect(row, false);
+                    }
+                }
+                s.rage_hp = chr.modules.data.hp;
+            }
+            _ => drop_rage(s, chr),
+        }
+        s.last_anim = anim;
+
+        // 积蓄：起跳或翻滚的瞬间开窗
+        if accrue.is_some() && alive && evading && !s.was_evading {
+            s.accrue_until = Some(now + ACCRUE_WINDOW);
+        }
+        if accrue.is_none() || s.accrue_until.is_some_and(|t| now >= t) {
+            s.accrue_until = None;
+        }
+        s.was_evading = evading;
+        if s.thirst_until.is_some_and(|t| now >= t) {
+            s.thirst_until = None;
+        }
+    });
+}
+
+#[derive(PartialEq)]
+enum Ailment { Poison, Rot, Sleep }
+
+fn ailment(repo: Option<&SoloParamRepository>, id: i32) -> Option<Ailment> {
+    let row = repo?.get::<SpEffectParam>(u32::try_from(id).ok()?)?;
+    match row.state_info() {
+        2 if row.poizon_attack_power() >= 0 => Some(Ailment::Poison),
+        5 if row.disease_attack_power() >= 0 => Some(Ailment::Rot),
+        436 if row.sleep_attack_power() > 0 => Some(Ailment::Sleep),
+        _ => None,
+    }
+}
+
+/// 战斗观察（房主与队员都调）：我的命中触发渴血回血、瘟疫爆发、惊醒、积蓄；扣敌人血只在房主（`authority`）上做
+pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], authority: bool) {
+    let Some(player) = world.main_player.as_ref() else { return };
+    let me = player.chr_ins.field_ins_handle;
+    let tier = |kind| super::dark_mechanics::weapon_trait_tier(player, kind);
+    let (thirst, plague, awaken, accrue) = (tier(THIRST_KIND), tier(PLAGUE_BURST_KIND), tier(AWAKEN_KIND), tier(ACCRUE_KIND));
+    if thirst.is_none() && plague.is_none() && awaken.is_none() && accrue.is_none() {
+        with(|s| s.foes.clear());
+        return;
+    }
+    let player_max = player.chr_ins.modules.data.max_hp.max(1);
+    let repo = unsafe { SoloParamRepository::instance() }.ok();
+    let now = Instant::now();
+    let mut heal = 0i32;
+    with(|s| {
+        let mut seen = Vec::new();
+        for &(handle, rank, _) in foes {
+            let Some(chr) = world.chr_ins_by_handle_mut(&handle) else { continue };
+            let addr = chr as *const ChrIns as usize;
+            let (hp, max_hp) = (chr.modules.data.hp, chr.modules.data.max_hp);
+            if hp <= 0 || max_hp <= 0 || chr.chr_flags1c5.death_flag() {
+                continue;
+            }
+            seen.push(addr);
+            let bleeds: Vec<(i32, f32)> = chr
+                .special_effect
+                .entries()
+                .filter(|e| super::embers::burst_kind_for(repo, e.param_id) == Some("出血"))
+                .map(|e| (e.param_id, e.removal_timer))
+                .collect();
+            let Some(foe) = s.foes.get_mut(&addr) else {
+                s.foes.insert(addr, Foe { hp, hit_at: None, bleeds });
+                continue;
+            };
+            // 渴血：任意敌人新出血就开窗
+            if thirst.is_some() && super::embers::fresh_burst(&foe.bleeds, &bleeds).is_some() {
+                s.thirst_until = Some(now + THIRST_WINDOW);
+            }
+            foe.bleeds = bleeds;
+            let hit = hp < foe.hp
+                && chr.last_hit_by == me
+                && foe.hit_at.is_none_or(|t| now.duration_since(t) >= HIT_DEBOUNCE);
+            foe.hp = hp;
+            if !hit {
+                continue;
+            }
+            foe.hit_at = Some(now);
+            let boss = rank >= 2;
+
+            if let Some(t) = thirst
+                && s.thirst_until.is_some_and(|u| now < u)
+            {
+                heal += (player_max as f32 * weapon_rolls::thirst_percent(t) / 100.0).max(1.0) as i32;
+            }
+
+            let ailments: Vec<(i32, Ailment)> = chr
+                .special_effect
+                .entries()
+                .filter_map(|e| ailment(repo, e.param_id).map(|a| (e.param_id, a)))
+                .collect();
+            let mut buildups: Vec<u32> = Vec::new();
+
+            // 瘟疫爆发：引爆中毒 / 腐败
+            if let Some(t) = plague {
+                let (poison, rot) = weapon_rolls::plague_burst_percent(t);
+                let percent = ailments.iter().map(|(_, a)| match a {
+                    Ailment::Poison => poison,
+                    Ailment::Rot => rot,
+                    Ailment::Sleep => 0.0,
+                }).fold(0.0f32, f32::max);
+                if percent > 0.0 {
+                    for (id, a) in &ailments {
+                        if *a != Ailment::Sleep {
+                            chr.remove_speffect(*id);
+                        }
+                    }
+                    if authority {
+                        let percent = if boss { percent / 2.0 } else { percent };
+                        let damage = ((max_hp as f32 * percent / 100.0) as i32).max(1);
+                        chr.modules.data.hp = (chr.modules.data.hp - damage).max(0);
+                        foe.hp = chr.modules.data.hp;
+                    }
+                    super::log(format!("WEAPON_MECHANIC plague burst {percent}% boss={boss}"));
+                }
+            }
+            // 惊醒：叫醒睡着的敌人并附加随机异常
+            if awaken.is_some() && ailments.iter().any(|(_, a)| *a == Ailment::Sleep) {
+                for (id, a) in &ailments {
+                    if *a == Ailment::Sleep {
+                        chr.remove_speffect(*id);
+                    }
+                }
+                let status = s.random_status(false);
+                buildups.extend(weapon_rolls::buildup_row(status, AWAKEN_BUILDUP));
+                super::log(format!("WEAPON_MECHANIC awaken -> {status:?}"));
+            }
+            // 积蓄：窗口内的第一下
+            if let Some(t) = accrue
+                && s.accrue_until.take().is_some()
+            {
+                let status = s.random_status(true);
+                buildups.extend(weapon_rolls::buildup_row(status, weapon_rolls::accrue_buildup(t)));
+            }
+            for row in buildups {
+                chr.apply_speffect(row as i32, false);
+            }
+        }
+        s.foes.retain(|a, _| seen.contains(a));
+    });
+    if heal > 0
+        && let Some(player) = world.main_player.as_mut()
+    {
+        let data = &mut player.chr_ins.modules.data;
+        if data.hp > 0 {
+            data.hp = (data.hp + heal).min(data.max_hp);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use erdtree_tower::weapon_rolls::{self, HitStatus, BUILDUP_AMOUNTS};
+
+    #[test]
+    fn row_ids_match_the_generated_manifest() {
+        let manifest = include_str!("../../scene-assets/weapon-mechanic-rows.tsv");
+        let names = ["出血", "中毒", "腐败", "冻伤", "睡眠", "发狂"];
+        let mut count = 0;
+        for line in manifest.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+            let p: Vec<_> = line.split('\t').collect();
+            let id: u32 = p[0].parse().unwrap();
+            if p[1] == "血狂" {
+                let (t, k) = p[2].split_once(' ').unwrap();
+                assert_eq!(weapon_rolls::blood_rage_row(t.parse().unwrap(), k.parse().unwrap()), id, "{line}");
+            } else {
+                let status = HitStatus::ALL[names.iter().position(|n| *n == p[1]).unwrap()];
+                assert_eq!(weapon_rolls::buildup_row(status, p[2].parse().unwrap()), Some(id), "{line}");
+            }
+            count += 1;
+        }
+        assert_eq!(count, 6 * BUILDUP_AMOUNTS.len() + 40);
+    }
+}

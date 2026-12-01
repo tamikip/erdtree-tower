@@ -49,6 +49,7 @@ unsafe extern "C" fn spawn(manager:*mut c_void,out:*mut i32,data:*const SpawnDat
         let observed=unsafe {&*data.cast::<super::glintblade::SpawnData>()};
         super::glintblade::observe(observed);
         super::capture::observe_spawn(observed);
+        super::armor_mechanics::observe_bullet_spawn(observed);
         // 星辉术士「星涌」：识别施法与弹体归属（只读）
         super::starsurge::observe_spawn(unsafe {&(*data).0});
     }
