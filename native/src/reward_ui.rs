@@ -179,6 +179,17 @@ static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
         if detail.skill.starts_with("DLC dummy") {detail.skill="无\n这件装备原本没有战技，可在铁匠处安装战灰。".into();}
         if super::random_ashes::eligible(*id){detail.skill="获得时独立随机战灰\n包含本体与 DLC，已放开武器类型限制；获得后固定，可在铁匠处更换。".into();}
     }
+    // 防具主词条取代防具类型：名字、简介、说明里的类型换成主词条；属性页的减伤、重量已经变了，改成提示看装备面板
+    for (id,detail) in &mut result {
+        if id>>28!=1 {continue;}
+        let Some((prefix,tier))=erdtree_tower::armor_prefix::for_item(*id) else {continue};
+        let line=prefix.text(tier,0);
+        if let Some(name)=erdtree_tower::armor_prefix::replace_name(&detail.name,prefix,0) {detail.name=name;}
+        for field in [&mut detail.info,&mut detail.caption] {
+            if let Some(text)=erdtree_tower::armor_prefix::replace_type_lines(field,&line) {*field=text;}
+        }
+        if detail.stats.contains("防具类型") {detail.stats=format!("{line}\n减伤与重量随品质提高，以装备面板为准。");}
+    }
     for variant in erdtree_tower::talisman_passives::VARIANTS.iter() {
         let Some(base) = result.get(&variant.base).cloned() else { continue };
         if let Some(detail) = result.get_mut(&variant.item.id) {
@@ -246,7 +257,9 @@ pub fn affix_summary(id:u32)->Option<Gear> {
     let id=if id>>28==0 {id/10000*10000}else{id};
     let quality=erdtree_tower::affixes::tier(id)?;
     let detail=DETAILS.get(&id)?;
-    let lines=detail.info.lines().filter(|l|l.chars().any(|c|c.is_ascii_digit())&&(l.contains('+')||l.contains('-'))).map(str::to_owned).collect();
+    // 防具主词条放第一行（有的主词条没有 +/- 数值，按下面的规则会被漏掉）
+    let prefix=(id>>28==1).then(||erdtree_tower::armor_prefix::for_item(id)).flatten().map(|(p,t)|p.text(t,0));
+    let lines=prefix.iter().cloned().chain(detail.info.lines().filter(|l|prefix.as_deref()!=Some(*l)&&l.chars().any(|c|c.is_ascii_digit())&&(l.contains('+')||l.contains('-'))).map(str::to_owned)).collect();
     Some(Gear{icon:detail.icon,quality,name:detail.name.clone(),lines})
 }
 #[test]

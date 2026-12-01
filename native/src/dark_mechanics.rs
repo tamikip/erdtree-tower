@@ -27,6 +27,7 @@ use eldenring::cs::{
 };
 use eldenring::fd4::FD4TaskData;
 use eldenring::param::RESIST_CORRECT_PARAM_ST;
+use erdtree_tower::armor_prefix::ArmorPrefix;
 use erdtree_tower::embers::{self, Ember};
 use erdtree_tower::weapon_rolls::{
     self, GIANT_SLAYER_KIND, LEAP_IFRAME_KIND, QUICK_CHARGE_KIND, QUICK_DRAW_KIND,
@@ -393,6 +394,19 @@ fn is_jump_start_anim(anim: i32) -> bool {
     matches!(motion, 50000..=50199 | 50500..=50699)
 }
 
+pub(crate) fn is_attack_anim(anim: i32) -> bool {
+    is_player_attack_anim(anim)
+}
+
+pub(crate) fn is_bow_anim(anim: i32) -> bool {
+    is_bow_or_crossbow_anim(anim)
+}
+
+/// 当前握法：Some(true) 双手、Some(false) 单手
+pub(crate) fn grip_two_handed(player: &PlayerIns) -> Option<bool> {
+    grip_is_two_handed(player.chr_asm.equipment.arm_style)
+}
+
 fn is_player_attack_anim(anim: i32) -> bool {
     let motion = anim % 1_000_000;
     matches!(motion, 30000..=49999)
@@ -431,6 +445,38 @@ fn active_weapon_trait_tier(player: &PlayerIns, kind: u8) -> Option<u8> {
 }
 
 static VANILLA_SCALING_PATCHED: AtomicBool = AtomicBool::new(false);
+static NEUTRAL_ARMOR_PATCHED: AtomicBool = AtomicBool::new(false);
+
+/// 启动后一次性去掉高级词条防具的「防具类型」：减伤除以类型倍率（只剩原版 × 品质成长），重量除以类型的重量倍率
+pub fn ensure_neutral_armor() {
+    if NEUTRAL_ARMOR_PATCHED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(repo) = (unsafe { SoloParamRepository::instance_mut() }) else {
+        return;
+    };
+    use erdtree_tower::armor_prefix::{legacy_cut_multiplier, legacy_type, legacy_weight_multiplier, neutral_cut};
+    let mut updated = 0usize;
+    for (id, row) in repo.rows_mut::<eldenring::cs::EquipParamProtector>() {
+        let Some(kind) = legacy_type(id) else { continue };
+        let (physical, elemental) = legacy_cut_multiplier(kind);
+        row.set_neutral_damage_cut_rate(neutral_cut(row.neutral_damage_cut_rate(), physical));
+        row.set_slash_damage_cut_rate(neutral_cut(row.slash_damage_cut_rate(), physical));
+        row.set_blow_damage_cut_rate(neutral_cut(row.blow_damage_cut_rate(), physical));
+        row.set_thrust_damage_cut_rate(neutral_cut(row.thrust_damage_cut_rate(), physical));
+        row.set_magic_damage_cut_rate(neutral_cut(row.magic_damage_cut_rate(), elemental));
+        row.set_fire_damage_cut_rate(neutral_cut(row.fire_damage_cut_rate(), elemental));
+        row.set_thunder_damage_cut_rate(neutral_cut(row.thunder_damage_cut_rate(), elemental));
+        row.set_dark_damage_cut_rate(neutral_cut(row.dark_damage_cut_rate(), elemental));
+        row.set_weight(((row.weight() / legacy_weight_multiplier(kind)) * 100.0).round() / 100.0);
+        updated += 1;
+    }
+    if updated == 0 {
+        return;
+    }
+    NEUTRAL_ARMOR_PATCHED.store(true, Ordering::Relaxed);
+    crate::log(format!("DARKMOD armor types removed: {updated} EquipParamProtector rows back to vanilla x quality"));
+}
 
 /// 启动后一次性将所有 affix-v2 词条武器的属性补正还原为对应原版武器比例（保留品质档位补正加成与随机元素伤害）
 pub fn ensure_vanilla_weapon_scaling() {
@@ -552,13 +598,16 @@ struct Engine {
     leap_until: Option<Instant>,
     // 转念：切单双持下击加速
     last_grip: Option<bool>,
-    stance_until: Option<(Instant, u8)>,
+    stance_until: Option<(Instant, f32)>,
     stance_swinging: bool,
     // 见切·时隙
     mikiri_until: Option<Instant>,
     mikiri_ward_until: Option<Instant>,
     mikiri_cd_until: Option<Instant>,
     mikiri_foes: Vec<SlowedFoe>,
+    /// 本次见切的减速倍率与是否给自己加速（余烬见切；防具见切减速更多、不加速）
+    mikiri_factor: f32,
+    mikiri_haste: bool,
     // 战斗敌人追踪（碎冰裂血 & 巨人杀手）
     combat_key: Option<(u64, u8, usize)>,
     tracks: Vec<CombatTrack>,
@@ -589,7 +638,7 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
     with_engine(|eng| {
         let now = Instant::now();
         let active = !clear && eng.mikiri_until.is_some_and(|t| now < t);
-        let factor = (100 - embers::MIKIRI_SLOW_PERCENT) as f32 / 100.0;
+        let factor = if eng.mikiri_factor > 0.0 { eng.mikiri_factor } else { (100 - embers::MIKIRI_SLOW_PERCENT) as f32 / 100.0 };
         let player_pos = world.main_player.as_ref().map(|p| {
             let pos = p.chr_ins.modules.physics.position;
             [pos.0, pos.1, pos.2]
@@ -696,12 +745,14 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
         let time_act = &player.chr_ins.modules.time_act;
         let anim_id = time_act.anim_queue.get(time_act.read_idx as usize).map_or(-1, |a| a.anim_id);
 
-        // 1. 飞鸿（武器词条 k=10）：起跳瞬间开启无敌帧窗口
+        // 1. 飞鸿（武器词条 k=10 / 防具主词条）：起跳瞬间开启无敌帧窗口，两者取较长
         let jumping_now = is_jump_start_anim(anim_id);
-        if jumping_now && !eng.was_jumping
-            && let Some(tier) = active_weapon_trait_tier(player, LEAP_IFRAME_KIND)
-        {
-            eng.leap_until = Some(now + Duration::from_millis(weapon_rolls::leap_iframe_ms(tier)));
+        if jumping_now && !eng.was_jumping {
+            let weapon = active_weapon_trait_tier(player, LEAP_IFRAME_KIND).map(|t| u64::from(weapon_rolls::leap_iframe_ms(t)));
+            let armor = super::armor_mechanics::tier(player, ArmorPrefix::Leap).map(|t| (ArmorPrefix::Leap.value(t) * 1000.0) as u64);
+            if let Some(ms) = weapon.into_iter().chain(armor).max() {
+                eng.leap_until = Some(now + Duration::from_millis(ms));
+            }
         }
         eng.was_jumping = jumping_now;
 
@@ -709,23 +760,26 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
         let grip = grip_is_two_handed(player.chr_asm.equipment.arm_style);
         if let (Some(prev), Some(curr)) = (eng.last_grip, grip)
             && prev != curr
-            && let Some(tier) = active_weapon_trait_tier(player, STANCE_SWIFT_KIND)
         {
-            eng.stance_until = Some((now + Duration::from_secs(3), tier));
-            eng.stance_swinging = false;
+            let weapon = active_weapon_trait_tier(player, STANCE_SWIFT_KIND).map(weapon_rolls::stance_swift_rate);
+            let armor = super::armor_mechanics::tier(player, ArmorPrefix::Turn).map(|t| 1.0 + ArmorPrefix::Turn.value(t) / 100.0);
+            if let Some(rate) = weapon.into_iter().chain(armor).reduce(f32::max) {
+                eng.stance_until = Some((now + Duration::from_secs(3), rate));
+                eng.stance_swinging = false;
+            }
         }
         if grip.is_some() {
             eng.last_grip = grip;
         }
         let attacking_now = is_player_attack_anim(anim_id);
         let mut stance_mult = 1.0f32;
-        if let Some((until, tier)) = eng.stance_until {
+        if let Some((until, rate)) = eng.stance_until {
             if now >= until {
                 eng.stance_until = None;
                 eng.stance_swinging = false;
             } else if attacking_now {
                 eng.stance_swinging = true;
-                stance_mult = weapon_rolls::stance_swift_rate(tier);
+                stance_mult = rate;
             } else if eng.stance_swinging {
                 // 下一次攻击结束，消耗转念增益
                 eng.stance_until = None;
@@ -733,17 +787,26 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
             }
         }
 
-        // 3. 见切·时隙（Ember::Mikiri）：原版翻滚无敌帧擦过敌人攻击或敌方弹体
-        if has(Ember::Mikiri)
+        // 3. 见切（余烬 Ember::Mikiri / 防具主词条）：原版翻滚无敌帧擦过敌人攻击或敌方弹体
+        let ember_mikiri = has(Ember::Mikiri);
+        let armor_mikiri = if in_active_run { super::armor_mechanics::tier(player, ArmorPrefix::Mikiri) } else { None };
+        if (ember_mikiri || armor_mikiri.is_some())
             && VANILLA_DODGING.load(Ordering::Relaxed)
             && eng.mikiri_until.is_none_or(|t| now >= t)
             && eng.mikiri_cd_until.is_none_or(|t| now >= t)
             && mikiri_threat_nearby(world, player)
         {
-            eng.mikiri_until = Some(now + Duration::from_millis(embers::MIKIRI_DURATION_MS));
+            let ember_ms = if ember_mikiri { embers::MIKIRI_DURATION_MS } else { 0 };
+            let armor_ms = armor_mikiri.map_or(0, |t| (ArmorPrefix::Mikiri.value(t) * 1000.0) as u64);
+            let duration = ember_ms.max(armor_ms);
+            let cooldown = if armor_ms >= ember_ms { duration + 5000 } else { embers::MIKIRI_COOLDOWN_MS };
+            eng.mikiri_until = Some(now + Duration::from_millis(duration));
             eng.mikiri_ward_until = Some(now + Duration::from_millis(800));
-            eng.mikiri_cd_until = Some(now + Duration::from_millis(embers::MIKIRI_COOLDOWN_MS));
-            super::log("DARK_MOD mikiri triggered: 85% foe slow + 35% self haste (2.5s)");
+            eng.mikiri_cd_until = Some(now + Duration::from_millis(cooldown));
+            eng.mikiri_factor = if armor_mikiri.is_some() { 0.1 } else { (100 - embers::MIKIRI_SLOW_PERCENT) as f32 / 100.0 };
+            eng.mikiri_haste = ember_mikiri;
+            super::armor_mechanics::on_mikiri(player);
+            super::log(format!("DARK_MOD mikiri triggered: slow x{} for {duration}ms, self haste={ember_mikiri}", eng.mikiri_factor));
         }
 
         // 发布自定义无敌标志给 ChrIns_PrePhysicsSafe
@@ -759,23 +822,31 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
                 mult *= embers::fatal_dance_speed(w, max);
             }
         }
-        if eng.mikiri_until.is_some_and(|t| now < t) {
+        if eng.mikiri_haste && eng.mikiri_until.is_some_and(|t| now < t) {
             mult *= 1.0 + embers::MIKIRI_HASTE_PERCENT as f32 / 100.0;
         }
         // 寸劲（k=9）：蓄力重击 SpEffect 100280
         let charging = player.chr_ins.special_effect.entries().any(|e| e.param_id == 100280);
-        if charging
-            && let Some(tier) = active_weapon_trait_tier(player, QUICK_CHARGE_KIND)
-        {
-            mult *= weapon_rolls::quick_charge_rate(tier);
+        if charging {
+            let weapon = active_weapon_trait_tier(player, QUICK_CHARGE_KIND).map(weapon_rolls::quick_charge_rate);
+            let armor = super::armor_mechanics::tier(player, ArmorPrefix::Steady).map(|t| 1.0 / (1.0 - ArmorPrefix::Steady.value(t) / 100.0));
+            if let Some(rate) = weapon.into_iter().chain(armor).reduce(f32::max) {
+                mult *= rate;
+            }
         }
         // 转念（k=12）
         mult *= stance_mult;
         // 巧手（k=13）：弓拉弦 / 弩装填
-        if is_bow_or_crossbow_anim(anim_id)
-            && let Some(tier) = active_weapon_trait_tier(player, QUICK_DRAW_KIND)
-        {
-            mult *= weapon_rolls::quick_draw_rate(tier);
+        if is_bow_or_crossbow_anim(anim_id) {
+            let weapon = active_weapon_trait_tier(player, QUICK_DRAW_KIND).map(weapon_rolls::quick_draw_rate);
+            let armor = super::armor_mechanics::tier(player, ArmorPrefix::Deft).map(|t| 1.0 + ArmorPrefix::Deft.value(t) / 100.0);
+            if let Some(rate) = weapon.into_iter().chain(armor).reduce(f32::max) {
+                mult *= rate;
+            }
+        }
+        // 防具：疾风（移动中）、处刑（致命一击后）
+        if in_active_run {
+            mult *= super::armor_mechanics::speed_mult();
         }
 
         let speed_bits = if mult > 1.0001 {

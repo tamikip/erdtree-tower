@@ -160,6 +160,7 @@ mod instance_description;
 mod card_affixes;
 mod catalyst_tip;
 mod dark_mechanics;
+mod armor_mechanics;
 mod weapon_panel;
 mod weapon_traits;
 mod sfx;

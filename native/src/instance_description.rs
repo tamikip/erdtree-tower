@@ -472,6 +472,19 @@ fn legacy_affix_text(id: u32) -> bool {
     (10_000_000..40_000_000).contains(&id) || (100_000_000..160_000_000).contains(&id)
 }
 
+/// 防具主词条：名字里的类型换成主词条名；简介 / 说明里的「防具类型」两行换成主词条说明（只认带类型的文字）
+fn armor_text(text: &str, id: u32) -> Option<String> {
+    let (prefix, tier) = erdtree_tower::armor_prefix::for_item(id)?;
+    let lang = if text.contains("防具類型") { 1 } else if text.contains("Armor Type") { 2 } else if text.contains("防具类型") { 0 } else { detect_name_lang(text) };
+    if let Some(out) = erdtree_tower::armor_prefix::replace_type_lines(text, &prefix.text(tier, lang)) {
+        return Some(out);
+    }
+    if is_weapon_name_text(text) {
+        return erdtree_tower::armor_prefix::replace_name(text, prefix, lang);
+    }
+    None
+}
+
 /// 减伤小词条 2026-12-01 放宽后，文本包里的旧数字在这里换成新数字（Windows 上重新生成文本前的过渡）
 fn legacy_defense(raw: *const u16, id: u32) -> *const u16 {
     let Ok(mut cache) = TEXT.lock() else { return raw };
@@ -485,7 +498,12 @@ fn legacy_defense(raw: *const u16, id: u32) -> *const u16 {
     if cache.len() >= 8192 {
         return raw;
     }
-    match erdtree_tower::affixes::legacy_defense_text(&text) {
+    let armor = armor_text(&text, id);
+    let value = match armor {
+        Some(t) => Some(erdtree_tower::affixes::legacy_defense_text(&t).unwrap_or(t)),
+        None => erdtree_tower::affixes::legacy_defense_text(&text),
+    };
+    match value {
         Some(value) => cache.entry(key).or_insert_with(|| value.encode_utf16().chain([0]).collect()).as_ptr(),
         None => {
             cache.insert(key, Box::new([]));

@@ -26,6 +26,7 @@ pub mod stormveil;
 pub mod rewards;
 pub mod physick_supply;
 pub mod affixes;
+pub mod armor_prefix;
 pub mod weapon_rolls;
 pub mod talismans;
 pub mod boss_affixes;

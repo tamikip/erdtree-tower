@@ -123,6 +123,7 @@ fn translate_en_inner(text:&str,patterns:bool)->Cow<'_,str> {
 fn translate_en_uncached(text:&str,patterns:bool)->Cow<'_,str> {
     if !cjk(text){return Cow::Borrowed(text);}
     if let Some(translation)=CATALOG.exact.get(text){return Cow::Borrowed(translation);}
+    if let Some(armor)=crate::armor_prefix::translate(text){return Cow::Owned(armor);}
     if patterns&&(text.contains('。')||text.contains('\n')) {
         for pattern in &CATALOG.patterns {
             if let Some(result)=pattern.apply(text) {if !cjk(&result){return Cow::Owned(result);}}
