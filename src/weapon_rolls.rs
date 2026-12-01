@@ -125,7 +125,7 @@ impl WeaponPrefix {
             (WeaponPrefix::QuickDraw, _) => "巧手",
             (WeaponPrefix::BloodRage, 2) => "Blood Frenzy",
             (WeaponPrefix::BloodRage, _) => "血狂",
-            (WeaponPrefix::Thirst, 2) => "Bloodthirst",
+            (WeaponPrefix::Thirst, 2) => "Bloodlust",
             (WeaponPrefix::Thirst, _) => "渴血",
             (WeaponPrefix::PlagueBurst, 1) => "瘟疫爆發",
             (WeaponPrefix::PlagueBurst, 2) => "Plague Burst",

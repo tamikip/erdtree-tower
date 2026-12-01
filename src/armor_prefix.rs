@@ -52,6 +52,28 @@ pub enum ArmorPrefix {
     Gale,
     /// 鸡尾酒（四个部位都能出）：每 10 秒随机获得一种增益
     Cocktail,
+    /// 壁垒：防住攻击时积一层，每层减伤，10 秒不防御散去
+    Bulwark,
+    /// 反震：防御反击时放出全部壁垒，每层对周围造成冲击
+    Recoil,
+    /// 坠星：跳跃攻击落地时震出冲击波
+    Meteor,
+    /// 碾压：翻滚不再无敌，冲撞周围敌人
+    Crush,
+    /// 狂乱共鸣：周围敌人身上每有一种异常，受到的伤害提高
+    Resonance,
+    /// 优雅：战斗中做满 1 秒手势叠一层增伤
+    Elegance,
+    /// 乘势：近战命中积势，提高下一次战技伤害，满 3 层战技不会被打断
+    Momentum,
+    /// 凝聚：施法后生成法球，每颗减少魔法、祷告消耗
+    Orb,
+    /// 涌流：每有一颗法球，魔法、祷告攻击力提高
+    OrbFlow,
+    /// 迸发：法球满了之后的下一次施法射出全部法球
+    OrbBurst,
+    /// 盈满：法球上限提高
+    Hawk,
 }
 
 const HEAD: u8 = 1;
@@ -61,12 +83,14 @@ const LEG: u8 = 8;
 const ALL: u8 = HEAD | BODY | ARM | LEG;
 
 impl ArmorPrefix {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 34] = [
         Self::Calm, Self::BloodSurge, Self::Desperate, Self::LastStand, Self::Bubble, Self::Opening,
         Self::Rage, Self::Turn, Self::Rally, Self::Tattered, Self::Execute,
         Self::BloodDrink, Self::Desperado, Self::Deft, Self::Zanshin, Self::Crack, Self::Composure,
         Self::LastLight, Self::Leap, Self::Steady, Self::Mikiri,
         Self::Gale, Self::Cocktail,
+        Self::Bulwark, Self::Recoil, Self::Meteor, Self::Crush, Self::Resonance, Self::Elegance,
+        Self::Momentum, Self::Orb, Self::OrbFlow, Self::OrbBurst, Self::Hawk,
     ];
 
     /// 能出现的部位（头 1、身 2、手 4、腿 8）
@@ -77,6 +101,10 @@ impl ArmorPrefix {
             Self::BloodDrink | Self::Desperado | Self::Deft | Self::Zanshin | Self::Crack | Self::Composure => ARM,
             Self::LastLight | Self::Leap | Self::Steady | Self::Mikiri => LEG,
             Self::Gale | Self::Cocktail => ALL,
+            Self::Orb | Self::Resonance | Self::Elegance => HEAD,
+            Self::Bulwark | Self::Meteor | Self::Crush | Self::Momentum | Self::OrbFlow => BODY,
+            Self::OrbBurst => ARM,
+            Self::Recoil | Self::Hawk => LEG,
         }
     }
 
@@ -97,6 +125,9 @@ impl ArmorPrefix {
             Self::Desperado => "搏命", Self::Deft => "巧手", Self::Zanshin => "残心", Self::Crack => "碎骨",
             Self::Composure => "余裕", Self::LastLight => "回光", Self::Leap => "飞鸿", Self::Steady => "寸劲",
             Self::Mikiri => "见切", Self::Gale => "疾风", Self::Cocktail => "鸡尾酒",
+            Self::Bulwark => "壁垒", Self::Recoil => "反震", Self::Meteor => "坠星", Self::Crush => "碾压",
+            Self::Resonance => "狂乱共鸣", Self::Elegance => "优雅", Self::Momentum => "乘势", Self::Orb => "凝聚",
+            Self::OrbFlow => "涌流", Self::OrbBurst => "迸发", Self::Hawk => "盈满",
         }
     }
 
@@ -109,6 +140,9 @@ impl ArmorPrefix {
             Self::Deft => "Deft Hands", Self::Zanshin => "Zanshin", Self::Crack => "Bonebreaker",
             Self::Composure => "Composure", Self::LastLight => "Last Light", Self::Leap => "Skybound Leap",
             Self::Steady => "Quick Charge", Self::Mikiri => "Mikiri", Self::Gale => "Gale", Self::Cocktail => "Cocktail",
+            Self::Bulwark => "Bulwark", Self::Recoil => "Recoil", Self::Meteor => "Meteor Fall", Self::Crush => "Steamroller",
+            Self::Resonance => "Frenzied Resonance", Self::Elegance => "Elegance", Self::Momentum => "Momentum",
+            Self::Orb => "Orbit", Self::OrbFlow => "Orb Surge", Self::OrbBurst => "Orb Burst", Self::Hawk => "Brimming",
         }
     }
 
@@ -148,6 +182,17 @@ impl ArmorPrefix {
             Self::Mikiri => [1.0, 2.0, 3.0, 4.0],
             Self::Gale => [4.0, 6.0, 9.0, 12.0],
             Self::Cocktail => [1.0, 2.0, 3.0, 4.0],
+            Self::Bulwark => [3.0, 4.0, 5.0, 6.0],
+            Self::Recoil => [10.0, 14.0, 18.0, 25.0],
+            Self::Meteor => [20.0, 30.0, 40.0, 50.0],
+            Self::Crush => [50.0, 65.0, 80.0, 100.0],
+            Self::Resonance => [9.0, 12.0, 15.0, 21.0],
+            Self::Elegance => [2.0, 3.0, 4.0, 5.0],
+            Self::Momentum => [6.0, 7.0, 8.0, 10.0],
+            Self::Orb => [1.0, 2.0, 2.0, 3.0],
+            Self::OrbFlow => [6.0, 9.0, 12.0, 15.0],
+            Self::OrbBurst => [60.0, 90.0, 120.0, 160.0],
+            Self::Hawk => [1.0, 2.0, 3.0, 4.0],
         };
         v[t]
     }
@@ -160,10 +205,20 @@ impl ArmorPrefix {
             Self::Rage => [8.0, 10.0, 12.0, 15.0],
             Self::BloodDrink => [20.0, 30.0, 40.0, 60.0],
             Self::Composure => [5.0, 8.0, 11.0, 15.0],
+            Self::Bulwark => [2.0, 2.5, 3.0, 3.0],
+            Self::Orb => [5.0, 5.0, 7.0, 7.0],
             _ => [0.0; 4],
         };
         v[t]
     }
+
+    /// 法球上限（没戴凝聚时 1 颗，再加盈满）
+    pub fn orb_max(orb: Option<u8>, hawk: Option<u8>) -> u8 {
+        orb.map_or(1, |t| Self::Orb.value(t) as u8) + hawk.map_or(0, |t| Self::Hawk.value(t) as u8)
+    }
+    pub const ORB_MAX: u8 = 7;
+    pub const ELEGANCE_MAX: u8 = 10;
+    pub const MOMENTUM_MAX: u8 = 3;
 
     /// 余裕的回血百分比
     pub fn composure_hp(tier: u8) -> f32 {
@@ -212,6 +267,17 @@ impl ArmorPrefix {
                 format!("鸡尾酒：每 10 秒随机获得一种增益，持续 10 秒（攻击力 +{}% / 受到的伤害 -{}% / 精力恢复 +{} / 每秒回复 {}% 血量 / 每秒回复 {} 专注 / 削韧 +{}%）",
                     fmt(c[0]), fmt(c[1]), fmt(c[2]), fmt(c[3]), fmt(c[4]), fmt(c[5]))
             }
+            Self::Bulwark => format!("壁垒：防住攻击时积一层壁垒（最多 {v} 层），每层受到的伤害 -{w}%，10 秒没防御就散去"),
+            Self::Recoil => format!("反震：防住攻击后马上反击时放出全部壁垒，每层对周围敌人造成武器攻击力 {v}% 的冲击并削韧（没有壁垒按 1 层）"),
+            Self::Meteor => format!("坠星：跳跃攻击落地时震出冲击波，对周围敌人造成武器攻击力 {v}% 的伤害并削韧"),
+            Self::Crush => format!("碾压：翻滚不再无敌，改为冲撞周围敌人，造成武器攻击力 {v}% 的伤害并削韧（1 秒一次）"),
+            Self::Resonance => format!("狂乱共鸣：周围的敌人身上每有一种发作中的异常，受到的伤害 +{v}%"),
+            Self::Elegance => format!("优雅：战斗中每种手势做满 1 秒叠一层（最多 10 层），20 秒内攻击力每层 +{v}%"),
+            Self::Momentum => format!("乘势：近战命中积一层势（最多 3 层），每层下一次战技攻击力 +{v}%；被打中掉一层，满 3 层时的战技不会被打断"),
+            Self::Orb => format!("凝聚：施放魔法或祷告后生成一颗法球（最多 {v} 颗），每颗魔法、祷告的专注消耗 -{w}%，20 秒不施法散去"),
+            Self::OrbFlow => format!("涌流：每有一颗法球，魔法、祷告的攻击力 +{v}%（没有凝聚时最多 1 颗）"),
+            Self::OrbBurst => format!("迸发：法球满了之后的下一次施法射出全部法球，每颗对最近的敌人造成 {v} 点魔力伤害（没有凝聚时最多 1 颗）"),
+            Self::Hawk => format!("盈满：法球最多能多 {v} 颗"),
         }
     }
 
@@ -247,6 +313,17 @@ impl ArmorPrefix {
                 format!("{n}: Every 10 s, gain a random boon for 10 s (attack +{}% / damage taken -{}% / stamina recovery +{} / {}% HP per s / {} FP per s / poise damage +{}%)",
                     fmt(c[0]), fmt(c[1]), fmt(c[2]), fmt(c[3]), fmt(c[4]), fmt(c[5]))
             }
+            Self::Bulwark => format!("{n}: Blocking an attack adds a stack (up to {v}); each stack reduces damage taken by {w}%. Stacks fade after 10 s without blocking"),
+            Self::Recoil => format!("{n}: Countering right after a block releases all Bulwark stacks; each deals {v}% of weapon attack and poise damage to nearby enemies (1 stack without Bulwark)"),
+            Self::Meteor => format!("{n}: Landing a jump attack sends out a shockwave dealing {v}% of weapon attack and poise damage to nearby enemies"),
+            Self::Crush => format!("{n}: Rolls lose invincibility and instead ram nearby enemies for {v}% of weapon attack and poise damage (once per second)"),
+            Self::Resonance => format!("{n}: Nearby enemies take {v}% more damage for each active ailment on them"),
+            Self::Elegance => format!("{n}: In combat, holding each gesture for 1 s adds a stack (up to 10); attack +{v}% per stack for 20 s"),
+            Self::Momentum => format!("{n}: Melee hits build Momentum (up to 3); each stack gives the next skill +{v}% attack. Getting hit removes a stack; at 3 stacks the skill cannot be interrupted"),
+            Self::Orb => format!("{n}: Casting a spell creates an orb (up to {v}); each orb reduces sorcery and incantation FP cost by {w}%. Orbs fade after 20 s without casting"),
+            Self::OrbFlow => format!("{n}: Sorcery and incantation attack +{v}% per orb (1 orb max without Orbit)"),
+            Self::OrbBurst => format!("{n}: When orbs are full, the next cast fires them all; each deals {v} magic damage to the nearest enemy (1 orb max without Orbit)"),
+            Self::Hawk => format!("{n}: Orb limit +{v}"),
         }
     }
 

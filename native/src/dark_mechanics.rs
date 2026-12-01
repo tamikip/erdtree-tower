@@ -43,6 +43,8 @@ static PLAYER_SPEED_BITS: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 static VANILLA_DODGING: AtomicBool = AtomicBool::new(false);
 /// `ChrIns_PrePhysicsSafe` 是否需要赋予无敌帧（飞鸿或见切保护窗）
 static CUSTOM_IFRAME: AtomicBool = AtomicBool::new(false);
+/// `ChrIns_PrePhysicsSafe` 是否剥夺原版翻滚无敌帧（防具主词条「碾压」）
+static STRIP_ROLL_IFRAME: AtomicBool = AtomicBool::new(false);
 
 /// 在动画更新前写入玩家动作速度（仅高于当前值时生效，避免压低影弓等已有加速）
 pub fn pre_behavior(_: &FD4TaskData) {
@@ -78,6 +80,8 @@ pub fn pre_physics(_: &FD4TaskData) {
     VANILLA_DODGING.store(vanilla, Ordering::Relaxed);
     if CUSTOM_IFRAME.load(Ordering::Relaxed) {
         flags.set_dodging(true);
+    } else if STRIP_ROLL_IFRAME.load(Ordering::Relaxed) {
+        flags.set_dodging(false);
     }
 }
 
@@ -722,6 +726,7 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
             eng.combat_key = None;
             PLAYER_SPEED_BITS.store(f32::NAN.to_bits(), Ordering::Relaxed);
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
+            STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
         }
     });
 }
@@ -737,6 +742,7 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
         let Some(player) = world.main_player.as_ref() else {
             PLAYER_SPEED_BITS.store(f32::NAN.to_bits(), Ordering::Relaxed);
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
+            STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
             return;
         };
         let handle = player.chr_ins.field_ins_handle;
@@ -753,6 +759,7 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
             eng.mikiri_ward_until = None;
             PLAYER_SPEED_BITS.store(f32::NAN.to_bits(), Ordering::Relaxed);
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
+            STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
             return;
         }
 
@@ -827,6 +834,7 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
         let custom_iframe = eng.leap_until.is_some_and(|t| now < t)
             || eng.mikiri_ward_until.is_some_and(|t| now < t);
         CUSTOM_IFRAME.store(custom_iframe, Ordering::Relaxed);
+        STRIP_ROLL_IFRAME.store(in_active_run && super::armor_mechanics::strip_roll_iframe(), Ordering::Relaxed);
 
         // 4. 聚合玩家动作速度倍率发布给 ChrIns_PreBehavior
         let mut mult = 1.0f32;

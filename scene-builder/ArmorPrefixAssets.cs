@@ -5,9 +5,9 @@ using System.Globalization;
 /// 数值与 src/armor_prefix.rs 的 value / value2 / cocktail 同步；运行时由 native/src/armor_mechanics.rs 按条件挂上、摘下。
 /// 只在 SpEffectParam 里加行（重复运行先去掉上一次生成的），其他表逐字节不变；写出 scene-assets/armor-prefix-rows.tsv 供测试核对。
 static class ArmorPrefixAssets {
-    public const int First=9897000;
+    public const int First=9910000;
     // 顺序与 ArmorPrefix::ALL 一致
-    static readonly string[] Names=["静心","血涌","背水","绝境","泡盾","破绽","怒意","转念","反扑","残躯","处刑","饮血","搏命","巧手","残心","碎骨","余裕","回光","飞鸿","寸劲","见切","疾风","鸡尾酒"];
+    static readonly string[] Names=["静心","血涌","背水","绝境","泡盾","破绽","怒意","转念","反扑","残躯","处刑","饮血","搏命","巧手","残心","碎骨","余裕","回光","飞鸿","寸劲","见切","疾风","鸡尾酒","壁垒","反震","坠星","碾压","狂乱共鸣","优雅","乘势","凝聚","涌流","迸发","盈满"];
     static int Index(string name)=>Array.IndexOf(Names,name) is var i and >=0?i:throw new Exception($"Unknown prefix {name}");
     static readonly string[] Cut=["neutralDamageCutRate","slashDamageCutRate","blowDamageCutRate","thrustDamageCutRate","magicDamageCutRate","fireDamageCutRate","thunderDamageCutRate","darkDamageCutRate"];
     static readonly string[] Attack=["physicsAttackPowerRate","magicAttackPowerRate","fireAttackPowerRate","thunderAttackPowerRate","darkAttackPowerRate"];
@@ -22,7 +22,8 @@ static class ArmorPrefixAssets {
         var defs=Environment.GetEnvironmentVariable("TOWER_PARAMDEFS")??"work/SoulsRandomizers/diste/Defs";
         var def=PARAMDEF.XmlDeserialize(Path.Combine(defs,"SpEffect.xml"));
         var effects=PARAM.Read(file.Bytes);effects.ApplyParamdef(def);
-        bool Ours(PARAM.Row r)=>r.ID>=First&&r.ID<First+Names.Length*100;
+        bool LegacyOurs(PARAM.Row r)=>r.ID>=9897000&&r.ID<9899500&&r.Name?.StartsWith("Tower armor prefix ")==true;
+        bool Ours(PARAM.Row r)=>(r.ID>=First&&r.ID<First+Names.Length*100)||LegacyOurs(r);
         if(effects.Rows.Any(r=>Ours(r)&&r.Name?.StartsWith("Tower armor prefix ")!=true))throw new Exception("Armor prefix ID collision");
         int removed=effects.Rows.RemoveAll(Ours);
         var rows=effects.Rows.ToDictionary(r=>r.ID);
@@ -30,8 +31,10 @@ static class ArmorPrefixAssets {
         // 虚血（玛莲妮亚的大卢恩）：stateInfo 449
         var rallySource=effects.Rows.Where(r=>Convert.ToInt32(r["stateInfo"].Value)==449).OrderBy(r=>r.ID).FirstOrDefault()??throw new Exception("No regain (stateInfo 449) effect");
         var manifest=new List<string>{"# 编号\t前缀\t品质\tk\t说明"};
-        PARAM.Row Add(string name,int tier,int k,PARAM.Row source,string note) {
-            int id=First+Index(name)*100+tier*10+k;
+        PARAM.Row Add(string name,int tier,int k,PARAM.Row source,string note)=>AddAt(name,tier*10+k,tier,k,source,note);
+        PARAM.Row AddAt(string name,int offset,int tier,int k,PARAM.Row source,string note) {
+            if(offset<0||offset>=100)throw new Exception($"Offset out of range {name} {offset}");
+            int id=First+Index(name)*100+offset;
             var r=new PARAM.Row(source){ID=id,Name=$"Tower armor prefix {name} {tier} {k}"};
             foreach(var (f,v) in new (string,object)[]{("iconId",-1),("effectEndurance",-1f),("spCategory",0),("categoryPriority",0),("saveCategory",-1),("dontDeleteOnDead",0)})Set(r,f,v);
             effects.Rows.Add(r);manifest.Add($"{id}\t{name}\t{tier}\t{k}\t{note}");return r;
@@ -73,6 +76,27 @@ static class ArmorPrefixAssets {
             {var r=Add("鸡尾酒",t,1,blank,"减伤");Cuts(r,1-c[1]/100);}
             {var r=Add("鸡尾酒",t,2,blank,"精力恢复");Set(r,"staminaRecoverChangeSpeed",(int)c[2]);}
             {var r=Add("鸡尾酒",t,5,blank,"削韧");Set(r,"saAttackPowerRate",(float)(1+c[5]/100));}
+            // 壁垒：k = 层数 − 1
+            for(int k=0;k<(int)V(3,4,5,6)[t];k++){var r=Add("壁垒",t,k,blank,$"{k+1} 层");Cuts(r,1-(k+1)*V(2,2.5,3,3)[t]/100);}
+            // 狂乱共鸣：挂在敌人身上，k = 异常种数 − 1
+            for(int k=0;k<6;k++){var r=Add("狂乱共鸣",t,k,blank,$"{k+1} 种异常");Cuts(r,1+(k+1)*V(9,12,15,21)[t]/100);}
+            // 优雅：k = 层数 − 1
+            for(int k=0;k<10;k++){var r=Add("优雅",t,k,blank,$"{k+1} 层");Attacks(r,1+(k+1)*V(2,3,4,5)[t]/100);}
+            // 乘势：k = 层数 − 1，战技攻击力（照血涌的战技行）；k=3 满层战技霸体
+            for(int k=0;k<3;k++) {
+                var r=Add("乘势",t,k,rows[312310],$"{k+1} 层：战技");
+                foreach(var e in new[]{"physics","magic","fire","thunder","dark"})Set(r,e+"AttackRate",(float)(1+(k+1)*V(6,7,8,10)[t]/100));
+                foreach(var target in new[]{"Player","Enemy"})foreach(var e in new[]{"Physics","Magic","Fire","Thunder","Dark"})Set(r,$"atk{target}DmgCorrectRate_{e}",1f);
+            }
+            {var r=Add("乘势",t,3,blank,"满层战技不被打断");Set(r,"toughnessDamageCutRate",0f);}
+            // 凝聚：k = 法球数 − 1，魔法、祷告专注消耗
+            for(int k=0;k<7;k++){var r=Add("凝聚",t,k,blank,$"{k+1} 颗");foreach(var f in new[]{"magicConsumptionRate","miracleConsumptionRate"})Set(r,f,(float)(1-(k+1)*V(5,5,7,7)[t]/100));}
+            // 涌流：编号偏移 品质 × 14 + 祷告 × 7 + (法球数 − 1)，照血涌的魔法 / 祷告行
+            foreach(var (kind,template,what) in new[]{(0,330010,"魔法"),(1,330500,"祷告")})for(int n=1;n<=7;n++) {
+                var r=AddAt("涌流",t*14+kind*7+n-1,t,n,rows[template],$"{n} 颗：{what}");
+                foreach(var e in new[]{"physics","magic","fire","thunder","dark"})Set(r,e+"AttackRate",(float)(1+n*V(6,9,12,15)[t]/100));
+                foreach(var target in new[]{"Player","Enemy"})foreach(var e in new[]{"Physics","Magic","Fire","Thunder","Dark"})Set(r,$"atk{target}DmgCorrectRate_{e}",1f);
+            }
         }
         effects.Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));
         var before=PARAM.Read(originals[file.Name]);before.ApplyParamdef(def);

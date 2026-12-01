@@ -58,10 +58,10 @@
 血狂：每次攻击消耗 1% 血量，攻击力 +3%（最多 10 层，受伤或停手 5 秒清空）	血狂：每次攻擊消耗 1% 血量，攻擊力 +3%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: each attack costs 1% HP for +3% attack (up to 10 stacks; reset when hit or after 5s idle)
 血狂：每次攻击消耗 1% 血量，攻击力 +4%（最多 10 层，受伤或停手 5 秒清空）	血狂：每次攻擊消耗 1% 血量，攻擊力 +4%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: each attack costs 1% HP for +4% attack (up to 10 stacks; reset when hit or after 5s idle)
 血狂：每次攻击消耗 1% 血量，攻击力 +5%（最多 10 层，受伤或停手 5 秒清空）	血狂：每次攻擊消耗 1% 血量，攻擊力 +5%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: each attack costs 1% HP for +5% attack (up to 10 stacks; reset when hit or after 5s idle)
-渴血：附近触发出血后 30 秒内，命中回复 1.5% 血量	渴血：附近觸發出血後 30 秒內，命中回復 1.5% 血量	Bloodthirst: for 30s after a nearby blood loss, hits restore 1.5% HP
-渴血：附近触发出血后 30 秒内，命中回复 2% 血量	渴血：附近觸發出血後 30 秒內，命中回復 2% 血量	Bloodthirst: for 30s after a nearby blood loss, hits restore 2% HP
-渴血：附近触发出血后 30 秒内，命中回复 2.5% 血量	渴血：附近觸發出血後 30 秒內，命中回復 2.5% 血量	Bloodthirst: for 30s after a nearby blood loss, hits restore 2.5% HP
-渴血：附近触发出血后 30 秒内，命中回复 3% 血量	渴血：附近觸發出血後 30 秒內，命中回復 3% 血量	Bloodthirst: for 30s after a nearby blood loss, hits restore 3% HP
+渴血：附近触发出血后 30 秒内，命中回复 1.5% 血量	渴血：附近觸發出血後 30 秒內，命中回復 1.5% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 1.5% HP
+渴血：附近触发出血后 30 秒内，命中回复 2% 血量	渴血：附近觸發出血後 30 秒內，命中回復 2% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 2% HP
+渴血：附近触发出血后 30 秒内，命中回复 2.5% 血量	渴血：附近觸發出血後 30 秒內，命中回復 2.5% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 2.5% HP
+渴血：附近触发出血后 30 秒内，命中回复 3% 血量	渴血：附近觸發出血後 30 秒內，命中回復 3% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 3% HP
 瘟疫爆发：命中中毒 / 腐败的敌人时引爆，造成其最大血量 3% / 5% 的伤害（首领减半）	瘟疫爆發：命中中毒 / 腐敗的敵人時引爆，造成其最大血量 3% / 5% 的傷害（首領減半）	Plague Burst: hitting a poisoned / rotting foe detonates it for 3% / 5% of its max HP (halved on bosses)
 瘟疫爆发：命中中毒 / 腐败的敌人时引爆，造成其最大血量 4% / 6% 的伤害（首领减半）	瘟疫爆發：命中中毒 / 腐敗的敵人時引爆，造成其最大血量 4% / 6% 的傷害（首領減半）	Plague Burst: hitting a poisoned / rotting foe detonates it for 4% / 6% of its max HP (halved on bosses)
 瘟疫爆发：命中中毒 / 腐败的敌人时引爆，造成其最大血量 5% / 7% 的伤害（首领减半）	瘟疫爆發：命中中毒 / 腐敗的敵人時引爆，造成其最大血量 5% / 7% 的傷害（首領減半）	Plague Burst: hitting a poisoned / rotting foe detonates it for 5% / 7% of its max HP (halved on bosses)

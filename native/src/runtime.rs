@@ -3792,7 +3792,7 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         let enabled=embers.contains(&frost)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&frost));
         super::frost_shackle::observe(world,key,&foes,enabled);
         super::spirit_affixes::tick(world,&foes,true);
-        super::armor_mechanics::observe(world,&foes);
+        super::armor_mechanics::observe(world,&foes,true);
         super::weapon_mechanics::observe(world,&foes,true);
         let shatter=erdtree_tower::embers::Ember::Shatter;
         let shatter_on=embers.contains(&shatter)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&shatter));
@@ -3894,7 +3894,7 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     let key=(run.seed,run.act,id);
     if let Some(link)=state.party.as_ref(){super::frost_shackle::receive(world,key,&foes,&link.event.frost_shackles);}
     super::spirit_affixes::tick(world,&foes,false);
-    super::armor_mechanics::observe(world,&foes);
+    super::armor_mechanics::observe(world,&foes,false);
     super::weapon_mechanics::observe(world,&foes,false);
     let keeper=run.ember_stacks.level(erdtree_tower::embers::Ember::SpiritKeeper);
     let flasks=state.flasks.as_ref().map(|f|f.total());
