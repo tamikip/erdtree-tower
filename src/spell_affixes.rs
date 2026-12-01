@@ -15,9 +15,12 @@ static BY_BASE:LazyLock<HashMap<u32,Vec<usize>>>=LazyLock::new(||{
 pub fn variant(id:u32)->Option<&'static Variant>{BY_ID.get(&id).map(|i|&VARIANTS[*i])}
 pub fn base(id:u32)->u32{variant(id).map_or(id,|v|v.base)}
 pub fn supported(id:u32)->bool {BY_BASE.contains_key(&base(id))}
+/// 这个法术（不论哪种前缀）本局是否已经拿到过：同一个魔法 / 祷告拿到后不再以别的前缀出现
+pub fn owned(run:&Run,id:u32)->bool {let b=base(id);run.claimed_items.iter().any(|c|base(*c)==b)}
 pub fn roll(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32> {
     let Some(rows)=BY_BASE.get(&base(id)) else{return Some(id);};
     if !run.spell_affixes{return Some(id);}
+    if !repeat&&owned(run,id){return None;}
     let value=crate::mix(run.reward_seed()^entropy^u64::from(id)^0x5ae11)%100;
     let mut remaining=value as u32;let mut tier=3;
     for (i,odds) in crate::affixes::quality_odds(run).into_iter().enumerate(){if remaining<odds{tier=i as u8;break;}remaining-=odds;}
@@ -50,6 +53,20 @@ mod tests {
             assert_eq!(crate::dlc::is_dlc_item(selected),crate::dlc::is_dlc_item(id));
             assert_eq!(roll(&Run::decode(&run.encode().unwrap()).unwrap(),id,42,false,min),Some(selected));
         }}
+    }
+    #[test]
+    fn a_spell_owned_under_one_prefix_is_never_offered_again() {
+        let mut run=Run::new(4,crate::Class::Astrologer);run.spell_affixes=true;
+        let id=0x40000000|4000;let first=VARIANTS[BY_BASE[&id][0]].item.id;
+        assert!(!owned(&run,id));
+        run.claimed_items.push(first);
+        assert!(owned(&run,id)&&owned(&run,first));
+        assert!(BY_BASE[&id].iter().all(|i|owned(&run,VARIANTS[*i].item.id)),"every prefix counts as the same spell");
+        assert_eq!(roll(&run,id,3,false,0),None);
+        for node in 0..run.nodes.len() {
+            assert!(crate::rewards::offers_for_spell_test(&run,node).iter().all(|r|!matches!(r,crate::Reward::Item(i) if base(*i)==id)));
+        }
+        assert!(crate::elite::offers(&run,0).iter().all(|r|!matches!(r,crate::Reward::Item(i) if base(*i)==id)));
     }
     #[test]
     fn old_runs_keep_original_spells_and_claimed_variants_are_not_repeated() {

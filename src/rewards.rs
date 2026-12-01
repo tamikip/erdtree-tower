@@ -446,6 +446,8 @@ pub(crate) fn before_expansion(run:&Run,node:usize)->Vec<Reward> {
     let mut offers=ranked(run,node,true,&OLD_CATALOG);offers.truncate(3);
     while offers.len()<3 {offers.push(Reward::Gold(75));} offers
 }
+#[cfg(test)]
+pub(crate) fn offers_for_spell_test(run:&Run,node:usize)->Vec<Reward> {ranked_pool(run,node,true,&CATALOG,false)}
 fn ranked(run:&Run,node:usize,spirits:bool,catalog:&[Item])->Vec<Reward> {
     ranked_pool(run,node,spirits,catalog,false)
 }
@@ -454,7 +456,7 @@ fn ranked_pool(run:&Run,node:usize,spirits:bool,catalog:&[Item],base_only:bool)-
     for (index,kind) in [ItemKind::Weapon,ItemKind::Armor,ItemKind::Sorcery,ItemKind::Incantation,ItemKind::Spirit,ItemKind::Talisman,ItemKind::Tool].into_iter().enumerate() {
         if kind==ItemKind::Tool&&!base_only {continue;}
         if kind==ItemKind::Spirit&&!spirits {continue;}
-        let pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed(run.class)&&!run.claimed_items.contains(&item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
+        let pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed(run.class)&&!crate::spell_affixes::owned(run,item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
         if !pool.is_empty() {
             let roll=crate::mix(run.reward_seed()^(node as u64*97+index as u64+1234));
             let choice=if kind==ItemKind::Weapon&&!run.preferences().is_empty() {Some(crate::weapon_training::pick_many(&pool.iter().map(|i|i.id).collect::<Vec<_>>(),roll,run.preferences(),None))}else{None};

@@ -464,6 +464,8 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
     crate::map_ink::new_layer(run.visited.len());
     let selecting=crate::map_ink::selecting();
     let available = run.available();
+    // HansFix 调试：路线图任意房间可选（只在本来就能选房间的时候放开）
+    let available=if crate::debug_menu::free_route()&&!available.is_empty() {(0..run.nodes.len()).collect::<Vec<_>>()} else {available};
     stall_diagnostic(ui.time(),run,ready,selecting,&available,ballots.len());
     let origin = ui.cursor_screen_pos();
     let content = ui.content_region_avail();

@@ -36,7 +36,7 @@ pub fn boss_offers(run:&Run,node:usize)->Vec<Reward> {
     result
 }
 fn old_boss_items(run:&Run,node:usize)->Vec<u32> {
-    let mut items:Vec<_>=LEGENDARY.iter().copied().filter(|id|crate::dlc::item_allowed(*id)).filter(|id|!run.claimed_items.contains(id)||rewards::lookup(*id).is_some_and(|i|i.kind==rewards::ItemKind::Weapon)).collect();
+    let mut items:Vec<_>=LEGENDARY.iter().copied().filter(|id|crate::dlc::item_allowed(*id)).filter(|id|!crate::spell_affixes::owned(run,*id)||rewards::lookup(*id).is_some_and(|i|i.kind==rewards::ItemKind::Weapon)).collect();
     items.sort_by_key(|id|(run.claimed_items.contains(id),crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^u64::from(*id)^0xb055)));
     items
 }
@@ -45,7 +45,7 @@ fn old_boss_offers(run:&Run,node:usize)->Vec<Reward> {
 }
 pub fn offers(run:&Run,node:usize)->Vec<Reward> {
     let mut result=legendary_offers(run,node);
-    let items:Vec<_>=EPIC.iter().chain(LEGENDARY).copied().filter(|id|crate::dlc::item_allowed(*id)&&!run.claimed_items.contains(id)&&rewards::lookup(*id).is_some_and(|i|i.kind.allowed(run.class)&&!(run.law.lone_wolf()&&i.kind==rewards::ItemKind::Spirit))).collect();
+    let items:Vec<_>=EPIC.iter().chain(LEGENDARY).copied().filter(|id|crate::dlc::item_allowed(*id)&&!crate::spell_affixes::owned(run,*id)&&rewards::lookup(*id).is_some_and(|i|i.kind.allowed(run.class)&&!(run.law.lone_wolf()&&i.kind==rewards::ItemKind::Spirit))).collect();
     let roll=crate::mix(run.reward_seed()^node as u64^0xe91c);
     if !items.is_empty() {
         result[0]=Reward::Item(crate::weapon_training::reward(run,&items,roll));
@@ -53,7 +53,7 @@ pub fn offers(run:&Run,node:usize)->Vec<Reward> {
     result
 }
 pub(crate) fn legendary_offers(run:&Run,node:usize)->Vec<Reward> {
-    let items:Vec<_>=LEGENDARY.iter().copied().filter(|id|crate::dlc::item_allowed(*id)&&!run.claimed_items.contains(id)&&rewards::lookup(*id).is_some_and(|i|i.kind.allowed(run.class)&&!(run.law.lone_wolf()&&i.kind==rewards::ItemKind::Spirit))).collect();
+    let items:Vec<_>=LEGENDARY.iter().copied().filter(|id|crate::dlc::item_allowed(*id)&&!crate::spell_affixes::owned(run,*id)&&rewards::lookup(*id).is_some_and(|i|i.kind.allowed(run.class)&&!(run.law.lone_wolf()&&i.kind==rewards::ItemKind::Spirit))).collect();
     let buffs=available_buffs(run);
     let roll=crate::mix(run.reward_seed()^node as u64^0xe117e);
     vec![if items.is_empty(){Reward::Gold(5000)}else{Reward::Item(crate::weapon_training::reward(run,&items,roll))},

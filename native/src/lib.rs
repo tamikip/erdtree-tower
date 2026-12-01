@@ -103,6 +103,7 @@ mod dance_art;
 mod notice_ui;
 mod reward_ui;
 mod random_ashes;
+mod ashes;
 mod contracts;
 mod rooms;
 mod scarabs;
@@ -555,9 +556,15 @@ impl ImguiRenderLoop for TowerPreview {
         hudhook::BeforeWndProc::Continue
     }
 
-    fn message_filter(&self, _: &Io) -> MessageFilter {
+    fn message_filter(&self, io: &Io) -> MessageFilter {
         if input::dance_input_active(){return MessageFilter::InputAll;}
         let player_present = SNAPSHOT.lock().is_ok_and(|snapshot| snapshot.is_some());
+        // HansFix：调试台开着时不挡游戏的键盘（开关背包、菜单照常），只拦鼠标；打字时才拦键盘；游戏菜单打开时全部放开
+        if debug_menu::open()&&input::foreground()&&player_present&&!run_screen::active()&&!dance_ui::active() {
+            return if io.want_text_input {MessageFilter::InputAll}
+                else if input::menu_input_active() {MessageFilter::empty()}
+                else {MessageFilter::InputMouse|MessageFilter::InputRawMouse};
+        }
         if input::foreground()&&runtime::with_view(|view| input::capture_route(self.visible, player_present, view)
             ||self.map_preview&&player_present&&map_preview_available(view)).unwrap_or(false)
         {
@@ -704,6 +711,8 @@ impl ImguiRenderLoop for TowerPreview {
         tears::draw_hud(ui,&mut |icon|rewards.icon(icon),!run_screen&&!self.map_preview);
         if options::pressed(ui,Hotkey::Debug) {debug_menu::toggle();}
         self.debug.draw(ui,view.as_ref());
+        // HansFix 固有战技测试：PgUp/PgDn 等热键与屏幕提示（只在调试模式下开启测试后生效）
+        ashes::hotkeys(ui);ashes::draw_hud(ui);
         // 战斗顶部 HUD（原指南针位置：Boss 词条、护盾预警、苦难律法限时）
         let hud_visible=native_hud_visible();
         let mut top_y=(24.0*(ui.io().display_size[1]/1080.0).clamp(0.65,1.8)).max(ui.io().display_size[1]*0.02);

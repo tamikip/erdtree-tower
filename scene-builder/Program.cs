@@ -31,6 +31,9 @@ if(args.Length==4&&args[3]=="ember-item-text") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     EmberPickupAssets.WriteItemText(args[2],args[1]);return;
 }
+// HansFix 失色战灰图标：SceneBuilder <game> <output> <scene-assets> somber-icon-menu
+if(args.Length==4&&args[3]=="somber-icon-ids") {SomberIconIdAssets.Patch(args[2],args[1],Path.Combine(args[2],"somber-ashes.tsv"));return;}
+if(args.Length==4&&args[3]=="somber-icon-menu") {Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));SomberIconAssets.PatchMenu(args[2],args[1]);return;}
 if(args.Length==5&&args[3]=="somber-ashes") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     SomberAshAssets.Build(args[0],args[2],args[1],args[4]);return;
@@ -103,6 +106,7 @@ if(args.Length==5&&args[3]=="hoarah-sfx-patch") {HoarahSfxAssets.Patch(args[0],a
 if(args.Length==4&&args[3] is "ember-spell-patch" or "ember-spell-verify") {EmberSpellDamage.Patch(args[2],args[1],args[3]=="ember-spell-verify");return;}
 if(args.Length==4&&args[3]=="golden-shield-patch") {BossAffixAssets.PatchGolden(args[2],args[1]);return;}
 if(args.Length==4&&args[3]=="skill-damage-fix") {SkillDamageFixAssets.Patch(args[2],args[1]);return;}
+if(args.Length==4&&args[3]=="affix-defense-patch") {AffixDefenseAssets.Patch(args[2],args[1]);return;}
 if(args.Length==4&&args[3]=="portal-minimal-patch") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     PortalArchAssets.Patch(args[0],args[2],args[1],true);return;

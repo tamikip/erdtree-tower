@@ -4,7 +4,7 @@ use hudhook::imgui::{Condition,Ui};
 use erdtree_tower::{NodeKind,Run,contracts::Kind,embers::Ember,law::{Law,NODES}};
 use crate::enemies::Enemy;
 
-pub enum Command {EventTest(erdtree_tower::events::Draw),MausoleumTest,BossTest(u16),RadahnTest,EndBossTest,ChainTest(u32),Jump(usize),Act(u8),Oath(Kind,u8),Ember(Ember,bool),Law(Law),Item(u32),SpiritItem(u32),Heal,Runes(u32),Cheats(bool,bool),InstantBreak(bool)}
+pub enum Command {EventTest(erdtree_tower::events::Draw),MausoleumTest,BossTest(u16),RadahnTest,EndBossTest,ChainTest(u32),Jump(usize),Act(u8),Oath(Kind,u8),Ember(Ember,bool),Law(Law),Item(u32),SpiritItem(u32),Heal,Runes(u32),Cheats(bool,bool),InstantBreak(bool),AshProbe}
 
 // tower-debug.enable 文件，或启动参数 debug=1（启动器的「调试模式」）
 static ENABLED:LazyLock<bool>=LazyLock::new(||crate::LOG_PATH.with_file_name("tower-debug.enable").exists()||crate::options::get().debug);
@@ -136,6 +136,9 @@ pub fn apply_cheats(party:bool) {
 static ROSTER:Mutex<Option<Vec<Enemy>>>=Mutex::new(None);
 
 pub fn enabled()->bool {*ENABLED}
+/// HansFix 调试：路线图上任意房间都能直接选（不在可选范围时先按「跳到节点」补好路径，旅程标为调试旅程）。只在单人生效
+static FREE_ROUTE:AtomicBool=AtomicBool::new(false);
+pub fn free_route()->bool {enabled()&&FREE_ROUTE.load(Ordering::Relaxed)&&PARTY_ROLE.load(Ordering::Relaxed)==0}
 pub fn open()->bool {OPEN.load(Ordering::Relaxed)}
 pub fn toggle() {
     if !enabled() {return;}
@@ -147,6 +150,8 @@ fn ime_here(ui:&Ui) {
     if ui.is_item_active() {let min=ui.item_rect_min();let max=ui.item_rect_max();hudhook::set_ime_position(min[0],max[1]);}
 }
 fn send(command:Command) {if let Ok(mut queue)=QUEUE.lock(){queue.push_back(command);}}
+/// HansFix：获得物品、加卢恩、回满、复制战技测试武器这几类不改旅程进度的命令，营地、准备区、测伤人偶房里也立刻执行（不必等开战）
+pub fn take_item()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|matches!(c,Command::Item(_)|Command::Runes(_)|Command::Heal|Command::AshProbe))?;queue.remove(index)}
 pub fn take()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|!matches!(c,Command::EventTest(_)|Command::MausoleumTest|Command::BossTest(_)|Command::RadahnTest|Command::EndBossTest|Command::ChainTest(_)))?;queue.remove(index)}
 pub fn take_test()->Option<Command> {
     let mut queue=QUEUE.lock().ok()?;
@@ -221,6 +226,7 @@ impl Menu {
             let Some(run)=view.run.as_ref() else {ui.text(crate::i18n::t("尚未开始旅程：在大赐福开始新局后再使用"));return;};
             ui.text(crate::i18n::t(format!("第 {} 幕 · 已走 {} 层 · {:?}{}",run.act,run.visited.len(),run.phase,if run.debug{" · 调试旅程"}else{""})));
             if let Some(_bar)=ui.tab_bar("##debug-tabs") {
+                if let Some(_tab)=ui.tab_item("固有战技测试") {crate::ashes::draw_tab(ui,&mut ||send(Command::AshProbe),&mut |id|send(Command::Item(id)));}
                 if let Some(_tab)=ui.tab_item("Boss") {self.boss_tests(ui,view,run);}
                 if let Some(_tab)=ui.tab_item("骨灰") {self.spirit_tests(ui,view,run);}
                 if let Some(_tab)=ui.tab_item("战斗") {self.combat(ui,run);}
@@ -315,6 +321,9 @@ impl Menu {
         });
     }
     fn combat(&mut self,ui:&Ui,run:&Run) {
+        let mut free=FREE_ROUTE.load(Ordering::Relaxed);
+        if ui.checkbox(crate::i18n::t("路线图任意房间可选（点哪去哪，旅程标为调试旅程；仅单人）"),&mut free) {FREE_ROUTE.store(free,Ordering::Relaxed);crate::log(format!("DEBUG_MENU free_route={free}"));}
+        ui.separator();
         ui.text(crate::i18n::t("跳到节点（路线图上会变成可选）"));
         ui.child_window("##debug-nodes").size([0.0,220.0]).build(|| {
             for layer in 0..run.floors() {

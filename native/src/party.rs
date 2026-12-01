@@ -14,8 +14,11 @@ const PEER_RETRY_LIMIT:usize=32;
 /// 胜利/领奖状态低频补发间隔：防 Steam 会话静默重建丢失一次性可靠消息导致传送门软锁或炸房
 const VICTORY_RESEND_INTERVAL:Duration=Duration::from_millis(1500);
 
+/// 房主上一次广播的全队丢弃装备列表
+static LAST_DROPS:std::sync::Mutex<Vec<(u64,erdtree_tower::party_game::DroppedItem)>>=std::sync::Mutex::new(Vec::new());
+
 fn is_critical_order(order:&Order)->bool {
-    !matches!(order,Order::ForceEnd|Order::Stop(_)|Order::MapDrawing(_)|Order::Titles(_)|Order::FrostShackles{..}|Order::ChariotPose{..}|Order::Votes{..})
+    !matches!(order,Order::ForceEnd|Order::Stop(_)|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_)|Order::FrostShackles{..}|Order::ChariotPose{..}|Order::Votes{..})
 }
 
 #[derive(Default)]
@@ -517,7 +520,7 @@ impl Link {
         let session=self.config.session;
         match command {
             Send::Broadcast(order) if self.host()=>{
-                let best_effort=matches!(order,Order::ForceEnd|Order::MapDrawing(_)|Order::Titles(_));
+                let best_effort=matches!(order,Order::ForceEnd|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_));
                 let critical=is_critical_order(&order);
                 let bytes=Payload::Order{session,order}.encode()?;
                 let now=Instant::now();
@@ -717,6 +720,7 @@ impl Link {
             Order::PausePrepare{..}|Order::PauseCommit{..}|Order::PauseAbort{..}|Order::LeaveReady{..}|Order::ResumeReady{..}=>return Ok(false),
             _=>{},
         }
+        if let Order::Drops(list)=order {if !self.host(){super::card_affixes::set_teammate_drops(self.config.player,list);}return Ok(false);}
         if self.event.pause.ticket.is_some()&&!matches!(order,Order::ForceEnd|Order::Stop(_)){return Ok(false);}
         if let Order::MapDrawing(canvas)=order {return Ok(!self.host()&&self.drawing.receive(canvas.clone(),self.config.player));}
         if matches!(order,Order::ForceEnd){return Ok(!self.host());}
@@ -986,7 +990,7 @@ impl Link {
                 report.flask_uses=self.law_flasks.uses;
                 report.leech_hits=super::leech::report().filter(|h|h.key.0==run.seed&&h.key.1==run.act&&run.phase==erdtree_tower::Phase::Combat{id:h.key.2});
                 report.has_stonesword_key=unsafe {eldenring::cs::PlayerIns::local_player()}.is_ok_and(|p|super::loot::count(unsafe {p.player_game_data.as_ref()},0x40001f40)>0);
-                report.rest_end=rest_end;report.portal=self.portal&&self.victory;report.title=self.title;
+                report.rest_end=rest_end;report.portal=self.portal&&self.victory;report.title=self.title;report.drops=super::card_affixes::party_drops();
                 report.event_request=self.event.request;report.event_bound=self.event.bound;report.event_applied=self.event.applied;
                 report.trial_choice=self.event.trial_choice;report.storm_choice=self.event.storm_choice;report.storm_finish=self.event.storm_finish;
                 report.chariot_ready=self.event.chariot_ready;
@@ -1000,7 +1004,7 @@ impl Link {
                 let mut report=if at_hub&&alive {Report::at_hub(self.epoch)}else{Report::unavailable(self.epoch)};
                 report.pause_saved=self.event.pause.ticket.filter(|_|self.event.pause.saved);
                 report.resume=self.event.pause.resume.clone();
-                report.rest_end=rest_end;report.title=self.title;
+                report.rest_end=rest_end;report.title=self.title;report.drops=super::card_affixes::party_drops();
                 if self.host(){let _=self.gate.report(self.config.player,report);}else if let Err(e)=self.send(Send::Report(report)){self.stop(e);}
             }
         }
@@ -1038,6 +1042,15 @@ impl Link {
             titles.sort_unstable();
             if titles!=self.titles {
                 match self.send(Send::Broadcast(Order::Titles(titles.clone()))) {Ok(())=>self.titles=titles,Err(e)=>ignored(0,&format!("称号同步发送失败，稍后重试：{e}"))}
+            }
+            // 丢下的装备：汇总全队（含房主自己）最近丢下的动态词条装备，有变化就广播，捡到的人沿用原词条
+            let drops=self.gate.drops();
+            if LAST_DROPS.lock().is_ok_and(|last|*last!=drops) {
+                super::card_affixes::set_teammate_drops(self.config.player,&drops);
+                match self.send(Send::Broadcast(Order::Drops(drops.clone()))) {
+                    Ok(())=>{if let Ok(mut last)=LAST_DROPS.lock(){*last=drops;}},
+                    Err(e)=>ignored(0,&format!("丢弃装备同步发送失败，稍后重试：{e}")),
+                }
             }
             if let Some(order)=self.gate.rest_end() {
                 super::log(format!("PARTY_REST_END epoch={}; settling all players",self.epoch));

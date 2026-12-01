@@ -210,15 +210,23 @@ fn livers_and_fowl_feet_cannot_be_bought_in_new_or_saved_stock() {
     assert_eq!(saved.iter().map(|item|item.id).collect::<Vec<_>>(),[1190,1150,900]);
 }
 #[test]
-fn standalone_somber_ashes_are_excluded_from_the_release_pool() {
-    let excluded:std::collections::HashSet<_>=include_str!("../../scene-builder/somber-ashes.tsv").lines().skip(1)
-        .map(|row|row.split_once('\t').unwrap().0.parse::<i32>().unwrap()).collect();
-    assert_eq!(excluded.len(),145);
-    for row in include_str!("../../scene-assets/shop-catalog.txt").lines(){
-        let mut fields=row.split('|');
-        if fields.next()==Some("4"){assert!(!excluded.contains(&fields.next().unwrap().parse::<i32>().unwrap()));}
+fn somber_ashes_are_sold_and_all_join_the_random_pool() {
+    // HansFix：实测过的固有战技做成的失色战灰：全部上架（1200），全部进随机战技池（等概率；弓类战技由 random_ashes 只留给弓）
+    let somber:Vec<(i32,i32,u32)>=include_str!("../../scene-builder/somber-ashes.tsv").lines().skip(1).map(|row|{
+        let p:Vec<_>=row.split('\t').collect();(p[0].parse().unwrap(),p[1].parse().unwrap(),p[4].parse().unwrap())
+    }).collect();
+    assert_eq!(somber.len(),136);
+    let tested:std::collections::HashSet<i32>=include_str!("../../scene-assets/somber-ash-arts.txt").lines().map(str::trim).filter(|l|!l.is_empty()).map(|l|l.parse().unwrap()).collect();
+    assert_eq!(tested.len(),somber.len());
+    let sold:std::collections::HashMap<i32,i32>=include_str!("../../scene-assets/shop-catalog.txt").lines().filter_map(|row|{
+        let p:Vec<_>=row.split('|').collect();(p[0]=="4").then(||(p[1].parse().unwrap(),p[2].parse().unwrap()))
+    }).collect();
+    let pool:std::collections::HashSet<i32>=include_str!("../../scene-assets/unrestricted-ashes.txt").lines().map(|id|id.parse().unwrap()).collect();
+    for &(gem,art,_) in &somber {
+        assert!(tested.contains(&art),"untested skill {art}");
+        assert_eq!(sold.get(&gem),Some(&1200),"somber ash {gem} must be sold for 1200");
+        assert!(pool.contains(&gem),"somber ash {gem} (skill {art}) must be in the random pool");
     }
-    assert!(include_str!("../../scene-assets/unrestricted-ashes.txt").lines().all(|id|!excluded.contains(&id.parse::<i32>().unwrap())));
 }
 #[test]
 fn dlc_shop_pools_are_reachable_with_affixes_and_native_categories() {
@@ -532,6 +540,12 @@ fn migrate_shop_spells(run:&Run,stock:&mut [Stock]) {
         if affix_spell(run,visit,slot,item){item.price=final_price(run,weapon_price(super::reward_ui::item_quality(0x40000000|item.id as u32)));}
     }
 }
+/// 已经拿到过的魔法 / 祷告（不论前缀）在商店里标为售罄
+fn withdraw_owned_spells(stock:&mut [Stock],run:&Run) {
+    for item in stock.iter_mut().filter(|item|is_spell(item)) {
+        if erdtree_tower::spell_affixes::owned(run,0x40000000|item.id as u32){item.quantity=0;}
+    }
+}
 fn withdraw_owned_ruby(stock:&mut [Stock],run:&Run) {
     for item in stock.iter_mut().filter(|item|item.kind==2) {
         if erdtree_tower::talismans::owned_family(run,0x20000000|item.id as u32){item.quantity=0;}
@@ -653,6 +667,7 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
     withdraw_goods(&mut stock);
     withdraw_owned_whetblades(&mut stock,run);
     withdraw_owned_ruby(&mut stock,run);
+    withdraw_owned_spells(&mut stock,run);
     refresh_special_prices(&mut stock,run);
     if stock.len()>MAX_STOCK as usize {return Err("商店货单数量与原生商品槽位不符".into());}
     for i in 0..MAX_STOCK {

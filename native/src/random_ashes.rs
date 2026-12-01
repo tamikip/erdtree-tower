@@ -87,6 +87,22 @@ mod tests {
         }
     }
     #[test]
+    fn somber_bow_skills_never_reach_ordinary_weapons() {
+        // 弓类固有战技只留给弓；弩的战技（连射弩的射击）和踢击可以被普通武器抽到，玩家可以在铁匠那换掉
+        let bows:Vec<i32>=include_str!("../../scene-builder/somber-ashes.tsv").lines().skip(1).filter_map(|row|{
+            let p:Vec<_>=row.split('\t').collect();matches!(p[4],"50"|"51"|"53").then(||p[0].parse().unwrap())
+        }).collect();
+        assert_eq!(bows.len(),3);
+        assert!(bows.iter().all(|gem|!POOL.contains(gem)),"ordinary weapons must not roll somber bow skills");
+        let crossbow:Vec<i32>=include_str!("../../scene-builder/somber-ashes.tsv").lines().skip(1).filter_map(|row|{
+            let p:Vec<_>=row.split('\t').collect();(p[4]=="55").then(||p[0].parse().unwrap())
+        }).collect();
+        assert!(!crossbow.is_empty()&&crossbow.iter().all(|gem|POOL.contains(gem)),"crossbow skills stay in the ordinary pool");
+        let some_somber=POOL.iter().filter(|gem|(90000..100000).contains(*gem)||(900000..910000).contains(*gem)).count();
+        assert!(some_somber>=130,"somber ashes join the general pool");
+        for gem in POOL.iter() {assert!(description(*gem).is_some_and(|(n,d)|!n.is_empty()&&!d.is_empty()),"no text for {gem}");}
+    }
+    #[test]
     fn the_no_skill_ash_is_never_rolled_or_shown_as_a_placeholder() {
         assert!(!super::POOL.contains(&super::NO_SKILL));
         assert!(super::PROTECTED.values().all(|pool|!pool.contains(&super::NO_SKILL)));

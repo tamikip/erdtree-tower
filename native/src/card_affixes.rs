@@ -12,6 +12,21 @@ type Key = (u32, u32);
 
 const MAX_DROPPED_PER_VARIANT: usize = 32;
 
+/// 联机时丢下 / 捡起装备的词条同步：自己最近丢下的装备随状态报告发给房主，房主汇总后发回全队；
+/// 捡到一件本机没有来历的动态词条装备时，从队友丢下的装备里找同一件（同变体）沿用原词条，不再按自己的角色重新随机。
+#[derive(Default)]
+pub(crate) struct Party {
+    /// 自己最近丢下、还没捡回来的装备（最多 MAX_REPORTED_DROPS 件）
+    outbox: VecDeque<DroppedItem>,
+    next: u32,
+    /// 队友最近丢下的装备（房主汇总下发，已排除自己）
+    pool: Vec<(u64, DroppedItem)>,
+    /// 本机已经沿用过的队友丢弃（避免同一件被用两次）
+    claimed: HashSet<(u64, u32)>,
+}
+
+use erdtree_tower::party_game::{DroppedItem, MAX_REPORTED_DROPS};
+
 #[derive(Default)]
 struct Bindings {
     owner: Option<Owner>,
@@ -22,9 +37,14 @@ struct Bindings {
     dropped: HashMap<u32, VecDeque<Identity>>,
     /// 当前商店节点的货单预览词条映射：`variant -> Identity`。
     shop_offers: HashMap<u32, Identity>,
+    party: Party,
 }
 
-static BINDINGS: LazyLock<Mutex<Bindings>> = LazyLock::new(Default::default);
+static BINDINGS: LazyLock<Mutex<Bindings>> = LazyLock::new(|| {
+    // 丢弃序号从启动时刻起算：重启游戏后不会和队友手里旧的「已沿用」记录撞号
+    let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
+    Mutex::new(Bindings { party: Party { next: start.wrapping_mul(1000), ..Default::default() }, ..Default::default() })
+});
 
 pub(crate) fn variant(id: u32) -> u32 {
     if id >> 28 == 0 { id / 10000 * 10000 } else { id }
@@ -84,6 +104,7 @@ pub fn select(owner: Owner) -> Result<(), String> {
         seen: None,
         dropped: HashMap::new(),
         shop_offers: HashMap::new(),
+        party: Party::default(),
     };
     Ok(())
 }
@@ -100,6 +121,8 @@ pub fn reset(owner: Owner) -> Result<(), String> {
         state.seen = None;
         state.dropped.clear();
         state.shop_offers.clear();
+        state.party.outbox.clear();
+        state.party.claimed.clear();
     }
     Ok(())
 }
@@ -242,6 +265,7 @@ fn reconcile(
     seen: &mut Option<HashMap<Key, Identity>>,
     dropped: &mut HashMap<u32, VecDeque<Identity>>,
     shop_offers: &HashMap<u32, Identity>,
+    party: &mut Party,
 ) -> Vec<(u32, u32, Identity, &'static str)> {
     let Some(prev) = seen.as_mut() else {
         let initial = current
@@ -284,6 +308,11 @@ fn reconcile(
                 queue.pop_front();
             }
             queue.push_back(id);
+            if party.outbox.len() >= MAX_REPORTED_DROPS {
+                party.outbox.pop_front();
+            }
+            party.next = party.next.wrapping_add(1);
+            party.outbox.push_back(DroppedItem { sequence: party.next, item: key.0, identity: id });
         }
     }
 
@@ -305,6 +334,10 @@ fn reconcile(
             }
             seeds.insert((v, sort), saved);
             prev.insert((v, sort), saved);
+            // 捡回来了（或只是 sort_id 变了）：不再向队友公布这件
+            if let Some(i) = party.outbox.iter().rposition(|d| d.item == v && d.identity == saved) {
+                party.outbox.remove(i);
+            }
             let reason = if same_tick_variants.contains(&v) {
                 "sort_shifted"
             } else {
@@ -313,10 +346,37 @@ fn reconcile(
             bound.push((v, sort, saved, reason));
             continue;
         }
+        // 联机：队友丢下的同一件装备，沿用丢的人的词条（最近丢的优先）
+        if let Some(&(player, drop)) = party
+            .pool
+            .iter()
+            .rev()
+            .find(|(p, d)| variant(d.item) == v && !party.claimed.contains(&(*p, d.sequence)))
+        {
+            party.claimed.insert((player, drop.sequence));
+            seeds.insert((v, sort), drop.identity);
+            prev.insert((v, sort), drop.identity);
+            bound.push((v, sort, drop.identity, "teammate_drop"));
+            continue;
+        }
         prev.insert((v, sort), (character, sort));
     }
 
     bound
+}
+
+/// 自己最近丢下、还没捡回的动态词条装备，随联机状态报告发给房主
+pub fn party_drops() -> Vec<DroppedItem> {
+    BINDINGS.lock().map(|s| s.party.outbox.iter().copied().collect()).unwrap_or_default()
+}
+
+/// 收到全队丢弃列表（房主汇总）：换成队友的部分，已沿用过的记录只保留仍在列表里的
+pub fn set_teammate_drops(me: u64, list: &[(u64, DroppedItem)]) {
+    let Ok(mut state) = BINDINGS.lock() else { return };
+    let party = &mut state.party;
+    party.pool = list.iter().filter(|(p, _)| *p != me).take(8 * MAX_REPORTED_DROPS).copied().collect();
+    let pool = &party.pool;
+    party.claimed.retain(|(p, seq)| pool.iter().any(|(q, d)| q == p && d.sequence == *seq));
 }
 
 /// 每帧对账：
@@ -334,6 +394,7 @@ pub fn observe(data: &PlayerGameData, shop_open: bool, sell_open: bool) {
             seen,
             dropped,
             shop_offers,
+            party,
             ..
         } = &mut *state;
         let bound = reconcile(
@@ -345,6 +406,7 @@ pub fn observe(data: &PlayerGameData, shop_open: bool, sell_open: bool) {
             seen,
             dropped,
             shop_offers,
+            party,
         );
         (owner, bound)
     };
@@ -391,26 +453,26 @@ mod tests {
 
         // Initial snapshot: one unbound item (sort=2968) and one card-bound item (sort=2970).
         let inv0 = HashSet::from([(item, 2968), (bound_item, 2970)]);
-        assert!(reconcile(0, &inv0, false, false, &mut seeds, &mut seen, &mut dropped, &shop).is_empty());
+        assert!(reconcile(0, &inv0, false, false, &mut seeds, &mut seen, &mut dropped, &shop, &mut Party::default()).is_empty());
 
         // Drop both items onto the ground.
         let empty = HashSet::new();
-        assert!(reconcile(0, &empty, false, false, &mut seeds, &mut seen, &mut dropped, &shop).is_empty());
+        assert!(reconcile(0, &empty, false, false, &mut seeds, &mut seen, &mut dropped, &shop, &mut Party::default()).is_empty());
         assert_eq!(dropped.get(&item).map(VecDeque::len), Some(1));
         assert_eq!(dropped.get(&bound_item).map(VecDeque::len), Some(1));
 
         // Pick both back up with brand-new sort_ids -> exact original identities restored!
         let inv1 = HashSet::from([(item, 2975), (bound_item, 2976)]);
-        let bound = reconcile(0, &inv1, false, false, &mut seeds, &mut seen, &mut dropped, &shop);
+        let bound = reconcile(0, &inv1, false, false, &mut seeds, &mut seen, &mut dropped, &shop, &mut Party::default());
         assert_eq!(bound.len(), 2);
         assert_eq!(seeds.get(&(item, 2975)), Some(&(0, 2968)));
         assert_eq!(seeds.get(&(bound_item, 2976)), Some(&card_id));
         assert!(dropped.is_empty());
 
         // Drop and pick up a second time -> STILL preserves the original identities!
-        reconcile(0, &empty, false, false, &mut seeds, &mut seen, &mut dropped, &shop);
+        reconcile(0, &empty, false, false, &mut seeds, &mut seen, &mut dropped, &shop, &mut Party::default());
         let inv2 = HashSet::from([(item, 2977), (bound_item, 2978)]);
-        reconcile(0, &inv2, false, false, &mut seeds, &mut seen, &mut dropped, &shop);
+        reconcile(0, &inv2, false, false, &mut seeds, &mut seen, &mut dropped, &shop, &mut Party::default());
         assert_eq!(seeds.get(&(item, 2977)), Some(&(0, 2968)));
         assert_eq!(seeds.get(&(bound_item, 2978)), Some(&card_id));
     }
@@ -424,14 +486,14 @@ mod tests {
         let mut dropped = HashMap::new();
         let shop = HashMap::new();
 
-        reconcile(0, &HashSet::from([(weapon, 100)]), false, false, &mut seeds, &mut seen, &mut dropped, &shop);
+        reconcile(0, &HashSet::from([(weapon, 100)]), false, false, &mut seeds, &mut seen, &mut dropped, &shop, &mut Party::default());
         // Same-tick sort_id change (e.g., reload / storage move) preserves card_id.
-        let shifted = reconcile(0, &HashSet::from([(weapon, 300)]), false, false, &mut seeds, &mut seen, &mut dropped, &shop);
+        let shifted = reconcile(0, &HashSet::from([(weapon, 300)]), false, false, &mut seeds, &mut seen, &mut dropped, &shop, &mut Party::default());
         assert_eq!(shifted, vec![(weapon, 300, card_id, "sort_shifted")]);
         assert_eq!(seeds.get(&(weapon, 300)), Some(&card_id));
 
         // Selling the weapon removes it without leaving a ghost in dropped.
-        reconcile(0, &HashSet::new(), false, true, &mut seeds, &mut seen, &mut dropped, &shop);
+        reconcile(0, &HashSet::new(), false, true, &mut seeds, &mut seen, &mut dropped, &shop, &mut Party::default());
         assert!(dropped.is_empty());
     }
 
@@ -445,7 +507,7 @@ mod tests {
         let mut dropped = HashMap::new();
         let shop = HashMap::from([(weapon, shop_id)]);
 
-        reconcile(0, &HashSet::from([(weapon, 100)]), false, false, &mut seeds, &mut seen, &mut dropped, &shop);
+        reconcile(0, &HashSet::from([(weapon, 100)]), false, false, &mut seeds, &mut seen, &mut dropped, &shop, &mut Party::default());
         // Buy a second copy while shop menu is open.
         let bought = reconcile(
             0,
@@ -456,9 +518,40 @@ mod tests {
             &mut seen,
             &mut dropped,
             &shop,
+            &mut Party::default(),
         );
         assert_eq!(bought, vec![(weapon, 250, shop_id, "shop")]);
         assert_eq!(seeds.get(&(weapon, 100)), Some(&owned_id));
         assert_eq!(seeds.get(&(weapon, 250)), Some(&shop_id));
+    }
+
+    #[test]
+    fn teammate_drop_keeps_the_droppers_affixes_and_stops_advertising_on_pickup() {
+        let weapon = 194070000;
+        let shop = HashMap::new();
+        // 丢的人：丢下一件未绑定的武器（身份是他自己的角色与 sort）
+        let (mut seeds_a, mut seen_a, mut dropped_a, mut party_a) = (HashMap::new(), None, HashMap::new(), Party::default());
+        reconcile(11, &HashSet::from([(weapon, 40)]), false, false, &mut seeds_a, &mut seen_a, &mut dropped_a, &shop, &mut party_a);
+        reconcile(11, &HashSet::new(), false, false, &mut seeds_a, &mut seen_a, &mut dropped_a, &shop, &mut party_a);
+        assert_eq!(party_a.outbox.len(), 1);
+        let drop = party_a.outbox[0];
+        assert_eq!((drop.item, drop.identity), (weapon, (11, 40)));
+
+        // 捡的人：收到房主汇总的列表后捡起同一件，沿用丢的人的身份
+        let (mut seeds_b, mut seen_b, mut dropped_b, mut party_b) = (HashMap::new(), None, HashMap::new(), Party::default());
+        party_b.pool = vec![(7, drop)];
+        reconcile(22, &HashSet::new(), false, false, &mut seeds_b, &mut seen_b, &mut dropped_b, &shop, &mut party_b);
+        let bound = reconcile(22, &HashSet::from([(weapon, 900)]), false, false, &mut seeds_b, &mut seen_b, &mut dropped_b, &shop, &mut party_b);
+        assert_eq!(bound, vec![(weapon, 900, (11, 40), "teammate_drop")]);
+        assert!(party_b.claimed.contains(&(7, drop.sequence)));
+
+        // 同一件不会被用第二次：再捡一件同变体的，按自己的角色
+        let again = reconcile(22, &HashSet::from([(weapon, 900), (weapon, 901)]), false, false, &mut seeds_b, &mut seen_b, &mut dropped_b, &shop, &mut party_b);
+        assert!(again.is_empty());
+        assert_eq!(seen_b.as_ref().unwrap().get(&(weapon, 901)), Some(&(22, 901)));
+
+        // 丢的人自己捡回来：不再公布
+        reconcile(11, &HashSet::from([(weapon, 41)]), false, false, &mut seeds_a, &mut seen_a, &mut dropped_a, &shop, &mut party_a);
+        assert!(party_a.outbox.is_empty());
     }
 }

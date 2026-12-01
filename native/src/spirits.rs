@@ -7,6 +7,7 @@ mod dismissal;
 mod fade;
 pub(crate) mod landing;
 pub(crate) mod refund;
+pub(crate) mod mimic;
 
 static ACTIVE:AtomicBool=AtomicBool::new(false);
 static ORIGINAL:AtomicUsize=AtomicUsize::new(0);

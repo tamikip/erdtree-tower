@@ -2012,6 +2012,15 @@ fn tick_locked() {
         super::tears::tick(world,runtime.view.run.as_ref().map(|r|r.seed));
     }
     PLAYER_READY.store(world.main_player.is_some()&&game.save_slot>=0,std::sync::atomic::Ordering::Relaxed);
+    // HansFix：调试台发物品不必等开战（营地、准备区、测伤人偶房也能领）。
+    // 旅程中进房、开战前的准备区里 view.travelling 也为真（直到开战才清），所以这里只看角色是否已站在场景里、没有在传送
+    let placed=!game.warp_requested&&game.save_slot>=0&&world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)>=0);
+    if !in_party&&placed&&state.view.run.is_some() {
+        if let Some(command)=super::debug_menu::take_item() {
+            let message=match debug_command(&mut state,world,command) {Ok(message)=>message,Err(error)=>format!("调试失败：{error}")};
+            super::log(format!("DEBUG_MENU {message}"));report(&mut state,message);
+        }
+    }
     if let Some(player)=world.main_player.as_ref().filter(|_|game.save_slot>=0) {
         super::smith::trace(unsafe{player.player_game_data.as_ref()},||format!("tick save={} block={:?} warp={} party={} room={:?} run={:?}",
             game.save_slot,player.current_block_id,game.warp_requested,state.party.is_some(),state.room.as_ref().map(|r|(r.kind,r.node,r.view.loading)),state.view.run.as_ref().map(|r|(r.seed,r.act,&r.phase))),false);
@@ -2027,6 +2036,7 @@ fn tick_locked() {
     // 内置死亡不掉卢恩（祭品树枝的效果常驻）、清理南瓜头遗留旗帜摆件参数、修正山妖骨灰 AI 参数，并兜底抑制龙王平台原版 c4520 游离苏醒
     super::enemies::disable_lingering_props();
     super::spirits::repair_custom_spirit_ai();
+    super::spirits::mimic::install();
     super::enemies::suppress_stray_dragonlord(world);
     if let Some(player)=world.main_player.as_mut().filter(|_|!game.warp_requested) {super::keep_runes::tick(&mut player.chr_ins);}
     if RECOVER.swap(false,std::sync::atomic::Ordering::Relaxed) {
@@ -2432,6 +2442,8 @@ fn tick_locked() {
     let spirit_alive=super::embers::living_spirit(world);
     let spirit_link=super::embers::linkable_spirit(world);
     let ember_state=if practice {&state.ember_practice}else{&state.ember_fight};
+    // HansFix 固有战技测试：把选中的战技写进测试战灰行（ashes.rs）
+    if let Some(player)=world.main_player.as_mut() {super::ashes::borrow_tick(player);super::ashes::tick(player);}
     if let Some(player)=world.main_player.as_mut(){let greatshield_guard=super::embers::bulwark_guard(player);let light=super::contracts::light_load(unsafe {player.player_game_data.as_ref()});super::contracts::sync(&mut player.chr_ins,contract_run,light);super::elite::sync(&mut player.chr_ins,contract_run);super::passives::sync(&mut player.chr_ins,contract_run);super::auras::sync(&mut player.chr_ins,aura_fighting);super::law::sync(&mut player.chr_ins,contract_run,state.law_fight.overtime());super::embers::sync(&mut player.chr_ins,contract_run,ember_state,spirit_alive,spirit_link,greatshield_guard);let data=player.player_game_data.as_ptr();if !game.warp_requested&&i32::from(player.current_block_id)!=-1&&state.hub.as_ref().is_none_or(|h|!h.active){super::card_affixes::observe(unsafe {&*data},super::native_talk::shop_menu_open(),super::native_talk::sell_menu_open());}super::starsurge::sync(&mut player.chr_ins,contract_run);super::weapon_glow::sync(&mut player.chr_ins,unsafe {&*data},super::weapon_glow::clock());super::affix_stack::sync(&mut player.chr_ins,unsafe {&*data});}
     // 处决期间敌人不再无敌，我方照旧无敌（旅程进行中）
     super::throw_guard::sync(world,contract_run.is_some_and(|run|!matches!(run.phase,Phase::Dead|Phase::Won)));
@@ -2881,8 +2893,11 @@ fn tick_locked() {
             run.flasks = count;run.flask_blue = Some(blue);
             run.physick_empty=super::physick::empty(player_data);
             if !matches!(run.phase,Phase::Reward{..}) {
-                // 磨刀石等是重要物品：无缝联机下 items() 读不到，改按背包的全部列表找
-                for item in super::loot::bag_items(player_data).into_iter().filter(|i|i.category()==eldenring::cs::ItemCategory::Goods&&erdtree_tower::rewards::progression_good(0x40000000|i.param_id())) {
+                // 磨刀石等是重要物品：无缝联机下 items() 读不到，改按背包的全部列表找；
+                // 魔法 / 祷告也记上（商店、宝箱拿到的也算），同一个法术拿到后不再以别的前缀出现
+                let class=run.class;
+                let spell=|id:u32|erdtree_tower::spell_affixes::supported(id)&&erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind.allowed(class));
+                for item in super::loot::bag_items(player_data).into_iter().filter(|i|i.category()==eldenring::cs::ItemCategory::Goods&&(erdtree_tower::rewards::progression_good(0x40000000|i.param_id())||spell(0x40000000|i.param_id()))) {
                     let id=0x40000000|item.param_id();
                     if !run.claimed_items.contains(&id){run.claimed_items.push(id);}
                 }
@@ -3206,7 +3221,12 @@ fn tick_locked() {
                     // 骨灰还没离场：下一帧再出发（同一帧切图会闪退），界面保持忙碌
                     state.command=Some(Action::Enter(id));
                     report(&mut state,"等待骨灰退场后出发……");Ok(())
-                }else {request_travel(&mut state, world, game, id)}
+                }else {
+                    // HansFix 调试：路线图任意房间可选——不在可选范围就先跳到它前面，再正常出发
+                    let jump=super::debug_menu::free_route()&&state.view.run.as_ref().is_some_and(|r|!r.available().contains(&id));
+                    let jumped=if jump {debug_command(&mut state,world,super::debug_menu::Command::Jump(id)).map(|m|super::log(format!("DEBUG_FREE_ROUTE {m}")))} else {Ok(())};
+                    jumped.and_then(|_|request_travel(&mut state, world, game, id))
+                }
             },
             Action::KeepCurrency => transact(&mut state, world, action, journaled, false),
             Action::Contract(_) | Action::Gear(_) | Action::SkipGear | Action::SkipContract => contract_action(&mut state,world,action),
@@ -3430,6 +3450,7 @@ fn debug_command(state:&mut Runtime,world:&mut WorldChrMan,command:super::debug_
         // 开关本身由 debug_menu::apply_cheats 每帧写入；这里只把旅程标记为调试旅程并提示
         Command::Cheats(god,one_shot)=>format!("无敌{}，秒杀{}",if god{"开"}else{"关"},if one_shot{"开"}else{"关"}),
         Command::InstantBreak(on)=>format!("攻击立刻爆条{}",if on{"开"}else{"关"}),
+        Command::AshProbe=>super::ashes::give_probe_weapon(player)?,
         Command::Runes(amount)=>{
             data.rune_count=data.rune_count.saturating_add(amount).min(999_999_999);next.gold=data.rune_count;state.view.runes=data.rune_count;
             format!("卢恩 +{amount}")
@@ -3438,6 +3459,13 @@ fn debug_command(state:&mut Runtime,world:&mut WorldChrMan,command:super::debug_
             if id==(0x40000000|super::smith::VOUCHER) {
                 super::smith::prepare(data)?;
                 "已请求发放强化石 ×1".into()
+            } else if id>>28==8 {
+                // HansFix：战灰不在奖励目录里，直接按物品编号发放
+                let gem=id&0x0fffffff;
+                let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"战灰参数尚未就绪")?;
+                if params.get::<eldenring::cs::EquipParamGem>(gem).is_none() {return Err(format!("战灰参数不存在：{gem}"));}
+                super::items::give(&[(id as i32,1,-1)])?;
+                format!("已获得 战灰 {}",super::random_ashes::description(gem as i32).map_or("",|d|d.0))
             } else {
                 super::items::give_reward(data,id)?;
                 format!("已获得 {}",erdtree_tower::rewards::lookup(id).map_or("物品",|i|i.name))
@@ -4560,7 +4588,7 @@ fn tick_chest_award(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::r
     let data=unsafe {world.main_player.as_mut().ok_or("角色尚未加载")?.player_game_data.as_mut()};
     let receipt=if let Some(receipt)=Receipt::load(&path)? {receipt}else {
         let tools=loot::casting_tools(data);
-        let item=loot::chest_choice_for_run(run,room.node,|id|loot::count(data,id)>0||!erdtree_tower::rewards::castable(id,tools))?;
+        let item=loot::chest_choice_for_run(run,room.node,|id|loot::count(data,id)>0||erdtree_tower::spell_affixes::owned(run,id)||!erdtree_tower::rewards::castable(id,tools))?;
         Receipt::begin(&path,item.id as u32,loot::count(data,item.id as u32))?
     };
     if receipt.needs_grant(loot::count(data,receipt.item)) {super::items::give_reward(data,receipt.item)?;}
