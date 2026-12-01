@@ -753,7 +753,6 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
 
         // 4. 聚合玩家动作速度倍率发布给 ChrIns_PreBehavior
         let mut mult = 1.0f32;
-        mult *= super::nightmare::player_haste_mult();
         if has(Ember::FatalDance) {
             let pgd = unsafe { player.player_game_data.as_ref() };
             if let Some((w, max)) = equip_load(pgd) {

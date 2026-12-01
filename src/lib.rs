@@ -32,7 +32,6 @@ pub mod boss_affixes;
 pub mod leech;
 pub mod embers;
 pub mod scaling;
-pub mod nightmare;
 pub mod spirit_affixes;
 pub mod law;
 pub mod debug;
