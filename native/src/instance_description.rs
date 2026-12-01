@@ -313,6 +313,7 @@ fn is_weapon_name_text(text: &str) -> bool {
     if text.contains('\n') {
         return false;
     }
+    let text = erdtree_tower::weapon_rolls::split_leading_tags(text).1;
     [
         "普通", "稀有", "史诗", "传说", "史詩", "傳說",
         "Common · ", "Rare · ", "Epic · ", "Legendary · ",
@@ -322,6 +323,7 @@ fn is_weapon_name_text(text: &str) -> bool {
 }
 
 fn detect_name_lang(text: &str) -> usize {
+    let text = erdtree_tower::weapon_rolls::split_leading_tags(text).1;
     if ["Common · ", "Rare · ", "Epic · ", "Legendary · "]
         .into_iter()
         .any(|p| text.starts_with(p))
@@ -353,6 +355,12 @@ fn replace_note(original: &str, character: u32, id: u32, sort: u32) -> Option<St
             out = replaced;
         }
         return Some(out);
+    }
+    // 没有「随机附加词条」标记、但写着「补正组合」的武器说明（商店界面只能靠文字内容识别）
+    if (id >> 28) == 0 && erdtree_tower::weapon_rolls::has_scaling_line(original) {
+        let lang = if original.contains("補正組合") { 1 } else if original.contains("Scaling") { 2 } else { 0 };
+        let (_, pline) = weapon_prefix_info(character, id, sort, lang)?;
+        return erdtree_tower::weapon_rolls::replace_scaling_line(original, &pline);
     }
     if (id >> 28) == 0 && is_weapon_name_text(original) {
         let lang = detect_name_lang(original);
@@ -408,7 +416,28 @@ fn is_spirit_name(text: &str) -> bool {
         && !t.starts_with("寄宿")
 }
 
+/// 这段文字是不是这只骨灰自己的文字（名字以它的名字开头，或说明里有召唤 / 骨灰之类的词）。
+/// 文本钩子只认编号，别的表（菜单、对话框）里编号碰巧相同的文字不能接骨灰词条。
+fn is_spirit_text(original: &str, id: u32) -> bool {
+    let t = original.trim();
+    if is_spirit_name(t) {
+        let base = erdtree_tower::rewards::spirit_base(0x40000000 | id);
+        let Some(item) = erdtree_tower::rewards::lookup(base) else { return false };
+        let name = item.name;
+        let names = [
+            name.to_string(),
+            erdtree_tower::localization::to_traditional(name).into_owned(),
+            erdtree_tower::localization::translate_en(name).into_owned(),
+        ];
+        return names.iter().any(|n| !n.is_empty() && t.starts_with(n.as_str()));
+    }
+    ["召唤", "召喚", "骨灰", "Summon", "summon", "Ashes", "spirit"].iter().any(|k| t.contains(k))
+}
+
 fn format_spirit_text(original: &str, seed: u64, id: u32) -> Option<String> {
+    if !is_spirit_text(original, id) {
+        return None;
+    }
     let roll = erdtree_tower::spirit_affixes::roll(seed, id)?;
     let has_cjk = original.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
     let lang = if !has_cjk {
@@ -457,6 +486,14 @@ fn legacy_defense(raw: *const u16, id: u32) -> *const u16 {
     }
 }
 
+/// 这张表是不是骨灰（物品）文本表：同一只骨灰的另一个等级也在这张表里（原版 +0～+10 在本体表，爬塔 +11～+39 在 DLC 表）
+fn spirit_table(table: usize, id: u32, lookup: &dyn Fn(usize, i32) -> *const u16) -> bool {
+    let Some(level) = erdtree_tower::rewards::spirit_level(0x40000000 | id) else { return false };
+    let base = id - u32::from(level);
+    let neighbor = match level { 0 => 1, 11 => 12, n => n - 1 };
+    !lookup(table, (base + u32::from(neighbor)) as i32).is_null()
+}
+
 unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     let original: Lookup = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     let raw = unsafe { original(table, query) };
@@ -476,6 +513,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     let id = query as u32;
     if let Some(seed) = super::spirit_affixes::active_seed()
         && erdtree_tower::spirit_affixes::spirit_base_id(id).is_some()
+        && spirit_table(table, id, &|t, q| unsafe { original(t, q) })
     {
         let key = (raw as usize, (seed >> 32) as u32, seed as u32, id);
         let Ok(mut cache) = TEXT.lock() else { return raw; };
@@ -508,6 +546,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
             .iter()
             .any(|s| text.contains(s));
         let is_name = is_weapon && is_weapon_name_text(&text);
+        let is_note = is_note || (is_weapon && erdtree_tower::weapon_rolls::has_scaling_line(&text));
         if !is_note && !is_name {
             return None;
         }
@@ -653,9 +692,12 @@ mod tests {
         let spirit_id = 200000u32;
         let roll = erdtree_tower::spirit_affixes::roll(12345, spirit_id).unwrap();
         assert_eq!(
-            format_spirit_text("恶兵的骨灰＋4", 12345, spirit_id).as_deref(),
-            Some(roll.decorate_name("恶兵的骨灰＋4", 0).as_str())
+            format_spirit_text("“黑刀”狄希＋4", 12345, spirit_id).as_deref(),
+            Some(roll.decorate_name("“黑刀”狄希＋4", 0).as_str())
         );
+        // 别的表里编号碰巧相同的文字（商店购买确认框）不接骨灰词条
+        assert_eq!(format_spirit_text("将以{0}卢恩\n购买{1}。", 12345, spirit_id), None);
+        assert_eq!(format_spirit_text("恶兵的骨灰＋4", 12345, spirit_id), None, "another spirit's name");
         let short_info = format_spirit_text("能召唤壶男的灵魂", 12345, spirit_id).unwrap();
         assert!(short_info.starts_with("能召唤壶男的灵魂\n"));
         assert!(!short_info.contains("骨灰词条"));

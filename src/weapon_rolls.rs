@@ -124,26 +124,47 @@ pub fn replace_name_prefix(name: &str, prefix: &str) -> Option<String> {
         "普通·", "稀有·", "史诗·", "传说·",
         "史詩·", "傳說·",
     ];
-    let tier = TIERS.into_iter().find(|p| name.starts_with(p))?;
+    // 商店、拾取横幅等处的名字可能带行首 `<font ...>` 颜色标签
+    let (tags, body) = split_leading_tags(name);
+    let tier = TIERS.into_iter().find(|p| body.starts_with(p))?;
     let sep = if tier.ends_with(" · ") { " · " } else { "·" };
-    let rest = &name[tier.len()..];
+    let rest = &body[tier.len()..];
     if let Some((mid, tail)) = rest.split_once(sep) {
         if mid == prefix {
             return Some(name.to_owned());
         }
-        Some(format!("{tier}{prefix}{sep}{tail}"))
+        Some(format!("{tags}{tier}{prefix}{sep}{tail}"))
     } else {
-        Some(format!("{tier}{prefix}{sep}{rest}"))
+        Some(format!("{tags}{tier}{prefix}{sep}{rest}"))
     }
 }
 
+/// 拆出文本开头连续的 `<...>` 标签（如 `<font color="#...">`），返回（标签，正文）
+pub fn split_leading_tags(text: &str) -> (&str, &str) {
+    let mut end = 0;
+    while text[end..].starts_with('<') {
+        match text[end..].find('>') {
+            Some(close) => end += close + 1,
+            None => break,
+        }
+    }
+    text.split_at(end)
+}
+
+/// 文本里是否有「补正组合」行（武器说明 / 详情）
+pub fn has_scaling_line(text: &str) -> bool {
+    SCALING_MARKERS.iter().any(|m| text.contains(m))
+}
+
+const SCALING_MARKERS: [&str; 6] = [
+    "补正组合：", "补正组合:",
+    "補正組合：", "補正組合:",
+    "Scaling combination:", "Scaling:",
+];
+
 /// 将武器说明/详情中的「补正组合：xxx」行替换为机制主词条效果说明（保留行首 `<font ...>` 与行尾 `</font>` 标签）
 pub fn replace_scaling_line(text: &str, replacement: &str) -> Option<String> {
-    const MARKERS: [&str; 6] = [
-        "补正组合：", "补正组合:",
-        "補正組合：", "補正組合:",
-        "Scaling combination:", "Scaling:",
-    ];
+    const MARKERS: [&str; 6] = SCALING_MARKERS;
     let mut changed = false;
     let mut out = String::with_capacity(text.len() + replacement.len());
     for (i, line) in text.split('\n').enumerate() {
@@ -391,6 +412,12 @@ mod tests {
             replace_name_prefix("风暴鹰斧", "巨人杀手"),
             None
         );
+        assert_eq!(
+            replace_name_prefix("<font color=\"#e1cc8f\">传说·力气/灵巧/感应·风暴鹰斧</font>", "巨人杀手").as_deref(),
+            Some("<font color=\"#e1cc8f\">传说·巨人杀手·风暴鹰斧</font>")
+        );
+        assert!(has_scaling_line("属性要求：无\n补正组合：力气/灵巧\n重量：5"));
+        assert!(!has_scaling_line("耐力恢复速度 +4"));
         assert_eq!(
             replace_scaling_line(
                 "<font color=\"#d4af37\">补正组合：力气/灵巧/感应\n随机附加词条 ×3，装备后查看。</font>",

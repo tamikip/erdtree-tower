@@ -220,6 +220,15 @@ pub fn spirit_base_id(raw_id: u32) -> Option<u32> {
     Some(rewards::spirit_base(tagged))
 }
 
+/// 奖励卡、商品等带类别的物品编号：只有道具（0x4…）才可能是骨灰。
+/// 武器编号最高位也是 0，裸编号会被当成道具：米凯拉骑士剑 2200000、手杖剑 2210000、欧赫宝剑 2220000 与 DLC 骨灰同号。
+pub fn roll_item(reward_seed: u64, item: u32) -> Option<SpiritRoll> {
+    if item >> 28 != 4 {
+        return None;
+    }
+    roll(reward_seed, item)
+}
+
 /// 为指定局内种子与骨灰 ID 确定性掷出骨灰品质与 1~2 条机制词条。
 /// `reward_seed == 0` 时不激活（大赐福或未开局）。
 pub fn roll(reward_seed: u64, raw_id: u32) -> Option<SpiritRoll> {
@@ -296,5 +305,13 @@ mod tests {
         let epic = SpiritRoll { base: first, tier: 2, affixes: vec![SpiritAffix::Unyielding, SpiritAffix::Zeal] };
         assert_eq!(epic.decorate_name("恶兵的骨灰 +4", 0), "史诗·不屈/战意·恶兵的骨灰 +4");
         assert_eq!(epic.lines(0).len(), 2);
+    }
+
+    #[test]
+    fn weapons_sharing_a_spirit_number_get_no_spirit_affixes() {
+        for weapon in [2200000u32, 2210000, 2220000] {
+            assert!(roll_item(42, weapon).is_none(), "weapon {weapon}");
+            assert!(roll_item(42, 0x40000000 | weapon).is_some(), "spirit {weapon}");
+        }
     }
 }

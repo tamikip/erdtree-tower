@@ -163,6 +163,12 @@
 - **捕灵壶抓到什么就给什么骨灰：新增 28 只专属骨灰**（`scene-assets/custom-spirit-definitions.tsv`、`src/rewards.rs`、`native/src/enemies.rs`、`native/src/runtime.rs`、`scene-assets/regulation.bin`、`scene-assets/spirit-art/`、`scene-assets/reward-icons/65398-65425.rgba`）：原来按模型对应，同模型或同族的怪会拿到别的角色的骨灰（如抓「恶兆王」蒙葛特得到「恶兆妖鬼」玛尔基特）。现在捕捉时按被抓怪物的原版参数行精确对应，并补齐 28 只只能捕捉获得的骨灰：蒙葛特、亚勒托、欧尼尔、艾隆梅尔、混种圣骑士、混种战士、达瑞威尔、葛孚亚、盖乌斯、梅蒂尔、翁吉、祖灵之王、石肤白王、罪人、死亡仪式鸟、黑剑眷属、腐败守墓斗士、发狂斗士、黑蟹、坠星成兽、雪原山妖、挖石山妖、龙装大树守卫、巨大神谕众使者、大型辉石矿工、连枷南瓜头士兵、腐败树灵、志留亚。参数、联机对齐、灵体外观、图标编号已在本机生成并校验；物品名与游戏菜单图标需在 Windows 上跑 `custom-spirit-patch` 与 `spirit-icon-menu`。生成器顺带改为：定义表改过名字的已有骨灰只更新内部行名、已有行不再重新套用铁球 AI 调整。
 - **移除 PR #29 的运行时补丁 `native/src/skill_elements.rs`**：它在游戏读入参数后按原版比例重分配同一批武器的攻击力，现已由生成器直接产出正确数值，不再需要改内存。`SkillDamageFixAssets` 中补齐元素倍率通道的部分对这些武器已变为无效但无害，罗蕾塔的斩击全武器兜底保留。
 
+## 2026-12-01 骨灰词条接到了别的文字上（串号）
+
+- **问题**：骨灰词条的文本钩子只看文本编号，菜单、对话框里编号碰巧和某个骨灰物品相同的文字也被接上骨灰词条，比如商店购买确认框多出一行「激昂：……」。
+- **修复**（`native/src/instance_description.rs`）：只在骨灰物品文本表里装饰（同一张表里要有这只骨灰的另一个等级），并且文字本身要是这只骨灰的：名字须以它的名字开头（简 / 繁 / 英），说明里须有召唤、骨灰之类的词。
+- **奖励卡**（`src/spirit_affixes.rs`、`native/src/reward_ui.rs`）：判断是不是骨灰时只认道具类别的编号（新增 `roll_item`）。原来按裸编号判断，米凯拉骑士剑（2200000）、手杖剑（2210000）、欧赫宝剑（2220000）和三只 DLC 骨灰同号，作为奖励出现时会显示成骨灰品质并接上骨灰词条。
+
 ## 2026-11-23 弓箭流派余烬、无缝联机 Boss 血量缩放修复与奖励优化
 
 - **修复篝火营地补瓶与强化石的 4 处缺陷，并统一 PS 5.1 / PS 7 兼容细节**（`src/lib.rs`、`native/src/flasks.rs`、`native/src/native_talk.rs`、`native/src/rooms.rs`、`native/src/runtime.rs`、`distribution/manual-network/`、`distribution/Tower-Network.ps1`、`distribution/启动崩溃诊断.cmd`、`distribution/AssetDiagnose/Diagnose-Resources.ps1`）：

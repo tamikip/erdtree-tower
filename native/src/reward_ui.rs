@@ -71,7 +71,7 @@ fn quality(run:&Run,reward:&Reward)->usize {
     if matches!(reward,Reward::MemorySlot){return 1;}
     if let Reward::Ember(ember)=reward {return usize::from(ember.quality());}
     if matches!(reward,Reward::StarStream|Reward::UpgradeStone){return 2;}
-    if let Some(id)=item_id(run,reward) && let Some(roll)=erdtree_tower::spirit_affixes::roll(run.reward_seed(),id) {
+    if let Some(id)=item_id(run,reward) && let Some(roll)=erdtree_tower::spirit_affixes::roll_item(run.reward_seed(),id) {
         return usize::from(roll.tier);
     }
     item_id(run,reward).map_or(0,item_quality) as usize
@@ -428,7 +428,7 @@ fn offer_detail(run:&Run,node:usize,slot:usize,reward:&Reward)->Option<Detail> {
                 detail.stats=replaced;
             }
         }
-    } else if let Some(roll)=erdtree_tower::spirit_affixes::roll(run.reward_seed(),id) {
+    } else if let Some(roll)=erdtree_tower::spirit_affixes::roll_item(run.reward_seed(),id) {
         detail.name=roll.decorate_name(&detail.name,0);
         let block=roll.lines(0).join("\n");
         for field in [&mut detail.info,&mut detail.caption] {
@@ -803,7 +803,7 @@ impl Panel {
                 let (category,title,summary)=match reward {
                     Reward::Item(id)=>{
                         let item=erdtree_tower::rewards::lookup(*id);let base=erdtree_tower::affixes::base(*id);let legendary=erdtree_tower::spell_affixes::variant(*id).is_none()&&erdtree_tower::elite::LEGENDARY.contains(&base);
-                        let category=item.map_or("物品",|v|if let Some(tier)=erdtree_tower::affixes::tier(*id).filter(|_|v.kind==erdtree_tower::rewards::ItemKind::Weapon){["普通武器","稀有武器","史诗武器","传说武器"][tier as usize]}else if let Some(roll)=erdtree_tower::spirit_affixes::roll(run.reward_seed(),*id){["普通骨灰","稀有骨灰","史诗骨灰","传说骨灰"][usize::from(roll.tier.min(3))]}else if legendary {match v.kind {erdtree_tower::rewards::ItemKind::Sorcery=>"传说魔法",erdtree_tower::rewards::ItemKind::Incantation=>"传说祷告",_=>"传说武器"}}else if erdtree_tower::elite::EPIC.contains(&base){"史诗武器"}else{v.kind.label()});
+                        let category=item.map_or("物品",|v|if let Some(tier)=erdtree_tower::affixes::tier(*id).filter(|_|v.kind==erdtree_tower::rewards::ItemKind::Weapon){["普通武器","稀有武器","史诗武器","传说武器"][tier as usize]}else if let Some(roll)=erdtree_tower::spirit_affixes::roll_item(run.reward_seed(),*id){["普通骨灰","稀有骨灰","史诗骨灰","传说骨灰"][usize::from(roll.tier.min(3))]}else if legendary {match v.kind {erdtree_tower::rewards::ItemKind::Sorcery=>"传说魔法",erdtree_tower::rewards::ItemKind::Incantation=>"传说祷告",_=>"传说武器"}}else if erdtree_tower::elite::EPIC.contains(&base){"史诗武器"}else{v.kind.label()});
                         (category,detail.map_or("未知物品".into(),|v|v.name.clone()),detail.map_or(String::new(),card_summary))
                     },
                     Reward::Blessing(_)=>("护符",detail.map_or("护符".into(),|v|v.name.clone()),detail.map_or(String::new(),|v|v.info.clone())),
