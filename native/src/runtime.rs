@@ -4460,14 +4460,22 @@ fn tick_room(state: &mut Runtime, world: &mut WorldChrMan, game: &mut GameMan, d
             if arrived&&let Some(run)=state.view.run.as_mut(){
                 tick_camp_revival(run,&mut room,data)?;
             }
-            if super::smith::spent(room.allowance_issued,room.view.completed,super::smith::remaining(data),room.allowance_target) {
+            let stones=super::smith::remaining(data);
+            if super::smith::spent(room.allowance_issued,room.view.completed,stones,room.allowance_target) {
                 let run=state.view.run.as_mut().ok_or("角色未绑定")?;
                 // 调灵也走这里：调灵后的骨灰等级立即记进本局（骨灰召唤后会用掉，不能等下一场胜利再看背包）
                 run.spirit_peak=Some(spirit_peak(run,super::spirit_tune::inventory_peak(data)));
-                run.leave_camp()?;
-                record(run);
-                room.complete("已用掉营地送的强化石，这个营地不能再补瓶。升级、换战灰、记忆法术等其他服务照常可用，准备好后从传送门离开。".into());
-                super::log("Native camp reinforcement consumed its single allowance");
+                // 身上还有强化石时营地不结束：仍可用一块补瓶（每个营地限一次，补瓶时结束营地）；用光了才结束，和以前一样不能再补瓶
+                room.allowance_target=stones;
+                if stones==0 {
+                    run.leave_camp()?;
+                    record(run);
+                    room.complete("强化石已用完，这个营地不能再补瓶。升级、换战灰、记忆法术等其他服务照常可用，准备好后从传送门离开。".into());
+                } else {
+                    record(run);
+                    room.view.message=format!("用掉了一块强化石，身上还有 {stones} 块，仍可用一块补瓶（每个营地限一次）。");
+                }
+                super::log(format!("Native camp reinforcement spent a stone; {stones} left"));
             }
             let request = room.take_refill().and_then(|choice|match choice {1=>Some(CampChoice::Refill),2=>Some(CampChoice::RefillBlue),3=>Some(CampChoice::RefillRedOnly),4=>Some(CampChoice::RefillBlueOnly),_=>None});
             if let Some(choice) = request {

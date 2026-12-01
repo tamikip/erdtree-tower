@@ -320,7 +320,7 @@ impl NativeTalk {
                 if self.service==6 && !self.event_menu.altar {return self.dialog(9500053);}
                 if self.service==6 && self.event_menu.busy {return self.dialog(9500054);}
                 if self.service==6 && self.event_menu.used {return self.dialog(9500055);}
-                // 营地服务用过之后菜单照常打开：补瓶会被拒绝，调灵只要身上还有强化石就能用
+                // 营地服务用过之后菜单照常打开：补过瓶或强化石用光后补瓶会被拒绝，调灵只要身上还有强化石就能用
                 self.event(110, &[])?;
                 self.event(20, &[])?;
                 if self.service==6 {
