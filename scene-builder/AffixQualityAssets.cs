@@ -1,4 +1,4 @@
-using SoulsFormats;
+﻿using SoulsFormats;
 using System.Text.RegularExpressions;
 
 // 词条武器的品质对武器本身数值的影响：每高一档基础攻击 +AttackStep、属性补正 +ScalingStep（原来分别为 4%、3%（新版武器 4%））。
@@ -26,11 +26,11 @@ static class AffixQualityAssets {
         }
         return result;
     }
-    static Dictionary<int,Values> V2(Dictionary<int,PARAM.Row> rows,Dictionary<int,PARAM.Row> corrections,Dictionary<int,PARAM.Row> reinforce,int id,int baseId,int tier,int profile,double attackStep,double scalingStep,bool balanced) {
+    static Dictionary<int,Values> V2(Dictionary<int,PARAM.Row> rows,Dictionary<int,PARAM.Row> corrections,Dictionary<int,PARAM.Row> reinforce,int id,int baseId,int tier,int profile,double attackStep,double scalingStep,bool balanced,bool lockElements=true) {
         var result=new Dictionary<int,Values>();
         ulong seed=Mix((ulong)baseId^((ulong)tier<<32)^((ulong)profile<<40)^0xaff22026UL);
         double roll=(Mix(seed^43)%10001)/10000.0;var source=rows[baseId];int mask=AdvancedAffixAssets.Mask(source,seed,profile);
-        int mode=(int)(Mix(seed^47)%5),stars=roll>=0.995?2:roll>=0.97?1:0;
+        int mode=lockElements?AdvancedAffixAssets.DamageMode(seed,baseId):(int)(Mix(seed^47)%5),stars=roll>=0.995?2:roll>=0.97?1:0;
         double damageRate=0.94+roll*0.12+tier*attackStep+(stars==2?0.12:0);
         double totalWeight=Enumerable.Range(0,5).Where(i=>(mask&(1<<i))!=0).Sum(i=>70d+Mix(seed^(ulong)(200+i))%61);
         foreach(var original in rows.Values.Where(r=>r.ID>=baseId&&r.ID<baseId+10000)) {
@@ -77,7 +77,9 @@ static class AffixQualityAssets {
         foreach(var p in v2){int id=int.Parse(p[1]),baseId=int.Parse(p[2]),tier=int.Parse(p[3]),profile=int.Parse(p[5]);
             plan.Add((id,new[]{
                 V2(vanilla,correctionRows,reinforceRows,id,baseId,tier,profile,OldAttack,OldScalingV2,false),
-                V2(vanilla,correctionRows,reinforceRows,id,baseId,tier,profile,AttackStep,ScalingStep,false)
+                V2(vanilla,correctionRows,reinforceRows,id,baseId,tier,profile,AttackStep,ScalingStep,false),
+                // 战技元素锁之前（亵渎圣剑等武器的高级词条还会换元素）
+                V2(vanilla,correctionRows,reinforceRows,id,baseId,tier,profile,AttackStep,ScalingStep,true,false)
             },V2(vanilla,correctionRows,reinforceRows,id,baseId,tier,profile,AttackStep,ScalingStep,true)));}
         // 当前数值必须等于旧公式或新公式
         var (old,current,other)=(0,0,0);var strays=new List<int>();
@@ -116,6 +118,17 @@ static class AffixQualityAssets {
             }
             File.WriteAllLines(Path.Combine(output,name),lines);
             Console.WriteLine($"{name}: {updated} detail lines updated");
+        }
+        // 审计表：战技元素锁定的武器 DamageMode 记为 0（保持原版元素比例）
+        {
+            var lines=File.ReadAllLines(Path.Combine(input,"affix-v2-audit.tsv"));int locked=0;
+            for(int n=1;n<lines.Length;n++) {
+                var cells=lines[n].Split('\t');if(cells.Length<7||cells[2]!="weapon"||!uint.TryParse(cells[1],out var encoded))continue;
+                if(!AdvancedAffixAssets.SkillElementLocked.Contains((int)(encoded&0x0fffffff))||cells[6]=="0")continue;
+                cells[6]="0";lines[n]=string.Join('\t',cells);locked++;
+            }
+            File.WriteAllLines(Path.Combine(output,"affix-v2-audit.tsv"),lines);
+            Console.WriteLine($"affix-v2-audit.tsv: {locked} skill-element-locked weapon variants set to vanilla element split");
         }
         // 抽样：同一把武器四档的 +0 物理攻击
         foreach(var group in plan.Take(8).GroupBy(p=>p.variant/40000))Console.WriteLine("Sample "+string.Join(" / ",group.Select(p=>$"{p.variant}:{string.Join(",",p.next[p.variant].Attack)}")));

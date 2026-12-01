@@ -20,7 +20,7 @@ fn added_spirits_have_bounded_groups_and_matching_descriptions() {
 }
 #[test]
 fn all_custom_spirits_have_names_quality_and_forty_levels() {
-    let defs=definitions();assert_eq!(defs.len(),98);
+    let defs=definitions();assert_eq!(defs.len(),126);
     let rarities:std::collections::HashMap<u32,u8>=include_str!("../scene-assets/reward-rarities.tsv").lines().map(|l|{
         let (id,tier)=l.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())
     }).collect();

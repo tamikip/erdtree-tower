@@ -9,12 +9,16 @@ pub const RULES:[(&str,&str,i32);10]=[
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct Compatibility {
     pub tower_build:String,pub seamless_version:String,pub seamless_hash:String,pub assets:String,pub rules:[i32;10],
+    /// 额外加载的插件（文件名:哈希前 8 位）。只用来提示，不参与一致性检查；没有插件时不写入消息，和旧版本互通
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub plugins:Vec<String>,
 }
 impl Compatibility {
     pub fn validate(&self)->RuleResult<()> {
         if [&self.tower_build,&self.seamless_hash,&self.assets].iter().any(|s|s.len()!=16||!s.bytes().all(|b|b.is_ascii_hexdigit()))
             ||self.seamless_version.is_empty()||self.seamless_version.len()>24||!self.seamless_version.bytes().all(|b|b.is_ascii_digit()||b==b'.')
-            ||self.rules.iter().zip(RULES).any(|(&v,(_,_,max))|v<0||v>max){return Err("本机的爬塔联机信息异常。请在启动器里点「校验并修复文件」，然后重启游戏。".into());}
+            ||self.rules.iter().zip(RULES).any(|(&v,(_,_,max))|v<0||v>max)
+            ||self.plugins.len()>32||self.plugins.iter().any(|p|p.is_empty()||p.chars().count()>96||p.chars().any(char::is_control)){return Err("本机的爬塔联机信息异常。请在启动器里点「校验并修复文件」，然后重启游戏。".into());}
         Ok(())
     }
     pub fn check(&self,other:&Self)->RuleResult<()> {
@@ -41,6 +45,17 @@ impl Compatibility {
         }
         Ok(())
     }
+}
+/// 插件提示：对方装的插件和本机不同时列出来（插件不影响组队，只帮大家知道出问题时先查哪里）
+pub fn plugin_notice(peer:u64,mine:&Compatibility,theirs:&Compatibility)->Option<String> {
+    let name=|p:&String|p.split(':').next().unwrap_or(p).to_string();
+    let only_theirs:Vec<_>=theirs.plugins.iter().filter(|p|!mine.plugins.contains(p)).map(name).collect();
+    let only_mine:Vec<_>=mine.plugins.iter().filter(|p|!theirs.plugins.contains(p)).map(name).collect();
+    if only_theirs.is_empty()&&only_mine.is_empty() {return None;}
+    let mut parts=Vec::new();
+    if !only_theirs.is_empty() {parts.push(format!("队友 {peer} 装了插件：{}",only_theirs.join("、")));}
+    if !only_mine.is_empty() {parts.push(format!("你装了队友没有的插件：{}",only_mine.join("、")));}
+    Some(format!("{}。插件不影响组队，但遇到闪退或数值不同步时请先关掉插件再试。",parts.join("；")))
 }
 pub fn parse_rules(text:&str)->RuleResult<[i32;10]> {
     let mut found=[None;10];

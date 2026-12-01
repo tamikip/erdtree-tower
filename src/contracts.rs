@@ -11,20 +11,13 @@ impl Kind {
         Self::Guard=>"坚盾之誓",Self::Mystic=>"秘法之誓",Self::Hunter=>"猎手之誓",
         Self::Execution=>"处刑之誓",Self::Feather=>"轻羽之誓",Self::Blood=>"血契之誓",Self::Ascetic=>"苦修之誓",
     }}
-    pub fn boon(self)->&'static str {match self {
-        Self::Steel=>"蓄力重攻击伤害 +20%",Self::Breaker=>"跳跃攻击伤害 +25%",
-        Self::Combo=>"连段末击伤害 +30%",Self::Guard=>"防御反击伤害 +30%",
-        Self::Mystic=>"魔法／祷告伤害 +20%",Self::Hunter=>"弓弩伤害 +30%",
-        Self::Execution=>"致命一击伤害 +30%",
-        Self::Feather=>"轻负重时伤害 +15%\n精力恢复 +5 点/秒",
-        Self::Blood=>"生命低于 50%\n伤害 +25%",
-        Self::Ascetic=>"胜利恢复最大生命 10%\n最大专注 15%",
-    }}
+    /// 选誓约卡片上显示的增益：就是 I 级的实际数值（原先是一套旧的固定文案，数值早就对不上）
+    pub fn boon(self)->String {self.boon_at(1)}
     pub fn bane(self)->&'static str {""}
     pub fn hint(self)->&'static str {match self {
         Self::Steel=>"抓住敌人硬直，以蓄力重击换取爆发。",
         Self::Breaker=>"以跳跃攻击接近敌人并打出爆发。",
-        Self::Combo=>"完整打出连段才获得增益；普通连击中途没有加成。",
+        Self::Combo=>"每段轻攻击连段的第一下获得增益（单手、双手、双持）；后续连击、重攻击与战技没有加成。",
         Self::Guard=>"格挡后重击反击，注意为后续闪避保留精力。",
         Self::Mystic=>"星辉术士选魔法，祷誓者选祷告；其他职业选择施法装备。",
         Self::Hunter=>"适配装备附送 30 支对应箭矢或弩箭。",
@@ -40,7 +33,7 @@ impl Kind {
         let narrow=NARROW[l];
         match self {
             Self::Steel=>format!("蓄力重攻击伤害 +{narrow}%"),Self::Breaker=>format!("跳跃攻击伤害 +{narrow}%"),
-            Self::Combo=>format!("连段末击伤害 +{narrow}%"),Self::Guard=>format!("防御反击伤害 +{narrow}%"),
+            Self::Combo=>format!("首次轻攻击伤害 +{narrow}%"),Self::Guard=>format!("防御反击伤害 +{narrow}%"),
             Self::Hunter=>format!("弓弩伤害 +{narrow}%"),Self::Execution=>format!("致命一击伤害 +{narrow}%"),
             Self::Mystic=>format!("魔法／祷告伤害 +{}%",MYSTIC[l]),
             Self::Feather=>format!("轻负重时伤害 +{}%\n精力恢复 +{} 点/秒",FEATHER[l],FEATHER_STAMINA[l]),
@@ -50,17 +43,17 @@ impl Kind {
     }
     pub fn bane_at(self)->&'static str {""}
 }
-// 誓约 I–III 级的增益（%）。I 级不变，II、III 级削弱过一次（原来 II、III 级分别约为 I 级的 1.6 倍、2.3 倍）；
+// 誓约 I–III 级的增益（%）。2026-11-28 整体削弱，窄类与血契 2026-11-29 再削到 20/25/30（原来窄类 35/45/55、秘法 25/32/40、轻羽 20/25/30 与 5/6/7 点、血契 35/45/55、苦修 15/20·18/23·20/26）；
 // 参数里的倍率在 scene-builder/OathAssets.cs，两边一起改
 /// 蓄力、凌空、连击、坚盾、猎手、处刑
-pub const NARROW:[u32;3]=[35,45,55];
-pub const MYSTIC:[u32;3]=[25,32,40];
-pub const FEATHER:[u32;3]=[20,25,30];
+pub const NARROW:[u32;3]=[20,25,30];
+pub const MYSTIC:[u32;3]=[18,23,28];
+pub const FEATHER:[u32;3]=[14,18,21];
 /// 轻羽之誓的精力恢复（点/秒）
-pub const FEATHER_STAMINA:[u32;3]=[5,6,7];
-pub const BLOOD:[u32;3]=[35,45,55];
+pub const FEATHER_STAMINA:[u32;3]=[4,5,6];
+pub const BLOOD:[u32;3]=[20,25,30];
 /// 苦修之誓各等级的胜利恢复（最大生命 %、最大专注 %）
-pub const ASCETIC:[(u8,u8);3]=[(15,20),(18,23),(20,26)];
+pub const ASCETIC:[(u8,u8);3]=[(10,14),(12,16),(14,18)];
 pub const MAX_LEVEL:u8=3;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct Oath {pub kind:Kind,pub level:u8}

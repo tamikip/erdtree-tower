@@ -25,8 +25,20 @@ pub fn choose(owner:(u32,i32),id:u8)->Result<(),String> {
     super::log(format!("Title chosen: {id}"));Ok(())
 }
 
+/// 全队称号（Steam ID → 编号），由运行时每帧更新；单人或离队时为空表
+static TITLES:std::sync::Mutex<Vec<(u64,u8)>>=std::sync::Mutex::new(Vec::new());
+pub fn publish(titles:&[(u64,u8)]) {
+    if let Ok(mut current)=TITLES.lock()&&current.as_slice()!=titles {*current=titles.to_vec();}
+}
+/// 名牌改写放在 GameFlowStep_Post（菜单 / HUD 管理器更新完名牌数据之后、ScaleformStep 画界面之前）：
+/// 原先在 ChrIns_PostPhysics 里改，游戏随后在菜单阶段用原名重新填一遍，称号一直显示不出来
+pub fn late_tick(_:&eldenring::fd4::FD4TaskData) {
+    let Ok(world)=(unsafe {WorldChrMan::instance()}) else{return;};
+    let titles=TITLES.try_lock().map(|t|t.clone()).unwrap_or_default();
+    sync(world,&titles);
+}
 /// 每帧：按全队称号（Steam ID → 编号）改写友方名牌的名字；单人或离队时传空表，名字恢复原样
-pub fn sync(world:&WorldChrMan,titles:&[(u64,u8)]) {
+fn sync(world:&WorldChrMan,titles:&[(u64,u8)]) {
     let Ok(frontend)=(unsafe {CSFeManImp::instance_mut()}) else{return;};
     for entry in frontend.friendly_chr_tag_displays.iter_mut() {
         if entry.field_ins_handle.is_empty() {continue;}
@@ -38,6 +50,11 @@ pub fn sync(world:&WorldChrMan,titles:&[(u64,u8)]) {
         let desired=erdtree_tower::titles::decorate(&current,title);
         if desired!=current {
             if let Err(error)=entry.name_string.assign_str(&desired) {super::log_repeating(format!("Name tag title failed: {error:?}"));}
+            // 实测用：每个称号名牌只记一次
+            else if title.is_some() {
+                static SEEN:std::sync::Mutex<Vec<String>>=std::sync::Mutex::new(Vec::new());
+                if let Ok(mut seen)=SEEN.lock()&&!seen.contains(&desired) {if seen.len()>32{seen.clear();}seen.push(desired.clone());super::log(format!("Name tag title applied: {desired}"));}
+            }
         }
     }
 }

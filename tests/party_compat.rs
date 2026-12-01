@@ -6,7 +6,7 @@ fn wire(message:Message)->Message {
 }
 
 fn profile()->Compatibility {
-    Compatibility{tower_build:"0123456789abcdef".into(),seamless_version:"2.0.3".into(),seamless_hash:"123456789abcdef0".into(),assets:"23456789abcdef01".into(),rules:[0,0,1,1,100,20,30,100,20,80]}
+    Compatibility{tower_build:"0123456789abcdef".into(),seamless_version:"2.0.3".into(),seamless_hash:"123456789abcdef0".into(),assets:"23456789abcdef01".into(),rules:[0,0,1,1,100,20,30,100,20,80],plugins:vec![]}
 }
 fn state(local:u64,profile:Compatibility)->Handshake {
     Handshake::new(Roster{local,host:1,members:vec![1,2]},100+local,42).unwrap().with_compatibility(profile).unwrap()
@@ -88,4 +88,19 @@ fn compatibility_does_not_remove_existing_dlc_negotiation() {
     let ack=guest.receive_lobby(1,offer).unwrap().remove(0).1;
     let commit=host.receive_lobby(2,ack).unwrap().remove(0).1;guest.receive_lobby(1,commit).unwrap();
     assert_eq!(host.party_dlc(),Some(false));assert_eq!(guest.party_dlc(),Some(false));
+}
+
+#[test]
+fn plugins_are_informational_and_omitted_when_empty() {
+    let plain=profile();
+    let json=serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("plugins"),"no plugins: wire format unchanged for older versions");
+    let older:Compatibility=serde_json::from_str(&json).unwrap();
+    assert!(older.plugins.is_empty());
+    let mut modded=profile();modded.plugins=vec!["fps.dll:0123abcd".into()];
+    assert!(plain.check(&modded).is_ok(),"different plugins never block a party");
+    let note=erdtree_tower::party_compat::plugin_notice(76561190000000001,&plain,&modded).unwrap();
+    assert!(note.contains("fps.dll")&&!note.contains("0123abcd"));
+    assert!(erdtree_tower::party_compat::plugin_notice(1,&modded,&modded).is_none());
+    let mut bad=profile();bad.plugins=vec!["".into()];assert!(bad.validate().is_err());
 }

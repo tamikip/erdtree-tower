@@ -246,7 +246,8 @@ struct Pending {
     stall: Option<Instant>,
     godskin_pace:GodskinPace,
 }
-struct PartyScene {run:Run,block:i32,wave:u8,started:Instant,guards:Option<super::map_guards::Guards>,hunt:Option<super::map_scarabs::Hunt>}
+/// skipped：这一波守卫建不起来或迟迟加载不全时记下波次，按「无敌人」直接结算（兜底，房间不再卡死）
+struct PartyScene {run:Run,block:i32,wave:u8,started:Instant,guards:Option<super::map_guards::Guards>,hunt:Option<super::map_scarabs::Hunt>,skipped:Option<u8>}
 impl PartyScene {
     fn retire(&self,world:&mut WorldChrMan) {
         if let Some(guards)=&self.guards {guards.retire();}
@@ -313,17 +314,32 @@ fn tick_party_scene(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Re
         link.event.applied=Some(job.wave);state.view.shared_event=false;return Ok(());
     }
     if game.warp_requested||world.main_player.as_ref().is_none_or(|p|i32::from(p.current_block_id)!=scene.block){return Ok(());}
-    if scene.guards.is_none(){
+    if scene.guards.is_none()&&scene.skipped!=Some(job.wave){
         let layer=scene.run.nodes[id].layer*11/(scene.run.floors()-1);
-        let guards=if survival {
-            super::map_guards::Guards::new(super::enemies::survival_roster(scene.run.seed,id,layer,scene.run.act))?
+        let built=if survival {
+            super::map_guards::Guards::new(super::enemies::survival_roster(scene.run.seed,id,layer,scene.run.act))
         }else{
             let altar=scene.run.altar(id);
             let roster=|s|super::enemies::event_roster(scene.run.seed,id,layer,scene.run.act,altar,s);
             let earlier=(0..if altar {0} else {slot}).flat_map(roster).collect::<Vec<_>>();
-            super::map_guards::Guards::after(&earlier,roster(slot))?
+            super::map_guards::Guards::after(&earlier,roster(slot))
         };
-        scene.guards=Some(guards);
+        match built {
+            Ok(guards)=>scene.guards=Some(guards),
+            Err(error)=>{
+                super::log(format!("PARTY_GUARD_FALLBACK wave={} build failed: {error}; settling this wave without enemies",job.wave));
+                scene.skipped=Some(job.wave);
+                guard_notice(&mut state.view,"事件守卫生成失败，本波已跳过，可直接从传送门离开。");
+            },
+        }
+    }
+    // 兜底：这一波按「无敌人」处理——本机报告就绪，房主等全员就绪后直接结算，传送门照常打开
+    if scene.skipped==Some(job.wave) {
+        if let Some(guards)=scene.guards.take() {guards.retire();}
+        if survival {super::custom_event_ui::set_survival_hud(None);}
+        link.event.bound=Some(job.wave);
+        if link.host()&&link.event.done.is_none()&&link.gate.event_bound(job.wave) {link.event_result(job.wave,0)?;}
+        return Ok(());
     }
     let guards=scene.guards.as_mut().unwrap();
     guards.prepare(world)?;
@@ -350,7 +366,10 @@ fn tick_party_scene(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Re
     if link.host()&&(defeated||survived)&&link.gate.event_bound(job.wave){link.event_result(job.wave,0)?;}
     if !link.event.hunting&&scene.started.elapsed()>Duration::from_secs(90){
         if survival {super::custom_event_ui::set_survival_hud(None);}
-        guards.retire();return Err("事件守卫未能全员加载，已停止激活；请双方更新同一补丁后重新组队".into());
+        // 兜底：90 秒仍未全员加载就不再等，这一波按「无敌人」结算，不让房间卡死
+        super::log(format!("PARTY_GUARD_FALLBACK wave={} guards not loaded on every member after 90s; settling without enemies",job.wave));
+        scene.skipped=Some(job.wave);
+        guard_notice(&mut state.view,"事件守卫未能全员加载，本波已跳过，可直接从传送门离开。");
     }
     Ok(())
 }
@@ -737,6 +756,10 @@ pub(super) fn record_checked(run: &Run)->Result<(),String> {
     })
 }
 
+/// 守卫兜底提示：场景借用期间不能调用 report，直接写界面状态
+fn guard_notice(view:&mut View,message:&str) {
+    if view.status!=message {view.status=message.to_string();view.prompt=view.prompt.wrapping_add(1);}
+}
 fn report(state: &mut Runtime, message: impl Into<String>) {
     let message = message.into();
     if state.view.status == message {
@@ -847,7 +870,7 @@ fn apply_party_order(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan
     }
     if !state.party.as_mut().unwrap().accept(&order)?{return Ok(());}
     match order {
-        Order::SkipNode{target,..}=>{state.skip_target=Some(target);state.command=None;Ok(())},
+        Order::SkipNode{target,..}=>{super::log(format!("SKIP_SYNC received node={} rewards={}",target.node,target.rewards));state.skip_target=Some(target);state.command=None;Ok(())},
         Order::BossTest{test,..}=>begin_boss_test(state,world,game,test),
         Order::EventTest{draw,..}=>begin_event_test(state,world,game,draw),
         Order::MausoleumOpen{..}=>{
@@ -1181,9 +1204,16 @@ fn tick_auto_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)-
     if let Some((session,seed))=state.party_pending.as_mut().unwrap().poll(fresh_lobby,resume_lobby_seed)? {
         let mut aligned=state.view.run.clone();
         if let Some(run)=&mut aligned {run.align_party_start(seed)?;record_checked(run)?;}
+        let notices=state.party_pending.as_ref().map(|p|p.plugin_notices()).unwrap_or_default();
         let link=super::party::Link::from_steam(state.party_pending.take().unwrap(),session,seed)?;
         state.view.run=aligned;state.party=Some(link);state.view.ballots.clear();state.command=None;
         super::log("Steam party handshake committed; shared runtime link enabled");
+        // 插件提示：只提示不拦截，把 Steam ID 换成角色名
+        if !notices.is_empty() {
+            let text=player_names(notices.join("\n"),world);
+            super::log(format!("PARTY_PLUGINS {text}"));
+            report(state,text);
+        }
         return Ok(false);
     }
     Ok(true)
@@ -1285,10 +1315,16 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
                 // 与房主使用相同普通房波次和精英节奏，未到出场时机的敌人不计入就绪等待。
                 let held=member_held(&mut state.member_spawn_gaps,(link.config.session,link.epoch,run.act,id),world,run,id,&roster,&ids);
                 let mut ready=vec![false;roster.len()];
+                static REQUESTED:std::sync::Mutex<Vec<(u64,u32)>>=std::sync::Mutex::new(Vec::new());
                 for (slot,&entity) in ids.iter().enumerate() {
                     if held[slot] {continue;}
                     super::enemies::position_map_entity(entity,slot)?;
                     ready[slot]=super::enemies::request_map_entity(entity,true)?;
+                    if let Ok(mut seen)=REQUESTED.lock()&&!seen.contains(&(link.epoch,entity)) {
+                        if seen.len()>64 {seen.clear();}
+                        seen.push((link.epoch,entity));
+                        super::log(format!("TOWER_PARTY member released slot {slot} entity={entity} epoch={} ready={}",link.epoch,ready[slot]));
+                    }
                 }
                 if !link.bound {
                     let mut seen=held.clone();
@@ -1898,7 +1934,12 @@ fn tick_clock(state:&Runtime) {
     let owner=state.identity.or_else(||state.hub.as_ref().map(|h|h.owner));
     let active=state.view.run.as_ref().filter(|r|!matches!(r.phase,Phase::Won|Phase::Dead)
         && !state.hub.as_ref().is_some_and(|h|h.active) && PLAYER_READY.load(std::sync::atomic::Ordering::Relaxed));
-    let fight=active.and_then(|run|{
+    let fight=active.and_then(|run|current_fight(state,run));
+    super::run_clock::tick(owner.zip(active),fight);
+}
+/// 正在进行、敌人已经请求或出场的战斗：(节点, 第几场)；计时与「战斗中隐藏光环」共用
+fn current_fight(state:&Runtime,run:&Run)->Option<(usize,u64)> {
+    {
         let node=state.pending.as_ref().filter(|p|!p.completed && p.foes.iter().any(|f|f.requested.is_some()||f.fight.handle().is_some()))
             .and_then(|p|match p.next_run.phase {Phase::Combat{id}=>Some((id,0)),Phase::Node{id}=>Some((id,1+u64::from(run.regional_event.guard_slot.unwrap_or(0)))),_=>None});
         if node.is_some(){return node;}
@@ -1909,8 +1950,7 @@ fn tick_clock(state:&Runtime) {
                 && let Phase::Node{id}=scene.run.phase {return Some((id,1+u64::from(slot)));}
         }
         state.room.as_ref().filter(|r|r.hunter_defeated_at.is_none()&&r.hunter.as_ref().is_some_and(|g|g.spawn_requested())).map(|r|(r.node,4))
-    });
-    super::run_clock::tick(owner.zip(active),fight);
+    }
 }
 fn tick_locked() {
     super::star_stream::clear();
@@ -1966,8 +2006,18 @@ fn tick_locked() {
         let run=runtime.view.run.as_ref().filter(|_|game.save_slot>=0 && !game.warp_requested && !runtime.hub.as_ref().is_some_and(|h|h.active)
             && world.main_player.as_ref().is_some_and(|p|runtime.identity==Some((unsafe {p.player_game_data.as_ref()}.character_id,game.save_slot))));
         runtime.archery.sync(world.main_player.as_mut().map(|p|&mut **p),run);
+        super::tears::tick(world,runtime.view.run.as_ref().map(|r|r.seed));
     }
     PLAYER_READY.store(world.main_player.is_some()&&game.save_slot>=0,std::sync::atomic::Ordering::Relaxed);
+    // HansFix：调试台发物品不必等开战（营地、准备区、测伤人偶房也能领）。
+    // 旅程中进房、开战前的准备区里 view.travelling 也为真（直到开战才清），所以这里只看角色是否已站在场景里、没有在传送
+    let placed=!game.warp_requested&&game.save_slot>=0&&world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)>=0);
+    if !in_party&&placed&&state.view.run.is_some() {
+        if let Some(command)=super::debug_menu::take_item() {
+            let message=match debug_command(&mut state,world,command) {Ok(message)=>message,Err(error)=>format!("调试失败：{error}")};
+            super::log(format!("DEBUG_MENU {message}"));report(&mut state,message);
+        }
+    }
     if let Some(player)=world.main_player.as_ref().filter(|_|game.save_slot>=0) {
         super::smith::trace(unsafe{player.player_game_data.as_ref()},||format!("tick save={} block={:?} warp={} party={} room={:?} run={:?}",
             game.save_slot,player.current_block_id,game.warp_requested,state.party.is_some(),state.room.as_ref().map(|r|(r.kind,r.node,r.view.loading)),state.view.run.as_ref().map(|r|(r.seed,r.act,&r.phase))),false);
@@ -1983,6 +2033,7 @@ fn tick_locked() {
     // 内置死亡不掉卢恩（祭品树枝的效果常驻）、清理南瓜头遗留旗帜摆件参数、修正山妖骨灰 AI 参数，并兜底抑制龙王平台原版 c4520 游离苏醒
     super::enemies::disable_lingering_props();
     super::spirits::repair_custom_spirit_ai();
+    super::spirits::mimic::install();
     super::enemies::suppress_stray_dragonlord(world);
     if let Some(player)=world.main_player.as_mut().filter(|_|!game.warp_requested) {super::keep_runes::tick(&mut player.chr_ins);}
     if RECOVER.swap(false,std::sync::atomic::Ordering::Relaxed) {
@@ -1995,8 +2046,14 @@ fn tick_locked() {
     if state.skip_target.is_some() {
         match apply_skip(&mut state,world,game) {
             Ok(true)=>{sync_action_guard(&mut state,world);return;},
-            Ok(false)=>{},
-            Err(error)=>{state.skip_target=None;report(&mut state,format!("跳过未完成：{error}"));},
+            Ok(false)=>{
+                // 跳过还在等前置条件：记下原因（同样内容不重复写），队员停在平台时能从日志看出卡在哪
+                let block=world.main_player.as_ref().map(|p|i32::from(p.current_block_id));
+                super::log_repeating(format!("SKIP waiting: host={:?} warp={} slot={} material={} handshake={} travel={} room={:?} block={block:?} reward_wait={} phase={:?}",
+                    state.party.as_ref().map(|p|p.host()),game.warp_requested,game.save_slot,state.material_award.is_some(),state.party_pending.is_some(),
+                    state.travel.is_some(),state.room.as_ref().map(|r|r.block),state.reward_wait.is_some(),state.view.run.as_ref().map(|r|&r.phase)));
+            },
+            Err(error)=>{super::log(format!("SKIP failed: {error}"));state.skip_target=None;report(&mut state,format!("跳过未完成：{error}"));},
         }
     }
     if game.save_slot>=0 && let Some(player)=world.main_player.as_ref() {
@@ -2338,7 +2395,7 @@ fn tick_locked() {
     } else if let Some(room)=state.attendant.take() {room.retire(world);}
     // 称号：本机选用的称号随汇报发给房主；原版友方名牌按全队称号显示“称号·名字”（单人时恢复原名）
     if let Some(link)=state.party.as_mut() {link.title=super::name_tags::worn();}
-    super::name_tags::sync(world,state.party.as_ref().map_or(&[][..],|l|&l.titles));
+    super::name_tags::publish(state.party.as_ref().map_or(&[][..],|l|&l.titles));
     // 篝火营地的测伤假人：营地布置好后生成，离开营地撤下。联机时每人一个、只在本机生成（不同步），只统计自己的伤害；
     // 营地的服务 NPC 用的是地图实体，不占用调试生成接口
     let camp=!game.warp_requested&&state.room.as_ref().is_some_and(|r|r.kind==erdtree_tower::NodeKind::Camp&&!r.view.loading);
@@ -2358,7 +2415,9 @@ fn tick_locked() {
         // 星辉术士：营地的测伤人偶不交给 starsurge；商人房、宝箱房等名单外的战斗靠它扫身边的敌人（联机也算）
         // 联机成员：名单外的敌人没有转发通道，打满只出特效、不在本机扣额外的血（扣了也会被房主同步盖掉）；叠层照常
         let member=state.party.as_ref().is_some_and(|p|!p.host());
-        if member {super::starsurge::fight_unsynced(world);}else{super::starsurge::fight(world,&[],state.party.is_some(),None);}
+        // 房间还在加载（刚开始切图、地图正在卸载）时不扫：这时场上的角色、弹体可能正在销毁
+        let settled=state.room.as_ref().is_none_or(|r|!r.view.loading);
+        if settled {if member {super::starsurge::fight_unsynced(world);}else{super::starsurge::fight(world,&[],state.party.is_some(),None);}}
         super::frost_shackle::observe(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::FrostShackle));
         super::spirit_affixes::tick(world,&foes,!member);
         super::dark_mechanics::observe_combat(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::Shatter),!member);
@@ -2376,15 +2435,26 @@ fn tick_locked() {
     } else if let Some(mut dummy)=state.dummy.take() {dummy.retire(world);state.view.dummy=None;}
     if practice {state.ember_practice.observe_practice_refill(world);}
     let contract_run=state.view.run.as_ref().filter(|_|state.hub.as_ref().is_some_and(|h|!h.active));
+    let aura_fighting=contract_run.is_some_and(|run|current_fight(&state,run).is_some());
     let spirit_alive=super::embers::living_spirit(world);
     let spirit_link=super::embers::linkable_spirit(world);
     let ember_state=if practice {&state.ember_practice}else{&state.ember_fight};
-    if let Some(player)=world.main_player.as_mut(){let greatshield_guard=super::embers::bulwark_guard(player);let light=super::contracts::light_load(unsafe {player.player_game_data.as_ref()});super::contracts::sync(&mut player.chr_ins,contract_run,light);super::elite::sync(&mut player.chr_ins,contract_run);super::passives::sync(&mut player.chr_ins,contract_run);super::auras::sync(&mut player.chr_ins);super::law::sync(&mut player.chr_ins,contract_run,state.law_fight.overtime());super::embers::sync(&mut player.chr_ins,contract_run,ember_state,spirit_alive,spirit_link,greatshield_guard);let data=player.player_game_data.as_ptr();if !game.warp_requested&&i32::from(player.current_block_id)!=-1&&state.hub.as_ref().is_none_or(|h|!h.active){super::card_affixes::observe(unsafe {&*data},super::native_talk::shop_menu_open(),super::native_talk::sell_menu_open());}super::starsurge::sync(&mut player.chr_ins,contract_run);super::weapon_glow::sync(&mut player.chr_ins,unsafe {&*data},super::weapon_glow::clock());super::affix_stack::sync(&mut player.chr_ins,unsafe {&*data});}
+    // HansFix 固有战技测试：把选中的战技写进测试战灰行（ashes.rs）
+    if let Some(player)=world.main_player.as_mut() {super::ashes::borrow_tick(player);super::ashes::tick(player);}
+    if let Some(player)=world.main_player.as_mut(){let greatshield_guard=super::embers::bulwark_guard(player);let light=super::contracts::light_load(unsafe {player.player_game_data.as_ref()});super::contracts::sync(&mut player.chr_ins,contract_run,light);super::elite::sync(&mut player.chr_ins,contract_run);super::passives::sync(&mut player.chr_ins,contract_run);super::auras::sync(&mut player.chr_ins,aura_fighting);super::law::sync(&mut player.chr_ins,contract_run,state.law_fight.overtime());super::embers::sync(&mut player.chr_ins,contract_run,ember_state,spirit_alive,spirit_link,greatshield_guard);let data=player.player_game_data.as_ptr();if !game.warp_requested&&i32::from(player.current_block_id)!=-1&&state.hub.as_ref().is_none_or(|h|!h.active){super::card_affixes::observe(unsafe {&*data},super::native_talk::shop_menu_open(),super::native_talk::sell_menu_open());}super::starsurge::sync(&mut player.chr_ins,contract_run);super::weapon_glow::sync(&mut player.chr_ins,unsafe {&*data},super::weapon_glow::clock());super::affix_stack::sync(&mut player.chr_ins,unsafe {&*data});}
     // 处决期间敌人不再无敌，我方照旧无敌（旅程进行中）
     super::throw_guard::sync(world,contract_run.is_some_and(|run|!matches!(run.phase,Phase::Dead|Phase::Won)));
     if let Some(player)=world.main_player.as_mut(){super::auras::countdown(&mut player.chr_ins,false);}
     if !game.warp_requested&&!state.view.travelling {
         if let Some(player)=world.main_player.as_mut(){super::star_stream::tick(&mut player.chr_ins,contract_run);}
+    // 商店余烬收据兜底兑换：每秒一次，任何房间（买完立刻离店时店里的兑换来不及执行）
+    if !game.warp_requested&&state.hub.as_ref().is_none_or(|h|!h.active) {
+        static LAST:std::sync::Mutex<Option<Instant>>=std::sync::Mutex::new(None);
+        let due=LAST.lock().is_ok_and(|mut last|{let due=last.is_none_or(|t|t.elapsed()>=Duration::from_secs(1));if due{*last=Some(Instant::now());}due});
+        if due&&let (Some(run),Some(player))=(state.view.run.as_mut(),world.main_player.as_mut())&&!matches!(run.phase,Phase::Dead|Phase::Won) {
+            if let Err(error)=super::native_shop::redeem_held_receipts(run,unsafe{player.player_game_data.as_mut()}){super::log_repeating(format!("Shop ember receipt redeem failed: {error}"));}
+        }
+    }
     }
     sync_action_guard(&mut state,world);
     if let Some(player)=world.main_player.as_mut() {
@@ -2485,6 +2555,12 @@ fn tick_locked() {
         state.ash_tracking=false;
     }
     if ash_context||(!ash_owner_alive&&ash_journey&&state.ash_tracking) {super::spirits::refund::observe(world);}
+    // 营地、商店等没有战斗的房间里召出骨灰（打木桩试伤害）：没有胜利结算，召唤物全部离场后把用掉的骨灰原数退还
+    if !ash_fighting&&service_preparing&&ash_owner_alive&&state.ash_tracking&&state.ash_guard.is_none()
+        &&!super::spirits::has_local_groups(world) {
+        let plan=super::spirits::refund::practice_settle(world);
+        if !plan.is_empty(){state.ash_refunds=plan;state.ash_guard=Some(Instant::now());}
+    }
     if ash_journey {
         let losses=super::spirits::refund::take_losses();
         if !losses.is_empty(){
@@ -2814,8 +2890,11 @@ fn tick_locked() {
             run.flasks = count;run.flask_blue = Some(blue);
             run.physick_empty=super::physick::empty(player_data);
             if !matches!(run.phase,Phase::Reward{..}) {
-                // 磨刀石等是重要物品：无缝联机下 items() 读不到，改按背包的全部列表找
-                for item in super::loot::bag_items(player_data).into_iter().filter(|i|i.category()==eldenring::cs::ItemCategory::Goods&&erdtree_tower::rewards::progression_good(0x40000000|i.param_id())) {
+                // 磨刀石等是重要物品：无缝联机下 items() 读不到，改按背包的全部列表找；
+                // 魔法 / 祷告也记上（商店、宝箱拿到的也算），同一个法术拿到后不再以别的前缀出现
+                let class=run.class;
+                let spell=|id:u32|erdtree_tower::spell_affixes::supported(id)&&erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind.allowed(class));
+                for item in super::loot::bag_items(player_data).into_iter().filter(|i|i.category()==eldenring::cs::ItemCategory::Goods&&(erdtree_tower::rewards::progression_good(0x40000000|i.param_id())||spell(0x40000000|i.param_id()))) {
                     let id=0x40000000|item.param_id();
                     if !run.claimed_items.contains(&id){run.claimed_items.push(id);}
                 }
@@ -3135,7 +3214,16 @@ fn tick_locked() {
                 if state.party.is_some() {
                     let run=state.view.run.clone().ok_or("旅程未加载".to_string());
                     run.and_then(|run|state.party.as_mut().unwrap().enter(&run,id))
-                }else {request_travel(&mut state, world, game, id)}
+                }else if super::spirits::hold_warp(world) {
+                    // 骨灰还没离场：下一帧再出发（同一帧切图会闪退），界面保持忙碌
+                    state.command=Some(Action::Enter(id));
+                    report(&mut state,"等待骨灰退场后出发……");Ok(())
+                }else {
+                    // HansFix 调试：路线图任意房间可选——不在可选范围就先跳到它前面，再正常出发
+                    let jump=super::debug_menu::free_route()&&state.view.run.as_ref().is_some_and(|r|!r.available().contains(&id));
+                    let jumped=if jump {debug_command(&mut state,world,super::debug_menu::Command::Jump(id)).map(|m|super::log(format!("DEBUG_FREE_ROUTE {m}")))} else {Ok(())};
+                    jumped.and_then(|_|request_travel(&mut state, world, game, id))
+                }
             },
             Action::KeepCurrency => transact(&mut state, world, action, journaled, false),
             Action::Contract(_) | Action::Gear(_) | Action::SkipGear | Action::SkipContract => contract_action(&mut state,world,action),
@@ -3146,6 +3234,15 @@ fn tick_locked() {
         if result.is_ok()&&state.material_award.is_some(){state.view.busy=true;return;}
         let result=result.and_then(|_|if journaled&&award_path().is_ok_and(|p|p.exists()) {finish_party_award()}else{Ok(())});
         if let Err(error) = result {
+            // 游戏当场拒收奖励（同一帧核对背包与仓库都没有增加，例如重要物品已满）：物品没有发出、旅程也没有推进，
+            // 撤销领奖记录让玩家改选，而不是把整队联机停掉
+            let refused=error.starts_with(super::items::NOT_DELIVERED)&&matches!(action,Action::Claim(_));
+            if journaled&&refused&&award_path().is_ok_and(|p|p.exists()) {
+                match finish_party_award() {
+                    Ok(())=>super::log(format!("PARTY_AWARD rolled back after refused reward: {error}")),
+                    Err(e)=>state.party.as_mut().unwrap().stop(format!("奖励执行中断，已停止重发：{e}")),
+                }
+            }
             if journaled&&award_path().is_ok_and(|p|p.exists()) {state.party.as_mut().unwrap().stop(format!("奖励执行中断，已停止重发：{error}"));}
             state.view.busy = false;
             report(&mut state, error);
@@ -3221,6 +3318,8 @@ fn tick_locked() {
             if runtime.party.as_ref().is_none_or(|p|p.fighting) {
                 let team=runtime.party.as_ref().map(|p|p.gate.flask_uses());
                 runtime.law_fight.tick(world,(run.seed,run.act,id),run.law,&handles,authority,flasks,team.as_deref());
+        super::stance_floor::tick(world,&handles);
+        super::stance_trace::observe(world,&handles);
                 runtime.view.law_clock=runtime.law_fight.clock();
             }
             if runtime.bout.active() {
@@ -3348,6 +3447,7 @@ fn debug_command(state:&mut Runtime,world:&mut WorldChrMan,command:super::debug_
         // 开关本身由 debug_menu::apply_cheats 每帧写入；这里只把旅程标记为调试旅程并提示
         Command::Cheats(god,one_shot)=>format!("无敌{}，秒杀{}",if god{"开"}else{"关"},if one_shot{"开"}else{"关"}),
         Command::InstantBreak(on)=>format!("攻击立刻爆条{}",if on{"开"}else{"关"}),
+        Command::AshProbe=>super::ashes::give_probe_weapon(player)?,
         Command::Runes(amount)=>{
             data.rune_count=data.rune_count.saturating_add(amount).min(999_999_999);next.gold=data.rune_count;state.view.runes=data.rune_count;
             format!("卢恩 +{amount}")
@@ -3356,6 +3456,13 @@ fn debug_command(state:&mut Runtime,world:&mut WorldChrMan,command:super::debug_
             if id==(0x40000000|super::smith::VOUCHER) {
                 super::smith::prepare(data)?;
                 "已请求发放强化石 ×1".into()
+            } else if id>>28==8 {
+                // HansFix：战灰不在奖励目录里，直接按物品编号发放
+                let gem=id&0x0fffffff;
+                let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"战灰参数尚未就绪")?;
+                if params.get::<eldenring::cs::EquipParamGem>(gem).is_none() {return Err(format!("战灰参数不存在：{gem}"));}
+                super::items::give(&[(id as i32,1,-1)])?;
+                format!("已获得 战灰 {}",super::random_ashes::description(gem as i32).map_or("",|d|d.0))
             } else {
                 super::items::give_reward(data,id)?;
                 format!("已获得 {}",erdtree_tower::rewards::lookup(id).map_or("物品",|i|i.name))
@@ -3600,11 +3707,12 @@ fn record_ember_gains(state:&mut Runtime,gains:Vec<erdtree_tower::embers::Gain>,
 }
 /// 捕灵壶：捕捉到的敌人给一份它的骨灰，等级按当前骨灰等级（与奖励里刷出的骨灰同一档）。
 /// 没有对应骨灰、没有 DLC 时的 DLC 骨灰、律法禁用骨灰时只算击杀
-fn grant_captures(state:&mut Runtime,world:&mut WorldChrMan,captures:&[(i32,u8)],thinks:&[u32]) {
+fn grant_captures(state:&mut Runtime,world:&mut WorldChrMan,captures:&[(i32,u8)],thinks:&[u32],sources:&[i32]) {
     let Some(run)=state.view.run.as_ref() else{return};
     for &(model,slot) in captures {
         let think=thinks.get(usize::from(slot)).copied();
-        let reward=erdtree_tower::rewards::spirit_for_enemy(model,think);
+        let source=sources.get(usize::from(slot)).copied();
+        let reward=erdtree_tower::rewards::spirit_for_capture(model,think,source);
         let reason=match reward {
             None=>Some("该敌人暂无对应骨灰"),
             Some(id) if !erdtree_tower::dlc::item_allowed(id)=>Some("当前模式未启用对应 DLC 骨灰"),
@@ -3620,7 +3728,7 @@ fn grant_captures(state:&mut Runtime,world:&mut WorldChrMan,captures:&[(i32,u8)]
         let name=erdtree_tower::rewards::lookup(id).map_or("骨灰",|i|i.name);
         if world.main_player.is_none() {return;}
         match super::items::give(&[(id as i32,1,-1)]) {
-            Ok(())=>{super::log(format!("TOWER_EMBER capture model={model} granted={id}"));state.view.status=format!("捕捉成功：获得「{name}」");}
+            Ok(())=>{super::log(format!("TOWER_EMBER capture model={model} source={source:?} granted={id}"));state.view.status=format!("捕捉成功：获得「{name}」");}
             Err(error)=>{super::log(format!("TOWER_EMBER capture model={model} grant failed: {error}"));state.view.status=format!("捕捉成功，但骨灰发放失败：{error}");}
         }
         state.view.prompt=state.view.prompt.wrapping_add(1);
@@ -3648,6 +3756,7 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     let keeper=run.ember_stacks.level(erdtree_tower::embers::Ember::SpiritKeeper);
     let key=(run.seed,run.act,id);
     let thinks:Vec<u32>=pending.foes.iter().map(|f|f.spec.think).collect();
+    let sources:Vec<i32>=pending.foes.iter().map(|f|super::enemies::source_npc(&f.spec)).collect();
     let events=state.ember_fight.tick(world,key,&embers,&foes,authority,state.party.is_some(),flasks,keeper,false);
     if authority {
         super::starsurge::fight(world,&foes,state.party.is_some(),None);
@@ -3665,7 +3774,7 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         }
     }
     if events.feast {grant_feast(state.flasks.as_mut(),world);}
-    grant_captures(state,world,&events.captures,&thinks);
+    grant_captures(state,world,&events.captures,&thinks,&sources);
     record_ember_gains(state,events.gains,key);
     // 房主：先执行成员发来的敌人侧余烬效果，再检测本帧异常发作，确保队友的鲜血君王/永冻/百毒淬羽触发发作时当帧即可被破势与寒霜枷锁捕获
     if let Some(link)=state.party.as_ref().filter(|p|p.host()) {
@@ -3755,6 +3864,8 @@ fn member_combat(state:&mut Runtime,world:&mut WorldChrMan) {
     let engaged=state.party.as_ref().is_some_and(|p|p.fighting&&!p.victory);
     if engaged {
         state.law_fight.tick(world,key,run.law,&handles,false,flasks,None);
+        super::stance_floor::tick(world,&handles);
+        super::stance_trace::observe(world,&handles);
         state.view.law_clock=state.law_fight.clock();
         state.boss_fight.begin(key,erdtree_tower::boss_affixes::roll(run,id),run.law.empowered_affixes());
         state.boss_fight.tick(world,&handles,false,true,flasks,None,&[]);
@@ -3780,6 +3891,7 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     let keeper=run.ember_stacks.level(erdtree_tower::embers::Ember::SpiritKeeper);
     let flasks=state.flasks.as_ref().map(|f|f.total());
     let thinks:Vec<u32>=roster.iter().map(|spec|spec.think).collect();
+    let sources:Vec<i32>=roster.iter().map(super::enemies::source_npc).collect();
     let events=state.ember_fight.tick(world,key,&embers,&foes,false,true,flasks,keeper,false);
     if let Some(link)=state.party.as_mut().filter(|p|p.fighting&&!p.victory&&!p.defeated) {
         let requests=&mut link.event.star_requests;
@@ -3792,7 +3904,7 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         }));
     }
     if events.feast {grant_feast(state.flasks.as_mut(),world);}
-    grant_captures(state,world,&events.captures,&thinks);
+    grant_captures(state,world,&events.captures,&thinks,&sources);
     record_ember_gains(state,events.gains,key);
     // 作用在敌人身上的余烬交给房主执行
     if !events.strikes.is_empty() && let Some(link)=state.party.as_mut() {link.push_strikes(&events.strikes);}
@@ -3812,12 +3924,25 @@ fn member_held(delays:&mut Option<MemberSpawnGaps>,key:(u64,u64,u8,usize),world:
     let gaps=member_gaps(delays,key,roster.len());
     let now=spawn_clock();
     // 每个位置：(已倒下, 生命, 最大生命)；还没放出来的为 None
-    let state:Vec<Option<(bool,i32,i32)>>=roster.iter().zip(ids).map(|(spec,&entity)|{
-        world.chr_sets.iter().flatten().flat_map(|set|set.characters())
-            .find(|chr|chr.event_entity_id==entity&&chr.npc_id==spec.model&&chr.npc_param_id==spec.npc&&!chr.debug_flags.character_disabled()
+    // HansFix：0 血时成员这边的副本会被停用（"disabled undead member copy"）。停用了但血量归零的副本要算「已倒下」，
+    // 不能当成「还没放出来」——否则精英战第二波一直等前一波倒下，成员这边永远不放第二波（房主那边已经出来了）。
+    // 停用后加载状态也可能变掉、甚至被卸载，所以这一场里只要看到过某个位置倒下，就一直记作已倒下（DOWNED）。
+    static DOWNED:std::sync::Mutex<Vec<((u64,u64,u8,usize),usize)>>=std::sync::Mutex::new(Vec::new());
+    let mut downed=DOWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    downed.retain(|(k,_)|*k==key);
+    let state:Vec<Option<(bool,i32,i32)>>=roster.iter().zip(ids).enumerate().map(|(slot,(spec,&entity))|{
+        let found=world.chr_sets.iter().flatten().flat_map(|set|set.characters())
+            .find(|chr|chr.event_entity_id==entity&&chr.npc_id==spec.model&&chr.npc_param_id==spec.npc
+                &&(!chr.debug_flags.character_disabled()||chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag())
                 &&enemy_loaded(unsafe {chr.chr_set_entry.as_ref()}.chr_load_status))
-            .map(|chr|(chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag(),chr.modules.data.hp,chr.modules.data.max_hp))
+            .map(|chr|(chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag(),chr.modules.data.hp,chr.modules.data.max_hp));
+        if found.is_some_and(|f|f.0)&&!downed.iter().any(|(_,s)|*s==slot) {
+            downed.push((key,slot));
+            super::log(format!("TOWER_PARTY member saw slot {slot} defeated (entity={entity}); later paced enemies may spawn"));
+        }
+        if downed.iter().any(|(_,s)|*s==slot) {Some((true,0,found.map_or(0,|f|f.2)))} else {found}
     }).collect();
+    drop(downed);
     (0..roster.len()).map(|i|{
         let earlier:Vec<_>=(0..i).filter(|&j|super::enemies::paced_combatant(&roster[j])).map(|j|match state[j] {
             Some((true,_,_))=>(Spawn::Victory,None),
@@ -3827,8 +3952,39 @@ fn member_held(delays:&mut Option<MemberSpawnGaps>,key:(u64,u64,u8,usize),world:
         let previous:Vec<_>=state[..i].iter().map(|s|if matches!(s,Some((true,_,_))){Spawn::Victory}else{Spawn::Waiting}).collect();
         let held=super::enemies::paced_combatant(&roster[i])&&pacing.waits(&earlier);
         let eligible=erdtree_tower::encounter::may_spawn_paced(true,monster,held,&roles,i,&previous);
-        !gaps[i].allows(now,eligible)
+        let allowed=gaps[i].allows(now,eligible);
+        pacing_trace("member",key,i,ids[i],&roster[i],world,format!("state={:?} paced_held={held} eligible={eligible} allowed={allowed} role={:?} pacing={pacing:?} monster={monster}",state[i],roles[i]));
+        !allowed
     }).collect()
+}
+/// HansFix 诊断：分波出场的每一步。每个位置在判定结果变化时记一行，另外每 5 秒记一次快照；最多 800 行。
+/// raw 列出场上所有这个实体编号的角色（不加任何过滤）：模型/NPC/生命/死亡/停用/加载状态；flags 是激活请求/就绪旗标。
+pub(crate) fn pacing_trace(side:&str,key:(u64,u64,u8,usize),slot:usize,entity:u32,spec:&super::enemies::Enemy,world:&WorldChrMan,decision:String) {
+    use std::sync::atomic::{AtomicU32,Ordering};
+    static LINES:AtomicU32=AtomicU32::new(0);
+    static LAST:std::sync::Mutex<Vec<((u64,u64,u8,usize),usize,String,Instant)>>=std::sync::Mutex::new(Vec::new());
+    if LINES.load(Ordering::Relaxed)>=800 {return;}
+    let Ok(mut last)=LAST.try_lock() else{return};
+    last.retain(|(k,_,_,_)|*k==key);
+    let now=Instant::now();
+    let previous=last.iter().position(|(_,s,_,_)|*s==slot);
+    let changed=previous.is_none_or(|i|last[i].2!=decision);
+    let stale=previous.is_some_and(|i|now.duration_since(last[i].3)>=Duration::from_secs(5));
+    if !changed&&!stale {return;}
+    match previous {Some(i)=>last[i]=(key,slot,decision.clone(),now),None=>last.push((key,slot,decision.clone(),now))}
+    drop(last);
+    let raw:Vec<String>=world.chr_sets.iter().flatten().flat_map(|set|set.characters()).filter(|chr|chr.event_entity_id==entity).map(|chr|format!(
+        "{}/{} hp={}/{} dead={} disabled={} load={:?}",chr.npc_id,chr.npc_param_id,chr.modules.data.hp,chr.modules.data.max_hp,chr.chr_flags1c5.death_flag(),
+        chr.debug_flags.character_disabled(),unsafe {chr.chr_set_entry.as_ref()}.chr_load_status)).collect();
+    let flags=super::enemies::map_controls(entity).and_then(|(request,ready)|{
+        use fromsoftware_shared::FromStatic;
+        let man=unsafe {eldenring::cs::CSEventFlagMan::instance()}.ok()?;
+        Some((man.virtual_memory_flag.get_flag(request),man.virtual_memory_flag.get_flag(ready)))
+    });
+    if LINES.fetch_add(1,Ordering::Relaxed)<800 {
+        super::log(format!("PACING_TRACE {side} node={} epoch={} slot={slot} entity={entity} want={}/{} {} {decision} flags(request,ready)={flags:?} raw={raw:?}{}",
+            key.3,key.1,spec.model,spec.npc,spec.name,if changed{""}else{" (snapshot)"}));
+    }
 }
 fn enemy_loaded(status: ChrLoadStatus) -> bool {
     // The pinned 1.17.1 game uses state 4 for the live player and debug-spawned enemies.
@@ -4296,14 +4452,22 @@ fn tick_room(state: &mut Runtime, world: &mut WorldChrMan, game: &mut GameMan, d
             if arrived&&let Some(run)=state.view.run.as_mut(){
                 tick_camp_revival(run,&mut room,data)?;
             }
-            if super::smith::spent(room.allowance_issued,room.view.completed,super::smith::remaining(data),room.allowance_target) {
+            let stones=super::smith::remaining(data);
+            if super::smith::spent(room.allowance_issued,room.view.completed,stones,room.allowance_target) {
                 let run=state.view.run.as_mut().ok_or("角色未绑定")?;
                 // 调灵也走这里：调灵后的骨灰等级立即记进本局（骨灰召唤后会用掉，不能等下一场胜利再看背包）
                 run.spirit_peak=Some(spirit_peak(run,super::spirit_tune::inventory_peak(data)));
-                run.leave_camp()?;
-                record(run);
-                room.complete("已用掉营地送的强化石，这个营地不能再补瓶。升级、换战灰、记忆法术等其他服务照常可用，准备好后从传送门离开。".into());
-                super::log("Native camp reinforcement consumed its single allowance");
+                // 身上还有强化石时营地不结束：仍可用一块补瓶（每个营地限一次，补瓶时结束营地）；用光了才结束，和以前一样不能再补瓶
+                room.allowance_target=stones;
+                if stones==0 {
+                    run.leave_camp()?;
+                    record(run);
+                    room.complete("强化石已用完，这个营地不能再补瓶。升级、换战灰、记忆法术等其他服务照常可用，准备好后从传送门离开。".into());
+                } else {
+                    record(run);
+                    room.view.message=format!("用掉了一块强化石，身上还有 {stones} 块，仍可用一块补瓶（每个营地限一次）。");
+                }
+                super::log(format!("Native camp reinforcement spent a stone; {stones} left"));
             }
             let request = room.take_refill().and_then(|choice|match choice {1=>Some(CampChoice::Refill),2=>Some(CampChoice::RefillBlue),3=>Some(CampChoice::RefillRedOnly),4=>Some(CampChoice::RefillBlueOnly),_=>None});
             if let Some(choice) = request {
@@ -4424,7 +4588,7 @@ fn tick_chest_award(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::r
     let data=unsafe {world.main_player.as_mut().ok_or("角色尚未加载")?.player_game_data.as_mut()};
     let receipt=if let Some(receipt)=Receipt::load(&path)? {receipt}else {
         let tools=loot::casting_tools(data);
-        let item=loot::chest_choice_for_run(run,room.node,|id|loot::count(data,id)>0||!erdtree_tower::rewards::castable(id,tools))?;
+        let item=loot::chest_choice_for_run(run,room.node,|id|loot::count(data,id)>0||erdtree_tower::spell_affixes::owned(run,id)||!erdtree_tower::rewards::castable(id,tools))?;
         Receipt::begin(&path,item.id as u32,loot::count(data,item.id as u32))?
     };
     if receipt.needs_grant(loot::count(data,receipt.item)) {super::items::give_reward(data,receipt.item)?;}
@@ -4991,7 +5155,15 @@ fn tick_regional_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super
             let slot=run.regional_event.guard_slot.unwrap_or(0);
             let roster=super::enemies::event_roster(run.seed,room.node,run.nodes[room.node].layer*11/(run.floors()-1),run.act,altar,slot);
             let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"怪物参数未加载")?;
-            if roster.iter().any(|e|params.get::<NpcParam>(e.npc as u32).is_none()||params.get::<NpcThinkParam>(e.think).is_none()) {return Err("事件守卫参数缺失".into());}
+            if roster.iter().any(|e|params.get::<NpcParam>(e.npc as u32).is_none()||params.get::<NpcThinkParam>(e.think).is_none()) {
+                // 兜底：守卫参数缺失时不再卡在房间里，这一波按「无敌人」放行
+                super::log("SOLO_GUARD_FALLBACK guard params missing; releasing the room without enemies");
+                state.event_start=None;
+                let run=state.view.run.as_mut().unwrap();run.regional_event.guards=false;run.regional_event.guard_slot=None;record(run);
+                set_flag(45010942,false)?;set_flag(45010995,true)?;
+                room.view.message="事件守卫生成失败，本波已跳过，可以继续探索或使用传送门离开。".into();
+                return Ok(());
+            }
             state.pending=Some(Pending {
                 entity_base:None,networked:false,all_at_once:false,
                 spirits:Default::default(),foes:roster.into_iter().map(|spec|Foe{spec,fight:Encounter::default(),requested:None,entity_address:None,respawn:None,spawn_gap:Default::default(),grace:None,graced:false,spawn_protection:Default::default(),spawn_check:Default::default()}).collect(),
@@ -5013,7 +5185,15 @@ fn tick_regional_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super
                 set_flag(45010942,false)?;set_flag(45010995,true)?;
                 room.view.message="守卫已击败，可以继续探索或使用传送门离开。".into();
             }
-            Outcome::SpawnTimedOut|Outcome::LostEntity => return Err("事件守卫加载异常，请退出重进；已开宝箱和奖励不会重置。".into()),
+            Outcome::SpawnTimedOut|Outcome::LostEntity => {
+                // 兜底：守卫刷不出来或中途丢失时，撤掉这一波并放行，房间不再卡死（不发胜利奖励）
+                super::log(format!("SOLO_GUARD_FALLBACK guard outcome {outcome:?}; retiring the wave and releasing the room"));
+                if let Some(pending)=state.pending.take() {retire_group(&pending,world);}
+                state.event_start=None;state.view.enemy_hp=None;
+                let run=state.view.run.as_mut().unwrap();run.regional_event.guards=false;run.regional_event.guard_slot=None;record(run);
+                set_flag(45010942,false)?;set_flag(45010995,true)?;
+                room.view.message="事件守卫加载异常，本波已跳过，可以继续探索或使用传送门离开。".into();
+            }
             _=>room.view.message="击败事件守卫后，传送门才会重新开放。".into(),
         }
         return Ok(());
@@ -5350,7 +5530,12 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
         }).collect();
         let held=super::enemies::paced_combatant(&pending.foes[i].spec)&&pacing.waits(&earlier);
         let eligible=erdtree_tower::encounter::may_spawn_group(pending.all_at_once,pending.networked,monster_node,held,&roles,i,&outcomes);
-        if !pending.foes[i].spawn_gap.allows(now,eligible) {
+        let allowed=pending.foes[i].spawn_gap.allows(now,eligible);
+        if pending.networked&&let (Some(ids),Phase::Combat{id})=(&map_ids,&pending.next_run.phase) {
+            pacing_trace("host",(pending.next_run.seed,0,pending.next_run.act,*id),i,ids[i],&pending.foes[i].spec,world,
+                format!("previous={:?} paced_held={held} eligible={eligible} allowed={allowed} bound={}",&outcomes[..],pending.foes[i].fight.handle().is_some()));
+        }
+        if !allowed {
             outcomes.push(Outcome::Waiting);
             continue;
         }
@@ -6085,7 +6270,7 @@ fn request_travel_with(
             if !eligible {next.regional_event.locked=false;}
         }
         if kind==erdtree_tower::NodeKind::Event&&state.party.is_some() {
-            state.party_scene=Some(PartyScene{run:next.clone(),block:room.block,wave:0,started:Instant::now(),guards:None,hunt:None});
+            state.party_scene=Some(PartyScene{run:next.clone(),block:room.block,wave:0,started:Instant::now(),guards:None,hunt:None,skipped:None});
             if state.party.as_ref().unwrap().host(){state.party.as_mut().unwrap().gate.begin_events()?;}
         }
         super::spirits::prepare_warp(world,"travel_room");
@@ -6135,6 +6320,8 @@ fn request_travel_with(
     state.combat_scene=None;
     super::native_talk::set_flag(super::travel::RESET_REQUEST,false)?;
     super::native_talk::set_flag(super::travel::RESET_CLEARED,false)?;
+    // Combat arenas share the service-room exit flag with the portal visual event.
+    super::native_talk::set_flag(45020993,false)?;
     super::native_talk::set_flag(45020970, false)?;
     super::native_talk::set_flag(45020971, false)?;
     super::native_talk::set_flag(45020972, false)?;
@@ -6161,7 +6348,6 @@ fn request_travel_with(
     ));
     if reuse {
         super::native_talk::set_flag(super::enemies::MAP_COMBAT_FLAG,false)?;
-        super::native_talk::set_flag(45020993,false)?;
         for entity in previous_entities {super::enemies::request_map_entity(entity,false)?;}
         if let Some(pending)=state.pending.take(){retire_group(&pending,world);}
         let player=world.main_player.as_mut().ok_or("角色未就绪")?;

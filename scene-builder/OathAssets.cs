@@ -9,19 +9,25 @@ static class OathAssets {
         foreach(var target in new[]{"Player","Enemy"})foreach(var element in new[]{"Physics","Magic","Fire","Thunder","Dark"})Set(r,$"atk{target}DmgCorrectRate_{element}",1f);
     }
     // (新行偏移, 复制的旧行偏移, 倍率, 精力恢复)
-    // 与 src/contracts.rs 的 NARROW / MYSTIC / FEATHER / FEATHER_STAMINA / BLOOD 一致：I 级不变，II、III 级削弱过一次
+    // 与 src/contracts.rs 的 NARROW / MYSTIC / FEATHER / FEATHER_STAMINA / BLOOD 一致：2026-11-28 整体削弱约三成
     static readonly (int offset,int source,float rate,int stamina)[] Boons=[
-        (3,0,1.35f,0),(4,0,1.45f,0),(5,0,1.55f,0),
-        (13,10,1.35f,0),(14,10,1.45f,0),(15,10,1.55f,0),
-        (23,20,1.35f,0),(24,20,1.45f,0),(25,20,1.55f,0),
-        (33,30,1.35f,0),(34,30,1.45f,0),(35,30,1.55f,0),
-        (43,40,1.25f,0),(44,40,1.32f,0),(45,40,1.40f,0),(46,41,1.25f,0),(47,41,1.32f,0),(48,41,1.40f,0),
-        (53,50,1.35f,0),(54,50,1.45f,0),(55,50,1.55f,0),
-        (63,60,1.35f,0),(64,60,1.45f,0),(65,60,1.55f,0),
-        (73,70,1.20f,5),(74,70,1.25f,6),(75,70,1.30f,7),
-        (83,80,1.35f,0),(84,80,1.45f,0),(85,80,1.55f,0),
+        (3,0,1.20f,0),(4,0,1.25f,0),(5,0,1.30f,0),
+        (13,10,1.20f,0),(14,10,1.25f,0),(15,10,1.30f,0),
+        (23,20,1.20f,0),(24,20,1.25f,0),(25,20,1.30f,0),
+        (33,30,1.20f,0),(34,30,1.25f,0),(35,30,1.30f,0),
+        (43,40,1.18f,0),(44,40,1.23f,0),(45,40,1.28f,0),(46,41,1.18f,0),(47,41,1.23f,0),(48,41,1.28f,0),
+        (53,50,1.20f,0),(54,50,1.25f,0),(55,50,1.30f,0),
+        (63,60,1.20f,0),(64,60,1.25f,0),(65,60,1.30f,0),
+        (73,70,1.14f,4),(74,70,1.18f,5),(75,70,1.21f,6),
+        (83,80,1.20f,0),(84,80,1.25f,0),(85,80,1.30f,0),
     ];
     static readonly int[] Banes=[29,39];
+    // 连击之誓（偏移 23–25）：原来照抄双刀护符只加成连段末击（攻击分类 104）；改为每段轻攻击连段的第一下。
+    // 原版没有“第一下轻攻击”的分类，给玩家武器轻攻击连段起手（BehaviorParam_PC 判定 000 单手、200 双手、400 双持）
+    // 对应的 AtkParam_Pc 行补上自定义分类 140（原版没用过的值），誓约效果只认 140
+    public const int FirstLightTag=140;
+    static readonly int[] FirstLightJudges=[0,200,400];
+    static bool Combo(int offset)=>offset is 23 or 24 or 25;
     static int[] Offsets=>Boons.Select(b=>b.offset).Concat(Banes).ToArray();
     static PARAM.Row Create(PARAM p,int offset) {
         if(offset==29) {
@@ -36,6 +42,7 @@ static class OathAssets {
         var spec=Boons.Single(b=>b.offset==offset);
         var row=new PARAM.Row(p.Rows.Single(r=>r.ID==First+spec.source)){ID=First+offset,Name=$"Tower oath level {(offset%10-3)%3+1}"};
         Damage(row,spec.rate);
+        if(Combo(offset))Set(row,"magicSubCategoryChange1",FirstLightTag);
         if(spec.stamina!=0)Set(row,"staminaRecoverChangeSpeed",spec.stamina);
         return row;
     }
@@ -52,8 +59,25 @@ static class OathAssets {
         foreach(var (offset,source,_,_) in Boons) {
             var row=p.Rows.Single(r=>r.ID==First+offset);var original=p.Rows.Single(r=>r.ID==First+source);
             foreach(var key in new[]{"magicSubCategoryChange1","magicSubCategoryChange2","magicSubCategoryChange3","stateInfo","magParamChange","miracleParamChange"})
-                if(!Equals(row[key].Value,original[key].Value))throw new Exception($"Oath lost native attack filtering: {First+offset}");
+                if(!(Combo(offset)&&key=="magicSubCategoryChange1")&&!Equals(row[key].Value,original[key].Value))throw new Exception($"Oath lost native attack filtering: {First+offset}");
         }
+    }
+    /// 轻攻击连段起手的攻击行：只取玩家武器（BehaviorParam_PC ≥ 100000000）直接引用的 AtkParam_Pc，且不被其他判定共用
+    static int[] FirstLightAttacks(PARAM behaviors,PARAM attacks) {
+        var refs=behaviors.Rows.Where(b=>b.ID>=100000000&&Convert.ToInt32(b["refType"].Value)==0).GroupBy(b=>Convert.ToInt32(b["refId"].Value)).ToDictionary(g=>g.Key,g=>g.Select(b=>b.ID%1000).ToArray());
+        var ids=attacks.Rows.Select(r=>r.ID).ToHashSet();
+        return refs.Where(kv=>ids.Contains(kv.Key)&&kv.Value.All(j=>FirstLightJudges.Contains(j))).Select(kv=>kv.Key).Order().ToArray();
+    }
+    static string[] SubCategories=>["subCategory1","subCategory2","subCategory3","subCategory4"];
+    static int TagFirstLight(PARAM behaviors,PARAM attacks) {
+        int changed=0;var rows=attacks.Rows.ToDictionary(r=>r.ID);
+        foreach(int id in FirstLightAttacks(behaviors,attacks)) {
+            var row=rows[id];if(SubCategories.Any(k=>Convert.ToInt32(row[k].Value)==FirstLightTag))continue;
+            if(SubCategories.Any(k=>Convert.ToInt32(row[k].Value) is 100 or 102 or 103 or 104))throw new Exception($"First light attack already has a special category: {id}");
+            var free=SubCategories.FirstOrDefault(k=>Convert.ToInt32(row[k].Value)==0)??throw new Exception($"No free attack category slot: {id}");
+            Set(row,free,FirstLightTag);changed++;
+        }
+        return changed;
     }
     public static void Patch(string input,string output) {
         if(Path.GetFullPath(input)==Path.GetFullPath(output))throw new Exception("Separate staging output required");
@@ -79,12 +103,27 @@ static class OathAssets {
         }
         Damage(effects.Rows.Single(r=>r.ID==First+60),1.3f);
         file.Bytes=effects.Write();
-        var others=reg.Files.Where(f=>f!=file).ToDictionary(f=>f.Name,f=>f.Bytes.ToArray());
+        BinderFile Named(string n)=>reg.Files.Single(f=>Path.GetFileNameWithoutExtension(f.Name.Replace('\\','/'))==n);
+        var atkFile=Named("AtkParam_Pc");var atkDef=PARAMDEF.XmlDeserialize("work/SoulsRandomizers/diste/Defs/AtkParam.xml");
+        var behaviors=PARAM.Read(Named("BehaviorParam_PC").Bytes);behaviors.ApplyParamdef(PARAMDEF.XmlDeserialize("work/SoulsRandomizers/diste/Defs/BehaviorParam.xml"));
+        var attacks=PARAM.Read(atkFile.Bytes);attacks.ApplyParamdef(atkDef);var attacksBefore=PARAM.Read(atkFile.Bytes);attacksBefore.ApplyParamdef(atkDef);
+        int tagged=TagFirstLight(behaviors,attacks);if(tagged>0){atkFile.Bytes=attacks.Write();Console.WriteLine($"First light attacks: {tagged} tagged with category {FirstLightTag}");}
+        var others=reg.Files.Where(f=>f!=file&&f!=atkFile).ToDictionary(f=>f.Name,f=>f.Bytes.ToArray());
         Directory.CreateDirectory(output);var path=Path.Combine(output,"regulation.bin");
         SoulsFormats.Cryptography.RegulationDecryptor.EncryptERRegulation(path,reg);
         var check=SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(path);
-        foreach(var f in check.Files.Where(f=>f.Name!=file.Name))if(!f.Bytes.SequenceEqual(others[f.Name]))throw new Exception($"Unrelated param changed: {f.Name}");
+        foreach(var f in check.Files.Where(f=>others.ContainsKey(f.Name)))if(!f.Bytes.SequenceEqual(others[f.Name]))throw new Exception($"Unrelated param changed: {f.Name}");
         var actual=PARAM.Read(check.Files.Single(f=>f.Name==file.Name).Bytes);actual.ApplyParamdef(def);Verify(actual);
+        // 攻击行：只有轻攻击连段起手多了分类 140，其余逐格不变
+        var attacksAfter=PARAM.Read(check.Files.Single(f=>f.Name==atkFile.Name).Bytes);attacksAfter.ApplyParamdef(atkDef);
+        var firstLight=FirstLightAttacks(behaviors,attacksAfter).ToHashSet();var afterRows=attacksAfter.Rows.ToDictionary(r=>r.ID);
+        if(firstLight.Count==0||attacksAfter.Rows.Count!=attacksBefore.Rows.Count)throw new Exception("Unexpected attack rows");
+        foreach(var row in attacksBefore.Rows)foreach(var cell in row.Cells) {
+            var now=afterRows[row.ID][cell.Def.InternalName].Value;
+            if(System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(cell.Value,now))continue;
+            if(!(firstLight.Contains(row.ID)&&SubCategories.Contains(cell.Def.InternalName)&&Convert.ToInt32(cell.Value)==0&&Convert.ToInt32(now)==FirstLightTag))throw new Exception($"Unexpected attack change: {row.ID} {cell.Def.InternalName}");
+        }
+        foreach(int id in firstLight)if(SubCategories.Count(k=>Convert.ToInt32(afterRows[id][k].Value)==FirstLightTag)!=1)throw new Exception($"First light attack not tagged: {id}");
         if(actual.Rows.Count!=original.Rows.Count+(existing>0?0:Offsets.Length))throw new Exception("Unexpected effect count");
         var rows=actual.Rows.ToDictionary(r=>r.ID);
         var own=Offsets.Select(o=>First+o).Append(First+60).ToHashSet();

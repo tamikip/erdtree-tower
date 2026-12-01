@@ -152,7 +152,7 @@ public static class TowerMinidumpInspector
         if (p.Contains("\\windows\\system32\\") || p.Contains("\\windows\\syswow64\\") || p.Contains("\\windows\\winsxs\\"))
         {
             // System32 下常见会被第三方驱动/音频/覆盖替换或注入的关键字除外
-            if (p.Contains("nahimic") || p.Contains("sonicstudio") || p.Contains("elevoc") || p.Contains("rtss") || p.Contains("rivatuner") || p.Contains("reshade"))
+            if (p.Contains("nahimic") || p.Contains("sonicstudio") || p.Contains("elevoc") || p.Contains("rtss") || p.Contains("rivatuner") || p.Contains("reshade") || p.Contains("gameviewer"))
                 return true;
             return false;
         }
@@ -335,7 +335,7 @@ function Invoke-StartupDiagnostics([string]$Root,[string]$GameDirectory,[switch]
     } else {
         Add-Line '  (非 Windows CIM 环境，跳过声卡枚举)'
     }
-    $watchPattern = '^(Nahimic|SS3Svc|SonicStudio|SteelSeries|Sonar|Razer|RzSynapse|THX|lghub|voicemeeter|RTSS|MSIAfterburner|GamePP|Discord|obs64|vgtray|SGuard|ACE|360|HipsDaemon|Overwolf|Medal|GeForce|nvcontainer|ArmouryCrate|Aac)'
+    $watchPattern = '^(Nahimic|SS3Svc|SonicStudio|SteelSeries|Sonar|Razer|RzSynapse|THX|lghub|voicemeeter|RTSS|MSIAfterburner|GamePP|Discord|obs64|vgtray|SGuard|ACE|360|HipsDaemon|GameViewer|GVService|Overwolf|Medal|GeForce|nvcontainer|ArmouryCrate|Aac)'
     $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match $watchPattern } | Sort-Object ProcessName -Unique)
     if ($procs.Count -gt 0) {
         Add-Line '检测到以下可能向游戏注入 DLL 的后台进程:'

@@ -14,8 +14,11 @@ const PEER_RETRY_LIMIT:usize=32;
 /// 胜利/领奖状态低频补发间隔：防 Steam 会话静默重建丢失一次性可靠消息导致传送门软锁或炸房
 const VICTORY_RESEND_INTERVAL:Duration=Duration::from_millis(1500);
 
+/// 房主上一次广播的全队丢弃装备列表
+static LAST_DROPS:std::sync::Mutex<Vec<(u64,erdtree_tower::party_game::DroppedItem)>>=std::sync::Mutex::new(Vec::new());
+
 fn is_critical_order(order:&Order)->bool {
-    !matches!(order,Order::ForceEnd|Order::Stop(_)|Order::MapDrawing(_)|Order::Titles(_)|Order::FrostShackles{..}|Order::ChariotPose{..}|Order::Votes{..})
+    !matches!(order,Order::ForceEnd|Order::Stop(_)|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_)|Order::FrostShackles{..}|Order::ChariotPose{..}|Order::Votes{..})
 }
 
 #[derive(Default)]
@@ -127,6 +130,9 @@ pub struct EventSync {
     /// 房主：最近一次广播 Victory / Rewards 的时刻（用于低频自愈重发，切房间随 EventSync 自动清空）
     victory_sent:Option<Instant>,
     rewards_sent:Option<Instant>,
+    /// 房主：最近一次广播 SkipNode 的时刻。跳过后 victory 为 false，上面的 Victory / Rewards 重发不会触发，
+    /// 这一包丢了队员就永远停在战斗平台，所以单独低频重发（队员对同一目标幂等）
+    skip_sent:Option<Instant>,
     pub job:Option<erdtree_tower::party_events::Job>,
     pub done:Option<u8>,
     pub scarab_owners:[u64;3],
@@ -246,7 +252,8 @@ impl Link {
         if !self.host(){return Err("只有房主可以跳过节点".into());}
         if let Some(error)=&self.stopped{return Err(error.clone());}
         let order=Order::SkipNode{epoch:self.epoch,target};
-        self.send(Send::Broadcast(order.clone()))?;self.accept(&order)?;Ok(())
+        self.send(Send::Broadcast(order.clone()))?;self.accept(&order)?;
+        self.event.skip_sent=Some(Instant::now());super::log(format!("SKIP_SYNC sent epoch={} node={} rewards={}",self.epoch,target.node,target.rewards));Ok(())
     }
     pub fn merchant_phase(&mut self,phase:u8)->Result<(),String> {
         if !self.host()||self.defeated||self.stopped.is_some(){return Err("仅房主可结算商人挑战".into());}
@@ -513,7 +520,7 @@ impl Link {
         let session=self.config.session;
         match command {
             Send::Broadcast(order) if self.host()=>{
-                let best_effort=matches!(order,Order::ForceEnd|Order::MapDrawing(_)|Order::Titles(_));
+                let best_effort=matches!(order,Order::ForceEnd|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_));
                 let critical=is_critical_order(&order);
                 let bytes=Payload::Order{session,order}.encode()?;
                 let now=Instant::now();
@@ -652,8 +659,16 @@ impl Link {
     /// 房主低频重发本场 Victory / Rewards：SteamNetworkingMessages 会话静默重建时会丢弃旧会话未 ACK 的可靠包，
     /// 导致存活队友不出传送门软锁或战死队友漏复活；客户端对同 epoch 重复指令完全幂等。
     fn resend_combat_outcome(&mut self) {
-        if !self.host()||self.defeated||self.stopped.is_some()||self.gate.members().len()<=1||!self.victory {return;}
+        if !self.host()||self.defeated||self.stopped.is_some()||self.gate.members().len()<=1 {return;}
         let now=Instant::now();
+        if let Some(target)=self.event.forced_skip
+            &&self.event.skip_sent.is_none_or(|at|now.saturating_duration_since(at)>=VICTORY_RESEND_INTERVAL) {
+            self.event.skip_sent=Some(now);
+            if let Err(e)=self.send(Send::Broadcast(Order::SkipNode{epoch:self.epoch,target})) {
+                ignored(0,&format!("跳过指令重发失败，稍后重试：{e}"));
+            }
+        }
+        if !self.victory {return;}
         if !self.rewards {
             if self.gate.stage==erdtree_tower::party_game::Stage::Reward
                 &&self.event.victory_sent.is_none_or(|at|now.saturating_duration_since(at)>=VICTORY_RESEND_INTERVAL) {
@@ -705,6 +720,7 @@ impl Link {
             Order::PausePrepare{..}|Order::PauseCommit{..}|Order::PauseAbort{..}|Order::LeaveReady{..}|Order::ResumeReady{..}=>return Ok(false),
             _=>{},
         }
+        if let Order::Drops(list)=order {if !self.host(){super::card_affixes::set_teammate_drops(self.config.player,list);}return Ok(false);}
         if self.event.pause.ticket.is_some()&&!matches!(order,Order::ForceEnd|Order::Stop(_)){return Ok(false);}
         if let Order::MapDrawing(canvas)=order {return Ok(!self.host()&&self.drawing.receive(canvas.clone(),self.config.player));}
         if matches!(order,Order::ForceEnd){return Ok(!self.host());}
@@ -974,7 +990,7 @@ impl Link {
                 report.flask_uses=self.law_flasks.uses;
                 report.leech_hits=super::leech::report().filter(|h|h.key.0==run.seed&&h.key.1==run.act&&run.phase==erdtree_tower::Phase::Combat{id:h.key.2});
                 report.has_stonesword_key=unsafe {eldenring::cs::PlayerIns::local_player()}.is_ok_and(|p|super::loot::count(unsafe {p.player_game_data.as_ref()},0x40001f40)>0);
-                report.rest_end=rest_end;report.portal=self.portal&&self.victory;report.title=self.title;
+                report.rest_end=rest_end;report.portal=self.portal&&self.victory;report.title=self.title;report.drops=super::card_affixes::party_drops();
                 report.event_request=self.event.request;report.event_bound=self.event.bound;report.event_applied=self.event.applied;
                 report.trial_choice=self.event.trial_choice;report.storm_choice=self.event.storm_choice;report.storm_finish=self.event.storm_finish;
                 report.chariot_ready=self.event.chariot_ready;
@@ -988,7 +1004,7 @@ impl Link {
                 let mut report=if at_hub&&alive {Report::at_hub(self.epoch)}else{Report::unavailable(self.epoch)};
                 report.pause_saved=self.event.pause.ticket.filter(|_|self.event.pause.saved);
                 report.resume=self.event.pause.resume.clone();
-                report.rest_end=rest_end;report.title=self.title;
+                report.rest_end=rest_end;report.title=self.title;report.drops=super::card_affixes::party_drops();
                 if self.host(){let _=self.gate.report(self.config.player,report);}else if let Err(e)=self.send(Send::Report(report)){self.stop(e);}
             }
         }
@@ -1026,6 +1042,15 @@ impl Link {
             titles.sort_unstable();
             if titles!=self.titles {
                 match self.send(Send::Broadcast(Order::Titles(titles.clone()))) {Ok(())=>self.titles=titles,Err(e)=>ignored(0,&format!("称号同步发送失败，稍后重试：{e}"))}
+            }
+            // 丢下的装备：汇总全队（含房主自己）最近丢下的动态词条装备，有变化就广播，捡到的人沿用原词条
+            let drops=self.gate.drops();
+            if LAST_DROPS.lock().is_ok_and(|last|*last!=drops) {
+                super::card_affixes::set_teammate_drops(self.config.player,&drops);
+                match self.send(Send::Broadcast(Order::Drops(drops.clone()))) {
+                    Ok(())=>{if let Ok(mut last)=LAST_DROPS.lock(){*last=drops;}},
+                    Err(e)=>ignored(0,&format!("丢弃装备同步发送失败，稍后重试：{e}")),
+                }
             }
             if let Some(order)=self.gate.rest_end() {
                 super::log(format!("PARTY_REST_END epoch={}; settling all players",self.epoch));
@@ -1592,6 +1617,29 @@ mod tests {
         // Host still requires victory=true before accepting Rewards.
         link.config.player=1;link.bound=true;
         assert!(link.accept(&Order::Rewards{epoch:4}).is_err(),"host must never imply victory from rewards");
+    }
+    #[test]
+    fn host_resends_skip_until_the_next_room_so_members_are_not_left_on_the_platform() {
+        let (mut host,_events,commands)=test_link(1);
+        host.config.peers.push(erdtree_tower::party_game::Peer{player:2,token:String::new()});
+        let (mut guest,_events2,_commands2)=test_link(2);
+        let run=Run::new(42,erdtree_tower::Class::Samurai);
+        let target=erdtree_tower::skip::Target::new(&run,Some(run.available()[0])).unwrap();
+        host.gate.epoch=host.epoch;
+        host.skip_node(target).unwrap();
+        let Ok(Send::Broadcast(first))=commands.try_recv() else{panic!("missing skip broadcast")};
+        // 第一包丢了：立刻 poll 不刷屏，过了间隔重发同一目标
+        host.poll(Some(&run),true,false,false);
+        while let Ok(cmd)=commands.try_recv() {assert!(!matches!(cmd,Send::Broadcast(Order::SkipNode{..})));}
+        host.event.skip_sent=Some(Instant::now()-VICTORY_RESEND_INTERVAL);
+        host.poll(Some(&run),true,false,false);
+        let mut resent=None;
+        while let Ok(cmd)=commands.try_recv() {if let Send::Broadcast(order@Order::SkipNode{..})=cmd {resent=Some(order);}}
+        let resent=resent.expect("host must resend SkipNode while the skip is pending");
+        assert!(matches!(resent,Order::SkipNode{epoch,target:t} if epoch==host.epoch&&t==target));
+        assert!(guest.accept(&resent).unwrap(),"a member that missed the first packet applies the resend");
+        assert!(!guest.accept(&first).unwrap(),"repeated skip packets are idempotent");
+        assert!(!guest.accept(&resent).unwrap());
     }
     #[test]
     fn host_resends_victory_and_rewards_periodically_until_peers_advance() {

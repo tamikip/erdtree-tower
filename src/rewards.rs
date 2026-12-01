@@ -44,7 +44,7 @@ pub const CUSTOM_SPIRIT_FIRST:u32=270000;
 pub const ENEMY_SPIRIT_FIRST:u32=282000;
 /// 一种自制骨灰：编号、怪物模型、取自的 AI 参数；dlc 为 DLC 怪物的模型，capture 为只能用捕灵壶抓到（不进奖励与商店）
 #[derive(Clone,Copy,Debug)]
-pub struct CustomSpirit {pub id:u32,pub model:i32,pub think:u32,pub dlc:bool,pub capture:bool}
+pub struct CustomSpirit {pub id:u32,pub model:i32,pub npc:i32,pub think:u32,pub dlc:bool,pub capture:bool}
 /// 定义表第 10 列是逗号分隔的标记：dlc、capture（可空）；第 11 列是一次召唤几只（见 SpiritBalanceAssets）
 pub static CUSTOM_SPIRITS:LazyLock<Vec<CustomSpirit>>=LazyLock::new(||include_str!("../scene-assets/custom-spirit-definitions.tsv").lines().filter(|l|!l.trim().is_empty()).enumerate().map(|(row,line)|{
     let p:Vec<_>=line.split('|').collect();
@@ -52,7 +52,7 @@ pub static CUSTOM_SPIRITS:LazyLock<Vec<CustomSpirit>>=LazyLock::new(||include_st
     assert_eq!(id,CUSTOM_SPIRIT_FIRST+row as u32*1000,"Custom spirit ids must be contiguous");
     let flags:Vec<&str>=p.get(9).map(|f|f.split(',').map(str::trim).filter(|f|!f.is_empty()).collect()).unwrap_or_default();
     assert!(flags.iter().all(|f|matches!(*f,"dlc"|"capture")),"Invalid custom spirit flag");
-    CustomSpirit{id,model:p[1].parse().expect("Invalid custom spirit model"),think:p[3].parse().expect("Invalid custom spirit think"),dlc:flags.contains(&"dlc"),capture:flags.contains(&"capture")}
+    CustomSpirit{id,model:p[1].parse().expect("Invalid custom spirit model"),npc:p[2].parse().expect("Invalid custom spirit npc"),think:p[3].parse().expect("Invalid custom spirit think"),dlc:flags.contains(&"dlc"),capture:flags.contains(&"capture")}
 }).collect());
 /// 怪池里已有原版骨灰的怪物：模型 → 原版骨灰（+0 的物品编号）。其余怪物用自制骨灰（按定义表的模型，同模型取第一种）
 const VANILLA_SPIRITS:[(i32,u32);47]=[
@@ -63,25 +63,30 @@ const VANILLA_SPIRITS:[(i32,u32);47]=[
     (4315,254000),(4240,2217000),(5040,2200000),(5080,2201000),(5160,2203000),(5192,2204000),(5250,2214000),(5260,2212000),
     (5840,2208000),(5311,2205000),(5900,2211000),(3610,214000),(5830,2207000),(4070,232000),(3600,276000),
 ];
-/// Boss 池里没有自己骨灰、但属于已有骨灰同类的变体：模型 → 那种骨灰（+0 的物品编号）
-const VARIANT_SPIRITS:[(i32,u32);16]=[
-    (4381,322000), // 罪人 → 同族唤星者
-    (4670,209000), // 祖灵之王 → 祖灵之民
-    (5200,2217000), // 指头之母 → 指虫
-    (5000,211000), // 盖乌斯 → 白金之子
-    (5810,2206000), // 翁吉 → 同门剑士约西
+/// Boss 池里没有自己骨灰、但属于已有骨灰同类的变体：模型 → 那种骨灰（+0 的物品编号）。有专属骨灰的怪（蒙葛特、黑蟹等）已移出
+const VARIANT_SPIRITS:[(i32,u32);4]=[
     (4050,231000), // 凯丹佣兵 → 凯丹佣兵的骨灰
-    (4341,243000), // 连枷南瓜头士兵 → 发狂南瓜头士兵
-    (2272,284000), // 黑蟹 → 巨蟹
-    (3630,314000), // 巨大神谕众使者 → 大神谕众使者
-    (4384,323000), // 大型辉石矿工 → 矿工
-    (4602,301000), // 雪原山妖 → 山妖
-    (4603,301000), // 挖石山妖 → 山妖
-    (3250,270000), // 龙装大树守卫 → 大树守卫
     (3510,212000), // 骷髅 → 骸骨民兵
     (3701,217000), // 调香师托莉夏 → 调香师托莉夏
     (4481,245000), // 米兰达之花（小花）→ 小米兰达
 ];
+/// 来源参数行有歧义时直接指定：同一行怪物参数被两只骨灰用到，或同一种怪有两行参数
+const CAPTURE_SOURCES:[(i32,u32);4]=[
+    (47500014,350000), // “接肢”葛瑞克（葛瑞克的骨灰当初取自葛孚亚那一行）
+    (47500030,375000), // “接肢”葛孚亚
+    (25001066,395000), // “熔炉骑士”志留亚（长枪熔炉骑士的骨灰取自同一行，普通熔炉骑士按 AI 段对应）
+    (34600941,373000), // 混种战士（熔炉骑士＋混种战士那一组用的另一行参数）
+];
+/// 捕灵壶捕捉：按被抓那只怪的原版参数行（Boss 为 boss-pool 第 5 列，怪池敌人为塔内参数行）精确对应骨灰，
+/// 对不上再按模型 / AI 参数段找同类骨灰
+pub fn spirit_for_capture(model:i32,think:Option<u32>,source:Option<i32>)->Option<u32> {
+    let exact=source.and_then(|npc|CAPTURE_SOURCES.iter().find(|(s,_)|*s==npc).map(|(_,id)|*id)
+        .or_else(||CUSTOM_SPIRITS.iter().find(|s|s.npc==npc&&s.model==model).map(|s|s.id)));
+    match exact {
+        Some(id)=>{let full=0x40000000|id;CATALOG.iter().any(|i|i.id==full&&i.kind==ItemKind::Spirit).then_some(full)},
+        None=>spirit_for_enemy(model,think),
+    }
+}
 /// 捕灵壶捕捉到这种怪物时给的骨灰（+0 的完整物品编号）；没有对应骨灰时 None
 pub fn spirit_for_model(model:i32)->Option<u32> {spirit_for_enemy(model,None)}
 /// 同一模型有多种自制骨灰时（持剑 / 法杖看门犬、剑盾 / 长枪熔炉骑士），按敌人的 AI 参数段（编号去掉后三位）挑对应的那种；
@@ -288,7 +293,7 @@ fn chest_offers(run:&Run,node:usize)->Vec<Reward> {
     let mut result=weighted(run,node,true);
     let roll=crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^0xc4e57);
     if roll%100<25 {
-        let buffs:Vec<_>=crate::elite::BUFFS.iter().copied().filter(|id|!run.elite_buffs.contains(id)).collect();
+        let buffs=crate::elite::available_buffs(run);
         if !buffs.is_empty(){result[1]=Reward::TalismanBuff(buffs[crate::mix(roll^1) as usize%buffs.len()]);}
     }
     if let Some(id)=crystal_offer_with_chance(run,node as u64,0xc715,8){result[2]=Reward::Item(id);}
@@ -355,6 +360,8 @@ pub(crate) fn before_expansion(run:&Run,node:usize)->Vec<Reward> {
     let mut offers=ranked(run,node,true,&OLD_CATALOG);offers.truncate(3);
     while offers.len()<3 {offers.push(Reward::Gold(75));} offers
 }
+#[cfg(test)]
+pub(crate) fn offers_for_spell_test(run:&Run,node:usize)->Vec<Reward> {ranked_pool(run,node,true,&CATALOG,false)}
 fn ranked(run:&Run,node:usize,spirits:bool,catalog:&[Item])->Vec<Reward> {
     ranked_pool(run,node,spirits,catalog,false)
 }
@@ -363,7 +370,7 @@ fn ranked_pool(run:&Run,node:usize,spirits:bool,catalog:&[Item],base_only:bool)-
     for (index,kind) in [ItemKind::Weapon,ItemKind::Armor,ItemKind::Sorcery,ItemKind::Incantation,ItemKind::Spirit,ItemKind::Talisman,ItemKind::Tool].into_iter().enumerate() {
         if kind==ItemKind::Tool&&!base_only {continue;}
         if kind==ItemKind::Spirit&&!spirits {continue;}
-        let pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed(run.class)&&!run.claimed_items.contains(&item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
+        let pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed(run.class)&&!crate::spell_affixes::owned(run,item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
         if !pool.is_empty() {
             let roll=crate::mix(run.reward_seed()^(node as u64*97+index as u64+1234));
             let choice=if kind==ItemKind::Weapon&&!run.preferences().is_empty() {Some(crate::weapon_training::pick_many(&pool.iter().map(|i|i.id).collect::<Vec<_>>(),roll,run.preferences(),None))}else{None};
@@ -424,12 +431,12 @@ mod tests {
     use super::*;
     #[test]
     fn enemy_spirits_extend_the_custom_range_and_keep_dlc_models_out_without_the_dlc() {
-        assert_eq!(CUSTOM_SPIRITS.len(),98);
+        assert_eq!(CUSTOM_SPIRITS.len(),126);
         assert!(custom_spirit(0x40000000|281039)&&custom_spirit(0x40000000|282000)&&custom_spirit(0x40000000|325039));
-        assert!(!custom_spirit(0x40000000|368000)&&custom_spirit(0x40000000|325040-40+39)&&!custom_spirit(0x40000000|263000));
+        assert!(custom_spirit(0x40000000|368000)&&custom_spirit(0x40000000|395039)&&!custom_spirit(0x40000000|396000)&&custom_spirit(0x40000000|325040-40+39)&&!custom_spirit(0x40000000|263000));
         for &CustomSpirit{id,..} in CUSTOM_SPIRITS.iter() {assert!(lookup(0x40000000|id).is_some_and(|i|i.kind==ItemKind::Spirit),"{id} missing from the reward catalog");}
         let dlc:Vec<_>=CUSTOM_SPIRITS.iter().filter(|s|s.dlc).map(|s|s.id).collect();
-        assert_eq!(dlc.len(),15);
+        assert_eq!(dlc.len(),18);
         for id in &dlc {assert!(crate::dlc::is_dlc_item(0x40000000|id+10));}
         assert!(!crate::dlc::is_dlc_item(0x40000000|282000));
         for seed in 0..60 {
@@ -465,6 +472,25 @@ mod tests {
         assert_eq!(spirit_for_enemy(2500,Some(25000030)),Some(0x40000000|273000),"sword-and-shield crucible knight");
         assert_eq!(spirit_for_enemy(4260,Some(99999999)),Some(0x40000000|271000),"unknown think falls back to the first");
         for (model,id) in VARIANT_SPIRITS {assert_eq!(spirit_for_model(model),Some(0x40000000|id),"variant {model}");}
+        // 捕灵壶按来源参数行精确对应：蒙葛特不再给玛尔基特，葛孚亚 / 葛瑞克、志留亚 / 长枪熔炉骑士各归各的
+        assert_eq!(spirit_for_capture(2130,Some(21300500),Some(21300534)),Some(0x40000000|368000),"Morgott");
+        assert_eq!(spirit_for_capture(2130,Some(21300000),Some(21300014)),Some(0x40000000|329000),"Margit");
+        assert_eq!(spirit_for_capture(4750,Some(47500000),Some(47500030)),Some(0x40000000|375000),"Godefroy");
+        assert_eq!(spirit_for_capture(4750,Some(47500000),Some(47500014)),Some(0x40000000|350000),"Godrick");
+        assert_eq!(spirit_for_capture(2500,Some(25001066),Some(25001066)),Some(0x40000000|395000),"Siluria");
+        assert_eq!(spirit_for_capture(2500,Some(25000000),Some(925000000)),Some(0x40000000|273000),"pool crucible knight keeps its ash");
+        assert_eq!(spirit_for_capture(3460,Some(34602000),Some(34600941)),Some(0x40000000|373000),"second Misbegotten Warrior row");
+        assert_eq!(spirit_for_capture(3600,Some(36000000),Some(936000000)),Some(0x40000000|380000),"Alabaster Lord");
+        assert_eq!(spirit_for_capture(3600,Some(36001000),Some(36001933)),Some(0x40000000|276000),"Onyx Lord");
+        assert_eq!(spirit_for_capture(1,None,Some(1)),None);
+        // 同一行来源参数被多只骨灰用到时必须在 CAPTURE_SOURCES 里指定
+        for spirit in CUSTOM_SPIRITS.iter() {
+            let shared=CUSTOM_SPIRITS.iter().filter(|o|o.npc==spirit.npc&&o.model==spirit.model).count();
+            if shared>1 {assert!(CAPTURE_SOURCES.iter().any(|(npc,_)|*npc==spirit.npc),"ambiguous capture source {}",spirit.npc);}
+            if spirit.capture&&!CAPTURE_SOURCES.iter().any(|(npc,_)|*npc==spirit.npc) {
+                assert_eq!(spirit_for_capture(spirit.model,Some(spirit.think),Some(spirit.npc)),Some(0x40000000|spirit.id),"capture ash {} maps back to itself",spirit.id);
+            }
+        }
         assert_eq!(spirit_for_model(4050),Some(0x40000000|231000));
     }
     #[test]

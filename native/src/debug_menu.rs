@@ -4,7 +4,7 @@ use hudhook::imgui::{Condition,Ui};
 use erdtree_tower::{NodeKind,Run,contracts::Kind,embers::Ember,law::{Law,NODES}};
 use crate::enemies::Enemy;
 
-pub enum Command {EventTest(erdtree_tower::events::Draw),MausoleumTest,BossTest(u16),RadahnTest,EndBossTest,ChainTest(u32),Jump(usize),Act(u8),Oath(Kind,u8),Ember(Ember,bool),Law(Law),Item(u32),SpiritItem(u32),Heal,Runes(u32),Cheats(bool,bool),InstantBreak(bool)}
+pub enum Command {EventTest(erdtree_tower::events::Draw),MausoleumTest,BossTest(u16),RadahnTest,EndBossTest,ChainTest(u32),Jump(usize),Act(u8),Oath(Kind,u8),Ember(Ember,bool),Law(Law),Item(u32),SpiritItem(u32),Heal,Runes(u32),Cheats(bool,bool),InstantBreak(bool),AshProbe}
 
 // tower-debug.enable 文件，或启动参数 debug=1（启动器的「调试模式」）
 static ENABLED:LazyLock<bool>=LazyLock::new(||crate::LOG_PATH.with_file_name("tower-debug.enable").exists()||crate::options::get().debug);
@@ -29,7 +29,7 @@ fn trace_custom_spirits(world:&eldenring::cs::WorldChrMan) {
     let now=std::time::Instant::now();
     if traces.len()>64 {traces.clear();}
     for group in world.summon_buddy_manager.groups.iter().flat_map(|pair|pair.second.iter()).filter(|g|!g.is_remote) {
-        let chr=unsafe {group.chr_ins.as_ref()};
+        let Some(chr)=crate::spirits::live_chr(group) else {continue;};
         let Some(goods)=custom_buddy_item(group.buddy_param_id) else {continue;};
         let state=traces.entry(chr.field_ins_handle.to_string()).or_insert((now,0));
         if state.1>=120||state.1>0&&now.duration_since(state.0)<std::time::Duration::from_millis(250) {continue;}
@@ -72,11 +72,11 @@ pub fn tick_enemies(world:&mut eldenring::cs::WorldChrMan) {
     let Some(player)=world.main_player.as_ref() else{return};
     let origin={let p=&player.chr_ins.modules.physics.position;[p.0,p.1,p.2]};
     if open&&let Ok(mut rows)=SUMMONS.lock() {
-        *rows=world.summon_buddy_manager.groups.iter().flat_map(|pair|pair.second.iter()).filter(|g|!g.is_remote).map(|group| {
-            let chr=unsafe {group.chr_ins.as_ref()};let p=&chr.modules.physics.position;
+        *rows=world.summon_buddy_manager.groups.iter().flat_map(|pair|pair.second.iter()).filter(|g|!g.is_remote).filter_map(|group| {
+            let chr=crate::spirits::live_chr(group)?;let p=&chr.modules.physics.position;
             let distance=((p.0-origin[0]).powi(2)+(p.1-origin[1]).powi(2)+(p.2-origin[2]).powi(2)).sqrt();
             let name=custom_buddy_item(group.buddy_param_id).and_then(erdtree_tower::rewards::lookup).map_or("原版召唤物",|i|i.name);
-            format!("{name} · 生命 {}/{} · 距离 {distance:.1} 米 · 高差 {:.1} · 落地 {} · 下坠 {}{}",chr.modules.data.hp,chr.modules.data.max_hp,p.1-origin[1],chr.modules.physics.is_touching_ground,chr.modules.physics.is_falling,if group.disappear_requested{" · 正在离场"}else{""})
+            Some(format!("{name} · 生命 {}/{} · 距离 {distance:.1} 米 · 高差 {:.1} · 落地 {} · 下坠 {}{}",chr.modules.data.hp,chr.modules.data.max_hp,p.1-origin[1],chr.modules.physics.is_touching_ground,chr.modules.physics.is_falling,if group.disappear_requested{" · 正在离场"}else{""}))
         }).collect();
     }
     let friends:Vec<eldenring::cs::FieldInsHandle>=world.player_chr_set.characters().map(|p|p.chr_ins.field_ins_handle)
@@ -136,6 +136,9 @@ pub fn apply_cheats(party:bool) {
 static ROSTER:Mutex<Option<Vec<Enemy>>>=Mutex::new(None);
 
 pub fn enabled()->bool {*ENABLED}
+/// HansFix 调试：路线图上任意房间都能直接选（不在可选范围时先按「跳到节点」补好路径，旅程标为调试旅程）。只在单人生效
+static FREE_ROUTE:AtomicBool=AtomicBool::new(false);
+pub fn free_route()->bool {enabled()&&FREE_ROUTE.load(Ordering::Relaxed)&&PARTY_ROLE.load(Ordering::Relaxed)==0}
 pub fn open()->bool {OPEN.load(Ordering::Relaxed)}
 pub fn toggle() {
     if !enabled() {return;}
@@ -147,6 +150,8 @@ fn ime_here(ui:&Ui) {
     if ui.is_item_active() {let min=ui.item_rect_min();let max=ui.item_rect_max();hudhook::set_ime_position(min[0],max[1]);}
 }
 fn send(command:Command) {if let Ok(mut queue)=QUEUE.lock(){queue.push_back(command);}}
+/// HansFix：获得物品、加卢恩、回满、复制战技测试武器这几类不改旅程进度的命令，营地、准备区、测伤人偶房里也立刻执行（不必等开战）
+pub fn take_item()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|matches!(c,Command::Item(_)|Command::Runes(_)|Command::Heal|Command::AshProbe))?;queue.remove(index)}
 pub fn take()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|!matches!(c,Command::EventTest(_)|Command::MausoleumTest|Command::BossTest(_)|Command::RadahnTest|Command::EndBossTest|Command::ChainTest(_)))?;queue.remove(index)}
 pub fn take_test()->Option<Command> {
     let mut queue=QUEUE.lock().ok()?;
@@ -221,6 +226,7 @@ impl Menu {
             let Some(run)=view.run.as_ref() else {ui.text(crate::i18n::t("尚未开始旅程：在大赐福开始新局后再使用"));return;};
             ui.text(crate::i18n::t(format!("第 {} 幕 · 已走 {} 层 · {:?}{}",run.act,run.visited.len(),run.phase,if run.debug{" · 调试旅程"}else{""})));
             if let Some(_bar)=ui.tab_bar("##debug-tabs") {
+                if let Some(_tab)=ui.tab_item("固有战技测试") {crate::ashes::draw_tab(ui,&mut ||send(Command::AshProbe),&mut |id|send(Command::Item(id)));}
                 if let Some(_tab)=ui.tab_item("Boss") {self.boss_tests(ui,view,run);}
                 if let Some(_tab)=ui.tab_item("骨灰") {self.spirit_tests(ui,view,run);}
                 if let Some(_tab)=ui.tab_item("战斗") {self.combat(ui,run);}
@@ -315,6 +321,9 @@ impl Menu {
         });
     }
     fn combat(&mut self,ui:&Ui,run:&Run) {
+        let mut free=FREE_ROUTE.load(Ordering::Relaxed);
+        if ui.checkbox(crate::i18n::t("路线图任意房间可选（点哪去哪，旅程标为调试旅程；仅单人）"),&mut free) {FREE_ROUTE.store(free,Ordering::Relaxed);crate::log(format!("DEBUG_MENU free_route={free}"));}
+        ui.separator();
         ui.text(crate::i18n::t("跳到节点（路线图上会变成可选）"));
         ui.child_window("##debug-nodes").size([0.0,220.0]).build(|| {
             for layer in 0..run.floors() {
@@ -416,6 +425,7 @@ impl Menu {
         }
         ui.separator();
         if ui.button(crate::i18n::t("回满生命、专注与圣杯瓶")) {send(Command::Heal);}
+        if ui.button(crate::i18n::t("获得惜别泪滴（HansFix 测试）")) {send(Command::Item(crate::tears::ITEM));}
         if ui.button(crate::i18n::t("生成大型蓝露滴粪金龟（星辉术士测试）")) {crate::starsurge::request_scarab();}
         let blocked=CHEATS_BLOCKED.load(Ordering::Relaxed);
         let disabled=ui.begin_disabled(blocked);
@@ -480,8 +490,9 @@ mod tests {
             }
         }
         assert!(super::new_spirits(40).is_empty());
-        for id in [0,0x40000000|200000,0x40000000|270040,0x40000000|368000] {assert!(!super::valid_spirit_test_item(id));}
-        for param in [0,1599999999,1600000001,1600000000+98*40000] {assert_eq!(super::custom_buddy_item(param),None);}
+        let families=erdtree_tower::rewards::CUSTOM_SPIRITS.len() as i32;
+        for id in [0,0x40000000|200000,0x40000000|270040,0x40000000|(270000+families as u32*1000)] {assert!(!super::valid_spirit_test_item(id));}
+        for param in [0,1599999999,1600000001,1600000000+families*40000] {assert_eq!(super::custom_buddy_item(param),None);}
     }
     #[test]
     fn god_mode_leaves_global_hit_and_enemy_protection_off() {

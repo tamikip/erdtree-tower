@@ -37,7 +37,7 @@ namespace Tower.Update
                 throw new InvalidDataException("安装记录缺少启动器，不能安全切换版本");
             var effective = new ReleaseManifest {
                 SchemaVersion = target.SchemaVersion, Version = target.Version, Tag = target.Tag,
-                DisplayVersion = target.DisplayVersion, LauncherVersion = launcherVersion, UpdateKind = target.UpdateKind,
+                DisplayVersion = target.DisplayVersion, LauncherVersion = launcherVersion, UpdateKind = target.UpdateKind, Channel = target.Channel,
                 Notes = target.Notes, Files = target.Files.Where(f => !LauncherFile(f.Path)).Concat(kept).ToList(), Blobs = target.Blobs
             };
             var writes = plan.Writes.Where(f => !LauncherFile(f.Path)).ToList();

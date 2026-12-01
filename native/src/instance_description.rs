@@ -467,9 +467,46 @@ fn spirit_table(table: usize, id: u32, lookup: &dyn Fn(usize, i32) -> *const u16
     !lookup(table, (base + u32::from(neighbor)) as i32).is_null()
 }
 
+/// 文本包里说明写死了词条数字的物品：词条防具（旧版 1000 万段、高级 2000 万段）和旧版词条武器（1 亿段）
+fn legacy_affix_text(id: u32) -> bool {
+    (10_000_000..40_000_000).contains(&id) || (100_000_000..160_000_000).contains(&id)
+}
+
+/// 减伤小词条 2026-12-01 放宽后，文本包里的旧数字在这里换成新数字（Windows 上重新生成文本前的过渡）
+fn legacy_defense(raw: *const u16, id: u32) -> *const u16 {
+    let Ok(mut cache) = TEXT.lock() else { return raw };
+    let key = (raw as usize, u32::MAX, id, 0);
+    // 空的缓存项表示「这段文字不用换」，免得每次都重新解码
+    if let Some(text) = cache.get(&key) {
+        return if text.is_empty() { raw } else { text.as_ptr() };
+    }
+    let Some(len) = (0..8192).position(|i| unsafe { *raw.add(i) == 0 }) else { return raw };
+    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
+    if cache.len() >= 8192 {
+        return raw;
+    }
+    match erdtree_tower::affixes::legacy_defense_text(&text) {
+        Some(value) => cache.entry(key).or_insert_with(|| value.encode_utf16().chain([0]).collect()).as_ptr(),
+        None => {
+            cache.insert(key, Box::new([]));
+            raw
+        }
+    }
+}
+
 unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     let original: Lookup = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     let raw = unsafe { original(table, query) };
+    // HansFix 固有战技测试战灰（ashes.rs）：名字和说明跟着当前战技走
+    if let Some(text) = super::ashes::gem_text(table, query, &|t, q| unsafe { original(t, q) }) {
+        return text;
+    }
+    // HansFix 惜别泪滴：新增祷告在原版文本表里没有条目
+    if raw.is_null() && query == super::tears::SPELL {
+        if let Some(text) = super::tears::text(table, &|t, q| unsafe { original(t, q) }) {
+            return text;
+        }
+    }
     if raw.is_null() || query < 0 {
         return raw;
     }
@@ -495,6 +532,9 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
             .as_ptr();
     }
     let is_weapon = erdtree_tower::weapon_rolls::slot_count(id / 10000 * 10000).is_some();
+    if !is_weapon && legacy_affix_text(id) {
+        return legacy_defense(raw, id);
+    }
     if !is_weapon && erdtree_tower::talisman_passives::variant(id | 0x20000000).is_none() {
         return raw;
     }

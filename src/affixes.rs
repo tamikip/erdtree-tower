@@ -156,3 +156,42 @@ pub fn reforge(run:&Run,node:usize,current:u32,guaranteed:bool)->Option<u32> {
         }
     }
     
+
+/// 2026-12-01 起三条减伤小词条放宽：坚韧（物理承伤）、御元（元素承伤）、坚毅（受到的削韧）。
+/// 游戏文本包里防具、旧版词条武器的说明还写着旧数字（重新生成文本要在 Windows 上做），DLL 读文本时用这个换成新数字。
+/// 只认旧档位的数字；新旧数字互不重合，已经换过的文字不会再被换一次。
+const DEFENSE_TEXT:[(&[&str],&[(&str,&str)]);3]=[
+    (&["物理承伤 -","物理承傷 -","Physical damage taken -"],&[("1","3"),("1.5","4"),("2","5"),("2.5","6")]),
+    (&["元素承伤 -","元素承傷 -","Elemental damage taken -"],&[("2","6"),("3","7"),("4","8"),("5","10")]),
+    (&["受到的削韧 -","受到的削韌 -","Stance damage taken -","Poise damage taken -"],&[("5","10"),("7","14"),("9","18"),("11","22")]),
+];
+pub fn legacy_defense_text(text:&str)->Option<String> {
+    let mut out=String::with_capacity(text.len());let mut rest=text;let mut changed=false;
+    'scan: loop {
+        let next=DEFENSE_TEXT.iter().flat_map(|(markers,map)|markers.iter().map(move|m|(*m,*map)))
+            .filter_map(|(m,map)|rest.find(m).map(|at|(at,m,map))).min_by_key(|(at,..)|*at);
+        let Some((at,marker,map))=next else{break 'scan};
+        let after=at+marker.len();
+        out.push_str(&rest[..after]);rest=&rest[after..];
+        let digits=rest.find(|c:char|!(c.is_ascii_digit()||c=='.')).unwrap_or(rest.len());
+        if rest[digits..].starts_with('%') && let Some((_,new))=map.iter().find(|(old,_)|*old==&rest[..digits]) {
+            out.push_str(new);rest=&rest[digits..];changed=true;
+        }
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+#[cfg(test)]
+mod defense_text_tests {
+    use super::legacy_defense_text as f;
+    #[test]
+    fn old_defense_numbers_are_raised_once() {
+        assert_eq!(f("物理承伤 -2.5%\n元素承伤 -5%\n受到的削韧 -11%").as_deref(),Some("物理承伤 -6%\n元素承伤 -10%\n受到的削韧 -22%"));
+        assert_eq!(f("物理承伤 -1%\n最大生命 +4%").as_deref(),Some("物理承伤 -3%\n最大生命 +4%"));
+        assert_eq!(f("Physical damage taken -1.5%\nStance damage taken -7%").as_deref(),Some("Physical damage taken -4%\nStance damage taken -14%"));
+        assert_eq!(f("元素承傷 -3%").as_deref(),Some("元素承傷 -7%"));
+        for new in ["物理承伤 -3%","物理承伤 -4%","物理承伤 -5%","物理承伤 -6%","元素承伤 -6%","元素承伤 -7%","元素承伤 -8%","元素承伤 -10%",
+            "受到的削韧 -10%","受到的削韧 -14%","受到的削韧 -18%","受到的削韧 -22%"] {assert_eq!(f(new),None,"{new} is already new");}
+        assert_eq!(f("受到物理伤害 +10%"),None);
+    }
+}

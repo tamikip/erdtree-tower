@@ -71,9 +71,16 @@ pub struct Report {
     /// 成员算出的敌人侧余烬效果（最近 STRIKE_WINDOW 条，带序号），由房主执行没执行过的
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub star_bursts:Vec<StarBurst>,
     #[serde(default)] pub strikes:Vec<crate::embers::StrikeRequest>,
+    /// 成员最近丢下的动态词条装备（带序号与词条身份），房主汇总后用 Order::Drops 发给全队，捡到的人沿用原词条
+    #[serde(default,skip_serializing_if="Vec::is_empty")] pub drops:Vec<DroppedItem>,
     pub epoch:u64,pub seed:u64,pub act:u8,pub visited:Vec<usize>,pub map_ready:bool,
     pub arrived:bool,pub bound:bool,pub alive:bool,
 }
+/// 一件丢在地上的动态词条装备：丢的人自增的序号、物品编号、词条身份
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,Serialize,Deserialize)]
+pub struct DroppedItem {pub sequence:u32,pub item:u32,pub identity:(u32,u32)}
+/// 每人最多汇报几件最近丢下的装备
+pub const MAX_REPORTED_DROPS:usize=16;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct StarBurst {pub sequence:u32,pub slot:u8,pub amount:i32}
 impl StarBurst {
@@ -90,10 +97,10 @@ impl ScarabClaim {
 }
 impl Report {
     pub fn new(run:&Run,epoch:u64,arrived:bool,bound:bool,alive:bool)->Self {
-        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:run.law,endless:run.endless,flask_uses:0,drawing:None,trial:run.regional_event.trial,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:true,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:run.regional_event.chariot,stormveil:run.regional_event.stormveil,storm_choice:None,storm_finish:false,embers:run.embers.clone(),star_bursts:vec![],strikes:vec![],epoch,seed:run.seed,act:run.act,visited:run.visited.clone(),map_ready:run.phase==Phase::Map&&!run.contract_pending(),arrived,bound,alive}
+        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:run.law,endless:run.endless,flask_uses:0,drawing:None,trial:run.regional_event.trial,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:true,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:run.regional_event.chariot,stormveil:run.regional_event.stormveil,storm_choice:None,storm_finish:false,embers:run.embers.clone(),star_bursts:vec![],strikes:vec![],drops:vec![],epoch,seed:run.seed,act:run.act,visited:run.visited.clone(),map_ready:run.phase==Phase::Map&&!run.contract_pending(),arrived,bound,alive}
     }
     pub fn unavailable(epoch:u64)->Self {
-        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:Default::default(),endless:false,flask_uses:0,drawing:None,trial:false,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:false,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:false,stormveil:None,storm_choice:None,storm_finish:false,embers:vec![],star_bursts:vec![],strikes:vec![],epoch,seed:0,act:1,visited:vec![],map_ready:false,arrived:false,bound:false,alive:false}
+        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:Default::default(),endless:false,flask_uses:0,drawing:None,trial:false,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:false,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:false,stormveil:None,storm_choice:None,storm_finish:false,embers:vec![],star_bursts:vec![],strikes:vec![],drops:vec![],epoch,seed:0,act:1,visited:vec![],map_ready:false,arrived:false,bound:false,alive:false}
     }
     pub fn at_hub(epoch:u64)->Self {Self{present:true,at_hub:true,alive:true,..Self::unavailable(epoch)}}
 }
@@ -129,6 +136,8 @@ pub enum Order {
     Spawn{epoch:u64},Engage{epoch:u64},Victory{epoch:u64},Rewards{epoch:u64},Defeat{epoch:u64},Stop(String),
     /// 全队的称号：(Steam ID, 称号编号)；不分轮次，随时覆盖
     Titles(Vec<(u64,u8)>),
+    /// 全队最近丢下的动态词条装备：(丢的人 Steam ID, 装备)；随时覆盖
+    Drops(Vec<(u64,DroppedItem)>),
     FrostShackles{epoch:u64,remaining:Vec<(u8,u16)>},
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -413,6 +422,12 @@ impl Gate {
     pub fn strikes(&self)->Vec<(u64,Vec<crate::embers::Ember>,Vec<crate::embers::StrikeRequest>)> {
         self.peers.iter().filter_map(|(id,r)|r.as_ref().filter(|r|r.present&&r.epoch==self.epoch&&!r.strikes.is_empty()).map(|r|(*id,r.embers.clone(),r.strikes.clone()))).collect()
     }
+    /// 全队当前汇报的丢弃装备（每人最多 MAX_REPORTED_DROPS 件），按 (玩家, 序号) 排序
+    pub fn drops(&self)->Vec<(u64,DroppedItem)> {
+        let mut list:Vec<_>=self.peers.iter().filter_map(|(id,r)|r.as_ref().filter(|r|r.present).map(|r|(*id,r)))
+            .flat_map(|(id,r)|r.drops.iter().take(MAX_REPORTED_DROPS).copied().map(move |d|(id,d))).collect();
+        list.sort_unstable_by_key(|(id,d)|(*id,d.sequence));list
+    }
     /// 全队当前汇报的称号（没汇报过的队员不列出）
     pub fn titles(&self)->Vec<(u64,u8)> {
         self.peers.iter().filter_map(|(id,r)|r.as_ref().filter(|r|r.present).map(|r|(*id,r.title))).collect()
@@ -663,6 +678,22 @@ mod tests {
         assert!(!gate.restart_paused_or_fresh_map_ready());
         assert!(gate.report(2,Report::at_hub(1)).is_err());assert!(!gate.restart_paused_ready());
         let mut dead=Report::at_hub(0);dead.alive=false;gate.report(2,dead).unwrap();assert!(!gate.restart_paused_ready());
+    }
+    #[test]
+    fn drops_are_collected_per_member_and_old_reports_still_parse() {
+        let run=Run::new(42,crate::Class::Samurai);
+        let mut gate=Gate::new(vec![1,2]);
+        let item=|sequence|DroppedItem{sequence,item:194070000,identity:(11,40+sequence)};
+        let mut a=Report::new(&run,0,false,false,true);a.drops=(0..20).map(item).collect();gate.report(2,a.clone()).unwrap();
+        let mut b=Report::at_hub(0);b.drops=vec![item(5)];gate.report(1,b).unwrap();
+        let list=gate.drops();
+        assert_eq!(list.len(),1+MAX_REPORTED_DROPS,"each member is capped");
+        assert_eq!(list[0],(1,item(5)));
+        assert!(list[1..].iter().all(|(p,_)|*p==2));
+        let mut json=serde_json::to_value(&a).unwrap();json.as_object_mut().unwrap().remove("drops");
+        assert!(serde_json::from_value::<Report>(json).unwrap().drops.is_empty());
+        let empty=serde_json::to_value(Report::at_hub(0)).unwrap();
+        assert!(empty.get("drops").is_none(),"no drops means no extra bytes");
     }
     #[test]
     fn titles_are_collected_from_every_present_member() {

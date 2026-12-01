@@ -42,6 +42,8 @@ bitflags! {
         const InputMouse = 1u32 << 1;
         /// Blocks raw input event messages.
         const InputRaw = 1u32 << 2;
+        /// HansFix: blocks raw input messages from mice only (keyboard raw input still reaches the game).
+        const InputRawMouse = 1u32 << 3;
 
         /// Blocks window gain/lose focus event messages.
         const WindowFocus = 1u32 << 8;

@@ -883,6 +883,15 @@ impl Run {
         let class=value.get("class").cloned().map(serde_json::from_value::<Class>);
         matches!(class,Some(Err(_)))||value.get("class_rules").and_then(|v|v.as_u64()).unwrap_or(0)==0
     }
+    /// 不做合法性校验地读出存档里的阶段是否已结算（倒下 / 登顶）以及种子 (seed, initial_seed)。
+    /// 用于存档校验失败时判断它是不是一局已经结束的残留，读不出来返回 None
+    pub fn leftover_identity(text:&str)->Option<(bool,u64,Option<u64>)> {
+        let value=serde_json::from_str::<serde_json::Value>(text).ok()?;
+        let phase=value.get("phase");
+        let settled=phase.and_then(|p|p.as_str()).is_some_and(|p|p=="Dead"||p=="Won")
+            ||phase.and_then(|p|p.as_object()).is_some_and(|p|p.contains_key("Dead")||p.contains_key("Won"));
+        Some((settled,value.get("seed")?.as_u64()?,value.get("initial_seed").and_then(|v|v.as_u64())))
+    }
     pub fn summoner(&self)->bool {self.class==Class::Confessor}
     pub fn total_flask_cut(&self)->[u8;2] {let mut cut=self.law.flask_cut();cut[0]=cut[0].saturating_add(self.frenzy_flask_cut);cut}
     pub fn full_flask_limit(&self)->u8 {let cut=self.total_flask_cut();(10+self.flask_bonus*2).saturating_sub(cut[0]+cut[1]).max(1)}
@@ -1512,5 +1521,23 @@ impl Run {
             return fail();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod leftover_tests {
+    use super::*;
+    #[test]
+    fn leftover_identity_reads_settled_phase_and_seeds_without_validation() {
+        let mut run=Run::new(42,Class::Samurai);
+        let (settled,seed,initial)=Run::leftover_identity(&run.encode().unwrap()).unwrap();
+        assert!(!settled);assert_eq!(seed,run.seed);assert_eq!(initial,run.initial_seed);
+        run.end_on_death();
+        let mut value:serde_json::Value=serde_json::from_str(&run.encode().unwrap()).unwrap();
+        value["max_hp"]=serde_json::json!(0);
+        let broken=value.to_string();
+        assert!(Run::decode(&broken).is_err());
+        assert!(Run::leftover_identity(&broken).unwrap().0);
+        assert!(Run::leftover_identity("not json").is_none());
     }
 }

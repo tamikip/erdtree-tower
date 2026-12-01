@@ -1,4 +1,4 @@
-use std::{
+﻿use std::{
     ffi::c_void,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -21,6 +21,11 @@ use hudhook::{
 };
 
 mod blessings;
+mod clipboard;
+mod plugins;
+mod crash_trace;
+mod crash_guard;
+mod tears;
 mod spawn_guard;
 mod spawn_grace;
 mod glintblade;
@@ -31,6 +36,8 @@ mod pad;
 mod retry_item;
 mod spell_affixes;
 mod starsurge;
+mod stance_trace;
+mod stance_floor;
 mod retry_rescue;
 mod options;
 mod gpu_engine;
@@ -96,6 +103,7 @@ mod dance_art;
 mod notice_ui;
 mod reward_ui;
 mod random_ashes;
+mod ashes;
 mod contracts;
 mod rooms;
 mod scarabs;
@@ -189,9 +197,18 @@ fn log_repeating(message: impl std::fmt::Display) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SupportedVersion {
     Ww2720,
+    Jp2721,
     Build272,
 }
 
+/// eldenring.exe 的文件版本与语言（写进日志，方便确认是哪个区域 / 修订的程序）
+fn exe_version(mapping:&pelite::pe64::PeView)->String {
+    use pelite::pe64::Pe;
+    let Some(info)=mapping.resources().ok().and_then(|r|r.version_info().ok()) else{return "version unknown".into();};
+    let version=info.fixed().map(|f|{let v=f.dwProductVersion;format!("{}.{}.{}.{}",v.Major,v.Minor,v.Patch,v.Build)}).unwrap_or_else(||"?".into());
+    let language=info.translation().first().map(|l|l.lang_id&0x03ff);
+    format!("file version {version}, language {}",match language {Some(0x09)=>"English (international)".to_string(),Some(0x11)=>"Japanese".to_string(),Some(l)=>format!("{l:#x}"),None=>"unknown".into()})
+}
 impl GameVersion for SupportedVersion {
     const NAME: &'static str = "elden ring";
     fn from_lang_version(lang: u16, version: &str) -> Option<Self> {
@@ -201,7 +218,11 @@ impl GameVersion for SupportedVersion {
         if lang == LANG_ID_EN && version == "2.7.2.0" {
             return Some(Self::Ww2720);
         }
-        // 同 1.17.2 游戏版本的不同区域/小修订 exe（如日区 2.7.2.1）放行 2.7.2.*，由运行时函数字节校验兜底
+        // 日区 1.17.2（2.7.2.1）：代码与国际版 2.7.2.0 同址，只有 17 个虚表前移 0x10，vendor 里有单独的地址表
+        if lang == LANG_ID_JP && version == "2.7.2.1" {
+            return Some(Self::Jp2721);
+        }
+        // 其他 2.7.2.* 修订没有地址表：识别出来，在画面上说明不支持
         version
             .strip_prefix("2.7.2.")
             .filter(|rev| !rev.is_empty() && rev.bytes().all(|b| b.is_ascii_digit()))
@@ -534,9 +555,15 @@ impl ImguiRenderLoop for TowerPreview {
         hudhook::BeforeWndProc::Continue
     }
 
-    fn message_filter(&self, _: &Io) -> MessageFilter {
+    fn message_filter(&self, io: &Io) -> MessageFilter {
         if input::dance_input_active(){return MessageFilter::InputAll;}
         let player_present = SNAPSHOT.lock().is_ok_and(|snapshot| snapshot.is_some());
+        // HansFix：调试台开着时不挡游戏的键盘（开关背包、菜单照常），只拦鼠标；打字时才拦键盘；游戏菜单打开时全部放开
+        if debug_menu::open()&&input::foreground()&&player_present&&!run_screen::active()&&!dance_ui::active() {
+            return if io.want_text_input {MessageFilter::InputAll}
+                else if input::menu_input_active() {MessageFilter::empty()}
+                else {MessageFilter::InputMouse|MessageFilter::InputRawMouse};
+        }
         if input::foreground()&&runtime::with_view(|view| input::capture_route(self.visible, player_present, view)
             ||self.map_preview&&player_present&&map_preview_available(view)).unwrap_or(false)
         {
@@ -547,6 +574,7 @@ impl ImguiRenderLoop for TowerPreview {
     }
 
     fn initialize(&mut self, ctx: &mut Context, renderer: &mut dyn RenderContext) {
+        ctx.set_clipboard_backend(clipboard::System);
         fancy_text::reset_fonts();
         log("UI_INIT stage=rewards");
         self.rewards.initialize(renderer);
@@ -677,8 +705,13 @@ impl ImguiRenderLoop for TowerPreview {
         let rewards=&mut self.rewards;
         // 癫火舞会：跳舞时只画舞会画面（它自己接管输入）
         let run_screen=dance_ui::draw(ui)||run_screen::draw(ui,&mut |icon|rewards.icon(icon));
+        // HansFix 惜别泪滴：左上角状态小图标（画在最上层，全屏面板 / 路线图预览打开时不画）。
+        // 身上的特效由游戏原生渲染（regulation 里 SpEffectVfx 1699000 / 1699001），不用叠加层画。
+        tears::draw_hud(ui,&mut |icon|rewards.icon(icon),!run_screen&&!self.map_preview);
         if options::pressed(ui,Hotkey::Debug) {debug_menu::toggle();}
         self.debug.draw(ui,view.as_ref());
+        // HansFix 固有战技测试：PgUp/PgDn 等热键与屏幕提示（只在调试模式下开启测试后生效）
+        ashes::hotkeys(ui);ashes::draw_hud(ui);
         // 战斗顶部 HUD（原指南针位置：Boss 词条、护盾预警、苦难律法限时）
         let hud_visible=native_hud_visible();
         let mut top_y=(24.0*(ui.io().display_size[1]/1080.0).clamp(0.65,1.8)).max(ui.io().display_size[1]*0.02);
@@ -798,8 +831,12 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
     let address = module.0 as usize;
     std::thread::spawn(move || {
         diagnostics::startup(address);
+        crash_trace::install(address,LOG_PATH.parent().map(std::path::Path::to_path_buf).unwrap_or_else(std::env::temp_dir));
+        crash_guard::install();
         options::init(diagnostics::module_path(address));
         diagnostics::watchdog();
+        // 加载器在游戏启动阶段加载插件；稍等片刻再扫描，单人也会把插件列表写进日志
+        std::thread::spawn(||{std::thread::sleep(std::time::Duration::from_secs(20));plugins::loaded();});
         if std::env::var("ERDTREE_TOWER_PREVIEW").as_deref() != Ok("1") {
             log("Initialization stopped: launcher marker missing");
             return;
@@ -809,13 +846,20 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
             log("Initialization stopped: executable mapping unavailable");
             return;
         };
-        match SupportedVersion::detect(&mapping) {
-            Ok(version) => log(format!("Detected game version: {version:?}")),
+        let exe=exe_version(&mapping);
+        // 2.7.2.x 里只有国际版 2.7.2.0 与日区 2.7.2.1 有函数地址表（vendor/fromsoftware-rs 的 rva.rs）；其他区域 / 小修订 exe 在等待游戏系统初始化时
+        // 取地址表会 panic，初始化线程悄悄停掉，塔一项都没装上，游戏照原版流程把人放进礼拜堂。这类 exe 改为明确停下并在画面上说明
+        let unsupported=match SupportedVersion::detect(&mapping) {
+            Ok(SupportedVersion::Build272) => {
+                log(format!("Initialization stopped: game executable {exe} has no address table (only international 2.7.2.0 and Japanese 2.7.2.1 are supported); the game would otherwise start in the Chapel of Anticipation without the tower"));
+                true
+            }
+            Ok(version) => {log(format!("Detected game version: {version:?} ({exe})"));false},
             Err(error) => {
-                log(format!("Initialization stopped: {error}"));
+                log(format!("Initialization stopped: {error} ({exe})"));
                 return;
             }
-        }
+        };
         if seamless_probe::enabled(std::env::var("ERDTREE_TOWER_SEAMLESS_PROBE").ok().as_deref()) {
             log("Read-only Seamless probe: tower runtime, hooks, resets and item writes are disabled");
             if let Err(error)=wait_for_system_init(&program,Duration::from_secs(60)){log(format!("Probe initialization failed: {error}"));return;}
@@ -839,6 +883,11 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
                 error=>{log(format!("Hook initialization failed: {error:?}"));return;}
             }
         } else if !install_dx12(address) {return;}
+        if unsupported {
+            // 界面已经装好：在画面上说明原因，不再安装任何游戏逻辑
+            run_screen::party_notice(format!("当前游戏程序版本（{exe}）暂不支持，爬塔模组没有加载，所以会直接进入原版的礼拜堂。\n\n爬塔目前只支持 1.17.2 的国际版（文件版本 2.7.2.0）和日区版（文件版本 2.7.2.1）。请在 Steam 里「验证游戏文件的完整性」，并确认没有使用修改版或其他小修订的 eldenring.exe，然后重启启动器。"));
+            return;
+        }
         log("Renderer selected; waiting for game systems");
         if render_diagnostics::enabled() {
             log("Render-only diagnostic: tower gameplay callbacks and character resets disabled; remain at title screen");
@@ -902,6 +951,8 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         log("Character capture task registered");
         let camera_task=task.run_recurring(dance_camera::tick as fn(&FD4TaskData),CSTaskGroupIndex::CameraStep);
         std::mem::forget(camera_task);
+        let name_task=task.run_recurring(name_tags::late_tick as fn(&FD4TaskData),CSTaskGroupIndex::GameFlowStep_Post);
+        std::mem::forget(name_task);
         transmog::initialize(diagnostics::module_path(address));
     });
     1
@@ -950,7 +1001,7 @@ mod tests {
     fn unknown_versions_are_rejected() {
         assert_eq!(SupportedVersion::from_lang_version(LANG_ID_EN, "2.7.2.0"), Some(SupportedVersion::Ww2720));
         assert_eq!(SupportedVersion::from_lang_version(LANG_ID_EN, "2.7.2.1"), Some(SupportedVersion::Build272));
-        assert_eq!(SupportedVersion::from_lang_version(LANG_ID_JP, "2.7.2.1"), Some(SupportedVersion::Build272));
+        assert_eq!(SupportedVersion::from_lang_version(LANG_ID_JP, "2.7.2.1"), Some(SupportedVersion::Jp2721));
         assert_eq!(SupportedVersion::from_lang_version(LANG_ID_JP, "2.7.2.0"), Some(SupportedVersion::Build272));
         assert!(SupportedVersion::from_lang_version(LANG_ID_EN, "2.7.1.0").is_none());
         assert!(SupportedVersion::from_lang_version(LANG_ID_EN, "2.7.3.0").is_none());

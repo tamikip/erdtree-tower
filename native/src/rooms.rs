@@ -321,13 +321,20 @@ impl Room {
             self.talks[0].poll()?;return Ok(());
         }
         if self.patches_host() {
-            if let Some((handle,address))=self.handles.first()&&let Some(chr)=world.chr_ins_by_handle(handle).filter(|c|std::ptr::from_ref(*c) as usize==*address) {
+            let mut dying_here=false;
+            if let Some((handle,address))=self.handles.first()&&let Some(chr)=world.chr_ins_by_handle_mut(handle).filter(|c|std::ptr::from_ref(*c) as usize==*address) {
                 (self.patches_angry,self.patches_dead)=patches_reaction(self.patches_angry,self.patches_dead,self.patches_hp,chr.modules.data.hp);
                 self.patches_hp=Some(chr.modules.data.hp);
+                dying_here=chr.modules.data.hp<=0;
+                if dying_here {
+                    chr.debug_flags.set_disabled_movement(false);
+                    chr.debug_flags.set_disabled_secondary_actions(false);
+                }
             }
             if self.patches_angry||self.patches_dead {self.suspend_dialogues()?;for talk in &mut self.talks {let _=talk.take_event_request();}}
             if self.patches_dead {
-                super::native_talk::set_flag(super::event_hosts::HOSTS[self.event_host].flag,false)?;
+                // Keep the dying actor visible for its native animation; hide a restored event immediately.
+                if !dying_here {super::native_talk::set_flag(super::event_hosts::HOSTS[self.event_host].flag,false)?;}
                 super::native_talk::set_flag(self.base()+993,true)?;
                 self.view.loading=false;return Ok(());
             }

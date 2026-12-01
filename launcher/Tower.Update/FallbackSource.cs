@@ -14,7 +14,7 @@ namespace Tower.Update
         volatile bool preferFallback;
         public string? Chosen { get; private set; }
 
-        public FallbackSource(MultiSource primary, string fallbackName = "阿里云（备用）", IReleaseSource? fallback = null)
+        public FallbackSource(MultiSource primary, string fallbackName = "备用", IReleaseSource? fallback = null)
         { this.primary = primary; this.fallbackName = fallbackName; this.fallback = fallback; }
 
         public Task<ReleaseManifest> LatestAsync(CancellationToken cancel) => ReadAsync((s,c) => s.LatestAsync(c), false, cancel);
@@ -43,7 +43,7 @@ namespace Tower.Update
             catch (Exception error) when (!cancel.IsCancellationRequested && NetworkFailure(error))
             {
                 if (fallback == null) throw;
-                if (backupFailure != null) throw new IOException("主线路和阿里云备用节点均下载失败", new AggregateException(error,backupFailure));
+                if (backupFailure != null) throw new IOException("主线路和备用节点均下载失败", new AggregateException(error,backupFailure));
                 return await BackupAsync(read,cancel).ConfigureAwait(false);
             }
         }
@@ -59,7 +59,7 @@ namespace Tower.Update
                 return result;
             }
             catch (OperationCanceledException error) when (!cancel.IsCancellationRequested)
-            { throw new IOException("阿里云备用节点下载超时",error); }
+            { throw new IOException("备用节点下载超时",error); }
         }
     }
 }

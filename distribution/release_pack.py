@@ -48,7 +48,10 @@ def collect(stage):
     return files
 
 
-def build(stage, version, output, previous=None, notes='', display_version='', launcher_version=''):
+def build(stage, version, output, previous=None, notes='', display_version='', launcher_version='', channel=''):
+    """channel: '' 正式版；'beta' 抢先测试版（启动器选了测试版通道才会读到，只发布到 download/beta/ 指针）"""
+    if channel not in ('', 'beta'):
+        raise ValueError('channel must be empty or beta')
     if display_version and not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', display_version):
         raise ValueError('Display version must be major.minor.patch')
     if launcher_version and not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', launcher_version):
@@ -88,6 +91,7 @@ def build(stage, version, output, previous=None, notes='', display_version='', l
         'updateKind': 'package',
         'tag': tag,
         'notes': notes,
+        **({'channel': channel} if channel else {}),
         'files': [{'path': e['path'], 'size': e['size'], 'sha256': e['sha256']} for e in files],
         'blobs': dict(sorted(blobs.items())),
         'pack': {'asset': pack.name, 'size': len(pack_bytes), 'sha256': hashlib.sha256(pack_bytes).hexdigest()},
@@ -115,5 +119,6 @@ if __name__ == '__main__':
     parser.add_argument('--previous', type=Path)
     parser.add_argument('--notes', type=Path)
     parser.add_argument('--display-version', default='')
+    parser.add_argument('--beta', action='store_true', help='mark the manifest as an early-access beta')
     args = parser.parse_args()
-    build(args.stage, args.version, args.output, args.previous, args.notes.read_text(encoding='utf-8') if args.notes else '', args.display_version)
+    build(args.stage, args.version, args.output, args.previous, args.notes.read_text(encoding='utf-8') if args.notes else '', args.display_version, channel='beta' if args.beta else '')

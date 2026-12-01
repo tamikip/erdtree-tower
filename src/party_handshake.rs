@@ -51,8 +51,11 @@ pub struct Handshake {
     /// 本机是否有 DLC；房主另记每个队员 Hello 里报的；party_dlc 是提交后整队用的模式
     dlc:bool,peer_dlc:Vec<(u64,bool)>,party_dlc:Option<bool>,
     compatibility:Option<crate::party_compat::Compatibility>,
+    /// 握手时队友报来的兼容信息里和本机不同的插件提示（只提示，不拦截）
+    plugin_notes:Vec<String>,
 }
 impl Handshake {
+    pub fn plugin_notices(&self)->&[String] {&self.plugin_notes}
     pub fn restored(roster:Roster,session:u64,seed:u64,dlc:bool,profile:crate::party_compat::Compatibility)->RuleResult<Self> {
         let mut handshake=Self::new(roster,session,seed)?.with_compatibility(profile)?;
         handshake.session=Some((session,seed));handshake.committed=true;handshake.party_dlc=Some(dlc);
@@ -64,7 +67,7 @@ impl Handshake {
             ||roster.members.contains(&0)||roster.members.windows(2).any(|p|p[0]>=p[1]) {return Err("没能确认队伍里有哪些玩家。请所有人退出房间，由房主重新开房后再加入。".into());}
         let peers=roster.members.iter().filter(|&&id|id!=roster.local).map(|&id|(id,None,false)).collect();
         let session=(roster.local==roster.host).then_some((nonce,seed));
-        Ok(Self{roster,nonce,session,peers,committed:false,dlc:true,peer_dlc:vec![],party_dlc:None,compatibility:None})
+        Ok(Self{roster,nonce,session,peers,committed:false,dlc:true,peer_dlc:vec![],party_dlc:None,compatibility:None,plugin_notes:vec![]})
     }
     /// 本机是否按「有 DLC」运行，默认有
     pub fn with_dlc(mut self,dlc:bool)->Self {self.dlc=dlc;self}
@@ -173,7 +176,7 @@ impl Handshake {
             _=>vec![],
         }
     }
-    fn preflight(&self,sender:u64,message:&Message)->RuleResult<()> {
+    fn preflight(&mut self,sender:u64,message:&Message)->RuleResult<()> {
         if sender==self.roster.local||!self.roster.members.contains(&sender){return Ok(());}
         let remote=match message {
             Message::Hello{nonce,members,compatibility,..} if self.roster.local==self.roster.host&&*nonce!=0&&members==&self.roster.members=>compatibility,
@@ -181,7 +184,11 @@ impl Handshake {
             _=>return Ok(()),
         };
         match (&self.compatibility,remote) {
-            (Some(local),Some(remote))=>local.check(remote),
+            (Some(local),Some(remote))=>{
+                local.check(remote)?;
+                if let Some(note)=crate::party_compat::plugin_notice(sender,local,remote)&&!self.plugin_notes.contains(&note)&&self.plugin_notes.len()<8 {self.plugin_notes.push(note);}
+                Ok(())
+            },
             (None,None)=>Ok(()),
             _=>Err(OUTDATED.into()),
         }

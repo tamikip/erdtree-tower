@@ -488,6 +488,8 @@ impl Panel {
         for icon in self.wanted.drain(..self.wanted.len().min(6)).collect::<Vec<_>>() {
             let texture=match std::fs::read(root.join(format!("{icon}.rgba"))) {
                 Ok(data) if data.len()==160*160*4=>renderer.load_texture(&data,160,160).map_err(|e|crate::log(format!("Reward texture upload failed: {icon} {e:?}"))).ok(),
+                // HansFix：惜别泪滴的符文贴图是 256×256
+                Ok(data) if data.len()==256*256*4=>renderer.load_texture(&data,256,256).map_err(|e|crate::log(format!("Reward texture upload failed: {icon} {e:?}"))).ok(),
                 _=>{crate::log(format!("Reward icon missing: {icon}"));None},
             };
             self.textures.insert(icon,texture);
@@ -884,11 +886,23 @@ impl Panel {
                     crate::fancy_text::quality_name(crate::fancy_text::Layer::Window,origin[0]+x+width*0.5,origin[1]+y+276.0*scale,size,&title,[quality_color[0],quality_color[1],quality_color[2],quality_color[3]*alpha],tier,0.5,now as f32);
                     if let Some(font)=font {font.pop();}
                 }
-                ui.set_window_font_scale(scale*0.90);
                 let summary_top=y+329.0*scale;
                 let summary_bottom=y+height-84.0*scale;
-                let step=ui.text_line_height_with_spacing();
-                let max_lines=((summary_bottom-summary_top+ui.clone_style().item_spacing[1])/step).floor().max(1.0) as usize;
+                // 说明放不下时先缩小字号（0.90 → 0.72），仍放不下才在最后一行截断加“…”
+                let (mut step,mut max_lines)=(0.0,1usize);
+                for font_scale in [0.90f32,0.84,0.78,0.72] {
+                    ui.set_window_font_scale(scale*font_scale);
+                    step=ui.text_line_height_with_spacing();
+                    max_lines=((summary_bottom-summary_top+ui.clone_style().item_spacing[1])/step).floor().max(1.0) as usize;
+                    if crate::fancy_text::wrap_lines(&summary,width-80.0*scale,|text|ui.calc_text_size(text)[0]).len()<=max_lines {break;}
+                }
+                {
+                    // 实测用：第一次画卡片说明时记下排版数值（有人反馈一行就被截断）
+                    static LOGGED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+                    if !LOGGED.swap(true,std::sync::atomic::Ordering::Relaxed) {
+                        crate::log(format!("Reward card summary layout: scale={scale:.3} area={:.1} step={step:.1} line={:.1} lines={max_lines} font={:.1}",summary_bottom-summary_top,ui.text_line_height(),ui.current_font_size()));
+                    }
+                }
                 for (row,line) in summary_lines(&summary,width-80.0*scale,max_lines,|text|ui.calc_text_size(text)[0]).iter().enumerate() {
                     ui.set_cursor_pos([x+40.0*scale,summary_top+row as f32*step]);
                     ui.text_colored(quality_color,line);

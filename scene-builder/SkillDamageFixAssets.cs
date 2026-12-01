@@ -1,4 +1,4 @@
-using SoulsFormats;
+﻿using SoulsFormats;
 
 /// 修复两类战技 0 伤害问题：
 /// 1. 战灰「罗蕾塔的斩击」（Gem 11800 / Art 118）在 UnrestrictedAshAssets 放开全武器挂载后，
@@ -8,6 +8,8 @@ using SoulsFormats;
 /// 2. 亵渎圣剑（3140000 掠夺火焰）、罗蕾塔的战镰（18100000）及同源失色武器在高级词条（affix-v2）
 ///    随机洗掉原属性后，原版 AtkParam_Pc 将其他元素倍率写死为 0，导致战技打出 0 伤害。
 ///    现按武器原版属性结构补齐其他元素通道的 atk*Correction（保持原版武器 100% 数值不变，不触发双元素叠加）。
+///    注：2026-11-28 起这些武器的高级词条在生成时就保持原版元素比例（AdvancedAffixAssets.SkillElementLocked），
+///    第 2 项补齐的通道只会乘上 0，已不再影响数值，保留只为兼容；第 1 项罗蕾塔斩击兜底仍然必需。
 static class SkillDamageFixAssets {
     static int I(PARAM.Row row,string key)=>Convert.ToInt32(row[key].Value);
     static void Set(PARAM.Row row,string key,int value)=>row[key].Value=Convert.ChangeType(value,row[key].Value.GetType());

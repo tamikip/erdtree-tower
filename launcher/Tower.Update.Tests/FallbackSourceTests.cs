@@ -26,7 +26,7 @@ public sealed class FallbackSourceTests
 
     [Fact] public async Task HealthyPrimaryNeverContactsEnabledFallback()
     {
-        var backup = new Fake(); var source = new FallbackSource(Primary(new Fake(), new Fake()), "Aliyun", backup);
+        var backup = new Fake(); var source = new FallbackSource(Primary(new Fake(), new Fake()), "Backup", backup);
         await source.LatestAsync(default); await source.RangeAsync("v127", "pack", 0, 4, default);
         Assert.Equal(0, backup.Calls); Assert.Equal("Cloudflare", source.Chosen);
     }
@@ -38,15 +38,15 @@ public sealed class FallbackSourceTests
     [Fact] public async Task FallbackUsesExactVersionAndAvoidsRetryingDeadPrimariesForEachChunk()
     {
         var a = new Fake(true); var b = new Fake(true); var backup = new Fake();
-        var source = new FallbackSource(Primary(a,b), "Aliyun", backup);
+        var source = new FallbackSource(Primary(a,b), "Backup", backup);
         Assert.Equal(115, (await source.VersionAsync("v115", default)).Version);
         int calls = a.Calls + b.Calls;
         await source.RangeAsync("v115", "pack", 0, 4, default);
-        Assert.Equal(calls, a.Calls + b.Calls); Assert.Equal("Aliyun", source.Chosen);
+        Assert.Equal(calls, a.Calls + b.Calls); Assert.Equal("Backup", source.Chosen);
     }
     [Fact] public async Task RangeFailureCanActivateFallbackButUserCancellationCannot()
     {
-        var backup = new Fake(); var source = new FallbackSource(Primary(new Fake { FailRanges=true }, new Fake { FailRanges=true }), "Aliyun", backup);
+        var backup = new Fake(); var source = new FallbackSource(Primary(new Fake { FailRanges=true }, new Fake { FailRanges=true }), "Backup", backup);
         await source.LatestAsync(default); Assert.Equal(0,backup.Calls);
         await source.RangeAsync("v127","pack",0,4,default); Assert.Equal(1,backup.Calls);
         using var cancel = new CancellationTokenSource(); cancel.Cancel();

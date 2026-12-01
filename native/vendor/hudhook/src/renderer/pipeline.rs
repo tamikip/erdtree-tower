@@ -236,9 +236,30 @@ unsafe extern "system" fn pipeline_wnd_proc(
     let message_filter =
         MessageFilter::from_bits_retain(shared_state.message_filter.load(Ordering::SeqCst));
 
-    if message_filter.is_blocking(msg) {
+    if message_filter.is_blocking(msg)
+        || msg == windows::Win32::UI::WindowsAndMessaging::WM_INPUT
+            && message_filter.contains(MessageFilter::InputRawMouse)
+            && raw_input_is_mouse(lparam)
+    {
         LRESULT(1)
     } else {
         CallWindowProcW(Some(shared_state.wnd_proc), hwnd, msg, wparam, lparam)
     }
+}
+
+/// HansFix: whether a WM_INPUT message comes from a mouse (reads only the header; the data stays readable).
+fn raw_input_is_mouse(lparam: LPARAM) -> bool {
+    use windows::Win32::UI::Input::{GetRawInputData, HRAWINPUT, RAWINPUTHEADER, RID_HEADER, RIM_TYPEMOUSE};
+    let mut header = RAWINPUTHEADER::default();
+    let mut size = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+    let read = unsafe {
+        GetRawInputData(
+            HRAWINPUT(lparam.0 as *mut std::ffi::c_void),
+            RID_HEADER,
+            Some(&mut header as *mut _ as *mut std::ffi::c_void),
+            &mut size,
+            std::mem::size_of::<RAWINPUTHEADER>() as u32,
+        )
+    };
+    read != u32::MAX && header.dwType == RIM_TYPEMOUSE.0
 }

@@ -1,4 +1,4 @@
-using SoulsFormats;
+﻿using SoulsFormats;
 using System.Globalization;
 
 static class AdvancedAffixAssets {
@@ -39,6 +39,10 @@ static class AdvancedAffixAssets {
         double rate=reinforce.TryGetValue(rfId,out var rf)?Math.Max(1.0,F(rf,ReinforceScaling[statIndex])):1.0;
         return Math.Min(value,SingleStatMaxEffectiveScaling/rate);
     }
+    /// 战技只乘原版某一种元素的武器（亵渎圣剑「掠夺火焰」、蕾拉娜的对剑「月与火的架式」等）：高级词条不换元素，
+    /// 保持原版物理/元素比例，否则战技伤害会变成原版的 33%～263%。名单与 SkillDamageFixAssets 覆盖的武器一致。
+    public static readonly HashSet<int> SkillElementLocked=[3140000,3170000,11150000,12200000,13020000,14120000,16040000,16120000,18100000,21060000,2140000,67520000];
+    public static int DamageMode(ulong seed,int baseId)=>SkillElementLocked.Contains(baseId)?0:(int)(Mix(seed^47)%5);
     public static int Mask(PARAM.Row source,ulong seed,int profile) {
         int anchor=profile==0?Enumerable.Range(0,5).MaxBy(i=>F(source,Scaling[i])):(int)(Mix(seed^19)%5);
         int mask=1<<anchor;
@@ -105,7 +109,7 @@ static class AdvancedAffixAssets {
                     int id=(weapon?WeaponFirst:ArmorFirst)+(itemOrdinal*profiles*4+profile*4+tier)*(weapon?10000:1000);
                     ulong seed=Mix((ulong)baseId^((ulong)tier<<32)^((ulong)profile<<40)^0xaff22026UL);
                     double roll=(Mix(seed^43)%10001)/10000.0;int mask=weapon?Mask(source,seed,profile):0;
-                    int mode=(int)(Mix(seed^47)%5),stars=roll>=0.995?2:roll>=0.97?1:0;
+                    int mode=DamageMode(seed,baseId),stars=roll>=0.995?2:roll>=0.97?1:0;
                     string build=mask==31?"全属性":string.Join('/',Labels.Where((_,i)=>(mask&(1<<i))!=0));
                     string name=weapon?$"{Tiers[tier]}·{build}·{entry[2]}{(stars==0?"":stars==1?" ★":" ★★")}":$"{Tiers[tier]}·{Types[profile]}·{entry[2]}";
                     var slots=weapon?new[]{"residentSpEffectId","residentSpEffectId1","residentSpEffectId2"}:new[]{"residentSpEffectId","residentSpEffectId2","residentSpEffectId3"};

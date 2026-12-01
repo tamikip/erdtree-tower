@@ -169,7 +169,6 @@
   "已摘下光环": "Aura removed",
   "已换上「{}」": "Applied: {0}",
   "已解锁 {} / {}": "Unlocked {0} / {1}",
-  "无身体光效、无粒子、无地面法阵": "No body effects, particles, or ground sigils",
   "原版光效：{}": "Base-game effect: {0}",
   "已选用": "Selected",
   "已换上": "Applied",
@@ -203,5 +202,14 @@
   "第 {} 幕 · 无尽": "Act {0} · Endless",
   "无尽模式 · ": "Endless · ",
   "苦难律法 · 限时": "Hardship Law · Time Left",
-  "苦难律法 · 超时失血": "Hardship Law · Overtime Bleed"
+  "苦难律法 · 超时失血": "Hardship Law · Overtime Bleed",
+  "不显示任何光效": "No visual effects",
+  "战斗中显示光环": "Show aura in combat",
+  "开：战斗时也挂着，可能挡住部分视野": "On: stays on in combat and may block part of the view",
+  "关：敌人出现时自动摘下，战斗结束后恢复": "Off: hidden while enemies are up, restored after the fight",
+  "载入角色后才能更改光环设置": "Load a character before changing aura settings.",
+  "战斗中也显示光环（可能挡住部分视野）": "Aura shown in combat (may block part of the view)",
+  "战斗中自动隐藏光环": "Aura hidden automatically in combat",
+  "开": "On",
+  "关": "Off"
 }

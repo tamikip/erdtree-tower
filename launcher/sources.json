@@ -1,5 +1,4 @@
 {
-  "_说明": "Cloudflare 为主镜像，阿里云为默认关闭的备用节点，需用户确认开启且主线路失败后才访问。地址只接受 https。发布时维护两处镜像，详见 distribution/R2-MIRROR.md。",
-  "mirror": "https://erdtree.paper2gal.com/releases",
-  "aliyunFallback": "https://eldenring-mods-hz.oss-cn-hangzhou.aliyuncs.com/releases"
+  "_说明": "Cloudflare 镜像地址仅接受 https。GitHub 和 GitCode 使用项目发行版。",
+  "mirror": "https://erdtree.paper2gal.com/releases"
 }

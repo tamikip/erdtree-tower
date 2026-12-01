@@ -96,6 +96,19 @@ impl Ledger {
     fn living_groups(&self)->Option<usize> {
         (!self.closed&&!self.uses.is_empty()).then(||self.uses.iter().filter(|u|u.members.values().any(|(alive,_)|*alive)).count())
     }
+    /// 营地、商店这类没有战斗的房间（打木桩试伤害）：召出的骨灰全部离场后原数退还，账本继续记后面的召唤。
+    /// 只退已经真正出场过的那几次（还没出场的召唤留到下一次结算），不看职业。
+    fn practice_settle(&mut self)->Vec<Refund> {
+        if self.closed||self.owner_dead||self.uses.is_empty() {return Vec::new();}
+        if self.uses.iter().any(|u|u.members.is_empty()||u.members.values().any(|(alive,_)|*alive)) {return Vec::new();}
+        let mut spent=BTreeMap::<u32,u32>::new();
+        for usage in &self.uses {*spent.entry(usage.goods).or_default()+=1;}
+        self.uses.clear();
+        spent.into_iter().map(|(goods,quantity)| {
+            self.record_restore(goods,quantity);
+            Refund{goods,quantity,post_spend_max:count(&self.inventory,goods).saturating_sub(quantity),target:None,confirmed:false}
+        }).collect()
+    }
     fn settle(&mut self)->Vec<Refund> {
         if self.closed{return Vec::new();}self.closed=true;
         let mut counts=BTreeMap::<u32,(u32,u32)>::new();
@@ -109,11 +122,11 @@ impl Ledger {
 
 static LEDGER:Mutex<Ledger>=Mutex::new(Ledger{inventory:Vec::new(),observed_inventory:None,pending_restores:Vec::new(),uses:Vec::new(),closed:true,owner_dead:false});
 fn local_members(manager:&SummonBuddyManager,owner:i32,owner_dead:bool)->Vec<Member> {
-    manager.groups.iter().filter(|pair|pair.first==owner).flat_map(|pair|pair.second.iter()).filter(|group|!group.is_remote).map(|group| {
-        let chr=unsafe {group.chr_ins.as_ref()};let handle=chr.field_ins_handle;
-        Member{key:(u64::from(handle.block_id.0 as u32)<<32)|u64::from(handle.selector.0),param:group.buddy_param_id,
+    manager.groups.iter().filter(|pair|pair.first==owner).flat_map(|pair|pair.second.iter()).filter(|group|!group.is_remote).filter_map(|group| {
+        let chr=super::live_chr(group)?;let handle=chr.field_ins_handle;
+        Some(Member{key:(u64::from(handle.block_id.0 as u32)<<32)|u64::from(handle.selector.0),param:group.buddy_param_id,
             killed:chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag(),
-            alive:chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag()&&(owner_dead||!group.disappear_requested||manager.disappear_requested)}
+            alive:chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag()&&(owner_dead||!group.disappear_requested||manager.disappear_requested)})
     }).collect()
 }
 pub(super) fn capture(manager:&SummonBuddyManager,goods:i32,effect:i32)->Option<Use> {
@@ -171,6 +184,12 @@ pub(crate) fn settle(world:&WorldChrMan,summoner:bool)->Vec<Refund> {
     }}
     let plan=ledger.settle();
     super::super::log(format!("ASH_GROUP victory refunds={:?}",plan.iter().map(|r|(r.goods,r.quantity)).collect::<Vec<_>>()));
+    plan
+}
+pub(crate) fn practice_settle(world:&WorldChrMan)->Vec<Refund> {
+    observe(world);
+    let plan=LEDGER.lock().map(|mut ledger|ledger.practice_settle()).unwrap_or_default();
+    if !plan.is_empty() {super::super::log(format!("ASH_GROUP practice refunds={:?}",plan.iter().map(|r|(r.goods,r.quantity)).collect::<Vec<_>>()));}
     plan
 }
 pub(crate) fn pump(data:&mut eldenring::cs::PlayerGameData,plan:&mut [Refund])->Result<bool,String> {
@@ -294,6 +313,18 @@ mod tests {
     #[test]fn one_dead_group_does_not_borrow_the_other_groups_survival(){for first_alive in [true,false]{let mut l=two();l.observe(&[member(1,10,first_alive),member(2,10,first_alive),member(3,20,!first_alive)],false,Instant::now());let p=l.settle();assert_eq!(p.len(),1);assert_eq!(p[0].goods,if first_alive{100}else{200});}}
     #[test]fn same_ash_used_twice_counts_surviving_uses_not_creatures(){let mut l=Ledger{inventory:vec![(100,2)],..Default::default()};l.accept(usage(100,&[],10));l.accept(usage(100,&[1],10));l.observe(&[member(1,10,true),member(2,10,true)],false,Instant::now());let p=l.settle();assert_eq!(p.len(),1);assert_eq!((p[0].quantity,p[0].post_spend_max),(2,0));}
     #[test]fn same_ash_with_only_second_alive_refunds_one(){let mut l=Ledger{inventory:vec![(100,2)],..Default::default()};l.accept(usage(100,&[],10));l.accept(usage(100,&[1],10));l.observe(&[member(1,10,false),member(2,10,true)],false,Instant::now());let p=l.settle();assert_eq!((p[0].quantity,p[0].post_spend_max),(1,0));}
+    #[test]fn practice_refunds_every_dismissed_use_and_keeps_tracking(){
+        let mut l=Ledger{inventory:vec![(100,2)],..Default::default()};let t=Instant::now();
+        l.accept(usage(100,&[],10));
+        assert!(l.practice_settle().is_empty(),"not yet spawned");
+        l.observe(&[member(1,10,true)],false,t);
+        assert!(l.practice_settle().is_empty(),"still on the field");
+        l.observe(&[],true,t+Duration::from_secs(3));
+        let p=l.practice_settle();assert_eq!(p.iter().map(|p|(p.goods,p.quantity,p.post_spend_max)).collect::<Vec<_>>(),[(100,1,1)]);
+        assert!(!l.closed&&l.uses.is_empty());
+        l.refresh_inventory(&[(100,2)]);assert_eq!(count(&l.inventory,100),2,"the refund is not counted as a new ash");
+        l.accept(usage(100,&[],10));assert_eq!(l.uses.len(),1,"later summons are tracked again");
+    }
     #[test]fn cleanup_grace_never_resurrects_an_observed_dead_group(){let start=Instant::now();let mut l=two();l.observe(&[member(1,10,true),member(3,20,true)],false,start);l.observe(&[member(1,10,false),member(3,20,true)],false,start+Duration::from_millis(10));l.observe(&[],true,start+Duration::from_millis(20));let p=l.settle();assert_eq!(p.len(),1);assert_eq!(p[0].goods,200);}
     #[test]fn vanished_group_without_cleanup_and_unrelated_members_are_not_refunded(){let mut l=two();let start=Instant::now();l.observe(&[member(1,10,true)],false,start);l.observe(&[member(99,99,true)],false,start+Duration::from_millis(10));assert!(l.settle().is_empty());}
     #[test]fn delayed_first_group_members_keep_their_buddy_param_identity(){let mut l=two();l.observe(&[member(1,10,false),member(2,10,false),member(3,20,false),member(4,10,true)],false,Instant::now());let p=l.settle();assert_eq!(p.len(),1);assert_eq!(p[0].goods,100);}

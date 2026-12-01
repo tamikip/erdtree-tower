@@ -106,7 +106,7 @@ pub fn draw(ui:&Ui,screen:&mut LawScreen,record:Option<(u32,&str)>)->Option<LawA
         screen.endless=!screen.endless;
         crate::sfx::play(if screen.endless {"confirm"} else {"close"});
     }
-    if ui.io().key_ctrl&&key(Key::V) {if let Some(law)=ui.clipboard_text().and_then(|text|Law::parse(&text)){screen.law=law;crate::sfx::play("confirm");}}
+    if ui.io().key_ctrl&&key(Key::V) {if let Some(law)=ui.clipboard_text().and_then(|text|Law::parse_pasted(&text)){screen.law=law;crate::sfx::play("confirm");}}
     let mut action=if key(Key::Enter)||key(Key::GamepadFaceLeft){Some(LawAction::Start(screen.law,screen.endless&&screen.endless_unlocked))}else if key(Key::Escape)||key(Key::GamepadFaceRight){Some(LawAction::Back)}
         else if crate::options::pressed(ui,erdtree_tower::options::Hotkey::Archive)||key(Key::GamepadBack){Some(LawAction::Archive)}else{None};
     let score=screen.law.score();

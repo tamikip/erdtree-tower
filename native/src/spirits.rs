@@ -7,6 +7,7 @@ mod dismissal;
 mod fade;
 pub(crate) mod landing;
 pub(crate) mod refund;
+pub(crate) mod mimic;
 
 static ACTIVE:AtomicBool=AtomicBool::new(false);
 static ORIGINAL:AtomicUsize=AtomicUsize::new(0);
@@ -51,14 +52,49 @@ pub fn has_local_groups(world:&WorldChrMan)->bool {
     world.summon_buddy_manager.groups.iter().filter(|pair|pair.first==owner)
         .flat_map(|pair|pair.second.iter()).any(|group|!group.is_remote)
 }
+/// 单人传送前等本机骨灰离场：原先在发起传送的同一帧、从 mod 任务里直接调用原生清除，骨灰还在淡出（离场倒计时没走完）时
+/// 会和切图撞车闪退（日志停在 `ASH_DISMISS pre-warp` 之后）。现在先把清除交给召唤管理器自己的阶段执行（与淡出后兜底清除同一条路径），
+/// 等本机召唤组全部消失再传送；最多等 3 秒，超时按原流程继续。返回 true 表示这一帧先不要传送。
+/// (开始等待, 最近一次检查)
+static WARP_HOLD:Mutex<Option<(std::time::Instant,std::time::Instant)>>=Mutex::new(None);
+/// 待在召唤管理器阶段执行的本机清除（角色事件编号；-1 表示没有）
+static CLEAR_REQUEST:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(-1);
+const WARP_HOLD_LIMIT:std::time::Duration=std::time::Duration::from_secs(3);
+fn hold_due(started:Option<std::time::Instant>,now:std::time::Instant,groups:bool)->bool {
+    groups&&started.is_none_or(|t|now.saturating_duration_since(t)<WARP_HOLD_LIMIT)
+}
+pub fn hold_warp(world:&mut WorldChrMan)->bool {
+    if super::runtime::in_party() {return false;}
+    let Ok(mut hold)=WARP_HOLD.lock() else{return false;};
+    let groups=has_local_groups(world);
+    let now=std::time::Instant::now();
+    // 上一次等待没走完就被打断（超过半秒没再检查）时，这一次从头计时
+    if let Some((_,last))=*hold&&now.saturating_duration_since(last)>std::time::Duration::from_millis(500) {*hold=None;}
+    if let Some((_,last))=hold.as_mut(){*last=now;}
+    if !hold_due(hold.map(|(started,_)|started),now,groups) {
+        if let Some((started,_))=hold.take() {
+            crate::log(format!("ASH_DISMISS warp hold released after {:.2}s groups_left={groups}",now.saturating_duration_since(started).as_secs_f32()));
+        }
+        return false;
+    }
+    if hold.is_none() {
+        *hold=Some((now,now));
+        world.summon_buddy_manager.disappear_requested=true;
+        if REPLACE_READY.load(Ordering::Acquire)&&let Some(owner)=world.main_player.as_ref().map(|p|unsafe {p.player_game_data.as_ref()}.character_event_id as i32) {
+            CLEAR_REQUEST.store(owner,Ordering::Release);
+        }
+        crate::log("ASH_DISMISS warp hold: local summons still present; clearing in the summon-manager phase before warping");
+    }
+    true
+}
 /// 切图 / 传送门 / 暂退前记录场上残留的本机与远程骨灰，并立即清理本机残留召唤组，避免地图卸载与骨灰销毁撞车。
 pub fn log_remaining(world:&WorldChrMan,reason:&str) {
     let entries:Vec<_>=world.summon_buddy_manager.groups.iter().flat_map(|pair| {
         let owner=pair.first;
-        pair.second.iter().map(move |group| {
-            let chr=unsafe {group.chr_ins.as_ref()};
-            format!("owner={owner} buddy={} npc={} remote={} hp={}/{} dismiss={} delay={:.2}",
-                group.buddy_param_id,chr.npc_param_id,group.is_remote,chr.modules.data.hp,chr.modules.data.max_hp,group.disappear_requested,group.disappear_delay_sec)
+        pair.second.iter().filter_map(move |group| {
+            let Some(chr)=live_chr(group) else{return Some(format!("owner={owner} buddy={} chr=unloaded remote={} dismiss={}",group.buddy_param_id,group.is_remote,group.disappear_requested));};
+            Some(format!("owner={owner} buddy={} npc={} remote={} hp={}/{} dismiss={} delay={:.2}",
+                group.buddy_param_id,chr.npc_param_id,group.is_remote,chr.modules.data.hp,chr.modules.data.max_hp,group.disappear_requested,group.disappear_delay_sec))
         })
     }).collect();
     if !entries.is_empty() {
@@ -147,12 +183,26 @@ static RESUMMON_ARMED:AtomicBool=AtomicBool::new(false);
 pub fn set_resummon(on:bool){if !on{RESUMMON_ARMED.store(false,Ordering::Release);}if RESUMMON.swap(on,Ordering::AcqRel)!=on {super::log(format!("TOWER_RESUMMON enabled={on}"));}}
 /// 刷怪前已召唤的骨灰，开战重绑召唤点后 used 可以为 false；以实际存活状态为准。
 fn resummon_allowed(enabled:bool,_used:bool,seen:bool,buddies:usize)->bool {enabled&&seen&&buddies==0}
+/// 召唤物组里的角色在切图、战斗结算、队友骨灰消散的那几帧可能已经半销毁：角色指针或它的模块容器是空的。
+/// 这两个字段在类型上是 NonNull / OwnedPtr，普通的判空会被编译器当成「永远不为空」优化掉（r12 星涌就栽在这），
+/// 所以这里用 volatile 读原始指针判空。阿苏勒狂战士 r16 闪退：结算时 fade::tick 读到 modules=null。
+pub(crate) fn live_chr(group:&eldenring::cs::SummonBuddyGroup)->Option<&eldenring::cs::ChrIns> {
+    let chr=unsafe {std::ptr::read_volatile(std::ptr::addr_of!(group.chr_ins).cast::<usize>())};
+    if chr==0 {return None;}
+    let modules=unsafe {std::ptr::read_volatile((chr+std::mem::offset_of!(eldenring::cs::ChrIns,modules)) as *const usize)};
+    if modules==0 {return None;}
+    Some(unsafe {&*(chr as *const eldenring::cs::ChrIns)})
+}
+pub(crate) fn live_chr_mut(group:&eldenring::cs::SummonBuddyGroup)->Option<&mut eldenring::cs::ChrIns> {
+    live_chr(group)?;
+    Some(unsafe {&mut *group.chr_ins.as_ptr()})
+}
 fn resummon_use_allowed(enabled:bool,armed:bool,pending:i32,cooldown:f32,registered:bool,buddies:usize)->bool {
     enabled&&armed&&pending<0&&cooldown<=0.0&&registered&&buddies==0
 }
 fn local_buddies(manager:&eldenring::cs::SummonBuddyManager,owner:i32)->usize {
     manager.groups.iter().filter(|pair|pair.first==owner).flat_map(|pair|pair.second.iter()).filter(|group| {
-        let chr=unsafe {group.chr_ins.as_ref()};
+        let Some(chr)=live_chr(group) else{return false;};
         !group.is_remote&&chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag()
     }).count()
 }
@@ -160,22 +210,22 @@ pub fn local_handles(world:&WorldChrMan)->Vec<eldenring::cs::FieldInsHandle> {
     let Some(owner)=world.main_player.as_ref().map(|p|unsafe {p.player_game_data.as_ref()}.character_event_id as i32) else{return Vec::new();};
     world.summon_buddy_manager.groups.iter().filter(|pair|pair.first==owner)
         .flat_map(|pair|pair.second.iter()).filter(|group|!group.is_remote)
-        .map(|group|unsafe {group.chr_ins.as_ref()}.field_ins_handle).collect()
+        .filter_map(|group|live_chr(group).map(|chr|chr.field_ins_handle)).collect()
 }
 pub fn local_living_handles(world:&WorldChrMan)->Vec<eldenring::cs::FieldInsHandle> {
     let Some(owner)=world.main_player.as_ref().map(|p|unsafe {p.player_game_data.as_ref()}.character_event_id as i32) else{return Vec::new();};
     world.summon_buddy_manager.groups.iter().filter(|pair|pair.first==owner)
-        .flat_map(|pair|pair.second.iter()).filter(|group| {
-            let chr=unsafe {group.chr_ins.as_ref()};
-            !group.is_remote&&chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag()&&!chr.debug_flags.character_disabled()
-        }).map(|group|unsafe {group.chr_ins.as_ref()}.field_ins_handle).collect()
+        .flat_map(|pair|pair.second.iter()).filter_map(|group| {
+            let chr=live_chr(group)?;
+            (!group.is_remote&&chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag()&&!chr.debug_flags.character_disabled()).then_some(chr.field_ins_handle)
+        }).collect()
 }
 /// 场上当前存活的本机召唤物组数：战斗中优先按 refund 账本按次统计（同一骨灰连召两组也记 2 组），账本未开启时按 buddy_param_id/1000 去重兜底。
 pub fn local_living_group_count(world:&WorldChrMan)->usize {
     let Some(owner)=world.main_player.as_ref().map(|p|unsafe {p.player_game_data.as_ref()}.character_event_id as i32) else{return 0;};
     let mut families=std::collections::BTreeSet::new();
     for group in world.summon_buddy_manager.groups.iter().filter(|pair|pair.first==owner).flat_map(|pair|pair.second.iter()) {
-        let chr=unsafe {group.chr_ins.as_ref()};
+        let Some(chr)=live_chr(group) else{continue;};
         if !group.is_remote&&chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag()&&!chr.debug_flags.character_disabled() {
             families.insert(group.buddy_param_id/1000);
         }
@@ -228,6 +278,10 @@ unsafe extern "C" fn clear_frame(manager:*mut u8) {
         return;
     }
     unsafe {fade::tick(manager);}
+    let requested=CLEAR_REQUEST.swap(-1,Ordering::AcqRel);
+    if requested>=0&&REPLACE_READY.load(Ordering::Acquire) {
+        unsafe {dismissal::clear_local_now(manager,requested,REPLACE_ORIGINAL.load(Ordering::Acquire));}
+    }
     if REPLACE_READY.load(Ordering::Acquire) {unsafe {dismissal::tick(manager,REPLACE_ORIGINAL.load(Ordering::Acquire));}}
     if !ACTIVE.load(Ordering::Acquire)||BOUND.load(Ordering::Acquire)!=manager as usize {return;}
     // 双生的灵唤铃 / 召唤师「群灵」：允许继续召唤时，在这一阶段的使用检查里清掉残留的“有存活召唤物”标记
@@ -431,6 +485,20 @@ const TROLL_SPIRIT_THINKS:[u32;3]=[153918037,146018069,146008031];
 const TROLL_KNIGHT_ANIM_OFFSET:i32=5401;
 const TROLL_KNIGHT_AI_MARKER:i32=10144;
 const BUDDY_COMMON_LOGIC:i32=10000;
+/// 所有自制骨灰：(骨灰 NpcParam 行, 来源怪物 NpcParam 行)。行号与 CustomSpiritAssets 相同：100000000+模型*10000+8000+定义表行号
+fn custom_spirit_sources()->Vec<(u32,u32)> {
+    include_str!("../../scene-assets/custom-spirit-definitions.tsv").lines().filter(|l|!l.trim().is_empty()).enumerate().filter_map(|(family,line)|{
+        let cells:Vec<&str>=line.split('|').collect();
+        let model:u32=cells.get(1)?.parse().ok()?;let source:u32=cells.get(2)?.parse().ok()?;
+        Some((100_000_000+model*10_000+8_000+family as u32,source))
+    }).collect()
+}
+/// 动作组偏移特效（animIdOffset）：来源怪物用 5401～5409 选的是另一套动作；骨灰被友军模板改回 5400 后，
+/// AI 会调用当前动作组里不存在的招式，表现为卡在某个姿势不动（如玛尔基特一直举着黄金锤）
+fn anim_set_effect(id:i32)->bool {(5401..=5409).contains(&id)}
+fn restore_anim_set(row:&mut eldenring::param::NPC_PARAM_ST,source_sp0:i32)->bool {
+    if anim_set_effect(source_sp0)&&row.sp_effect_id0()!=source_sp0 {row.set_sp_effect_id0(source_sp0);true}else{false}
+}
 fn repair_troll_knight_npc(row:&mut eldenring::param::NPC_PARAM_ST)->bool {
     let mut changed=false;
     if row.sp_effect_id0()==5400 {row.set_sp_effect_id0(TROLL_KNIGHT_ANIM_OFFSET);changed=true;}
@@ -459,6 +527,13 @@ pub fn repair_custom_spirit_ai() {
     for id in TROLL_SPIRIT_THINKS {
         if let Some(row)=params.get_mut::<NpcThinkParam>(id) {found_think+=1;if repair_troll_think(row){fixed_think+=1;}}
     }
+    // 其余自制骨灰：按来源怪物恢复动作组偏移
+    let mut restored=Vec::new();
+    for (custom,source) in custom_spirit_sources() {
+        let Some(source_sp0)=params.get::<NpcParam>(source).map(|r|r.sp_effect_id0()) else{continue};
+        if let Some(row)=params.get_mut::<NpcParam>(custom)&&restore_anim_set(row,source_sp0) {restored.push((custom,source_sp0));}
+    }
+    if !restored.is_empty() {super::log(format!("Custom spirit animation sets restored: {restored:?}"));}
     if found_npc==0&&found_think==0 {return;}
     if found_npc==TROLL_KNIGHT_NPCS.len()&&found_think==TROLL_SPIRIT_THINKS.len() {DONE.store(true,Ordering::Relaxed);}
     if fixed_npc>0||fixed_think>0 {
@@ -468,6 +543,28 @@ pub fn repair_custom_spirit_ai() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn solo_warp_waits_for_local_summons_at_most_three_seconds() {
+        use super::{hold_due,WARP_HOLD_LIMIT};
+        let now=std::time::Instant::now();
+        assert!(hold_due(None,now,true),"summons still out: hold the first frame");
+        assert!(hold_due(Some(now),now+std::time::Duration::from_millis(2900),true));
+        assert!(!hold_due(Some(now),now+WARP_HOLD_LIMIT,true),"give up after the limit and warp as before");
+        assert!(!hold_due(Some(now),now+std::time::Duration::from_millis(100),false),"warp as soon as they are gone");
+        assert!(!hold_due(None,now,false));
+    }
+    #[test]
+    fn custom_spirits_get_their_source_animation_set_back() {
+        let sources=super::custom_spirit_sources();
+        assert!(sources.contains(&(121308059,21300014)),"Margit ash row id matches the generator formula");
+        let mut npc:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+        npc.set_sp_effect_id0(5400);
+        assert!(super::restore_anim_set(&mut npc,5402));assert_eq!(npc.sp_effect_id0(),5402);
+        assert!(!super::restore_anim_set(&mut npc,5402),"idempotent");
+        npc.set_sp_effect_id0(5400);
+        for plain in [0,-1,5400,5360] {assert!(!super::restore_anim_set(&mut npc,plain));}
+        assert_eq!(npc.sp_effect_id0(),5400);
+    }
     #[test]
     fn troll_knight_spirit_repair_restores_anim_offset_marker_and_buddy_logic() {
         let mut npc:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};

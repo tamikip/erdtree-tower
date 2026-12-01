@@ -201,6 +201,13 @@ pub struct Hub {
     settled:bool,
     recovery_return:bool,
 }
+/// 读不出来的进度文件是否属于一局已经结束的旅程：文件里记的阶段是倒下 / 登顶，或旅程记录里已有同一种子的结算
+fn settled_leftover(text:&str)->Option<&'static str> {
+    let (settled,seed,initial)=Run::leftover_identity(text)?;
+    if settled {return Some("phase already settled");}
+    super::run_log::records().iter().any(|r|if r.whole_seed {Some(r.seed)==initial||r.seed==seed}else{r.seed==seed})
+        .then_some("journey already recorded in tower-runs.jsonl")
+}
 impl Hub {
     pub fn dialog_active(&self)->bool {self.active && self.room.as_ref().is_some_and(|r|r.dialog_active())}
     pub fn new(owner:(u32,i32), archetype:u8)->Result<Self,String> {
@@ -215,7 +222,20 @@ impl Hub {
                 std::fs::rename(&save,&backup).map_err(|e|format!("旧职业存档备份失败：{e}"))?;
                 super::log(format!("Retired pre-rework save moved to {}",backup.display()));
                 None
-            } else {Some(Run::decode(&text)?)}
+            } else {match Run::decode(&text) {
+                Ok(run)=>Some(run),
+                // 已经结算过的局（倒下 / 登顶）留下的进度文件读不出来时（常见于死亡后立刻强退），不要卡住大赐福：
+                // 只要能确认这局已经结束，就改名备份、按没有存档处理；无法确认的仍报错，避免误清进行中的旅程
+                Err(error)=>match settled_leftover(&text) {
+                    Some(reason)=>{
+                        let backup=(0..1000).map(|i|save.with_extension(format!("settled-invalid-{i}.json"))).find(|p|!p.exists()).ok_or("已结算旧进度备份数量过多")?;
+                        std::fs::rename(&save,&backup).map_err(|e|format!("已结算旧进度备份失败：{e}"))?;
+                        super::log(format!("Settled run left an unreadable save ({error}; {reason}); moved to {}",backup.display()));
+                        None
+                    },
+                    None=>return Err(error),
+                },
+            }}
         } else {None};
         let auto_valid=auto_pause.filter(|auto| !path(owner,"reset").exists()
             && !json_run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Dead|Phase::Won)

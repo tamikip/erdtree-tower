@@ -242,9 +242,18 @@ pub fn give_reward_with_ash(data:&mut eldenring::cs::PlayerGameData,id:u32,gem:i
     let before=check_reward(data,id)?;
     let granted=super::smith::reward_id(data,id)?;
     super::random_ashes::give(&[(granted as i32,1,gem)])?;
-    if held(data,reward_item(id)?.0)<=before {return Err("奖励未进入背包或仓库，请检查容量后重试".into());}
+    if held(data,reward_item(id)?.0)<=before {
+        let bag=&data.equipment.equip_inventory_data.items_data;
+        let used=|entries:&[fromsoftware_shared::MaybeEmpty<eldenring::cs::EquipInventoryDataListEntry>]|{use fromsoftware_shared::NonEmptyIteratorExt;entries.iter().non_empty().filter(|e|e.quantity>0).count()};
+        let goods=(id>>28==4).then(||super::loot::goods_lists(data,id&0x0fffffff));
+        super::log(format!("REWARD_NOT_DELIVERED id={id} granted={granted} goods(normal,key,multi)={goods:?} used(key,multi,normal)=({}/{},{}/{},{}/{})",
+            used(bag.key_entries()),bag.key_entries().len(),used(bag.multiplay_key_entries()),bag.multiplay_key_entries().len(),used(bag.normal_entries()),bag.normal_entries().len()));
+        return Err(format!("{NOT_DELIVERED}，请检查容量后选择其他奖励"));
+    }
     Ok(())
 }
+/// 奖励在同一帧确认没有进入背包或仓库（游戏拒收）：没有任何物品发出，联机时可安全撤销领奖记录、改选其他奖励
+pub const NOT_DELIVERED:&str="奖励未进入背包或仓库";
 
 #[test]
 fn reward_confirmation_counts_weapon_levels_but_keeps_affixes_affinity_and_spirits_distinct() {

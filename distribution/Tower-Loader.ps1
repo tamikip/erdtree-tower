@@ -148,7 +148,7 @@ function Get-TowerGameDirDiagnostics([string]$GameDir) {
                 if ($lower -notin $vanillaDlls) {
                     $entry = "$($file.Name) ($($file.Length) B)"
                     [void]$unexpected.Add($entry)
-                    if ($lower -in $highRiskProxies -or $lower -match '^(modengine|reshade|specialk)') {
+                    if ($ext -in @('.dll','.asi') -and ($lower -in $highRiskProxies -or $lower -match '^(modengine|reshade|specialk)')) {
                         [void]$proxies.Add($entry)
                     }
                 }
@@ -196,7 +196,7 @@ function Write-TowerLaunchDiagnostics([string]$GameExe,[string]$Loader) {
             $vals = (Get-ItemProperty -LiteralPath $ifeo -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Name)=$($_.Value)" }
             if ($vals) { Write-Host ("DIAG_WARN ifeo_eldenring=" + ($vals -join '; ')) }
         }
-        $watchPattern = '^(Nahimic|SS3Svc|SonicStudio|SteelSeries|Sonar|Razer|RzSynapse|THX|lghub|voicemeeter|RTSS|MSIAfterburner|GamePP|Discord|obs64|vgtray|SGuard|ACE|360|HipsDaemon)'
+        $watchPattern = '^(Nahimic|SS3Svc|SonicStudio|SteelSeries|Sonar|Razer|RzSynapse|THX|lghub|voicemeeter|RTSS|MSIAfterburner|GamePP|Discord|obs64|vgtray|SGuard|ACE|360|HipsDaemon|GameViewer|GVService)'
         $activeHooks = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match $watchPattern } | Select-Object -ExpandProperty ProcessName -Unique | Sort-Object)
         if ($activeHooks.Count -gt 0) {
             Write-Host ("DIAG_WATCH_PROCESSES=" + ($activeHooks -join ', '))

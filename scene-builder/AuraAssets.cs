@@ -8,13 +8,16 @@ static class AuraAssets {
     const int Neutral=90400;
     // 第一层保留原光环主题，另两层补充身体、地面或粒子效果。
     static (int id,string name,int[] visuals)[] Rows=>[
-        (First+1,"Tower aura ember",[1605000,5846,1790000]),
+        // 余烬之焰：原来是火焰赐我力量（满身火焰）+ 火焰之罪（包住全身的火圈），越肩视角挡住大半画面；
+        // 改为抗火肝脏干的橙色微光与带火破露滴的淡火，都只挂一个点
+        (First+1,"Tower aura ember",[5821,5846,5801]),
         (First+2,"Tower aura blessing",[1643000,5846,1414000]),
         (First+3,"Tower aura wind",[5846,5846,1414000]),
         (First+4,"Tower aura assassin",[1651000,5846,1414000]),
         (First+5,"Tower aura blood",[321600,5846,21490001]),
         (First+6,"Tower aura holy",[1648000,5846,1414000]),
-        (First+7,"Tower aura black flame",[1627000,5846,1790000]),
+        // 黑焰庇佑：第三层原来也是火焰之罪的火圈，换成黑焰灼烧的小火
+        (First+7,"Tower aura black flame",[1627000,5846,9010]),
         (First+8,"Tower aura golden vow",[1660000,5846,1414000]),
         (First+9,"Tower aura golden lightning",[1790300,5846,1414000]),
     ];

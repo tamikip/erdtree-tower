@@ -37,6 +37,7 @@ parser.add_argument('--notes', type=Path, help='release notes shown by the launc
 parser.add_argument('--display-version', required=True, help='package version shown to players, e.g. 1.0.0; internal build number stays independent')
 parser.add_argument('--build-number', type=int, help='explicit monotonically increasing release build')
 parser.add_argument('--upload', action='store_true', help='upload the mirror folder to Cloudflare R2 afterwards')
+parser.add_argument('--beta', action='store_true', help='early-access beta: manifest channel=beta, published only to download/beta/ (launchers on the beta channel), latest/ untouched')
 parser.add_argument('--wrangler', default='wrangler', help='Wrangler executable or bin/wrangler.js, for --upload')
 parser.add_argument('--local-test', action='store_true', help='build a private test ZIP from local changes; never upload')
 parser.add_argument('--signing-thumbprint', help='trusted code-signing certificate in the Windows personal store; absent means unsigned')
@@ -111,6 +112,8 @@ for name in ['LICENSE', 'ADDITIONAL-TERMS.md']:
 for name in ['Launch-Preview.ps1', 'Launch-Seamless-Tower.ps1', 'New-PartyConfig.ps1', 'seamless-preset.ini']:
     copy_file(project / name, name)
 copy_file(project / 'THIRD_PARTY_NOTICES.md', 'docs/THIRD_PARTY_NOTICES.md')
+copy_file(project / 'STEAMOS.md', 'STEAMOS.md')
+(stage / 'launch-steamos.sh').write_bytes((project / 'launch-steamos.sh').read_bytes().replace(b'\r\n', b'\n'))
 for name in ['scene-assets', 'licenses']:
     copy_tree(project / name, name)
 copy_tree(source / 'loader/bin', 'loader/bin')
@@ -195,16 +198,18 @@ def previous_manifest():
 
 release_dir = dist / f'release-v{version}'
 launcher_version = ET.parse(project / 'launcher/Tower.Launcher/Tower.Launcher.csproj').findtext('.//Version')
-release = build_release(stage, version, release_dir, previous_manifest(), args.notes.read_text(encoding='utf-8') if args.notes else '', args.display_version, launcher_version)
+release = build_release(stage, version, release_dir, previous_manifest(), args.notes.read_text(encoding='utf-8') if args.notes else '', args.display_version, launcher_version, 'beta' if args.beta else '')
 # Mirror upload folder: the same paths as GitHub's release download URLs
 mirror_dir = dist / f'mirror-v{version}' / 'releases'
-for folder in ([] if args.local_test else [mirror_dir / 'download' / release['tag'], mirror_dir / 'latest' / 'download']):
+# 测试版只写 download/beta/ 指针，正式版写 latest/download/
+pointer = mirror_dir / 'download' / 'beta' if args.beta else mirror_dir / 'latest' / 'download'
+for folder in ([] if args.local_test else [mirror_dir / 'download' / release['tag'], pointer]):
     folder.mkdir(parents=True, exist_ok=True)
     shutil.copy2(release_dir / 'tower-release.json', folder / 'tower-release.json')
 if not args.local_test:
     shutil.copy2(release_dir / release['pack']['asset'], mirror_dir / 'download' / release['tag'] / release['pack']['asset'])
 # The ZIP carries the install record, so the launcher in a freshly extracted package knows its exact version and files
-(stage / 'tower-install.json').write_text(json.dumps({'version': release['version'], 'displayVersion': release['displayVersion'], 'launcherVersion': release['launcherVersion'], 'localTest': args.local_test, 'files': release['files']}, ensure_ascii=False),
+(stage / 'tower-install.json').write_text(json.dumps({'version': release['version'], 'displayVersion': release['displayVersion'], 'launcherVersion': release['launcherVersion'], 'channel': 'beta' if args.beta else '', 'localTest': args.local_test, 'files': release['files']}, ensure_ascii=False),
                                           encoding='utf-8')
 archive = dist / f'ErdtreeTower-v{version}.zip'
 with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=6) as output:
@@ -218,11 +223,15 @@ checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
 print(f'Packaged {len(files) + 2} files, {archive.stat().st_size / 1024**2:.1f} MiB: {archive}')
 print(f'SHA256 {checksum}')
 if not args.local_test:
-    print(f'Upload to GitHub release {release["tag"]} (latest): {archive.name}, {release_dir / "tower-release.json"}, '
-          f'{release_dir / release["pack"]["asset"]}')
+    if args.beta:
+        print(f'Beta: upload {archive.name} and {release_dir / release["pack"]["asset"]} to a GitHub pre-release {release["tag"]} (NOT latest), '
+              f'then replace tower-release.json in the pre-release tagged "beta" with {release_dir / "tower-release.json"}')
+    else:
+        print(f'Upload to GitHub release {release["tag"]} (latest): {archive.name}, {release_dir / "tower-release.json"}, '
+              f'{release_dir / release["pack"]["asset"]}')
 if args.upload:
     import sys
-    for phase in ['files', 'latest']:
+    for phase in ['files', 'beta' if args.beta else 'latest']:
         subprocess.run([sys.executable, str(project / 'distribution/upload_r2.py'), str(mirror_dir.parent),
                         '--phase', phase, '--wrangler', args.wrangler, '--apply'], check=True)
 elif args.local_test:

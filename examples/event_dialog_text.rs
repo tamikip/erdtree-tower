@@ -129,11 +129,14 @@ fn main() {
         }
     }
     for (i,(zh,en)) in [
-        ("复活骨灰（本局当前等级 +1）","Revive a Spirit Ash (current journey level +1)"),
+        ("复活骨灰","Revive Spirit Ash"),
         ("没有可复活的骨灰，或本次篝火服务已用完。","No Spirit Ash can be revived, or this camp service has been used."),
         ("以列表所示等级复活这份骨灰？将用掉本次篝火服务。","Revive this Spirit Ash at the level shown? This uses your camp service."),
         ("骨灰已复活，已放入物品栏。","Spirit Ash revived and returned to your inventory."),
         ("未能完成复活，请检查背包或重新与我交谈。","Revival could not be completed. Check your inventory and speak to me again."),
+        // 30001005、30001006：营地小红帽一级菜单「补充圣杯瓶」（进入分配二级菜单）与二级菜单的「返回」
+        ("补充圣杯瓶","Refill Flasks"),
+        ("返回","Back"),
     ].into_iter().enumerate(){ add(30_001_000+i as i32,zh,en.to_owned()); }
     for item in CATALOG.iter().filter(|i| i.kind == ItemKind::Spirit) {
         for level in 0..=SPIRIT_MAX {

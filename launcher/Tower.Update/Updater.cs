@@ -142,7 +142,7 @@ namespace Tower.Update
                     MoveAside(path, target, backup);
                     cache.Forget(path);
                 }
-                new InstallState { Version = plan.Target.Version, DisplayVersion = plan.Target.DisplayVersion, LauncherVersion = plan.Target.LauncherVersion, Transaction = journal.Backup, Files = plan.Target.Files.Select(f => new FileEntry { Path = f.Path, Size = f.Size, Sha256 = f.Sha256 }).ToList() }.Save(installDir);
+                new InstallState { Version = plan.Target.Version, DisplayVersion = plan.Target.DisplayVersion, LauncherVersion = plan.Target.LauncherVersion, Channel = plan.Target.Channel, Transaction = journal.Backup, Files = plan.Target.Files.Select(f => new FileEntry { Path = f.Path, Size = f.Size, Sha256 = f.Sha256 }).ToList() }.Save(installDir);
             }
             catch
             {

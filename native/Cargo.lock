@@ -157,6 +157,7 @@ dependencies = [
  "erdtree-tower",
  "fromsoftware-shared",
  "hudhook",
+ "pelite",
  "pinyin",
  "windows 0.62.2",
 ]

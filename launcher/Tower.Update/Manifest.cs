@@ -20,6 +20,9 @@ namespace Tower.Update
         [JsonPropertyName("updateKind")] public string UpdateKind { get; set; } = "package";
         [JsonPropertyName("tag")] public string Tag { get; set; } = "";
         [JsonPropertyName("notes")] public string Notes { get; set; } = "";
+        /// <summary>发布通道：空为正式版，"beta" 为抢先测试版（只由 download/beta/ 指针发布，正式版 latest 不指向它）</summary>
+        [JsonPropertyName("channel")] public string Channel { get; set; } = "";
+        public bool Beta => Channel == Channels.Beta;
         [JsonPropertyName("files")] public List<FileEntry> Files { get; set; } = new List<FileEntry>();
         [JsonPropertyName("blobs")] public Dictionary<string, BlobLocation> Blobs { get; set; } = new Dictionary<string, BlobLocation>();
 
@@ -38,6 +41,7 @@ namespace Tower.Update
             if (!string.IsNullOrEmpty(DisplayVersion) && !Versions.Valid(DisplayVersion)) throw new InvalidDataException("整合包显示版本格式无效");
             if (!string.IsNullOrEmpty(LauncherVersion) && !Versions.Valid(LauncherVersion)) throw new InvalidDataException("启动器版本格式无效");
             if (UpdateKind != "package" && UpdateKind != "launcher") throw new InvalidDataException("更新类型无效");
+            if (Channel != "" && Channel != Channels.Beta) throw new InvalidDataException("发布通道无效");
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var file in Files)
             {
@@ -84,6 +88,8 @@ namespace Tower.Update
         [JsonPropertyName("displayVersion")] public string DisplayVersion { get; set; } = "";
         [JsonPropertyName("launcherVersion")] public string LauncherVersion { get; set; } = "";
         [JsonPropertyName("transaction")] public string Transaction { get; set; } = "";
+        /// <summary>装的是不是抢先测试版（来自清单的 channel）</summary>
+        [JsonPropertyName("channel")] public string Channel { get; set; } = "";
         [JsonPropertyName("files")] public List<FileEntry> Files { get; set; } = new List<FileEntry>();
 
         public static InstallState? Load(string installDir)
@@ -95,6 +101,17 @@ namespace Tower.Update
         }
 
         public void Save(string installDir) => Atomic.WriteText(System.IO.Path.Combine(installDir, FileName), JsonSerializer.Serialize(this));
+    }
+
+    /// <summary>发布通道：正式版读 {base}/latest/download/，测试版额外读 {base}/download/beta/ 指针</summary>
+    public static class Channels
+    {
+        public const string Stable = "stable", Beta = "beta";
+        /// <summary>测试版指针在镜像与 GitHub 上都放在 download/beta/（GitHub 上是名为 beta 的预发布）</summary>
+        public const string BetaTag = "beta";
+        /// <summary>选了测试版时：测试版比正式版新才用测试版，否则跟正式版走（没有测试版或测试版已转正）</summary>
+        public static ReleaseManifest Pick(ReleaseManifest stable, ReleaseManifest? beta) =>
+            beta != null && beta.Beta && beta.Version > stable.Version ? beta : stable;
     }
 
     internal static class Hashes

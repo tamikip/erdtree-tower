@@ -27,6 +27,15 @@ fn party()->bool {PARTY.load(std::sync::atomic::Ordering::Relaxed)}
 fn selectable(e:&Enemy,party:bool)->bool {!e.retired&&!(party&&e.solo)&&(!e.dlc||erdtree_tower::dlc::enemies_allowed())}
 /// Boss 与精英版 Boss 的参数编号段（BossAssets.Npc）；DLC 怪物池的编号也在 950000000 之上，不能只比大小
 pub fn boss_npc(npc:i32)->bool {(950000000..950100000).contains(&npc)}
+/// 敌人的来源参数行（捕灵壶按它对应骨灰）：Boss / 精英版 Boss 取 boss-pool 第 5 列的原版参数行，怪池敌人就是自己的参数行
+pub fn source_npc(spec:&Enemy)->i32 {
+    if !boss_npc(spec.npc) {return spec.npc;}
+    let index=((spec.npc-950000000)/2) as u32;
+    include_str!("../../scene-assets/boss-pool.txt").lines().find_map(|line|{
+        let p:Vec<_>=line.split('|').collect();
+        (p.get(2)?.parse::<u32>().ok()?==index).then(||p.get(4)?.parse::<i32>().ok()).flatten()
+    }).unwrap_or(spec.npc)
+}
 fn enemy(name: &'static str, model: i32,act:u8,kind:NodeKind) -> Enemy {
     Enemy {
         name,
@@ -193,6 +202,22 @@ fn event_guards_only_use_regular_enemies() {
         assert!(group.iter().all(|e|e.kind==NodeKind::Monster&&!boss_npc(e.npc)&&selectable(e,party)));
         if party {assert!(map_entities(&group).is_ok());}
     }}}}}
+}
+#[test]
+fn endless_guard_waves_from_different_acts_share_one_room() {
+    // 联机事件房按波次累加分配实体（Guards::after）：无尽模式里每波可能来自不同幕的怪池
+    let mut mixed=0;
+    for act in 4..=12u8 {for node in [7usize,24,42,63] {for seed in 0..40u64 {for layer in [0usize,5,11] {
+        let mut all=Vec::new();
+        for slot in 0..3usize {
+            let wave=event_roster_in(seed,node*3+slot,layer,act,false,true);
+            all.extend(wave);
+            let ids=map_entities(&all).unwrap_or_else(|e|panic!("act={act} node={node} seed={seed} slot={slot}: {e}"));
+            assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(),ids.len(),"entity reused");
+        }
+        if all.iter().any(|e|e.act!=all[0].act) {mixed+=1;}
+    }}}}
+    assert!(mixed>0,"test should cover rooms whose waves come from different acts");
 }
 pub fn roster(kind: NodeKind, seed: u64, ordinal: usize, layer: usize,act:u8) -> Vec<Enemy> {roster_in(kind,seed,ordinal,layer,act,party())}
 #[cfg(test)]
@@ -370,11 +395,11 @@ static MAP_ENTITIES:LazyLock<Vec<(Enemy,Vec<u32>)>>=LazyLock::new(||{
 pub fn map_entities(group:&[Enemy])->Result<Vec<u32>,String> {
     let mut used=std::collections::HashMap::new();
     group.iter().map(|spec|{
-        if group.first().is_some_and(|first|first.act!=spec.act){return Err("战斗实体跨幕配置错误".into());}
         let (_,ids)=MAP_ENTITIES.iter().find(|(candidate,_)|
             (candidate.act,candidate.npc,candidate.model,candidate.think)==(map_source_act(spec),spec.npc,spec.model,spec.think))
             .ok_or_else(||format!("缺少战斗实体配置：{}",spec.name))?;
-        let slot=used.entry(spec.npc).or_insert(0usize);
+        // 无尽模式里同一个事件房的几波守卫可能分别来自不同幕的怪池：槽位按「来源幕 + 怪物」分开计数
+        let slot=used.entry((map_source_act(spec),spec.npc)).or_insert(0usize);
         let id=*ids.get(*slot).ok_or_else(||format!("战斗实体数量超限：{}",spec.name))?;
         *slot+=1;Ok(id)
     }).collect()

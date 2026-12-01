@@ -130,6 +130,11 @@ impl Law {
         let width=((64-value.leading_zeros()+4)/5).max(7);
         (0..width).rev().map(|i|DIGITS[((value>>(i*5))&31) as usize] as char).collect()
     }
+    /// 从一段粘贴文字里找律法码：整段不是律法码时，逐个取其中的字母数字片段试（聊天里复制常带「律法码：」、空格或全角字符）
+    pub fn parse_pasted(text:&str)->Option<Self> {
+        let ascii:String=text.chars().map(|c|match c {'０'..='９'|'Ａ'..='Ｚ'|'ａ'..='ｚ'=>char::from_u32(c as u32-0xfee0).unwrap_or(c),_=>c}).collect();
+        Self::parse(&ascii).or_else(||ascii.split(|c:char|!c.is_ascii_alphanumeric()).filter(|t|(7..=9).contains(&t.len())).find_map(Self::parse))
+    }
     pub fn parse(code:&str)->Option<Self> {
         const DIGITS:&str="0123456789ABCDEFGHJKMNPQRSTVWXYZ";
         let code=code.trim().to_ascii_uppercase().replace(['O'],"0").replace(['I','L'],"1");
@@ -148,6 +153,17 @@ fn checksum(mask:u64)->u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pasted_codes_survive_chat_decoration_and_full_width_characters() {
+        let law=super::Law::parse("0").or_else(||(1..64).find_map(|m|super::Law(1<<m).valid().then_some(super::Law(1<<m)))).unwrap().current();
+        let code=law.code();
+        assert_eq!(super::Law::parse_pasted(&code),Some(law));
+        assert_eq!(super::Law::parse_pasted(&format!("律法码：{code} 求带")),Some(law));
+        let wide:String=code.chars().map(|c|char::from_u32(c as u32+0xfee0).unwrap()).collect();
+        assert_eq!(super::Law::parse_pasted(&wide),Some(law));
+        assert_eq!(super::Law::parse_pasted("hello world"),None);
+    }
+
     use super::*;
     #[test]
     fn difficulty_thresholds_match_selectable_scores() {

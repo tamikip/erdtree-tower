@@ -20,7 +20,7 @@ impl Run {
                     self.regional_event.stormveil=Some(Progress::Complete);
                     return Ok(());
                 }
-                let mut pool:Vec<_>=crate::elite::BUFFS.iter().copied().filter(|id|!self.elite_buffs.contains(id)).collect();
+                let mut pool=crate::elite::available_buffs(self);
                 for slot in 0..2 {
                     if pool.is_empty(){break;}
                     let index=crate::mix(self.reward_seed()^node as u64^0x570_0000^slot) as usize%pool.len();

@@ -87,6 +87,12 @@ pub const REVIVE_OPTION:i32=30_001_000;
 pub const REVIVE_DONE:i32=REVIVE_OPTION+3;
 pub const REVIVE_NONE:i32=REVIVE_OPTION+1;
 pub const REVIVE_FAILED:i32=REVIVE_OPTION+4;
+/// 营地小红帽一级菜单「补充圣杯瓶」与二级菜单的「返回」（文字在 examples/event_dialog_text.rs）
+pub const CAMP_REFILL_MENU:i32=REVIVE_OPTION+5;
+pub const CAMP_BACK:i32=REVIVE_OPTION+6;
+/// 补瓶二级菜单：选项编号沿用原来的 1–4（运行时按编号补瓶），98 为返回
+const CAMP_REFILLS:[(i32,i32);4]=[(1,9500000),(2,9500044),(3,9500106),(4,9500107)];
+const CAMP_REFILL_STATE:u8=40;
 pub const TUNE_OPTION:i32=9500155;
 /// 营地：身上没有强化石（铁匠强化、护符升阶、调灵、商店强化共用）
 pub const NO_STONE:i32=9500185;
@@ -171,6 +177,19 @@ impl NativeTalk {
     fn query(&mut self, id: i32, args: &[i32]) -> Result<i32, String> {
         let args: Vec<_> = args.iter().copied().map(EzStateValue::Int32).collect();
         self.script.env((id, args)).map(i32::from).map_err(|e| e.to_string())
+    }
+    /// 营地小红帽一级菜单（补瓶二级菜单的“返回”也回到这里）
+    fn camp_main_menu(&mut self)->Result<(),String> {
+        self.event(110,&[])?;self.event(20,&[])?;
+        for (choice,message) in [(1,CAMP_REFILL_MENU),(5,TUNE_OPTION),(6,REVIVE_OPTION),(99,9500003)] {self.event(19,&[choice,message,-1])?;}
+        self.event(10,&[1])?;self.state=1;Ok(())
+    }
+    /// 补瓶二级菜单：四种分配 + 返回
+    fn camp_refill_menu(&mut self)->Result<(),String> {
+        self.event(110,&[])?;self.event(20,&[])?;
+        for (choice,message) in CAMP_REFILLS {self.event(19,&[choice,message,-1])?;}
+        self.event(19,&[98,CAMP_BACK,-1])?;
+        self.event(10,&[1])?;self.state=CAMP_REFILL_STATE;Ok(())
     }
     pub fn dialog(&mut self, text: i32) -> Result<(), String> {
         self.camp.waiting_since = None;
@@ -301,7 +320,7 @@ impl NativeTalk {
                 if self.service==6 && !self.event_menu.altar {return self.dialog(9500053);}
                 if self.service==6 && self.event_menu.busy {return self.dialog(9500054);}
                 if self.service==6 && self.event_menu.used {return self.dialog(9500055);}
-                // 营地服务用过之后菜单照常打开：补瓶会被拒绝，调灵只要身上还有强化石就能用
+                // 营地服务用过之后菜单照常打开：补过瓶或强化石用光后补瓶会被拒绝，调灵只要身上还有强化石就能用
                 self.event(110, &[])?;
                 self.event(20, &[])?;
                 if self.service==6 {
@@ -314,7 +333,8 @@ impl NativeTalk {
                     for (i,&message) in messages.iter().enumerate() { self.event(19,&[i as i32+1,message,-1])?; }
                     self.event(19,&[99,9500003,-1])?;
                 } else if self.service==0 {
-                    for (choice,message) in [(1,9500000),(2,9500044),(3,9500106),(4,9500107),(5,TUNE_OPTION),(6,REVIVE_OPTION),(99,9500003)] {
+                    // 一级菜单：补充圣杯瓶（进二级菜单选分配）、升级骨灰、复活骨灰；与 camp_main_menu 相同
+                    for (choice,message) in [(1,CAMP_REFILL_MENU),(5,TUNE_OPTION),(6,REVIVE_OPTION),(99,9500003)] {
                         self.event(19,&[choice,message,-1])?;
                     }
                 } else if self.service==1 {
@@ -425,6 +445,7 @@ impl NativeTalk {
                     let (event,args,menu)=smith_menu(1).unwrap();
                     self.event(event,&args)?;self.menu_kind=menu;OWNED_MENU_OPEN.store(true,Ordering::Release);self.state=7;return Ok(());
                 }
+                if self.service==0&&choice==1 {return self.camp_refill_menu();}
                 // 原生调灵每次消耗一块强化石。
                 if self.service==0&&choice==6{
                     self.state=27;return Ok(());
@@ -471,6 +492,18 @@ impl NativeTalk {
                     self.event(19,&[9999,9500003,-1])?;self.event(10,&[1])?;self.state=25;
             }
             27 => {},
+            CAMP_REFILL_STATE => if self.query(59,&[1,0])?==0 {
+                let choice=self.query(23,&[])?;
+                if choice==98 {return self.camp_main_menu();}
+                if !matches!(choice,1..=4) {self.state=0;return Ok(());}
+                // 日志：联机有人反馈小红帽被一人用过之后别人补不了瓶，记下每次请求与被拒的原因
+                if !self.camp.request(choice) {
+                    super::log(format!("Camp refill refused: choice={choice} used={} pending={:?}",self.camp.used,self.camp.pending));
+                    return self.dialog(9500011);
+                }
+                super::log(format!("Camp refill requested: choice={choice}"));
+                self.state=2;
+            },
             25 => if self.query(59,&[1,0])?==0{
                 let choice=self.query(23,&[])?;
                 self.revival_selected=choice.checked_sub(1).and_then(|i|self.revival_offers.get(i as usize)).copied();

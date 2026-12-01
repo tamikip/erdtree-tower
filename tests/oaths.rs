@@ -139,12 +139,12 @@ fn mystic_gifts_match_the_two_casters_and_survive_save_reload() {
 
 #[test]
 fn level_text_matches_the_planned_numbers() {
-    assert_eq!(Kind::Steel.boon_at(1),"蓄力重攻击伤害 +35%");assert_eq!(Kind::Steel.boon_at(3),"蓄力重攻击伤害 +55%");
-    assert_eq!(Kind::Mystic.boon_at(2),"魔法／祷告伤害 +32%");
-    assert_eq!(Kind::Blood.boon_at(3),"生命低于 50%\n伤害 +55%");
-    assert_eq!(Kind::Feather.boon_at(3),"轻负重时伤害 +30%\n精力恢复 +7 点/秒");
-    assert_eq!(Kind::Ascetic.boon_at(3),"胜利恢复最大生命 20%\n最大专注 26%");
-    assert_eq!(Kind::Ascetic.boon_at(1),"胜利恢复最大生命 15%\n最大专注 20%");
-    for kind in Kind::ALL {assert!(kind.bane().is_empty());assert!(kind.bane_at().is_empty());}
+    assert_eq!(Kind::Steel.boon_at(1),"蓄力重攻击伤害 +20%");assert_eq!(Kind::Steel.boon_at(3),"蓄力重攻击伤害 +30%");
+    assert_eq!(Kind::Mystic.boon_at(2),"魔法／祷告伤害 +23%");
+    assert_eq!(Kind::Blood.boon_at(3),"生命低于 50%\n伤害 +30%");
+    assert_eq!(Kind::Feather.boon_at(3),"轻负重时伤害 +21%\n精力恢复 +6 点/秒");
+    assert_eq!(Kind::Ascetic.boon_at(3),"胜利恢复最大生命 14%\n最大专注 18%");
+    assert_eq!(Kind::Ascetic.boon_at(1),"胜利恢复最大生命 10%\n最大专注 14%");
+    for kind in Kind::ALL {assert_eq!(kind.boon(),kind.boon_at(1),"cards show the real level-one numbers");assert!(kind.bane().is_empty());assert!(kind.bane_at().is_empty());}
 }
 

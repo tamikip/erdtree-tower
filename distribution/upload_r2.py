@@ -28,8 +28,15 @@ def validate_base(base):
 
 
 def release(root):
+    # 正式版指针 latest/download/，抢先测试版指针 download/beta/（启动器选了测试版通道才读）
     latest = root / 'releases/latest/download/tower-release.json'
+    beta = root / 'releases/download/beta/tower-release.json'
+    if beta.exists() == latest.exists():
+        raise ValueError('Mirror folder must contain exactly one pointer: latest/download or download/beta')
+    latest = beta if beta.exists() else latest
     manifest = json.loads(latest.read_text(encoding='utf-8-sig'))
+    if (manifest.get('channel', '') == 'beta') != beta.exists():
+        raise ValueError('Manifest channel does not match its pointer folder')
     tag = f'v{manifest["version"]}'
     if manifest['tag'] != tag or manifest['pack']['asset'] != f'tower-pack-{tag}.bin':
         raise ValueError('Invalid release tag/pack')
@@ -44,7 +51,7 @@ def release(root):
 
 
 def command(tool, bucket, key, local):
-    cache = 'no-cache' if key.startswith('releases/latest/') else 'public, max-age=31536000, immutable'
+    cache = 'no-cache' if key.startswith('releases/latest/') or key.startswith('releases/download/beta/') else 'public, max-age=31536000, immutable'
     return tool + ['r2', 'object', 'put', f'{bucket}/{key}', '--remote', '--file', str(local),
                    '--content-type', 'application/json' if key.endswith('.json') else 'application/octet-stream',
                    '--cache-control', cache]
@@ -79,7 +86,7 @@ def remote_matches(url, local):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mirror_dir', type=Path)
-    parser.add_argument('--phase', choices=['files', 'latest'], default='files')
+    parser.add_argument('--phase', choices=['files', 'latest', 'beta'], default='files')
     parser.add_argument('--bucket', default='erdtree-tower-releases')
     parser.add_argument('--base')
     parser.add_argument('--wrangler', default='wrangler', help='Wrangler executable or bin/wrangler.js')
@@ -89,7 +96,14 @@ def main():
     validate_base(base)
     manifest, files, latest = release(args.mirror_dir)
     tool = ['node', args.wrangler] if args.wrangler.endswith('.js') else [args.wrangler]
-    if args.phase == 'latest':
+    if (args.phase == 'beta') != (manifest.get('channel', '') == 'beta'):
+        if args.phase != 'files':
+            raise ValueError('Use --phase beta for a beta mirror folder and --phase latest for a stable one')
+    if args.phase == 'beta':
+        files = [latest]
+        if args.apply:
+            verify_references(base, manifest)
+    elif args.phase == 'latest':
         files = [latest]
         if args.apply:
             verify_references(base, manifest)

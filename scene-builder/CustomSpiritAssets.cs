@@ -1,4 +1,4 @@
-using SoulsFormats;
+﻿using SoulsFormats;
 using System.Text.Json;
 
 static class CustomSpiritAssets {
@@ -115,8 +115,10 @@ static class CustomSpiritAssets {
             if(sourceMaps==0)throw new Exception($"Summon model c{s.Model:D4} not present in existing arena resources");
             // 已经生成过的骨灰（重跑或追加时）：参数保留原样，只核对名字
             if(index["NpcParam"].TryGetValue(npcId,out var existing)) {
-                if(s.Id==309000)SilverSphereAssets.ConfigureThink(index["NpcThinkParam"][thinkId]);
-                if(existing.Name!="Tower custom spirit "+s.Name||!index["EquipParamGoods"].ContainsKey(s.Id+SpiritLevelAssets.Max))throw new Exception($"Custom spirit ID collision: NpcParam/{npcId}");
+                // 已有行保持原样（之后的联机对齐补丁可能改过 AI 字段，重新套用会与校验冲突）
+                if(!index["EquipParamGoods"].ContainsKey(s.Id+SpiritLevelAssets.Max)||!existing.Name.StartsWith("Tower custom spirit "))throw new Exception($"Custom spirit ID collision: NpcParam/{npcId}");
+                // 定义表里改过名字的骨灰（如 大型银色泪滴 → 铁球）：参数行只是内部标签，跟着改名，不再中止
+                if(existing.Name!="Tower custom spirit "+s.Name){Console.WriteLine($"Relabel NpcParam/{npcId}: {existing.Name} -> Tower custom spirit {s.Name}");existing.Name="Tower custom spirit "+s.Name;}
                 audit.Add(new {s.Id,s.Model,s.Name,s.Tier,s.Hp,npcId,thinkId,levels=40,team=47,sourceMaps,liveTested=false});continue;
             }
             var npc=new PARAM.Row(Row("NpcParam",s.Npc)){ID=npcId,Name="Tower custom spirit "+s.Name};

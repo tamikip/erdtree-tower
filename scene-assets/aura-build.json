@@ -4,11 +4,11 @@
   "effects": [
     {
       "id": 9870001,
-      "vfx": 1605000,
+      "vfx": 5821,
       "visuals": [
-        1605000,
+        5821,
         5846,
-        1790000
+        5801
       ],
       "clonedVfx": [
         9871010,
@@ -19,8 +19,8 @@
         {
           "id": 9871010,
           "enabled": true,
-          "sfx": 524402,
-          "dummy": 200
+          "sfx": 4720,
+          "dummy": 905
         },
         {
           "id": 9871011,
@@ -31,8 +31,8 @@
         {
           "id": 9871012,
           "enabled": true,
-          "sfx": 525413,
-          "dummy": 220
+          "sfx": 333201,
+          "dummy": 905
         }
       ]
     },
@@ -212,7 +212,7 @@
       "visuals": [
         1627000,
         5846,
-        1790000
+        9010
       ],
       "clonedVfx": [
         9871070,
@@ -235,8 +235,8 @@
         {
           "id": 9871072,
           "enabled": true,
-          "sfx": 525413,
-          "dummy": 220
+          "sfx": 4180,
+          "dummy": 905
         }
       ]
     },
@@ -309,8 +309,8 @@
       ]
     }
   ],
-  "sourceRegulationSha256": "D1B1387020E0F6491A4457491EC6B3D968DDB1FAF03189948929EAF2E8E303C7",
-  "regulationSha256": "97162FAA709FAB9EF96548E8476839339AD720D197BDAFF4A1EC09CA619D30A8",
+  "sourceRegulationSha256": "08371765BF735D1D548B12C6CA34723691ECC9C0A6569FBA8009C942DEE96213",
+  "regulationSha256": "DDEBDA881D96E545EC2725DE94DC7DAFD7A5BA6B0AB93B76E61DA1FD817FCE17",
   "sfx": {
     "file": "sfx/sfxbnd_commoneffects.ffxbnd.dcx",
     "sha256": "C1694790F32554D8D9E2C07CE71046C6015A38F41E5F38699293F2AA2F80D70F",

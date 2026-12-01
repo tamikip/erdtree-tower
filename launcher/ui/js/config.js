@@ -66,17 +66,17 @@ window.HOYO_CONFIG = {
       /* 点击轮播图弹出职业介绍（detail 与 native/src/class_ui.rs 的 ROLES 一致，tests/test_launcher_classes.py 检查） */
       carousel: [
         { img: 'assets/img/tower-banner-1.webp', href: 'https://github.com/tamikip/erdtree-tower',
-          detail: { name: '守誓骑士', role: '坦克 · 举盾防守', mechanic: ['誓守', '举盾防御时受到的所有伤害降低 25%（含物理）；防御时精力消耗降低 30%'], kit: '长剑、斧枪、鸢形盾', bias: '直剑、大剑、斧枪、中盾与大盾', accent: 'rgb(196, 160, 96)' } },
+          detail: { name: '守誓骑士', role: '坦克 · 举盾防守', mechanic: ['誓守', '举盾时受到的伤害降低 25%，格挡消耗的精力降低 30%。'], kit: '长剑、斧枪、鸢形盾', bias: '直剑、大剑、斧枪、中盾与大盾', accent: 'rgb(196, 160, 96)' } },
         { img: 'assets/img/tower-banner-2.webp', href: 'https://github.com/tamikip/erdtree-tower',
-          detail: { name: '狂战士', role: '重武器 · 硬抗', mechanic: ['狂血', '受到的削韧降低 30%；生命低于一半时受到的伤害降低 15%'], kit: '巨斧、战斧、大皮盾', bias: '斧、大斧、槌、大槌、特大武器', accent: 'rgb(200, 84, 64)' } },
+          detail: { name: '狂战士', role: '重武器 · 硬抗', mechanic: ['狂血', '受击削韧量 -30%。生命低于 50% 时，受到的伤害降低 15%。'], kit: '巨斧、战斧、大皮盾', bias: '斧、大斧、槌、大槌、特大武器', accent: 'rgb(200, 84, 64)' } },
         { img: 'assets/img/tower-banner-3.webp', href: 'https://github.com/tamikip/erdtree-tower',
-          detail: { name: '影刃', role: '敏捷 · 致命一击', mechanic: ['影步', '致命一击后 10 秒内对敌人的伤害提高 20%；精力恢复速度提高'], kit: '慈悲短剑、长弓、红棘木盾', bias: '刀、匕首、曲剑、弓', accent: 'rgb(150, 172, 190)' } },
+          detail: { name: '影刃', role: '敏捷 · 致命一击', mechanic: ['影步', '精力恢复加快。致命一击后，伤害提高 20%。弓的射速翻倍，射击不再消耗箭。'], kit: '慈悲短剑、长弓、红棘木盾', bias: '刀、匕首、曲剑、弓', accent: 'rgb(150, 172, 190)' } },
         { img: 'assets/img/tower-banner-4.webp', href: 'https://github.com/tamikip/erdtree-tower',
-          detail: { name: '星辉术士', role: '远程法术', mechanic: ['星涌', '每秒回复最大专注的 1%（至少 1 点）；交替使用不同魔法叠层增伤（只用一种魔法最多 3 层），打满时这一发的每次命中都引发爆炸'], kit: '辉石杖、短剑、辉石魔砾、辉石彗星', bias: '法杖与魔法', accent: 'rgb(110, 140, 220)' } },
+          detail: { name: '星辉术士', role: '远程法术', mechanic: ['星涌', '每秒回复最大专注的 1%。魔法命中可叠层增伤。交替使用不同魔法叠满时，该次施法每次命中都会引发爆炸。'], kit: '辉石杖、短剑、辉石魔砾、辉石彗星', bias: '法杖与魔法', accent: 'rgb(110, 140, 220)' } },
         { img: 'assets/img/tower-banner-5.webp', href: 'https://github.com/tamikip/erdtree-tower',
-          detail: { name: '祷誓者', role: '祷告 · 治疗 · 辅助', mechanic: ['圣誓', '祷告专注消耗降低 15%；每秒回复 1% 专注；打赢一场战斗回复 10% 生命'], kit: '短矛、指头圣印记、治疗、招来火焰', bias: '圣印记、祷告与矛', accent: 'rgb(226, 196, 120)' } },
+          detail: { name: '祷誓者', role: '祷告 · 治疗 · 辅助', mechanic: ['圣誓', '祷告消耗的专注降低 15%。每秒回复最大专注的 1%，战斗胜利时回复最大生命的 10%。'], kit: '短矛、指头圣印记、治疗、燃火', bias: '圣印记、祷告', accent: 'rgb(226, 196, 120)' } },
         { img: 'assets/img/tower-banner-6.webp', href: 'https://github.com/tamikip/erdtree-tower',
-          detail: { name: '召唤师', role: '骨灰为核心', mechanic: ['群灵', '召唤物全部阵亡后可以再召唤新的；胜利时每组召唤物独立判断，仍有成员存活就返还对应骨灰（含第二次召唤）；每页奖励都有骨灰，召唤流余烬必定可出'], kit: '短剑、熨斗形盾、圣印记、离群野狼与骸骨民兵的骨灰', bias: '骨灰、轻武器与祷告', accent: 'rgb(140, 196, 170)' } },
+          detail: { name: '召唤师', role: '召唤物为核心', mechanic: ['群灵', '召唤物阵亡后可再次召唤其余召唤物。胜利时，每组只要还有成员存活，返还该组骨灰。'], kit: '短剑、熨斗形盾、圣印记、离群野狼与骸骨民兵的骨灰', bias: '骨灰、轻武器', accent: 'rgb(140, 196, 170)' } },
       ],
       /* 公告：宿主检查更新后换成最新版本的更新说明 */
       news: {
@@ -240,17 +240,17 @@ window.HOYO_CONFIG = {
           {
             title: '界面（下次启动游戏生效）',
             rows: [
-              { type: 'select', key: 'language', label: '语言 / Language', hint: '下次启动生效。英文物品与对话需将游戏本体也设为 English。 Restart required; set the game language to English for English items and dialogue.',
+              { type: 'select', key: 'language', label: '语言 / Language',
                 value: '跟随游戏 / Follow game', options: ['跟随游戏 / Follow game', '简体中文 / Chinese', '繁體中文 / Traditional Chinese', 'English'] },
-              { type: 'select', key: 'renderer', label: '界面渲染', hint: '下次启动生效。独立窗口用于插帧兼容，请使用无边框或窗口模式；录制界面需使用显示器捕获。', value: '游戏内渲染', options: ['游戏内渲染', '独立窗口'] },
-              { type: 'select', key: 'prompts', label: '按键提示', hint: '界面里的按键提示固定显示所选的一种，不随最近用的手柄或键鼠来回切换',
+              { type: 'select', key: 'renderer', label: '界面渲染', hint: '推荐保持「游戏内渲染」，下次启动生效。只在两种情况下改用「独立窗口」：开了插帧／帧生成后模组界面不显示或闪烁；或模组界面鼠标点不动但键盘快捷键正常（常见于小飞机等悬浮窗）。独立窗口需使用无边框或窗口模式，录制界面需用显示器捕获；SteamOS 下固定使用游戏内渲染。', value: '游戏内渲染', options: ['游戏内渲染', '独立窗口'] },
+              { type: 'select', key: 'prompts', label: '按键提示',
                 value: '键鼠', options: ['键鼠', '手柄'] },
             ],
           },
           {
             title: '调试（下次启动游戏生效）',
             rows: [
-              { type: 'switch', key: 'debug', label: '调试模式', hint: '游戏里按「调试菜单」键打开；联机时调试命令不执行', value: false },
+              { type: 'switch', key: 'debug', label: '调试模式', value: false },
             ],
           },
           {
@@ -303,7 +303,6 @@ window.HOYO_CONFIG = {
           {
             title: '联机设置（保存在包内 config，下次启动生效）',
             rows: [
-              { type: 'static', label: '死亡惩罚', value: '关闭（爬塔固定）' },
             ],
           },
           {
@@ -326,9 +325,10 @@ window.HOYO_CONFIG = {
             title: '模组文件',
             rows: [
               { type: 'switch', key: 'autoCheck', label: '启动时自动检查更新', value: true },
-              { type: 'seg', key: 'route', label: '下载线路', hint: '自动检测可用线路，同版本优先响应较快的线路；下载失败自动切换',
-                value: '自动', options: ['自动', 'Cloudflare', 'GitHub'] },
-              { type: 'switch', key: 'aliyunFallback', label: '启用阿里云备用节点', hint: '尽量不要开启，除非下载失败；仅在 Cloudflare 和 GitHub 均失败时使用', value: false },
+              { type: 'seg', key: 'channel', label: '更新通道',
+                value: '正式版', options: ['正式版', '抢先测试版'] },
+              { type: 'seg', key: 'route', label: '下载线路',
+                value: '自动', options: ['自动', 'Cloudflare', 'GitCode', 'GitHub'] },
               { type: 'static', label: '整合包版本', key: 'version', value: '—' },
               { type: 'static', label: '启动器版本', key: 'launcherVersion', value: '—' },
               { type: 'static', label: '更新状态', key: 'updateStatus', value: '尚未检查' },
@@ -345,7 +345,7 @@ window.HOYO_CONFIG = {
       {
         key: 'troubleshoot', name: '问题修复',
         groups: [{ title: '地图卡档恢复', rows: [
-          { type: 'buttons', label: '旅程恢复', hint: '退出游戏后备份角色记录，将选地图阶段转为暂存；下次先单独返回大赐福继续旅程。',
+          { type: 'buttons', label: '旅程恢复',
             items: [{ text: '修复地图卡档…', action: 'repairMapSave' }] },
         ] }, { rows: [{ type: 'troubleshoot' }] }],
       },
@@ -355,7 +355,8 @@ window.HOYO_CONFIG = {
           {
             title: '界面',
             rows: [
-              { type: 'select', key: 'windowSize', label: '启动器窗口大小', hint: '立即生效并记住选择，随系统缩放；超出屏幕时自动适配。', value: '1280 × 720', options: ['960 × 540', '1280 × 720', '1600 × 900', '1920 × 1080'] },
+              { type: 'select', key: 'launcherLanguage', label: '启动器语言 / Launcher language', value: '自动 / Auto', options: ['自动 / Auto', '简体中文', '繁體中文', 'English'] },
+              { type: 'select', key: 'windowSize', label: '启动器窗口大小', value: '1280 × 720', options: ['960 × 540', '1280 × 720', '1600 × 900', '1920 × 1080'] },
               { type: 'switch', key: 'closeExit', label: '启动游戏后关闭启动器', value: false },
               { type: 'switch', key: 'reduceMotion', label: '减少界面动效', hint: '关闭呼吸、闪烁等循环动画', value: false },
             ],

@@ -1,5 +1,9 @@
 using SoulsFormats;
 using System.Numerics;
+if(args.Length==4 && args[3] is "ember-detail-icons" or "ember-detail-recipes"){
+    Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
+    EmberDetailIcons.Build(args[0],args[2],args[1],args[3]=="ember-detail-recipes");return;
+}
 if(args.Length==4&&args[3]=="hub-native-bgm") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     MusicAssets.RestoreHub(args[2],args[1]);return;
@@ -27,6 +31,9 @@ if(args.Length==4&&args[3]=="ember-item-text") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     EmberPickupAssets.WriteItemText(args[2],args[1]);return;
 }
+// HansFix 失色战灰图标：SceneBuilder <game> <output> <scene-assets> somber-icon-menu
+if(args.Length==4&&args[3]=="somber-icon-ids") {SomberIconIdAssets.Patch(args[2],args[1],Path.Combine(args[2],"somber-ashes.tsv"));return;}
+if(args.Length==4&&args[3]=="somber-icon-menu") {Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));SomberIconAssets.PatchMenu(args[2],args[1]);return;}
 if(args.Length==5&&args[3]=="somber-ashes") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     SomberAshAssets.Build(args[0],args[2],args[1],args[4]);return;
@@ -99,6 +106,7 @@ if(args.Length==5&&args[3]=="hoarah-sfx-patch") {HoarahSfxAssets.Patch(args[0],a
 if(args.Length==4&&args[3] is "ember-spell-patch" or "ember-spell-verify") {EmberSpellDamage.Patch(args[2],args[1],args[3]=="ember-spell-verify");return;}
 if(args.Length==4&&args[3]=="golden-shield-patch") {BossAffixAssets.PatchGolden(args[2],args[1]);return;}
 if(args.Length==4&&args[3]=="skill-damage-fix") {SkillDamageFixAssets.Patch(args[2],args[1]);return;}
+if(args.Length==4&&args[3]=="affix-defense-patch") {AffixDefenseAssets.Patch(args[2],args[1]);return;}
 if(args.Length==4&&args[3]=="portal-minimal-patch") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     PortalArchAssets.Patch(args[0],args[2],args[1],true);return;
@@ -300,6 +308,8 @@ modes=modes.Append("portal-arch-test").ToArray();
 modes=modes.Append("portal-arch-patch").ToArray();
 modes=modes.Append("portal-flow-off").ToArray();
 modes=modes.Append("elite-pool-patch").ToArray();
+modes=modes.Append("elite-buff-patch").ToArray();
+modes=modes.Append("spirit-friendly-fire-patch").ToArray();
 modes=modes.Append("elite-pool-verify").ToArray();
 modes=modes.Append("boss-bar-name-test").ToArray();
 modes=modes.Append("melina-entrance-patch").ToArray();
@@ -392,6 +402,8 @@ if(args.Contains("rennala-patch")){BossAssets.Append(cache,output,141);return;}
 if(args.Contains("party-boss-model-sync")){PartyBossModels.Sync(cache,output);return;}
 if(args.Contains("law-patch")){LawAssets.Patch(cache,output);return;}
 if(args.Contains("oath-patch")){OathAssets.Patch(cache,output);return;}
+if(args.Contains("elite-buff-patch")){EliteAssets.Append(cache,output);return;}
+if(args.Contains("spirit-friendly-fire-patch")){SpiritFriendlyFireAssets.Patch(cache,output);return;}
 if(args.Contains("ember-patch")){EmberAssets.Patch(cache,output);return;}
 if(args.Contains("class-patch")){ClassAssets.Patch(cache,output);return;}
 if(args.Contains("bout-patch")){BoutAssets.Patch(cache,output);return;}
