@@ -415,7 +415,7 @@ static class WeaponBgAssets {
         var weaponRarity = new Dictionary<int, int>();
         var armorRarity = new Dictionary<int, int>();
         var talismanRarity = new Dictionary<int, int>();
-        foreach (var name in new[] { "reward-rarities.tsv", "affix-rarities.tsv", "affix-v2-rarities.tsv", "talisman-rarities.tsv", "talisman-passive-rarities.tsv" }) {
+        foreach (var name in new[] { "affix-rarities.tsv", "affix-v2-rarities.tsv", "talisman-rarities.tsv", "talisman-passive-rarities.tsv" }) {
             var p = Path.Combine(input, name);
             if (!File.Exists(p)) continue;
             foreach (var line in File.ReadAllLines(p)) {

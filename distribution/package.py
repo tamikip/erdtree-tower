@@ -158,6 +158,14 @@ if args.local_test:
         (stage / 'docs/好友测试说明.txt').write_text(args.notes.read_text(encoding='utf-8'), encoding='utf-8-sig')
 if args.slim_game:
     from slim_assets import prepare
+    # Compose the native menus before generating the binary reconstruction recipes.
+    with tempfile.TemporaryDirectory(dir=dist) as tmp:
+        for mode in ('somber-icon-menu', 'weapon-bg-menu'):
+            generated = Path(tmp) / mode
+            subprocess.run(['dotnet', 'run', '--project', str(project / 'scene-builder'), '-c', 'Release',
+                            '--', str(args.slim_game), str(generated), str(stage / 'scene-assets'), mode],
+                           cwd=project, check=True)
+            shutil.copytree(generated, stage / 'scene-assets', dirs_exist_ok=True)
     prepare(project, stage, args.slim_game)
 if args.signing_thumbprint:
     subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(project / 'distribution/Sign-Tower.ps1'),

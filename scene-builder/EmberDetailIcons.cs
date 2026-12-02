@@ -35,12 +35,13 @@ static class EmberDetailIcons {
         var layouts=BND4.Read(Path.Combine(assets,artFolder,"01_common.sblytbnd.dcx"));
         var layout=layouts.Files.Single(f=>f.Name.EndsWith(atlas+".layout"));
         var icons=XElement.Parse(Encoding.UTF8.GetString(layout.Bytes)).Elements().ToArray();
-        var sheet=TPF.Read(Path.Combine(assets,artFolder,"01_common.tpf.dcx")).Textures.Single(t=>t.Name==atlas);
+        var textures=TPF.Read(Path.Combine(assets,artFolder,"01_common.tpf.dcx")).Textures;
+        var sheet=textures.Single(t=>t.Name==atlas);
         var original=binder.Files.ToArray();
         var template=original.First(f=>f.Name.EndsWith("MENU_Knowledge_00000.tpf.dcx"));
         int nextId=original.Max(f=>f.ID);
         var added=new Dictionary<string,byte[]>();
-        foreach(var icon in icons) {
+        void AddIcon(XElement icon,TPF.Texture sheet) {
             string small=Path.GetFileNameWithoutExtension((string)icon.Attribute("name"));
             if(!small.StartsWith("MENU_ItemIcon_")||!int.TryParse(small[14..],out int id))throw new InvalidDataException(small);
             string name=$"MENU_Knowledge_{id:D5}",path=$@"00_Solo\{name}.tpf.dcx";
@@ -48,19 +49,39 @@ static class EmberDetailIcons {
             int x=(int)icon.Attribute("x"),y=(int)icon.Attribute("y"),w=(int)icon.Attribute("width"),h=(int)icon.Attribute("height");
             byte[] source=sheet.Bytes;
             int stride=BitConverter.ToInt32(source,20);
-            if(sheet.Format!=9||BitConverter.ToInt32(source,88)!=32||w!=160||h!=160)throw new InvalidDataException("Unexpected ember atlas format");
-            byte[] dds=new byte[128+w*h*4];
-            Array.Copy(source,dds,128);
+            bool bc7=sheet.Format==102&&BitConverter.ToInt32(source,128)==98;
+            if((!bc7&&(sheet.Format!=9||BitConverter.ToInt32(source,88)!=32))||w!=160||h!=160)throw new InvalidDataException("Unexpected detail icon format");
+            int header=bc7?148:128, rows=bc7?h/4:h, rowBytes=bc7?w/4*16:w*4;
+            if(bc7){
+                if(x%4!=0||y%4!=0)throw new InvalidDataException("Unaligned BC7 tile");
+                stride=BitConverter.ToInt32(source,16)/4*16;
+            }
+            byte[] dds=new byte[header+rows*rowBytes];
+            Array.Copy(source,dds,header);
             BitConverter.GetBytes(h).CopyTo(dds,12);
             BitConverter.GetBytes(w).CopyTo(dds,16);
-            BitConverter.GetBytes(w*4).CopyTo(dds,20);
-            for(int row=0;row<h;row++)Array.Copy(source,128+(y+row)*stride+x*4,dds,128+row*w*4,w*4);
+            BitConverter.GetBytes(bc7?rows*rowBytes:rowBytes).CopyTo(dds,20);
+            for(int row=0;row<rows;row++)Array.Copy(source,header+((bc7?y/4:y)+row)*stride+x*4,dds,header+row*rowBytes,rowBytes);
             var tpf=TPF.Read(template.Bytes);
             tpf.Textures.Clear();
             tpf.Textures.Add(new TPF.Texture(name,sheet.Format,0,dds,TPF.TPFPlatform.PC){Mipmaps=1});
             binder.Files.Add(new BinderFile(Binder.FileFlags.Flag1,++nextId,path,tpf.Write()));
             added.Add(path,dds);
         }
+        foreach(var icon in icons)AddIcon(icon,sheet);
+        var spellBases=File.ReadLines(Path.Combine("scene-assets","spell-affix-details.tsv")).Select(l=>l.Split('\t')[1]).ToHashSet();
+        var spellIds=File.ReadLines(Path.Combine("scene-assets","weapon-bg-icons.tsv")).Select(l=>l.Split('\t'))
+            .Where(p=>spellBases.Contains(p[0])).SelectMany(p=>p.Skip(1)).Select(int.Parse).ToHashSet();
+        var ashIds=File.ReadLines(Path.Combine("scene-assets","somber-ash-icons.tsv")).Where(l=>l.Length>0&&!l.StartsWith('#')).Select(l=>int.Parse(l.Split('\t')[1])).ToHashSet();
+        var required=spellIds.Union(ashIds).ToHashSet();
+        foreach(var f in layouts.Files.Where(f=>Path.GetFileName(f.Name).StartsWith("SB_Icon_TowerWeapons_")||f.Name.EndsWith("SB_Icon_TowerSomberAshes.layout"))){
+            var texture=textures.Single(t=>t.Name==Path.GetFileNameWithoutExtension(f.Name));
+            foreach(var icon in XElement.Parse(Encoding.UTF8.GetString(f.Bytes)).Elements()){
+                var small=Path.GetFileNameWithoutExtension((string)icon.Attribute("name"));
+                if(required.Remove(int.Parse(small[14..])))AddIcon(icon,texture);
+            }
+        }
+        if(required.Count!=0)throw new InvalidDataException($"Missing {required.Count} spell or somber ash detail images");
         Directory.CreateDirectory(Path.Combine(output,folder));
         string target=Path.Combine(output,stem);
         binder.Write(target+"hd",target+"dt");
@@ -93,7 +114,7 @@ static class EmberDetailIcons {
                 if(shared==size && block.AsSpan(0,size).SequenceEqual(basis.AsSpan(0,size)))continue;
                 patch.Write((int)pos);patch.Write(size);patch.Write(block,0,size);
             }
-            if(patch.BaseStream.Length>16*1024*1024)throw new InvalidDataException("Oversized detail icon delta");
+            if(patch.BaseStream.Length>64*1024*1024)throw new InvalidDataException("Oversized detail icon delta");
         }
     }
 }

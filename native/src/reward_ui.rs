@@ -11,18 +11,24 @@ static RARITIES:LazyLock<HashMap<u32,u8>>=LazyLock::new(||include_str!("../../sc
 pub fn item_quality(id:u32)->u8 {erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)}
 pub fn known_weapon_quality(id:u32)->Option<u8> {
     if id>>28!=0 {return None;}
-    erdtree_tower::affixes::tier(id).or_else(||RARITIES.get(&id).copied()).map(|t|t.min(3))
+    erdtree_tower::affixes::tier(id)
 }
 pub fn known_armor_quality(id:u32)->Option<u8> {
     let tagged=0x10000000|(id&0x0fffffff);
-    erdtree_tower::affixes::tier(tagged).or_else(||RARITIES.get(&tagged).copied()).map(|t|t.min(3))
+    erdtree_tower::affixes::tier(tagged)
 }
 pub fn known_talisman_quality(id:u32)->Option<u8> {
     let tagged=0x20000000|(id&0x0fffffff);
-    erdtree_tower::talisman_passives::variant(tagged).map(|v|v.tier)
-        .or_else(||erdtree_tower::talismans::tier(tagged))
-        .or_else(||RARITIES.get(&tagged).copied())
-        .map(|t|t.min(3))
+    erdtree_tower::talismans::tier(tagged)
+}
+#[test]
+fn vanilla_reward_rarity_does_not_style_equipment(){
+    assert_eq!(item_quality(1_000_000),1);
+    assert_eq!(known_weapon_quality(1_000_000),None);
+    assert_eq!(known_armor_quality(40_000),None);
+    assert_eq!(known_talisman_quality(1000),None);
+    assert_eq!(known_weapon_quality(100_000_000),Some(0));
+    assert_eq!(known_armor_quality(10_000_000),Some(0));
 }
 pub(crate) fn rarity_color(tier:usize)->[f32;4] {
     static COLORS:LazyLock<[[f32;4];4]>=LazyLock::new(|| {

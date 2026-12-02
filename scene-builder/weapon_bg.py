@@ -137,6 +137,9 @@ def collect_equipment_icons(assets: Path) -> tuple[list[int], int, int, int]:
     weapons_sorted = sorted(weapon_icons)
     extra_sorted = sorted((armor_icons | talisman_icons) - weapon_icons)
     ordered = weapons_sorted + extra_sorted
+    spell_icons = {int(line.split("\t")[1]) for line in
+                   (assets / "spell-affix-details.tsv").read_text(encoding="utf-8").splitlines()}
+    ordered.extend(sorted(spell_icons - set(ordered)))
     if not ordered:
         raise RuntimeError("No equipment icons discovered from catalogs")
     if ICON_BASE + len(ordered) * 4 > ICON_LIMIT:

@@ -99,7 +99,7 @@ static class EquipmentStyleAssets {
                 if(!tiers.TryGetValue((kind,entry.ID),out int tier)||string.IsNullOrWhiteSpace(entry.Text))continue;
                 var plain=Plain(entry.Text);var before=plain;
                 if(table.EndsWith("Name")) {
-                    entry.Text=Color(plain,colors[tier]);
+                    entry.Text=affixed.Contains((kind,entry.ID))?Color(plain,colors[tier]):plain;
                 } else if(table.EndsWith("Caption")) {
                     if(!affixed.Contains((kind,entry.ID)))continue;
                     int split=plain.IndexOf("\n\n",StringComparison.Ordinal);

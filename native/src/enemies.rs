@@ -103,7 +103,7 @@ static POOLS:LazyLock<Vec<Enemy>>=LazyLock::new(||include_str!("../../scene-asse
     // party 为已补齐联机实体的追加敌人；solo 保留用于未移植敌人。DLC 与追加敌人的停用标记在第 7 列（保留联机实体编号）。
     let flag=p.get(5).copied().unwrap_or("");let extra=p.get(6).copied().unwrap_or("");
     assert!(matches!(flag,""|"retired"|"dlc"|"solo"|"party")&&matches!(extra,"")||(matches!(flag,"dlc"|"party")&&matches!(extra,"retired"|"ext")),"Invalid enemy pool flag");
-    let mut spec=Enemy{retired:flag=="retired"||extra=="retired",dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],p[2].parse().unwrap(),p[0].parse().unwrap(),kind)};
+    let mut spec=Enemy{retired:p[5..].contains(&"retired"),dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],p[2].parse().unwrap(),p[0].parse().unwrap(),kind)};
     // 扩充怪池的变体：第 8、9 列是原版参数行与 AI 行（同一模型的不同武器 / 打法），塔内参数行是 900000000 + 原版行；
     // 没有这两列时与原有怪池相同，用模型号×10000（两种写法对基础行算出的编号一样）
     if let (Some(source),Some(think))=(p.get(7),p.get(8)) {
@@ -135,7 +135,7 @@ const ORDINARY_STRONG_MODELS:[i32;19]=[
     3451,3170,4164,4550,5080,5270,
     3704,3901,4356,
 ];
-fn ordinary_strong(e:&Enemy)->bool {ORDINARY_STRONG_MODELS.contains(&e.model)||matches!((e.act,e.model),(1,4240|2270|4220|3010)|(2,5251|3810)|(3,4560))}
+fn ordinary_strong(e:&Enemy)->bool {ORDINARY_STRONG_MODELS.contains(&e.model)||matches!((e.act,e.model),(1,4240|2270|4220|3010)|(2,5251|3810|5870|5421)|(3,4560|5081))}
 fn field_pool()->impl Iterator<Item=Enemy> {
     POOLS.iter().copied().filter(|e|e.kind!=NodeKind::Elite||!matches!((e.act,e.model),(2,3350|3400|3600|4130)|(3,4260))).map(|mut e|{
         if e.kind==NodeKind::Elite {e.act=match e.model {2140=>1,3910=>2,5250=>3,_=>e.act};}
@@ -335,6 +335,22 @@ fn ordinary_rosters_follow_wave_order_with_valid_party_entities() {
 }
 
 #[test]
+fn moved_strong_enemies_roll_only_in_their_target_act() {
+    for party in [false,true] {
+        for act in 1..=3 {
+            let strong:std::collections::HashSet<_>=(0..POOLS.len()).map(|i|choose_strong(42,i,act,party).npc).collect();
+            for (npc,target) in [(958700000,2),(958700481,2),(950810000,3),(954210000,2)] {
+                assert_eq!(strong.contains(&npc),act==target);
+                assert!(!field_pool().any(|e|e.npc==npc&&e.kind==NodeKind::Monster));
+            }
+        }
+        for npc in [941910000,930101651] {
+            let e=POOLS.iter().find(|e|e.npc==npc).unwrap();
+            assert!(!selectable(e,party));
+        }
+    }
+}
+#[test]
 fn ordinary_strong_and_elite_room_models_never_overlap() {
     for party in [false,true] {for act in 1..=3 {
         let mut strong=std::collections::HashSet::new();
@@ -515,7 +531,9 @@ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
         assert_eq!(spec.extended,extended_slot(id).is_some(),"{} {id}",spec.name);
     }}
     for (spec,ids) in MAP_ENTITIES.iter().filter(|(e,_)|e.extended) {
-        assert_eq!(ids.len(),if spec.kind==NodeKind::Monster {4}else{3},"{}",spec.name);
+        // These three promotions reuse their original four baked multiplayer slots.
+        let four_slots=spec.kind==NodeKind::Monster||matches!(spec.npc,956300000|956400000|954210000);
+        assert_eq!(ids.len(),if four_slots {4}else{3},"{}",spec.name);
         for &id in ids {
             let (request,ready)=map_controls(id).unwrap();
             assert!([request,ready].iter().all(|f|(45018000..45019000).contains(f)||(45027000..45027200).contains(f)));
@@ -527,7 +545,7 @@ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
     // 单人与联机都抽得到每一只扩充敌人（DLC 开启时）
     for party in [false,true] {
         let seen:std::collections::HashSet<_>=(1..=3).flat_map(|act|(0..2000u64).flat_map(move|seed|[NodeKind::Monster,NodeKind::Elite].into_iter().flat_map(move|kind|roster_in(kind,seed,seed as usize%24,seed as usize%12,act,party)))).filter(|e|e.extended).map(|e|e.npc).collect();
-        let reachable:std::collections::HashSet<_>=extended.iter().filter(|e|!(e.kind==NodeKind::Elite&&ordinary_strong(e))).map(|e|e.npc).collect();
+        let reachable:std::collections::HashSet<_>=extended.iter().filter(|e|!e.retired&&!(e.kind==NodeKind::Elite&&ordinary_strong(e))).map(|e|e.npc).collect();
         assert!(reachable.is_subset(&seen),"party={party}: {:?}",reachable.difference(&seen).collect::<Vec<_>>());
     }
     for party in [false,true] {for act in 1..=3 {for layer in 0..12 {for seed in 0..200 {
@@ -1150,7 +1168,7 @@ mod tests {
             println!("PARTY_SLOT={}|{}|{}|{}|{}|{}",spec.act,spec.npc,spec.model,spec.think,slot,id);
         }}
         assert_eq!(MAP_ENTITIES.iter().filter(|(e,_)|!e.extended).map(|(_,ids)|ids.len()).sum::<usize>(),867);
-        assert_eq!(MAP_ENTITIES.iter().filter(|(e,_)|e.extended).map(|(_,ids)|ids.len()).sum::<usize>(),540);
+        assert_eq!(MAP_ENTITIES.iter().filter(|(e,_)|e.extended).map(|(_,ids)|ids.len()).sum::<usize>(),537);
     }
     #[test]
     fn difficult_field_elites_follow_the_same_room_counts() {
