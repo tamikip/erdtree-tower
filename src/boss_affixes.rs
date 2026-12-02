@@ -2,16 +2,16 @@ use crate::{NodeKind,Run};
 pub mod adaptation;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
-pub enum Affix {Stalwart,Bulwark,Frenzied,Regenerating,Rot,Envious,Proud,Golden,Reborn,Leeching,Thorned,Swift,Adaptive}
+pub enum Affix {Stalwart,Bulwark,Frenzied,Regenerating,Rot,Envious,Proud,Golden,Reborn,Leeching,Thorned,Swift,Adaptive,DestinedDeath}
 impl Affix {
     /// 前 9 个是最早的词条（Boss 词条规则 0 只用这些），顺序不能变：血条名称按组合序号取
-    pub const ALL:[Affix;13]=[Affix::Stalwart,Affix::Bulwark,Affix::Frenzied,Affix::Regenerating,Affix::Rot,Affix::Envious,Affix::Proud,Affix::Golden,Affix::Reborn,
-        Affix::Leeching,Affix::Thorned,Affix::Swift,Affix::Adaptive];
+    pub const ALL:[Affix;14]=[Affix::Stalwart,Affix::Bulwark,Affix::Frenzied,Affix::Regenerating,Affix::Rot,Affix::Envious,Affix::Proud,Affix::Golden,Affix::Reborn,
+        Affix::Leeching,Affix::Thorned,Affix::Swift,Affix::Adaptive,Affix::DestinedDeath];
     pub fn index(self)->usize {Self::ALL.iter().position(|a|*a==self).unwrap()}
     pub fn name(self)->&'static str {
         match self {Affix::Stalwart=>"坚毅的",Affix::Bulwark=>"铁壁的",Affix::Frenzied=>"狂暴的",Affix::Regenerating=>"再生的",Affix::Rot=>"腐败的",
             Affix::Envious=>"嫉妒的",Affix::Proud=>"傲慢的",Affix::Golden=>"黄金律法的",Affix::Reborn=>"不屈的",
-            Affix::Leeching=>"吸血的",Affix::Thorned=>"荆棘的",Affix::Swift=>"迅猛的",Affix::Adaptive=>"适应的"}
+            Affix::Leeching=>"吸血的",Affix::Thorned=>"荆棘的",Affix::Swift=>"迅猛的",Affix::Adaptive=>"适应的",Affix::DestinedDeath=>"命定之死的"}
     }
     pub fn description(self)->&'static str {
         match self {
@@ -28,18 +28,19 @@ impl Affix {
             Affix::Thorned=>"受到伤害的 8% 反弹给你，远程打的减半，一次最多 100（不会致死）",
             Affix::Swift=>"动作速度 +10%：出招、收招、移动都更快，压得更紧",
             Affix::Adaptive=>"受到单一类型伤害后，下次同类伤害减免增加 10%，最多 50%；换类型重计，混合伤害不受影响且不改变适应",
+            Affix::DestinedDeath=>"生命上限 -20%，攻击附带弱档命定之死（上限 -5% 与红黑火灼烧）；词条强化时升级为强档（上限 -20%）",
         }
     }
     /// 最早出现的幕：再生的第二幕起，吸血的第三幕起
     pub fn first_act(self)->u8 {match self {Affix::Regenerating=>2,Affix::Leeching=>3,_=>1}}
-    pub fn cost(self)->u8 {match self {Affix::Bulwark|Affix::Regenerating|Affix::Frenzied|Affix::Golden|Affix::Thorned|Affix::Adaptive=>2,Affix::Reborn|Affix::Leeching=>3,_=>1}}
+    pub fn cost(self)->u8 {match self {Affix::Bulwark|Affix::Regenerating|Affix::Frenzied|Affix::Golden|Affix::Thorned|Affix::Adaptive|Affix::DestinedDeath=>2,Affix::Reborn|Affix::Leeching=>3,_=>1}}
     /// 历史预算点数：仅用于保持既有 260 条组合表序号与血条 FMG 编号冻结不变
-    fn legacy_cost(self)->u8 {match self {Affix::Bulwark|Affix::Regenerating|Affix::Envious|Affix::Golden|Affix::Thorned|Affix::Adaptive=>2,Affix::Reborn=>3,_=>1}}
+    fn legacy_cost(self)->u8 {match self {Affix::Bulwark|Affix::Regenerating|Affix::Envious|Affix::Golden|Affix::Thorned|Affix::Adaptive|Affix::DestinedDeath=>2,Affix::Reborn=>3,_=>1}}
     /// 互斥组：同组只能出一个。规则 0 的分组（legacy_group）与 pre_v6_group 仅用于保持既有 260 条组合表序号冻结不变
     fn group(self)->u8 {
         match self {
             Affix::Bulwark|Affix::Golden|Affix::Adaptive|Affix::Reborn=>1,
-            Affix::Regenerating|Affix::Leeching=>2,
+            Affix::Regenerating|Affix::Leeching|Affix::DestinedDeath=>2,
             Affix::Frenzied|Affix::Envious|Affix::Proud|Affix::Swift=>5,
             _=>0,
         }
@@ -95,14 +96,15 @@ fn enumerate(pool:&[Affix],group:fn(Affix)->u8,cost:fn(Affix)->u8)->Vec<Vec<Affi
     }}
     combos
 }
-/// 先保留既有 260 条组合（顺序与血条名称编号完全冻结），末尾再追加调整预算与分组后新增的合法组合
+/// 先保留既有 270 条组合（顺序与血条名称编号完全冻结），末尾再追加「命定之死的」新增的合法组合
 static COMBOS:std::sync::LazyLock<(Vec<Vec<Affix>>,usize)>=std::sync::LazyLock::new(|| {
     let mut combos=enumerate(&Affix::ALL[..LEGACY_AFFIXES],Affix::legacy_group,Affix::legacy_cost);let legacy=combos.len();
-    for pool in [&Affix::ALL[..12],&Affix::ALL[..]] {
+    for pool in [&Affix::ALL[..12],&Affix::ALL[..13]] {
         for combo in enumerate(pool,Affix::pre_v6_group,Affix::legacy_cost) {if !combos.contains(&combo){combos.push(combo);}}
     }
-    for combo in enumerate(&Affix::ALL[..],Affix::group,Affix::cost) {if !combos.contains(&combo){combos.push(combo);}}
+    for combo in enumerate(&Affix::ALL[..13],Affix::group,Affix::cost) {if !combos.contains(&combo){combos.push(combo);}}
     for combo in enumerate(&Affix::ALL[..LEGACY_AFFIXES],Affix::legacy_group,Affix::cost) {if !combos.contains(&combo){combos.push(combo);}}
+    for combo in enumerate(&Affix::ALL[..],Affix::group,Affix::cost) {if !combos.contains(&combo){combos.push(combo);}}
     (combos,legacy)
 });
 pub fn combos()->&'static [Vec<Affix>] {&COMBOS.0}
@@ -228,9 +230,10 @@ mod tests {
         assert_eq!(Affix::Envious.cost(),1);
         assert_eq!(Affix::Reborn.group(),Affix::Bulwark.group());
         assert_ne!(Affix::Reborn.group(),Affix::Regenerating.group());
+        assert_eq!(Affix::DestinedDeath.group(),Affix::Leeching.group());
         assert!(combos()[..PRE_ADAPTIVE_COMBOS].iter().all(|c|!c.contains(&Affix::Adaptive)));
         assert!(combos()[PRE_ADAPTIVE_COMBOS..PRE_COST_V6_COMBOS].iter().all(|c|c.contains(&Affix::Adaptive)));
-        assert_eq!(combos().len(),PRE_COST_V6_COMBOS+10);
+        assert_eq!(combos().len(),PRE_COST_V6_COMBOS+63);
         assert!(BAR_NAME_SECOND+(PRE_ADAPTIVE_COMBOS-legacy_combos()) as i32*BAR_NAME_SECOND_STRIDE<=BAR_NAME_THIRD);
         assert!(BAR_NAME_THIRD+(PRE_ADAPTIVE_COMBOS-legacy_combos()) as i32*BAR_NAME_THIRD_STRIDE<BAR_NAME_ADAPTIVE);
         assert!(bar_name_range().end<9799999,"stays below the colour tag test name");
@@ -295,7 +298,7 @@ mod tests {
             json.as_object_mut().unwrap().remove("boss_affix_rules");
             assert_eq!(Run::decode(&json.to_string()).unwrap().boss_affix_rules,0);
         }}
-        assert_eq!(new_seen.len(),3,"Leeching, Thorned and Adaptive are available in new runs");
+        assert_eq!(new_seen.len(),4,"Leeching, Thorned, Adaptive and DestinedDeath are available in new runs");
     }
     #[test]
     fn party_members_share_affixes_but_not_reward_seeds() {

@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-02 新增 Boss 强化词条「命定之死的」
+
+- **新增 Boss 词条「命定之死的」**（[src/boss_affixes.rs](file:///home/tamikip/erdtree-tower-darkmod/src/boss_affixes.rs)、[native/src/boss_affixes.rs](file:///home/tamikip/erdtree-tower-darkmod/native/src/boss_affixes.rs)、[BossAffixAssets.cs](file:///home/tamikip/erdtree-tower-darkmod/scene-builder/BossAffixAssets.cs)）：
+  - 预算 **2 点**、第一幕起开放、与**吸血的**（及再生的）同属续航互斥组（不同场共存）。
+  - Boss 自身生命上限 **-20%** 并缠绕红黑命定之死火焰（`9620110`）。
+  - 命中玩家时挂上**弱档命定之死**（克隆原版 `29520` 上限 -5%/20s + `6850` 2s 红黑火灼烧，`9620111`/`9620112`）；勾选苦难律法「词条强化」时升级为**强档命定之死**（克隆原版 `29521` 上限 -20%/20s + `29515` 3s 强效灼烧，`9620113`/`9620114`）。
+  - 仅由 Boss 真实命中触发（复用 `leech::Tracker` 伤害观察者 + 0.4s 防多段节流），杜绝灼烧自身循环续杯；已更新 `scene-assets/regulation.bin`、`scene-assets/boss-affix-combos.txt`（追加 53 条组合，冻结既有 0..269 编号）、`fancy_text.rs` 红黑闪烁词条样式及英文翻译。
+
 ## 2026-12-02 路线图最终试炼 Boss 专属角色图案
 
 - 为全部 37 场最终试炼（36 个独立 Boss，含 DLC 与神皮双人组）绘制《杀戮尖塔 2》风格的木刻棕墨角色头像，与现有地图羊皮纸及节点图标画风统一。
