@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-02 骨灰血量、减伤与后期攻击成长修复
+
+- 新增 `scene-builder/SpiritDurabilityAssets.cs`（`spirit-durability-patch`，幂等更新全部 178 条骨灰成长特效行 `290000/290100/290200` + `+11..+39` `510000000..`，写入 `scene-assets/regulation.bin`）：
+  - **填平 `+0..+6` 血量与攻击平台期**：`290000` 系列血量平滑调整为 `+0 1.50× → +5 5.00× → +10 9.00×`（原版 `1.00× → 2.69× → 7.42×`）；攻击平滑调整为 `+0 1.00× → +5 2.45× → +10 4.00×`（原版 `1.00× → 2.00× → 3.80×`）。
+  - **修复 `+11..+39` 外推过低**：将原版 `lv10 - lv9` 的微弱线性外推改为带温和复利的平滑成长（`+20` 血 `20.6×`/攻 `7.7×`，`+30` 血 `42.8×`/攻 `13.7×`，`+39` 血 `77.5×`/攻 `22.1×`），适配第三幕后期与无尽模式。
+  - **补充全属性基础减伤**：所有骨灰成长特效附加 `+0 28% → +10 35% → +39 45%` 全属性减伤；仿身泪滴（`290200`）仅同步血量与减伤，五项攻击倍率保持原版 `1.0×` 不动。
+
 ## 2026-12-02 新增 Boss 强化词条「命定之死的」
 
 - **新增 Boss 词条「命定之死的」**（[src/boss_affixes.rs](file:///home/tamikip/erdtree-tower-darkmod/src/boss_affixes.rs)、[native/src/boss_affixes.rs](file:///home/tamikip/erdtree-tower-darkmod/native/src/boss_affixes.rs)、[BossAffixAssets.cs](file:///home/tamikip/erdtree-tower-darkmod/scene-builder/BossAffixAssets.cs)）：
