@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-02 路线图最终试炼 Boss 专属角色图案
+
+- 为全部 37 场最终试炼（36 个独立 Boss，含 DLC 与神皮双人组）绘制《杀戮尖塔 2》风格的木刻棕墨角色头像，与现有地图羊皮纸及节点图标画风统一。
+- 源图存放在 `art-source/boss-map-icons/`，由 `scene-builder/boss_map_icons.py` 自动分格扣底、统一棕墨色调并打包为 `scene-assets/map-art/boss-icons.rgba`（6×6 网格、单格 `192×192`，总计 `1152×1152` RGBA）。
+- `native/src/map_art.rs` 与 `native/src/map_ui.rs` 接入专属图案渲染：路线图最终试炼节点直接显示本幕 Boss 的角色图案（尺寸 `94×94`），图例区保留通用王冠，缺失或未映射时自动回退王冠。
+
 ## 2026-12-01 防具主词条第二批（11 种机制前缀）
 
 - **新增 11 种防具主词条**（改编自 xp271/darkforge，已获授权；[src/armor_prefix.rs](file:///home/tamikip/erdtree-tower-darkmod/src/armor_prefix.rs)、[native/src/armor_mechanics.rs](file:///home/tamikip/erdtree-tower-darkmod/native/src/armor_mechanics.rs)）：
