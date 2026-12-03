@@ -193,7 +193,14 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
                         if let Some(old) = s.rage_row.replace(row) {
                             chr.remove_speffect(old);
                         }
-                        chr.apply_speffect(row, false);
+                        let has_row = unsafe { SoloParamRepository::instance() }
+                            .ok()
+                            .is_some_and(|r| r.get::<SpEffectParam>(row as u32).is_some());
+                        if has_row {
+                            chr.apply_speffect(row, false);
+                        } else {
+                            super::log_repeating("WEAPON_MECHANIC missing SpEffectParam rows; update regulation.bin with the DLL");
+                        }
                     }
                 }
                 s.rage_hp = chr.modules.data.hp;
@@ -333,7 +340,11 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
                 buildups.extend(weapon_rolls::buildup_row(status, weapon_rolls::accrue_buildup(t)));
             }
             for row in buildups {
-                chr.apply_speffect(row as i32, false);
+                if repo.is_some_and(|r| r.get::<SpEffectParam>(row).is_some()) {
+                    chr.apply_speffect(row as i32, false);
+                } else {
+                    super::log_repeating("WEAPON_MECHANIC missing SpEffectParam rows; update regulation.bin with the DLL");
+                }
             }
         }
         s.foes.retain(|a, _| seen.contains(a));

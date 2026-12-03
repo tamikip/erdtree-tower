@@ -2424,6 +2424,8 @@ fn tick_locked() {
         if settled {if member {super::starsurge::fight_unsynced(world);}else{super::starsurge::fight(world,&[],state.party.is_some(),None);}}
         super::frost_shackle::observe(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::FrostShackle));
         super::spirit_affixes::tick(world,&foes,!member);
+        super::armor_mechanics::observe(world,&foes,!member);
+        super::weapon_mechanics::observe(world,&foes,!member);
         super::dark_mechanics::observe_combat(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::Shatter),!member);
         super::embers::clear_practice_critical();
     } else {
@@ -5131,6 +5133,34 @@ fn tick_regional_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super
     set_flag(45010941,altar)?;
     set_flag(45010940,true)?;
     if locked {return tick_locked_chest(state,world,room);}
+    if !room.pending_blasts.is_empty() {
+        let now=Instant::now();
+        let mut due=Vec::new();
+        room.pending_blasts.retain(|&(slot,at)| if now>=at {due.push(slot);false}else{true});
+        if !due.is_empty() {
+            let player=world.main_player.as_mut().ok_or("角色未加载")?;
+            let mut next=state.view.run.clone().unwrap();
+            let mut vitals_changed=false;
+            for slot in due {
+                let in_blast=super::loot::in_chest_blast(slot,[player.block_position.x,player.block_position.y,player.block_position.z]);
+                let vitals=&mut player.chr_ins.modules.data;
+                // 联机时爆炸不致死（至少留 1 点）：房间里没有战斗胜利，倒下的人等不到队友救援，全队会卡在这个节点
+                if in_blast {
+                    vitals.hp=(vitals.hp-(vitals.max_hp*30+99)/100).max(i32::from(state.party.is_some()));
+                    vitals_changed=true;
+                }
+                set_flag(45010943+slot as u32,true)?;
+                room.view.message=if in_blast {"箱中火药爆炸！范围 5 米，损失最大生命的 30%。"}else{"箱中火药爆炸！你已离开 5 米爆炸范围。"}.into();
+            }
+            if vitals_changed {
+                let vitals=&player.chr_ins.modules.data;
+                regional_event_hp(&mut next,vitals.hp,vitals.max_hp,state.party.is_some());
+                record(&next);
+                state.view.run=Some(next);
+                return Ok(());
+            }
+        }
+    }
     if let Some(link)=state.party.as_mut() {
         if run.regional_event.guards && run.regional_event.guard_slot.is_some_and(|s|link.event.guard_cleared(s)) {
             if matches!(link.event.request,Some(erdtree_tower::party_events::Kind::Guards(_))){link.event.request=None;}
@@ -5235,15 +5265,12 @@ fn tick_regional_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super
             next.gold=data.rune_count;
             state.view.runes=data.rune_count;
         }
-        let in_blast=super::loot::in_chest_blast(slot,[player.block_position.x,player.block_position.y,player.block_position.z]);
         let vitals=&mut player.chr_ins.modules.data;
         if altar && slot==0 {
             vitals.hp=(vitals.hp-(vitals.hp*30+99)/100).max(1);
         } else if outcome==EventOutcome::Explosion {
-            // 联机时爆炸不致死（至少留 1 点）：房间里没有战斗胜利，倒下的人等不到队友救援，全队会卡在这个节点
-            if in_blast {vitals.hp=(vitals.hp-(vitals.max_hp*30+99)/100).max(i32::from(state.party.is_some()));}
-            set_flag(45010943+slot as u32,true)?;
-            room.view.message=if in_blast {"箱中火药爆炸！范围 5 米，损失最大生命的 30%。"}else{"箱中火药爆炸！你已离开 5 米爆炸范围。"}.into();
+            room.pending_blasts.push((slot,Instant::now()+Duration::from_millis(500)));
+            room.view.message="箱中火药即将爆炸！快离开 5 米范围！".into();
         } else if outcome==EventOutcome::Guards {
             room.view.message="宝箱惊醒了守卫，准备迎战！".into();
         }

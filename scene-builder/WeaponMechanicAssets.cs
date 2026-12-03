@@ -40,6 +40,7 @@ static class WeaponMechanicAssets {
                 var r=new PARAM.Row(source){ID=id,Name=$"Tower weapon mechanic {name} {Amounts[a]}"};
                 foreach(var f in Buildups)Set(r,f,0);
                 Set(r,field,Amounts[a]);
+                foreach(var f in new[]{"effectTargetSelf","effectTargetSelfTarget","effectTargetOpposeTarget","effectTargetEnemy","effectTargetAI"})Set(r,f,1);
                 effects.Rows.Add(r);manifest.Add($"{id}\t{name}\t{Amounts[a]}");
             }
         }
