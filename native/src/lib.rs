@@ -940,11 +940,6 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
             CSTaskGroupIndex::ChrIns_PostPhysics,
         );
         std::mem::forget(recurring);
-        let pre_behavior_task = task.run_recurring(
-            dark_mechanics::pre_behavior as fn(&FD4TaskData),
-            CSTaskGroupIndex::ChrIns_PreBehavior,
-        );
-        std::mem::forget(pre_behavior_task);
         let pre_physics_task = task.run_recurring(
             dark_mechanics::pre_physics as fn(&FD4TaskData),
             CSTaskGroupIndex::ChrIns_PrePhysicsSafe,
