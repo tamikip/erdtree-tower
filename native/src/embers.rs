@@ -434,7 +434,19 @@ fn sync_battlemage(wanted:&[(u32,u8)]) {
         let Some(source)=params.get::<AttackElementCorrectParam>(elements.max(0) as u32).map(|r|std::ptr::from_ref(r)) else{continue};
         let Some(target)=params.get_mut::<AttackElementCorrectParam>(custom) else{super::log_repeating("TOWER_EMBER battlemage: element correction rows missing; run battlemage-patch");return;};
         unsafe {std::ptr::copy_nonoverlapping(source,std::ptr::from_mut(target),1);}
-        if stat==0 {target.set_is_magic_correct_by_physics(true);}else{target.set_is_faith_correct_by_physics(true);}
+        if stat==0 {
+            target.set_is_magic_correct_by_physics(true);
+            target.set_is_magic_correct_by_magic(true);
+            target.set_is_magic_correct_by_fire(true);
+            target.set_is_magic_correct_by_thunder(true);
+            target.set_is_magic_correct_by_dark(true);
+        } else {
+            target.set_is_faith_correct_by_physics(true);
+            target.set_is_faith_correct_by_magic(true);
+            target.set_is_faith_correct_by_fire(true);
+            target.set_is_faith_correct_by_thunder(true);
+            target.set_is_faith_correct_by_dark(true);
+        }
         let row=params.get_mut::<EquipParamWeapon>(row_id).unwrap();
         if stat==0 {row.set_correct_magic(correct.max(target_correct));}else{row.set_correct_faith(correct.max(target_correct));}
         row.set_attack_element_correct_id(custom as i32);
