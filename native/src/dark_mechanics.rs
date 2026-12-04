@@ -504,7 +504,6 @@ pub fn ensure_vanilla_weapon_scaling() {
     let Ok(repo) = (unsafe { SoloParamRepository::instance_mut() }) else {
         return;
     };
-    VANILLA_SCALING_PATCHED.store(true, Ordering::Relaxed);
 
     let mut vanilla: HashMap<u32, ([f32; 5], i32)> = HashMap::new();
     for (id, row) in repo.rows::<EquipParamWeapon>() {
@@ -559,6 +558,10 @@ pub fn ensure_vanilla_weapon_scaling() {
         updated += 1;
     }
 
+    if updated == 0 {
+        return;
+    }
+    VANILLA_SCALING_PATCHED.store(true, Ordering::Relaxed);
     crate::log(format!(
         "DARKMOD vanilla weapon scaling restored: {updated} EquipParamWeapon rows"
     ));

@@ -1889,6 +1889,7 @@ pub fn tick() {
     if let Ok(mut state)=STATE.try_lock(){sync_map(&mut state);}
     super::perf::add("前同步",t_pre.elapsed());
     let t_main=Instant::now();
+    super::dark_mechanics::ensure_vanilla_weapon_scaling();
     tick_locked();
     super::perf::add("主循环",t_main.elapsed());
     let t_post=Instant::now();
@@ -1906,7 +1907,6 @@ pub fn tick() {
             super::spirit_affixes::set_run_seed(if in_active_run {state.view.run.as_ref().map_or(0,|r|r.reward_seed())}else{0});
             super::armor_mechanics::sync(world,in_active_run);
             super::dark_mechanics::sync_player(world,&active_embers,in_active_run);
-            super::dark_mechanics::ensure_vanilla_weapon_scaling();
             super::dark_mechanics::ensure_neutral_armor();
             super::weapon_mechanics::ensure_weapon_extras();
             super::weapon_mechanics::sync(world,in_active_run);
