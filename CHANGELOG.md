@@ -1,5 +1,26 @@
 # 更新记录
 
+## 2026-12-02 骨灰血量、减伤与后期攻击成长修复
+
+- 新增 `scene-builder/SpiritDurabilityAssets.cs`（`spirit-durability-patch`，幂等更新全部 178 条骨灰成长特效行 `290000/290100/290200` + `+11..+39` `510000000..`，写入 `scene-assets/regulation.bin`）：
+  - **填平 `+0..+6` 血量与攻击平台期**：`290000` 系列血量平滑调整为 `+0 1.50× → +5 5.00× → +10 9.00×`（原版 `1.00× → 2.69× → 7.42×`）；攻击平滑调整为 `+0 1.00× → +5 2.45× → +10 4.00×`（原版 `1.00× → 2.00× → 3.80×`）。
+  - **修复 `+11..+39` 外推过低**：将原版 `lv10 - lv9` 的微弱线性外推改为带温和复利的平滑成长（`+20` 血 `20.6×`/攻 `7.7×`，`+30` 血 `42.8×`/攻 `13.7×`，`+39` 血 `77.5×`/攻 `22.1×`），适配第三幕后期与无尽模式。
+  - **补充全属性基础减伤**：所有骨灰成长特效附加 `+0 28% → +10 35% → +39 45%` 全属性减伤；仿身泪滴（`290200`）仅同步血量与减伤，五项攻击倍率保持原版 `1.0×` 不动。
+
+## 2026-12-02 新增 Boss 强化词条「命定之死的」
+
+- **新增 Boss 词条「命定之死的」**（[src/boss_affixes.rs](file:///home/tamikip/erdtree-tower-darkmod/src/boss_affixes.rs)、[native/src/boss_affixes.rs](file:///home/tamikip/erdtree-tower-darkmod/native/src/boss_affixes.rs)、[BossAffixAssets.cs](file:///home/tamikip/erdtree-tower-darkmod/scene-builder/BossAffixAssets.cs)）：
+  - 预算 **2 点**、第一幕起开放、与**吸血的**（及再生的）同属续航互斥组（不同场共存）。
+  - Boss 自身生命上限 **-20%** 并缠绕红黑命定之死火焰（`9620110`）。
+  - 命中玩家时挂上**弱档命定之死**（克隆原版 `29520` 上限 -5%/20s + `6850` 2s 红黑火灼烧，`9620111`/`9620112`）；勾选苦难律法「词条强化」时升级为**强档命定之死**（克隆原版 `29521` 上限 -20%/20s + `29515` 3s 强效灼烧，`9620113`/`9620114`）。
+  - 仅由 Boss 真实命中触发（复用 `leech::Tracker` 伤害观察者 + 0.4s 防多段节流），杜绝灼烧自身循环续杯；已更新 `scene-assets/regulation.bin`、`scene-assets/boss-affix-combos.txt`（追加 53 条组合，冻结既有 0..269 编号）、`fancy_text.rs` 红黑闪烁词条样式及英文翻译。
+
+## 2026-12-02 路线图最终试炼 Boss 专属角色图案
+
+- 为全部 37 场最终试炼（36 个独立 Boss，含 DLC 与神皮双人组）绘制《杀戮尖塔 2》风格的木刻棕墨角色头像，与现有地图羊皮纸及节点图标画风统一。
+- 源图存放在 `art-source/boss-map-icons/`，由 `scene-builder/boss_map_icons.py` 自动分格扣底、统一棕墨色调并打包为 `scene-assets/map-art/boss-icons.rgba`（6×6 网格、单格 `192×192`，总计 `1152×1152` RGBA）。
+- `native/src/map_art.rs` 与 `native/src/map_ui.rs` 接入专属图案渲染：路线图最终试炼节点直接显示本幕 Boss 的角色图案（尺寸 `94×94`），图例区保留通用王冠，缺失或未映射时自动回退王冠。
+
 ## 2026-12-01 防具主词条第二批（11 种机制前缀）
 
 - **新增 11 种防具主词条**（改编自 xp271/darkforge，已获授权；[src/armor_prefix.rs](file:///home/tamikip/erdtree-tower-darkmod/src/armor_prefix.rs)、[native/src/armor_mechanics.rs](file:///home/tamikip/erdtree-tower-darkmod/native/src/armor_mechanics.rs)）：

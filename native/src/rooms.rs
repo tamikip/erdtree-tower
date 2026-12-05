@@ -88,6 +88,8 @@ pub struct Room {
     dance_host:Option<(FieldInsHandle,usize,f32,f32)>,
     /// 三重宝匣不放引导 NPC：直接开箱，房间里只有三个箱子
     event_hostless:bool,
+    /// 三重宝匣延迟引爆队列：(箱位, 引爆时间)
+    pub pending_blasts:Vec<(usize,Instant)>,
     patches_angry:bool,
     patches_dead:bool,
     patches_hp:Option<i32>,
@@ -238,7 +240,7 @@ impl Room {
             merchant_down:false,shop_refresh_pending:false,shop_counters:None,hunter:None,hunter_defeated_at:None,merchant_hit_logged:false,merchant_hidden_after:None,
             scarabs:Default::default(),
             chest_attempt:None,
-            hub,event_host:0,dance_host:None,event_hostless:false,patches_angry:false,patches_dead:false,patches_hp:None,
+            hub,event_host:0,dance_host:None,event_hostless:false,pending_blasts:Vec::new(),patches_angry:false,patches_dead:false,patches_hp:None,
             node,
             kind,
             block,

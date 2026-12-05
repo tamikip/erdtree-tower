@@ -41,6 +41,7 @@ static class ArmorPrefixAssets {
         }
         void Cuts(PARAM.Row r,double factor){foreach(var f in Cut)Set(r,f,(float)factor);}
         void Attacks(PARAM.Row r,double factor){foreach(var f in Attack)Set(r,f,(float)factor);}
+        void EnemyTarget(PARAM.Row r){foreach(var f in new[]{"effectTargetSelf","effectTargetSelfTarget","effectTargetOpposeTarget","effectTargetEnemy","effectTargetAI"})Set(r,f,1);}
         for(int t=0;t<4;t++) {
             // 静心：精力恢复 + 减伤（单手持握时）
             {var r=Add("静心",t,0,blank,"单手持握");Set(r,"staminaRecoverChangeSpeed",(int)V(4,6,8,10)[t]);Cuts(r,1-V(3,4,5,6)[t]/100);}
@@ -57,7 +58,7 @@ static class ArmorPrefixAssets {
             // 泡盾：原版珍珠泡状露滴的泡泡（受伤就消失），不限时
             Add("泡盾",t,0,rows[3507],"泡状护盾");
             // 破绽：挂在敌人身上 5 秒
-            {var r=Add("破绽",t,0,blank,"敌人受到的伤害提高");Cuts(r,1+V(10,15,20,25)[t]/100);Set(r,"effectEndurance",5f);}
+            {var r=Add("破绽",t,0,blank,"敌人受到的伤害提高");EnemyTarget(r);Cuts(r,1+V(10,15,20,25)[t]/100);Set(r,"effectEndurance",5f);}
             // 怒意：双手持握时
             {var r=Add("怒意",t,0,blank,"双手持握");Attacks(r,1+V(18,20,22,25)[t]/100);Cuts(r,1+V(8,10,12,15)[t]/100);}
             // 反扑：虚血夺回
@@ -79,7 +80,7 @@ static class ArmorPrefixAssets {
             // 壁垒：k = 层数 − 1
             for(int k=0;k<(int)V(3,4,5,6)[t];k++){var r=Add("壁垒",t,k,blank,$"{k+1} 层");Cuts(r,1-(k+1)*V(2,2.5,3,3)[t]/100);}
             // 狂乱共鸣：挂在敌人身上，k = 异常种数 − 1
-            for(int k=0;k<6;k++){var r=Add("狂乱共鸣",t,k,blank,$"{k+1} 种异常");Cuts(r,1+(k+1)*V(9,12,15,21)[t]/100);}
+            for(int k=0;k<6;k++){var r=Add("狂乱共鸣",t,k,blank,$"{k+1} 种异常");EnemyTarget(r);Cuts(r,1+(k+1)*V(9,12,15,21)[t]/100);}
             // 优雅：k = 层数 − 1
             for(int k=0;k<10;k++){var r=Add("优雅",t,k,blank,$"{k+1} 层");Attacks(r,1+(k+1)*V(2,3,4,5)[t]/100);}
             // 乘势：k = 层数 − 1，战技攻击力（照血涌的战技行）；k=3 满层战技霸体

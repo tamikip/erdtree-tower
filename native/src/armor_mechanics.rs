@@ -596,6 +596,7 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
     });
 
     // 应用：先摘掉不再需要的，再挂上新的
+    let repo = unsafe { SoloParamRepository::instance() }.ok();
     let player = world.main_player.as_mut().unwrap();
     with(|s| {
         let stale: Vec<i32> = s.applied.difference(&want).copied().collect();
@@ -604,7 +605,13 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
             s.applied.remove(&id);
         }
         for &id in &want {
-            if !present.contains(&id) { player.chr_ins.apply_speffect(id, false); }
+            if !present.contains(&id) {
+                if repo.is_some_and(|r| r.get::<SpEffectParam>(id as u32).is_some()) {
+                    player.chr_ins.apply_speffect(id, false);
+                } else {
+                    super::log_repeating("ARMOR_PREFIX missing SpEffectParam rows; update regulation.bin with the DLL");
+                }
+            }
             s.applied.insert(id);
         }
     });
@@ -793,13 +800,21 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
     }
     for (handle, id) in resonance_apply {
         if let Some(chr) = world.chr_ins_by_handle_mut(&handle) {
-            chr.apply_speffect(id, false);
+            if repo.is_some_and(|r| r.get::<SpEffectParam>(id as u32).is_some()) {
+                chr.apply_speffect(id, false);
+            } else {
+                super::log_repeating("ARMOR_PREFIX missing SpEffectParam rows; update regulation.bin with the DLL");
+            }
         }
     }
     for (handle, id) in vulnerable {
         if let Some(chr) = world.chr_ins_by_handle_mut(&handle) {
-            chr.apply_speffect(id, false);
-            super::log(format!("ARMOR_PREFIX opening on stance break ({id})"));
+            if repo.is_some_and(|r| r.get::<SpEffectParam>(id as u32).is_some()) {
+                chr.apply_speffect(id, false);
+                super::log(format!("ARMOR_PREFIX opening on stance break ({id})"));
+            } else {
+                super::log_repeating("ARMOR_PREFIX missing SpEffectParam rows; update regulation.bin with the DLL");
+            }
         }
     }
 

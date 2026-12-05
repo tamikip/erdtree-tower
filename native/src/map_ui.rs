@@ -641,7 +641,14 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
         if enabled || run.visited.last()==Some(&id) {
             draw.add_circle(pos, radius*zoom, color).thickness(2.0+focus).build();
         }
-        if !crate::map_art::icon_scaled(&draw,pos,node.kind,if enabled||visited{1.0}else{0.8}*fade,zoom){glyph(&draw, pos, node.kind, color);}
+        let boss_drawn = if node.kind == NodeKind::Boss {
+            let roster = crate::enemies::node_roster(run, id);
+            let boss_name = crate::enemies::debug_group_name(&roster);
+            crate::map_art::boss_icon_scaled(&draw, pos, &boss_name, if enabled||visited{1.0}else{0.88}*fade, zoom)
+        } else {
+            false
+        };
+        if !boss_drawn && !crate::map_art::icon_scaled(&draw,pos,node.kind,if enabled||visited{1.0}else{0.8}*fade,zoom){glyph(&draw, pos, node.kind, color);}
         // 节点下方的小牌子：当前位置（深绿底）、最终试炼（深墨底），不再把字直接压在纸和图标上
         let plate=|label:&str,dy:f32,fill:ImColor32| {
             let tw=ui.calc_text_size(crate::i18n::t(label))[0];let (w,h)=(tw+18.0,ui.text_line_height()+6.0);let y=pos[1]+dy;

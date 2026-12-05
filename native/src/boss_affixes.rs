@@ -8,7 +8,10 @@ pub const FIRST:i32=9620000;
 const ROT_BUILDUP:i32=FIRST+42;const ENVY:i32=FIRST+70;const PRIDE:i32=FIRST+80;const SHIELD:i32=FIRST+90;pub(crate) const REBORN:i32=FIRST+95;
 /// 迅猛、荆棘的常驻光效，吸血回血时的闪光
 const SWIFT:i32=FIRST+50;const THORNED:i32=FIRST+60;const LEECH_FLASH:i32=FIRST+65;
-const EFFECTS:[i32;13]=[FIRST,FIRST+10,FIRST+20,FIRST+30,FIRST+40,ROT_BUILDUP,ENVY,PRIDE,SHIELD,REBORN,SWIFT,THORNED,LEECH_FLASH];
+/// 命定之死的：Boss 生命上限 -20% 与红黑火光效；弱档（29520+6850）与强档（29521+29515）
+const DD_AURA:i32=FIRST+110;const DD_WEAK_CAP:i32=FIRST+111;const DD_WEAK_DOT:i32=FIRST+112;
+const DD_STRONG_CAP:i32=FIRST+113;const DD_STRONG_DOT:i32=FIRST+114;
+const EFFECTS:[i32;18]=[FIRST,FIRST+10,FIRST+20,FIRST+30,FIRST+40,ROT_BUILDUP,ENVY,PRIDE,SHIELD,REBORN,SWIFT,THORNED,LEECH_FLASH,DD_AURA,DD_WEAK_CAP,DD_WEAK_DOT,DD_STRONG_CAP,DD_STRONG_DOT];
 /// 苦难律法「词条强化」用的强化版效果：坚毅、铁壁、狂暴、再生、嫉妒、傲慢（各自的编号 +1）
 const EMPOWERED:[i32;6]=[FIRST+1,FIRST+11,FIRST+21,FIRST+31,ENVY+1,PRIDE+1];
 /// 由运行时计算的词条数值；词条强化时换成 STRONG
@@ -39,12 +42,14 @@ const BAR_MARKER_V3:i32=FIRST+97;
 const BAR_MARKER_V4:i32=FIRST+100;
 const BAR_MARKER_V5:i32=FIRST+101;
 const BAR_MARKER_V6:i32=FIRST+102;
+const BAR_MARKER_V7:i32=FIRST+103;
 static BAR_NAMES:std::sync::atomic::AtomicU8=std::sync::atomic::AtomicU8::new(0);
-/// 名称资源版本：1 最早组合，2 扩展组合，3 追加 Boss，4 精英，5 适应，6 预算调整新增组合（260..）
+/// 名称资源版本：1 最早组合，2 扩展组合，3 追加 Boss，4 精英，5 适应，6 预算调整新增组合（260..），7 命定之死的
 fn bar_names_version()->u8 {
     let known=BAR_NAMES.load(std::sync::atomic::Ordering::Relaxed);
-    if known==6 {return 6;}
-    let version=unsafe {SoloParamRepository::instance()}.map_or(0,|p|if p.get::<SpEffectParam>(BAR_MARKER_V6 as u32).is_some(){6}
+    if known==7 {return 7;}
+    let version=unsafe {SoloParamRepository::instance()}.map_or(0,|p|if p.get::<SpEffectParam>(BAR_MARKER_V7 as u32).is_some(){7}
+        else if p.get::<SpEffectParam>(BAR_MARKER_V6 as u32).is_some(){6}
         else if p.get::<SpEffectParam>(BAR_MARKER_V5 as u32).is_some(){5}
         else if p.get::<SpEffectParam>(BAR_MARKER_V4 as u32).is_some(){4}
         else if p.get::<SpEffectParam>(BAR_MARKER_V3 as u32).is_some(){3}
@@ -63,10 +68,11 @@ pub fn bar_name(affixes:&[Affix],name:i32)->i32 {
     if affixes.is_empty() {return name;}
     let version=bar_names_version();
     if affixes.contains(&Affix::Adaptive)&&version<5 {return name;}
+    if affixes.contains(&Affix::DestinedDeath)&&version<7 {return name;}
     let index=erdtree_tower::boss_affixes::combos().iter().position(|c|c==affixes);
     if index.is_some_and(|i|i>=erdtree_tower::boss_affixes::PRE_COST_V6_COMBOS)&&version<6 {return name;}
     let late=name-super::enemies::BOSS_NAME_FIRST>=erdtree_tower::boss_affixes::LATE_BOSS_FIRST;
-    let covered=if late {version>=3}else{match version {2..=6=>true,1=>index.is_some_and(|i|i<erdtree_tower::boss_affixes::legacy_combos()),_=>false}};
+    let covered=if late {version>=3}else{match version {2..=7=>true,1=>index.is_some_and(|i|i<erdtree_tower::boss_affixes::legacy_combos()),_=>false}};
     if !covered {return name;}
     erdtree_tower::boss_affixes::bar_name(affixes,name,super::enemies::BOSS_NAME_FIRST).unwrap_or(name)
 }
@@ -74,6 +80,7 @@ pub fn elite_bar_name(affixes:&[Affix],name:i32)->i32 {
     let version=bar_names_version();
     if affixes.is_empty()||version<4 {return name;}
     if affixes.contains(&Affix::Adaptive)&&version<5 {return name;}
+    if affixes.contains(&Affix::DestinedDeath)&&version<7 {return name;}
     let index=erdtree_tower::boss_affixes::combos().iter().position(|c|c==affixes);
     if index.is_some_and(|i|i>=erdtree_tower::boss_affixes::PRE_COST_V6_COMBOS)&&version<6 {return name;}
     erdtree_tower::boss_affixes::pool_bar_name(affixes,name,super::enemies::POOL_NAME_FIRST)
@@ -83,7 +90,7 @@ pub fn elite_bar_name(affixes:&[Affix],name:i32)->i32 {
 fn resident(affix:Affix,empowered:bool)->Option<i32> {
     let strong=i32::from(empowered);
     match affix {Affix::Stalwart=>Some(FIRST+strong),Affix::Bulwark=>Some(FIRST+10+strong),Affix::Frenzied=>Some(FIRST+20+strong),
-        Affix::Rot=>Some(FIRST+40),Affix::Swift=>Some(SWIFT),Affix::Thorned=>Some(THORNED),_=>None}
+        Affix::Rot=>Some(FIRST+40),Affix::Swift=>Some(SWIFT),Affix::Thorned=>Some(THORNED),Affix::DestinedDeath=>Some(DD_AURA),_=>None}
 }
 fn regeneration_effect(empowered:bool,authority:bool,quiet:Duration)->Option<i32> {
     (authority&&quiet>=Duration::from_secs(3)).then_some(FIRST+30+i32::from(empowered))
@@ -106,8 +113,8 @@ pub fn validate(empowered:bool)->Result<(),String> {
 struct Foe {handle:FieldInsHandle,hp:i32,hurt:Instant,proud:bool,reborn:bool}
 /// 联机：各端记录本机玩家的实际受击，房主按新增命中结算对应 Boss 的吸血。
 #[derive(Default)]
-pub struct Fight {key:Option<(u64,u8,usize)>,affixes:Vec<Affix>,empowered:bool,foes:Vec<Foe>,flasks:Option<u8>,shield_at:Option<Instant>,shield_until:Option<Instant>,rot_at:Option<Instant>,missing:bool,player_hp:Option<i32>,
-    leech:super::leech::Tracker,leech_deltas:erdtree_tower::leech::Deltas,drinks:erdtree_tower::party_law::DrinkDeltas,
+pub struct Fight {key:Option<(u64,u8,usize)>,affixes:Vec<Affix>,empowered:bool,foes:Vec<Foe>,flasks:Option<u8>,shield_at:Option<Instant>,shield_until:Option<Instant>,rot_at:Option<Instant>,dd_at:Option<Instant>,missing:bool,player_hp:Option<i32>,
+    leech:super::leech::Tracker,leech_deltas:erdtree_tower::leech::Deltas,dd_deltas:erdtree_tower::leech::Deltas,drinks:erdtree_tower::party_law::DrinkDeltas,
     /// 荆棘：最近的自己（与自己召唤物）弹体的位置，用来判断伤害是不是远程打的
     bullets:Vec<(Instant,[f32;3])>,adaptation:super::adaptation::Tracker}
 /// 一次伤害的反弹量：远程减半
@@ -143,11 +150,15 @@ impl Fight {
             self.adaptation.sync(world,handles);
         }
         let mut leech_hits=Vec::new();
-        if self.affixes.contains(&Affix::Leeching)&&let Some(key)=self.key {
+        let mut dd_hits=0u64;
+        if (self.affixes.contains(&Affix::Leeching)||self.affixes.contains(&Affix::DestinedDeath))&&let Some(key)=self.key {
             self.leech.sync(world,key,handles);
-            if authority {
+            if self.affixes.contains(&Affix::Leeching)&&authority {
                 if let Some(local)=super::leech::report() {leech_hits.extend(self.leech_deltas.take(key,0,&local));}
                 for (player,report) in hits {leech_hits.extend(self.leech_deltas.take(key,*player,report));}
+            }
+            if self.affixes.contains(&Affix::DestinedDeath)&&let Some(local)=super::leech::report() {
+                dd_hits=self.dd_deltas.take(key,0,&local).into_iter().fold(0u64,|n,(_,c)|n.saturating_add(c));
             }
         }
         let now=Instant::now();let tuning=self.tuning();
@@ -230,6 +241,13 @@ impl Fight {
         if self.affixes.contains(&Affix::Rot)&&taken>0&&self.rot_at.is_none_or(|at|now>=at) {
             for _ in 0..tuning.rot_per_hit {player.chr_ins.apply_speffect(ROT_BUILDUP,true);}
             self.rot_at=Some(now+Duration::from_millis(400));
+        }
+        // 命定之死的：仅由 Boss 真实命中触发（排除自身灼烧掉血循环），常规挂弱档、词条强化挂强档；0.4 秒防多段重复
+        if self.affixes.contains(&Affix::DestinedDeath)&&dd_hits>0&&self.dd_at.is_none_or(|at|now>=at) {
+            let (cap,dot)=if self.empowered {(DD_STRONG_CAP,DD_STRONG_DOT)}else{(DD_WEAK_CAP,DD_WEAK_DOT)};
+            player.chr_ins.apply_speffect(cap,true);
+            player.chr_ins.apply_speffect(dot,true);
+            self.dd_at=Some(now+Duration::from_millis(400));
         }
     }
 }

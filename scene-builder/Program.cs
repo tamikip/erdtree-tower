@@ -107,6 +107,7 @@ if(args.Length==4&&args[3] is "ember-spell-patch" or "ember-spell-verify") {Embe
 if(args.Length==4&&args[3]=="golden-shield-patch") {BossAffixAssets.PatchGolden(args[2],args[1]);return;}
 if(args.Length==4&&args[3]=="skill-damage-fix") {SkillDamageFixAssets.Patch(args[2],args[1]);return;}
 if(args.Length==4&&args[3]=="armor-prefix-patch") {ArmorPrefixAssets.Patch(args[2],args[1]);return;}
+if(args.Length==4&&args[3]=="spirit-durability-patch") {SpiritDurabilityAssets.Patch(args[2],args[1]);return;}
 if(args.Length==4&&args[3]=="weapon-mechanic-patch") {WeaponMechanicAssets.Patch(args[2],args[1]);return;}
 if(args.Length==4&&args[3]=="affix-defense-patch") {AffixDefenseAssets.Patch(args[2],args[1]);return;}
 if(args.Length==4&&args[3]=="portal-minimal-patch") {

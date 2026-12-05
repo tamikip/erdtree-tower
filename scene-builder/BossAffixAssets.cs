@@ -39,10 +39,18 @@ static class BossAffixAssets {
         // 黄金律法的护盾：同时挂三个原版金色护体光效（黄金壁垒、黄金雷电附加、黄金誓言），比单个黄金誓言醒目
         (First+90,"Tower boss affix golden shield",0,[("effectEndurance",5f),..All(Cuts,0.4f),("vfxId",9620090),("vfxId1",9620091),("vfxId2",1660000)]),
         (First+95,"Tower boss affix reborn",0,[("effectEndurance",3f),("vfxId",1643000)]),
+        // 命定之死的：Boss 生命上限 -20% 且缠绕红黑火光效；玩家受击挂弱档（29520 -5%/20s + 6850 2s 灼烧）或强档（29521 -20%/20s + 29515 3s 灼烧）
+        (First+110,"Tower boss affix destined death aura",0,[("maxHpRate",0.8f),("vfxId",9012)]),
+        (First+111,"Tower boss affix destined death weak cap (self)",29520,[("effectTargetSelf",1),("effectTargetSelfTarget",1)]),
+        (First+112,"Tower boss affix destined death weak dot (self)",6850,[("effectTargetSelf",1),("effectTargetSelfTarget",1)]),
+        (First+113,"Tower boss affix destined death strong cap (self)",29521,[("effectTargetSelf",1),("effectTargetSelfTarget",1)]),
+        (First+114,"Tower boss affix destined death strong dot (self)",29515,[("effectTargetSelf",1),("effectTargetSelfTarget",1)]),
     ];
     static PARAM.Row Create(PARAM effects,(int id,string name,int kind,(string,object)[] fields) spec) {
         PARAM.Row row;
-        if(spec.kind==3) {
+        if(spec.kind>=1000) {
+            row=new PARAM.Row(effects.Rows.Single(r=>r.ID==spec.kind)){ID=spec.id,Name=spec.name};
+        } else if(spec.kind==3) {
             row=new PARAM.Row(effects.Rows.Single(r=>r.ID==VanillaRot)){ID=spec.id,Name=spec.name};
         } else if(spec.kind==2) {
             row=new PARAM.Row(effects.Rows.Single(r=>r.ID==321300)){ID=spec.id,Name=spec.name};
@@ -65,7 +73,7 @@ static class BossAffixAssets {
         foreach(var spec in Rows) {
             var row=effects.Rows.Single(r=>r.ID==spec.id);var expected=Create(effects,spec);
             foreach(var cell in expected.Cells)if(!System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(cell.Value,row[cell.Def.InternalName].Value))throw new Exception($"Boss affix effect mismatch: {spec.id} {cell.Def.InternalName}");
-            if(spec.kind!=1&&spec.kind!=3&&Convert.ToInt32(row["spCategory"].Value)!=0)throw new Exception($"Boss affix effect must not share a stacking category: {spec.id}");
+            if(spec.kind!=1&&spec.kind!=3&&spec.kind<1000&&Convert.ToInt32(row["spCategory"].Value)!=0)throw new Exception($"Boss affix effect must not share a stacking category: {spec.id}");
         }
     }
     public static void Patch(string input,string output) {

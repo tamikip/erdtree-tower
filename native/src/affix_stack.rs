@@ -64,12 +64,18 @@ fn weapon_instance_for(data:&PlayerGameData,slot:usize,id:u32)->Option<WeaponIns
                 ..Default::default()
             };
             if let Some(prefix) = roll.prefix {
-                result.mask |= 1 << prefix.kind();
+                let kind = prefix.kind();
+                if kind < 16 {
+                    result.mask |= 1 << kind;
+                }
             }
             for (dest, effect) in result.effects.iter_mut().zip(roll.effects) {
                 *dest = effect;
                 if effect >= 9875100 {
-                    result.mask |= 1 << ((effect - 9875100) / 4);
+                    let kind = (effect - 9875100) / 4;
+                    if kind < 16 {
+                        result.mask |= 1 << kind;
+                    }
                     result.tier = ((effect - 9875100) % 4) as u8;
                 }
             }

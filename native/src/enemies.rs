@@ -535,12 +535,12 @@ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
         assert!(survival_roster_in(seed,3,layer,act,party).iter().all(|e|!e.extended));
     }}}}
 }
-const SECOND_ACT_ELITES:[i32;2]=[950000056,950000064];
+const SECOND_ACT_ELITES:[i32;3]=[950000056,950000064,950000074];
 fn map_source_act(enemy:&Enemy)->u8 {
     if enemy.kind==NodeKind::Elite&&(enemy.act==2&&SECOND_ACT_ELITES.contains(&(enemy.npc-1))||enemy.act==3&&enemy.npc==950000109) {1}else{enemy.act}
 }
 fn encounter_act(e:&Enemy)->u8 {
-    match (e.npc-950000000)/2 {93|94|103=>1,28|32|111|114=>2,54|98|144=>3,_=>e.act}
+    match (e.npc-950000000)/2 {93|94|103=>1,28|32|37|111|114=>2,54|98|144=>3,_=>e.act}
 }
 fn elite_only(e:&Enemy)->bool {
     static INDICES:LazyLock<std::collections::HashSet<i32>>=LazyLock::new(||include_str!("../../scene-assets/elite-only-bosses.txt").lines().map(|s|s.parse().expect("Invalid elite index")).collect());
@@ -589,7 +589,39 @@ fn encounter_allowed(kind:NodeKind,id:usize)->bool {
     BOSSES.iter().any(|(group,e)|*group==id&&boss_eligible(kind,e))
 }
 /// 调试菜单：所有还会抽到的怪物池敌人
-pub fn debug_pool()->Vec<Enemy> {POOLS.iter().copied().filter(|e|!e.retired).collect()}
+pub fn debug_pool()->&'static [Enemy] {
+    static LIST:LazyLock<Vec<Enemy>>=LazyLock::new(|| {
+        let mut entries:Vec<_>=field_pool().filter(|e|!e.retired).collect();
+        for (_,e) in BOSSES.iter().filter(|(_,e)|!e.retired) {
+            let pest=matches!(e.npc,950000202|950000204);
+            if elite_only(e)||pest {
+                let name=if e.npc==950000122 {"熔炉骑士"}else{e.name};
+                entries.push(Enemy{act:if pest{2}else{encounter_act(e)},kind:NodeKind::Elite,npc:e.npc+1,bar:0,name,..*e});
+            }
+        }
+        entries.sort_by_key(|e|(e.act,debug_tier(e),e.name,e.npc));
+        entries
+    });
+    &LIST
+}
+pub fn debug_tier(e:&Enemy)->usize {
+    match e.kind {
+        NodeKind::Monster=>1,
+        NodeKind::Elite if ordinary_strong(e)||matches!(e.npc,950000203|950000205)=>2,
+        NodeKind::Elite=>3,
+        _=>4,
+    }
+}
+#[test]
+fn debug_monsters_cover_field_enemies_and_promoted_elites() {
+    let list=debug_pool();
+    for e in field_pool().filter(|e|!e.retired) {assert!(list.contains(&e));}
+    assert!(list.iter().any(|e|e.npc==950000075&&e.act==2&&debug_tier(e)==3));
+    assert!(list.iter().any(|e|e.npc==950000187&&e.act==1&&debug_tier(e)==3));
+    for npc in [950000203,950000205] {assert!(list.iter().any(|e|e.npc==npc&&e.act==2&&debug_tier(e)==2));}
+    let counts=[1,2,3,4].map(|tier|list.iter().filter(|e|debug_tier(e)==tier).count());
+    println!("Debug monster counts by tier: {counts:?}");
+}
 /// 调试菜单：每组 Boss 战（同一组的所有部件）
 fn godskin_duo()->Vec<Enemy> {
     [105,99].into_iter().map(|i|BOSSES[i].1).collect()
@@ -984,6 +1016,24 @@ mod tests {
             }
             assert!(seen,"missing act {act} {kind:?} {name}, party={networked}");
         }}
+    }
+    #[test]
+    fn crucible_knight_moves_to_act_two_and_keeps_its_party_slot() {
+        for party in [false, true] {
+            let mut found = false;
+            for act in 1..=3 {
+                for ordinal in 0..180 {
+                    let group = boss_roster(NodeKind::Elite, 91, ordinal, act, party);
+                    for e in group.iter().filter(|e| e.npc == 950000075) {
+                        assert_eq!(act, 2);
+                        assert_eq!(map_source_act(e), 1);
+                        assert!(map_entities(&[*e]).is_ok());
+                        found = true;
+                    }
+                }
+            }
+            assert!(found);
+        }
     }
     #[test]
     fn zamor_and_runebear_join_late_act_two_pairs_with_existing_party_entities() {
