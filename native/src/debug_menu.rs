@@ -1,7 +1,7 @@
 // 调试菜单：开启调试后由快捷键打开。普通命令仅单人；Boss 测试由房主在全员同意调试后同步发起。
 use std::{collections::VecDeque,sync::{LazyLock,Mutex,atomic::{AtomicBool,Ordering}}};
 use hudhook::imgui::{Condition,Ui};
-use erdtree_tower::{NodeKind,Run,contracts::Kind,embers::Ember,law::{Law,NODES}};
+use erdtree_tower::{Run,contracts::Kind,embers::Ember,law::{Law,NODES}};
 use crate::enemies::Enemy;
 
 pub enum Command {EventTest(erdtree_tower::events::Draw),MausoleumTest,BossTest(u16),RadahnTest,EndBossTest,ChainTest(u32),Jump(usize),Act(u8),Oath(Kind,u8),Ember(Ember,bool),Law(Law),Item(u32),SpiritItem(u32),Heal,Runes(u32),Cheats(bool,bool),InstantBreak(bool),AshProbe}
@@ -213,7 +213,7 @@ impl Bout {
 }
 
 #[derive(Default)]
-pub struct Menu {enemy_filter:String,item_query:String,items:Vec<(u32,String)>,searched:String,count:i32}
+pub struct Menu {enemy_filter:String,boss_filter:String,enemy_act:usize,enemy_tier:usize,item_query:String,items:Vec<(u32,String)>,searched:String,count:i32}
 const LEVELS:[&str;4]=["无","I","II","III"];
 impl Menu {
     pub fn draw(&mut self,ui:&Ui,view:Option<&crate::runtime::View>) {
@@ -226,12 +226,13 @@ impl Menu {
             let Some(run)=view.run.as_ref() else {ui.text(crate::i18n::t("尚未开始旅程：在大赐福开始新局后再使用"));return;};
             ui.text(crate::i18n::t(format!("第 {} 幕 · 已走 {} 层 · {:?}{}",run.act,run.visited.len(),run.phase,if run.debug{" · 调试旅程"}else{""})));
             if let Some(_bar)=ui.tab_bar("##debug-tabs") {
-                if let Some(_tab)=ui.tab_item("固有战技测试") {crate::ashes::draw_tab(ui,&mut ||send(Command::AshProbe),&mut |id|send(Command::Item(id)));}
+                if let Some(_tab)=ui.tab_item(crate::i18n::t("怪物")) {self.monsters(ui);}
                 if let Some(_tab)=ui.tab_item("Boss") {self.boss_tests(ui,view,run);}
                 if let Some(_tab)=ui.tab_item("骨灰") {self.spirit_tests(ui,view,run);}
                 if let Some(_tab)=ui.tab_item("战斗") {self.combat(ui,run);}
                 if let Some(_tab)=ui.tab_item("构筑") {self.build(ui,run);}
                 if let Some(_tab)=ui.tab_item("物品") {self.items(ui);}
+                if let Some(_tab)=ui.tab_item("固有战技测试") {crate::ashes::draw_tab(ui,&mut ||send(Command::AshProbe),&mut |id|send(Command::Item(id)));}
                 if let Some(_tab)=ui.tab_item("状态") {self.state(ui,run);}
                 if let Some(_tab)=ui.tab_item("界面预览") {
                     ui.text_wrapped(crate::i18n::t("只打开界面看效果，不改变旅程进度。"));
@@ -303,14 +304,14 @@ impl Menu {
             let _disabled=ui.begin_disabled(role==2);
             if ui.button(crate::i18n::t("结束测试，返回大赐福")) {send(Command::EndBossTest);}
         }
-        ui.separator();ui.input_text(crate::i18n::t("搜索 Boss"),&mut self.enemy_filter).build();ime_here(ui);
+        ui.separator();ui.input_text(crate::i18n::t("搜索 Boss"),&mut self.boss_filter).build();ime_here(ui);
         let groups=crate::enemies::debug_encounters();
         ui.text(crate::i18n::t(format!("共 {} 个 Boss 组合；多实体组合整组测试",groups.len())));
         let ready=role!=2&&run.phase==erdtree_tower::Phase::Map&&!view.travelling&&!view.busy;
         ui.child_window("##boss-tests").size([0.0,0.0]).build(|| {
             for (index,group) in groups.iter().enumerate() {
                 let names=crate::enemies::debug_group_name(group);
-                if !crate::i18n::matches(&names,&self.enemy_filter){continue;}
+                if !crate::i18n::matches(&names,&self.boss_filter){continue;}
                 let available=crate::enemies::boss_test_allowed(group,party,erdtree_tower::dlc::enemies_allowed());
                 let _disabled=ui.begin_disabled(!ready||available.is_err());
                 if ui.button(crate::i18n::t(format!("测试##boss-test-{index}"))){send(Command::BossTest(index as u16));}
@@ -335,23 +336,39 @@ impl Menu {
                 }
             }
         });
-        ui.separator();
+    }
+    fn monsters(&mut self,ui:&Ui) {
+        let party=PARTY_ROLE.load(Ordering::Relaxed)!=0;
+        let dlc=erdtree_tower::dlc::enemies_allowed();
+        if party {ui.text_wrapped(crate::i18n::t("指定下一场敌人仅限单人。联机 Boss 测试请到 Boss 页。"));}
+        let _single=ui.begin_disabled(party);
         ui.text(crate::i18n::t(format!("下一场战斗的敌人：{}",pending_roster().unwrap_or_else(||"按路线正常抽取".into()))));
         if ui.small_button(crate::i18n::t("恢复正常抽取")) {if let Ok(mut roster)=ROSTER.lock(){*roster=None;}if let Ok(mut bout)=BOUT.lock(){*bout=None;}}
         if self.count<1 {self.count=1;}
         ui.set_next_item_width(120.0);ui.input_int("数量",&mut self.count).build();self.count=self.count.clamp(1,4);
         ui.set_next_item_width(240.0);ui.input_text(crate::i18n::t("筛选##enemy"),&mut self.enemy_filter).build();ime_here(ui);
         let filter=self.enemy_filter.trim().to_owned();
+        const TIERS:[&str;5]=["全部类型","弱怪","强敌","精英","Boss"];
+        ui.set_next_item_width(130.0);
+        ui.combo_simple_string("##enemy-act",&mut self.enemy_act,&["全部幕","第一幕","第二幕","第三幕"].map(crate::i18n::t));
+        ui.same_line();ui.set_next_item_width(130.0);
+        ui.combo_simple_string("##enemy-tier",&mut self.enemy_tier,&TIERS.map(crate::i18n::t));
         ui.child_window("##debug-enemies").size([0.0,0.0]).build(|| {
             ui.text_colored([0.7,0.7,0.7,1.0],crate::i18n::t("怪物池"));
-            for enemy in crate::enemies::debug_pool().into_iter().filter(|e|crate::i18n::matches(e.name,&filter)) {
-                let tier=match enemy.kind {NodeKind::Monster=>"普通",NodeKind::Elite=>"强敌",_=>"Boss"};
-                let label=format!("第{}幕 {tier} {}{}##pool-{}",enemy.act,enemy.name,if enemy.dlc{"（DLC）"}else{""},enemy.npc);
+            for &enemy in crate::enemies::debug_pool() {
+                let kind=crate::enemies::debug_tier(&enemy);
+                if self.enemy_act!=0&&self.enemy_act!=usize::from(enemy.act)||self.enemy_tier!=0&&self.enemy_tier!=kind||!crate::i18n::matches(enemy.name,&filter){continue;}
+                let tier=TIERS[kind];
+                let _dlc=ui.begin_disabled(enemy.dlc&&!dlc);
+                let label=format!("第{}幕 {tier} {}{}##pool-{}-{}",enemy.act,enemy.name,if enemy.dlc{"（DLC）"}else{""},enemy.act,enemy.npc);
                 if ui.selectable(crate::i18n::t(label)) {set_roster(vec![enemy;self.count as usize]);}
             }
+            if self.enemy_tier!=0&&self.enemy_tier!=4{return;}
             ui.text_colored([0.7,0.7,0.7,1.0],crate::i18n::t("Boss 组（整组生成）"));
             for (index,parts) in crate::enemies::debug_encounters().into_iter().enumerate() {
                 if PARTY_ROLE.load(Ordering::Relaxed)==0&&crate::enemies::party_only_group(&parts){continue;}
+                if self.enemy_act!=0&&self.enemy_act!=usize::from(parts[0].act){continue;}
+                let _dlc=ui.begin_disabled(!dlc&&parts.iter().any(|e|e.dlc));
                 let name=crate::enemies::debug_group_name(&parts);
                 if !crate::i18n::matches(&name,&filter) {continue;}
                 let trial=if parts[0].retired {"（试验）"}else{""};

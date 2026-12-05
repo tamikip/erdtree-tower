@@ -24,7 +24,7 @@ use eldenring::cs::{
     BehaviorParam_PC, Bullet, CSBulletManager, ChrAsmArmStyle, ChrAsmHand, ChrIns, ChrInsExt,
     EquipParamAccessory, EquipParamGoods, EquipParamProtector, EquipParamWeapon, FieldInsHandle,
     ItemCategory, Magic, NpcParam, PlayerGameData, PlayerIns, ResistCorrectParam,
-    SoloParamRepository, WorldChrMan,
+    SoloParam, SoloParamRepository, WorldChrMan,
 };
 use eldenring::fd4::FD4TaskData;
 use eldenring::param::RESIST_CORRECT_PARAM_ST;
@@ -494,6 +494,9 @@ pub fn ensure_vanilla_weapon_scaling() {
         return;
     };
 
+    if repo.solo_param_holders[EquipParamWeapon::INDEX as usize].get_res_cap(0).is_none() {
+        return;
+    }
     let mut vanilla: HashMap<u32, ([f32; 5], i32)> = HashMap::new();
     for (id, row) in repo.rows::<EquipParamWeapon>() {
         if id < 100_000_000 {
@@ -599,7 +602,51 @@ struct CombatTrack {
 }
 
 #[derive(Default)]
+struct ChargeTrace {
+    held: bool,
+    start: Option<Instant>,
+    last: Option<(i32, bool, bool, bool, u32, bool)>,
+}
+
+impl ChargeTrace {
+    fn sample(&mut self, player: &PlayerIns, now: Instant, desired: f32, written: bool, clear: bool) {
+        let chr = &player.chr_ins;
+        let input = &chr.modules.action_request;
+        let held = input.action_requests.r2() || input.action_timers.r2 > 0.0;
+        if held && !self.held {
+            self.start = Some(now);
+            self.last = None;
+            let asm = &player.chr_asm;
+            let right = asm.equipment.active_weapon_slot(ChrAsmHand::Right);
+            let tier = active_weapon_trait_tier(player, QUICK_CHARGE_KIND);
+            crate::log(format!("CHARGE_TRACE press right={} quick_charge_tier={tier:?} steady_tier={:?}", asm.equipment_param_ids[right], super::armor_mechanics::tier(player, ArmorPrefix::Steady)));
+        }
+        self.held = held;
+        let Some(start) = self.start else { return };
+        let elapsed = now.duration_since(start).as_millis();
+        if elapsed > 5000 {
+            self.start = None;
+            return;
+        }
+        let time = &chr.modules.time_act;
+        let anim = time.anim_queue.get(time.read_idx as usize).map_or(-1, |a| a.anim_id);
+        let effect = chr.special_effect.entries().any(|e| e.param_id == 100280);
+        let request = input.action_requests.r2();
+        let state = (anim, held, request, effect, desired.to_bits(), written);
+        if self.last != Some(state) {
+            let matched = effect || (request && is_heavy_charge_anim(anim));
+            let speed = chr.modules.behavior.animation_speed;
+            crate::log(format!("CHARGE_TRACE t_ms={elapsed} anim={anim} held={held} r2_request={request} hold_s={:.3} effect100280={effect} charge_match={matched} clear={clear} desired={desired:.3} speed={speed:.3} wrote={written}", input.action_timers.r2));
+            self.last = Some(state);
+        }
+    }
+}
+
+#[derive(Default)]
 struct Engine {
+    charge_trace: ChargeTrace,
+    charge_request: Option<(FieldInsHandle, i32, f32)>,
+    charge_write: Option<(usize, f32, f32)>,
     owner: Option<FieldInsHandle>,
     unseen: UnseenState,
     plague: PlagueState,
@@ -651,7 +698,47 @@ pub fn begin_frame(world: &mut WorldChrMan) {
     });
 }
 
-/// 在本帧结尾应用或清理见切敌人减速
+/// Set the character playback rate before the engine prepares the character's animation update.
+pub fn charge_before_behavior(_: &FD4TaskData) {
+    with_engine(|eng| {
+        let Some((owner, anim, rate)) = eng.charge_request.take() else { return };
+        let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else { return };
+        let Some(player) = world.main_player.as_mut() else { return };
+        let chr = &mut player.chr_ins;
+        if chr.field_ins_handle != owner || chr.modules.as_ptr().is_null() { return; }
+        let modules = &mut chr.modules;
+        if modules.behavior.as_ptr().is_null() || modules.time_act.as_ptr().is_null() { return; }
+        let time = &modules.time_act;
+        if !time.anim_queue.get(time.read_idx as usize).is_some_and(|a| a.anim_id == anim) { return; }
+        let speed = &mut modules.behavior.animation_speed;
+        let base = *speed;
+        if !base.is_finite() || base <= 0.0 { return; }
+        *speed = base * rate;
+        eng.charge_write = Some((speed as *mut f32 as usize, base, *speed));
+    });
+}
+
+pub fn charge_after_behavior(_: &FD4TaskData) {
+    with_engine(|eng| {
+        let Some((addr, base, applied)) = eng.charge_write.take() else { return };
+        let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else { return };
+        let Some(player) = world.main_player.as_mut() else { return };
+        if player.chr_ins.modules.as_ptr().is_null() || player.chr_ins.modules.behavior.as_ptr().is_null() { return; }
+        let m = &mut player.chr_ins.modules;
+        let speed = &mut m.behavior.animation_speed;
+        if speed as *mut f32 as usize == addr {
+            let after = *speed;
+            if after == applied { *speed = base; }
+            if eng.charge_trace.start.is_some() && !m.time_act.as_ptr().is_null() {
+                let t = &m.time_act;
+                if let Some(a) = t.anim_queue.get(t.read_idx as usize) {
+                    crate::log(format!("CHARGE_PLAYBACK anim={} play_s={:.4} base={base:.3} applied={applied:.3} after={after:.3}", a.anim_id, a.play_time));
+                }
+            }
+        }
+    });
+}
+
 pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
     with_engine(|eng| {
         let now = Instant::now();
@@ -718,6 +805,7 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
         });
 
         if clear {
+            eng.charge_request = None;
             eng.mikiri_until = None;
             eng.mikiri_ward_until = None;
             eng.leap_until = None;
@@ -744,6 +832,14 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
                 eng.player_speed_written = Some((before, *cur));
             }
         }
+        static TRACE: OnceLock<bool> = OnceLock::new();
+        if *TRACE.get_or_init(|| crate::options::dir().join("charge-trace.enable").is_file()) {
+            if let Some(player) = world.main_player.as_ref().filter(|p| p.chr_ins.modules.data.hp > 0) {
+                eng.charge_trace.sample(player, now, eng.player_speed_desired, eng.player_speed_written.is_some(), clear);
+            } else {
+                eng.charge_trace = ChargeTrace::default();
+            }
+        }
     });
 }
 
@@ -751,6 +847,7 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
 pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run: bool) {
     let now = Instant::now();
     with_engine(|eng| {
+        eng.charge_request = None;
         let has = |e: Ember| in_active_run && held_embers.contains(&e);
         eng.unseen.sync(has(Ember::Unseen), now);
         eng.plague.sync(world, has(Ember::Plague), now);
@@ -871,7 +968,7 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
             let weapon = active_weapon_trait_tier(player, QUICK_CHARGE_KIND).map(weapon_rolls::quick_charge_rate);
             let armor = super::armor_mechanics::tier(player, ArmorPrefix::Steady).map(|t| 1.0 / (1.0 - ArmorPrefix::Steady.value(t) / 100.0));
             if let Some(rate) = weapon.into_iter().chain(armor).reduce(f32::max) {
-                mult *= rate;
+                eng.charge_request = Some((handle, anim_id, rate));
             }
         }
         // 转念（k=12）
