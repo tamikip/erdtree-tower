@@ -740,19 +740,27 @@ static SESSION_PATH: LazyLock<Mutex<Option<std::path::PathBuf>>> = LazyLock::new
 fn record(run: &Run) {
     if let Err(error)=record_checked(run){super::log(format!("Session recording failed: {error}"));}
 }
+fn write_synced(path:&std::path::Path,tmp:&std::path::Path,bytes:&[u8])->std::io::Result<()> {
+    use std::io::Write;
+    let mut file=std::fs::File::create(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(tmp,path)
+}
 fn record_fp(fp:i32) {
     static LAST:Mutex<Option<(std::path::PathBuf,i32)>>=Mutex::new(None);
     let Some(path)=SESSION_PATH.lock().ok().and_then(|p|p.clone()).map(|p|p.with_extension("fp")) else{return;};
     let Ok(mut last)=LAST.lock() else{return;};
     if last.as_ref().is_some_and(|(p,v)|*p==path&&*v==fp){return;}
-    if std::fs::write(&path,fp.to_string()).is_ok(){*last=Some((path,fp));}
+    if write_synced(&path,&path.with_extension("fp-tmp"),fp.to_string().as_bytes()).is_ok(){*last=Some((path,fp));}
 }
 pub(super) fn record_checked(run: &Run)->Result<(),String> {
     run.encode().and_then(|data| {
         let path = SESSION_PATH.lock().ok().and_then(|p|p.clone()).unwrap_or_else(||super::LOG_PATH.with_file_name("tower-session.json"));
         let temporary=path.with_extension("tmp");
         if let Ok(player)=unsafe {eldenring::cs::PlayerIns::local_player()} {record_fp(player.chr_ins.modules.data.fp);}
-        std::fs::write(&temporary,data).and_then(|_|std::fs::rename(temporary,path)).map_err(|error|error.to_string())
+        write_synced(&path,&temporary,data.as_bytes()).map_err(|error|error.to_string())
     })
 }
 

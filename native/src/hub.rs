@@ -214,6 +214,8 @@ impl Hub {
         let save=path(owner,"json");
         let explicit_pause=super::suspension::load(owner)?;
         let auto_pause=if explicit_pause.is_none(){super::suspension::load_auto(owner)?}else{None};
+        let tmp_pause=if explicit_pause.is_none()&&auto_pause.is_none(){super::suspension::load_pause_tmp(owner)}else{None};
+        let has_backup=explicit_pause.is_some()||auto_pause.is_some()||tmp_pause.is_some();
         let json_run=if save.exists() {
             let text=std::fs::read_to_string(&save).map_err(|e|e.to_string())?;
             // 职业重做前的旧存档（旧职业或旧职业规则）不再继续：改名备份，按没有存档处理
@@ -225,12 +227,19 @@ impl Hub {
             } else {match Run::decode(&text) {
                 Ok(run)=>Some(run),
                 // 已经结算过的局（倒下 / 登顶）留下的进度文件读不出来时（常见于死亡后立刻强退），不要卡住大赐福：
-                // 只要能确认这局已经结束，就改名备份、按没有存档处理；无法确认的仍报错，避免误清进行中的旅程
+                // 只要能确认这局已经结束，就改名备份、按没有存档处理；
+                // 若有可用的 paused/autosave/pause-tmp 备份，或主存档因掉电/闪退被写成全 0，则改名备份并自动回退恢复，避免永久锁死地图。
                 Err(error)=>match settled_leftover(&text) {
                     Some(reason)=>{
                         let backup=(0..1000).map(|i|save.with_extension(format!("settled-invalid-{i}.json"))).find(|p|!p.exists()).ok_or("已结算旧进度备份数量过多")?;
                         std::fs::rename(&save,&backup).map_err(|e|format!("已结算旧进度备份失败：{e}"))?;
                         super::log(format!("Settled run left an unreadable save ({error}; {reason}); moved to {}",backup.display()));
+                        None
+                    },
+                    None if has_backup||text.bytes().all(|b|b==0||b.is_ascii_whitespace())=>{
+                        let backup=(0..1000).map(|i|save.with_extension(format!("corrupted-{i}.json"))).find(|p|!p.exists()).ok_or("损坏进度备份数量过多")?;
+                        std::fs::rename(&save,&backup).map_err(|e|format!("损坏进度备份失败：{e}"))?;
+                        super::log(format!("Corrupted save ({error}) moved to {}; recovering from backup={has_backup}",backup.display()));
                         None
                     },
                     None=>return Err(error),
@@ -247,10 +256,15 @@ impl Hub {
         if used_auto {
             super::log(format!("PARTY_AUTOSAVE loaded crash-recovery checkpoint owner={owner:?}"));
         }
-        let resume=explicit_pause.or(auto_valid).or(json_run);
+        let tmp_valid=tmp_pause.filter(|_| !path(owner,"reset").exists() && explicit_pause.is_none() && auto_valid.is_none() && json_run.is_none());
+        let used_tmp=tmp_valid.is_some();
+        if used_tmp {
+            super::log(format!("PAUSE_TMP loaded crash-recovery snapshot owner={owner:?}"));
+        }
+        let resume=explicit_pause.or(auto_valid).or(tmp_valid).or(json_run);
         let chosen=std::fs::read_to_string(path(owner,"reset")).or_else(|_|std::fs::read_to_string(path(owner,"class"))).ok().and_then(|s|s.parse().ok()).filter(|a|super::class_from_archetype(*a).is_some()).unwrap_or(if super::class_from_archetype(archetype).is_some(){archetype}else{0});
         let reset=resume.as_ref().is_none_or(|r| matches!(r.phase,Phase::Dead|Phase::Won)) || path(owner,"reset").exists();
-        let paused=!reset&&(path(owner,"paused").exists()||used_auto);
+        let paused=!reset&&(path(owner,"paused").exists()||used_auto||used_tmp);
         let settled=resume.as_ref().is_some_and(|r|matches!(r.phase,Phase::Dead|Phase::Won));
         Ok(Self {active:true,paused,owner,room:None,clock:Instant::now(),warp:WarpGate::default(),reset,start:false,chosen,resume,seed:None,fixed_seed:None,law:Default::default(),endless:false,settled,recovery_return:false})
     }

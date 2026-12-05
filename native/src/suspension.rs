@@ -108,8 +108,15 @@ pub fn load(owner:(u32,i32))->Result<Option<Run>,String> {
     let path=super::hub::path(owner,"paused");
     if !path.exists(){return Ok(None);}
     let text=std::fs::read_to_string(&path).map_err(|e|e.to_string())?;
-    if text.trim().is_empty(){return Ok(None);}
+    if text.trim().is_empty()||text.bytes().all(|b|b==0){return Ok(None);}
     Snapshot::decode(&text,owner).map(Some)
+}
+/// 若进程在原子重命名之前崩溃，`.pause-tmp` 里可能留有一份已刷盘的完好快照
+pub fn load_pause_tmp(owner:(u32,i32))->Option<Run> {
+    let path=super::hub::path(owner,"pause-tmp");
+    let text=std::fs::read_to_string(&path).ok()?;
+    if text.trim().is_empty()||text.bytes().all(|b|b==0){return None;}
+    Snapshot::decode(&text,owner).ok()
 }
 pub fn clear(owner:(u32,i32))->Result<(),String> {
     let path=super::hub::path(owner,"paused");
