@@ -11,8 +11,9 @@ static class EnemyPoolAssets {
         var npcs=Read("NpcParam");var think=Read("NpcThinkParam");var before=npcs.Rows.Count;
         var added=new List<int>();
         // Verified source AI from the DLC map placements; these models share differently numbered AI rows.
-        foreach(var (model,sourceId) in new[]{(5251,52512010),(5061,50600200)}) {
+        foreach(var (model,sourceId,replace) in new[]{(5251,52512010,false),(5061,50600200,false),(5850,58500100,true)}) {
             int id=model*10000;
+            if(replace)think.Rows.RemoveAll(r=>r.ID==id);
             if(!think.Rows.Any(r=>r.ID==id))think.Rows.Add(new PARAM.Row(think.Rows.Single(r=>r.ID==sourceId)){ID=id,Name="Tower DLC AI alias"});
         }
         foreach(var p in File.ReadAllLines(Path.Combine(input,"enemy-pools.txt")).Select(l=>l.Split('|'))) {

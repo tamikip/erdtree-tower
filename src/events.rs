@@ -73,6 +73,7 @@ impl Run {
         if self.event_rules>=5 {weights.push((Draw::Furnace,1));}
         if self.event_rules>=6 {weights.push((Draw::Dance,1));}
         if self.event_rules>=7 {weights.extend([(Draw::EmberFurnace,1),(Draw::SpiritFurnace,1),(Draw::FrenzyAltar,1),(Draw::Survival,1)]);}
+        if self.event_rules>=8 {weights.retain(|(d,_)|*d!=Draw::Locked);}
         let total:u32=weights.iter().map(|(_,w)|w).sum();
         let mut roll=(crate::mix(self.seed^(id as u64).wrapping_mul(0x9e37)^0xe7e27)%total as u64) as u32;
         for (draw,weight) in weights {if roll<weight {return draw;} roll-=weight;}
@@ -236,9 +237,10 @@ mod gamble_tests {
             }
         }
         // 每个事件的实际出现率接近各自权重（误差在 ±15% 以内）；event_rules 2 的旧旅程仍按旧权重
-        // 新旅程（event_rules 7）另有灵庙、重练炉、舞会及 4 个新增随机事件各 1 份
-        let current:Vec<_>=EVENT_WEIGHTS.iter().copied().chain([(Draw::Mausoleum,1),(Draw::Furnace,1),(Draw::Dance,1),(Draw::EmberFurnace,1),(Draw::SpiritFurnace,1),(Draw::FrenzyAltar,1),(Draw::Survival,1)]).collect();
-        for (weights,total,counts) in [(current,total+7,&counts),(EVENT_WEIGHTS_V2.to_vec(),total_v2,&counts_v2)] {for (draw,weight) in weights {
+        // 新旅程（event_rules 8）移除了上锁宝箱，并含灵庙、重练炉、舞会及 4 个新增随机事件各 1 份
+        assert_eq!(*counts.get(&Draw::Locked).unwrap_or(&0),0,"new runs no longer draw Locked");
+        let current:Vec<_>=EVENT_WEIGHTS.iter().copied().filter(|(d,_)|*d!=Draw::Locked).chain([(Draw::Mausoleum,1),(Draw::Furnace,1),(Draw::Dance,1),(Draw::EmberFurnace,1),(Draw::SpiritFurnace,1),(Draw::FrenzyAltar,1),(Draw::Survival,1)]).collect();
+        for (weights,total,counts) in [(current,total+6,&counts),(EVENT_WEIGHTS_V2.to_vec(),total_v2,&counts_v2)] {for (draw,weight) in weights {
             let expected=nodes as f64*weight as f64/total as f64;let seen=*counts.get(&draw).unwrap_or(&0) as f64;
             assert!((seen-expected).abs()<expected*0.15,"{draw:?}: {seen} vs {expected}");
         }}

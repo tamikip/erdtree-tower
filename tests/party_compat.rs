@@ -24,14 +24,32 @@ fn compatible_party_still_waits_for_ack_before_committing() {
 }
 #[test]
 fn each_incompatibility_is_reported_before_any_offer_or_commit() {
-    for (field,label) in [("tower_build","爬塔版本不同"),("seamless_version","无缝联机版本不同"),("seamless_hash","无缝联机文件不一样"),("assets","场景资源不一致"),("rules","敌人生命缩放")] {
+    for (field,label) in [("tower_build","爬塔版本不同"),("seamless_version","无缝联机版本不同"),("seamless_hash","无缝联机文件不一样"),("assets","场景资源不一致")] {
         let mut other=profile();
         match field {"tower_build"=>other.tower_build="ffffffffffffffff".into(),"seamless_version"=>other.seamless_version="2.0.2".into(),
-            "seamless_hash"=>other.seamless_hash="ffffffffffffffff".into(),"assets"=>other.assets="ffffffffffffffff".into(),_=>other.rules[4]+=1}
+            "seamless_hash"=>other.seamless_hash="ffffffffffffffff".into(),_=>other.assets="ffffffffffffffff".into()}
         let mut host=state(1,profile());let guest=state(2,other);
         let error=host.receive_lobby(2,guest.hello().unwrap().1).unwrap_err();assert!(error.contains(label),"{error}");
         assert!(host.ready().is_none());assert!(host.receive(2,Message::Ack{nonce:102,session:101}).is_err());
     }
+}
+#[test]
+fn different_seamless_rules_succeed_and_follow_host() {
+    let host_profile=profile();
+    let mut guest_profile=profile();
+    guest_profile.rules[4]=50;
+    guest_profile.rules[8]=40;
+    let mut host=state(1,host_profile.clone());
+    let mut guest=state(2,guest_profile);
+    let offer=host.receive_lobby(2,wire(guest.hello().unwrap().1)).unwrap().remove(0).1;
+    let ack=guest.receive_lobby(1,wire(offer)).unwrap().remove(0).1;
+    let commit=host.receive_lobby(2,wire(ack)).unwrap().remove(0).1;
+    guest.receive_lobby(1,wire(commit)).unwrap();
+    assert_eq!(host.ready(),Some((101,42)));
+    assert_eq!(guest.ready(),Some((101,42)));
+    assert_eq!(host.host_rules(),Some(host_profile.rules));
+    assert_eq!(guest.host_rules(),Some(host_profile.rules));
+    assert!(guest.plugin_notices().iter().any(|n|n.contains("以房主设置为准")&&n.contains("敌人生命缩放")&&n.contains("Boss 伤害缩放")));
 }
 #[test]
 fn guest_checks_host_profile_and_missing_profile_does_not_pass() {
@@ -66,13 +84,13 @@ fn one_incompatible_member_does_not_release_the_compatible_members() {
     let members=vec![1,2,3];
     let mut host=Handshake::new(Roster{local:1,host:1,members:members.clone()},101,42).unwrap().with_compatibility(profile()).unwrap();
     let mut good=Handshake::new(Roster{local:2,host:1,members:members.clone()},102,42).unwrap().with_compatibility(profile()).unwrap();
-    let mut bad_profile=profile();bad_profile.rules[8]=21;
+    let mut bad_profile=profile();bad_profile.assets="ffffffffffffffff".into();
     let bad=Handshake::new(Roster{local:3,host:1,members},103,42).unwrap().with_compatibility(bad_profile).unwrap();
     let offer=host.receive_lobby(2,good.hello().unwrap().1).unwrap().remove(0).1;
     let ack=good.receive_lobby(1,offer).unwrap().remove(0).1;
     assert!(host.receive_lobby(2,ack).unwrap().is_empty());
     let hello=bad.hello().unwrap().1;
-    let error=host.receive_lobby(3,hello.clone()).unwrap_err();assert!(error.contains("Boss 伤害缩放"));
+    let error=host.receive_lobby(3,hello.clone()).unwrap_err();assert!(error.contains("场景资源不一致"));
     let rejects=host.rejections(3,&hello,&format!("队员 3：{error}"));
     assert_eq!(rejects.len(),2);
     for (id,reject) in rejects {

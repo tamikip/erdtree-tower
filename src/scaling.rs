@@ -5,11 +5,23 @@ pub const GROWTH_STEPS:u8=11;
 /// 无尽模式第 4 幕起每多一幕的敌人倍率（叠乘在第 3 幕基准与层内成长之上）：生命 ×1.30、攻击 ×1.15
 pub const ENDLESS_HP_STEP:f32=1.30;
 pub const ENDLESS_ATK_STEP:f32=1.15;
-/// 返回无尽模式第 4 幕及之后的额外幕数倍率 (max_hp_rate, attack_power_rate)；1–3 幕返回 None
+/// 写入游戏引擎 SpEffectParam 的安全上限：
+/// - 原始 maxHpRate 过高会超过法环血量上限，导致 Boss 出场右半段血条直接为空；超出部分改由全属性减伤承担，保持等效血量不变。
+/// - attackPowerRate 过高叠加律法/词条后会导致伤害计算溢出变成 0。
+pub const ENDLESS_MAX_HP_RATE:f32=12.0;
+pub const ENDLESS_MAX_ATK_RATE:f32=15.0;
+/// 返回无尽模式第 4 幕及之后的额外幕数总倍率 (effective_hp_rate, attack_power_rate)；1–3 幕返回 None
 pub fn endless_rates(act:u8)->Option<(f32,f32)> {
     if act<=3 {return None;}
     let extra=i32::from(act-3);
-    Some((ENDLESS_HP_STEP.powi(extra).min(1000.0),ENDLESS_ATK_STEP.powi(extra).min(100.0)))
+    Some((ENDLESS_HP_STEP.powi(extra).min(1000.0),ENDLESS_ATK_STEP.powi(extra).min(ENDLESS_MAX_ATK_RATE)))
+}
+/// 将无尽模式总倍率拆分为写入 SpEffectParam 的安全值：(max_hp_rate, damage_cut_rate, attack_power_rate)
+pub fn endless_effect_params(act:u8)->Option<(f32,f32,f32)> {
+    let (total_hp,atk)=endless_rates(act)?;
+    let hp_rate=total_hp.min(ENDLESS_MAX_HP_RATE);
+    let cut_rate=(hp_rate/total_hp).clamp(0.01,1.0);
+    Some((hp_rate,cut_rate,atk))
 }
 pub fn growth_step(run:&Run,node:usize)->u8 {
     if run.scaling_rules==0 {return 0;}
@@ -64,6 +76,11 @@ mod tests {
         assert!((hp4-1.30).abs()<1e-5 && (atk4-1.15).abs()<1e-5);
         let (hp6,atk6)=endless_rates(6).unwrap();
         assert!(hp6>hp4 && atk6>atk4);
+        let (raw_hp,cut,atk)=endless_effect_params(30).unwrap();
+        assert_eq!(raw_hp,ENDLESS_MAX_HP_RATE);
+        assert!(cut>0.01 && cut<0.02,"deep endless splits overflow HP into damage cut");
+        assert!((raw_hp/cut-1000.0).abs()<1.0,"effective HP stays 1000x");
+        assert_eq!(atk,ENDLESS_MAX_ATK_RATE);
 
         let mut run=Run::new(42,Class::Samurai);
         run.enable_contracts();

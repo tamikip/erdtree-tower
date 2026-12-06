@@ -28,7 +28,6 @@ fn merchant_bells_append_five_matching_items_and_keep_base_stock() {
         if matches!(flag/1000,45002|45003){assert!(flag%1000>=904);}else if flag/1000==45013 {assert!(flag%1000>=800);}else{assert!(flag%1000>=200);}
     }
 }
-fn key_offer(roll:u64)->bool {roll%100<20}
 #[test]
 fn class_supplies_and_three_distinct_greases_are_guaranteed() {
     use erdtree_tower::Class;
@@ -120,32 +119,26 @@ fn refresh_special_prices(stock:&mut [Stock],run:&Run) {
         }}
     }
     #[test]
-fn key_shop_roll_has_exact_twenty_percent_and_one_key_for_2500() {
-    assert_eq!((0..100).filter(|&r|key_offer(r)).count(),20);
-    let mut count=0;
-    for seed in 0..1000 {
+fn stonesword_key_is_no_longer_sold_in_shop() {
+    for seed in 0..200 {
         let run=Run::new(seed,erdtree_tower::Class::Samurai);
         let rows=stock(&run);
-        if let Some(key)=rows.iter().find(|s|s.kind==3&&s.id==8000) {
-            count+=1;assert_eq!((key.price,key.quantity),(2500,1));
-        }
+        assert!(rows.iter().all(|s|!(s.kind==3&&s.id==8000)));
         assert_eq!(rows,stock(&run));
     }
-    assert!((160..=240).contains(&count));
 }
 #[test]
-fn sacred_tear_has_half_chance_one_stock_and_is_independent_of_keys() {
+fn sacred_tear_has_half_chance_one_stock() {
     assert_eq!((0..100).filter(|&r|tear_offer(r)).count(),50);
-    let mut count=0;let mut combinations=std::collections::HashSet::new();
+    let mut count=0;
     for seed in 0..1000 {
         let run=Run::new(seed,erdtree_tower::Class::Samurai);let rows=stock(&run);
         assert_eq!(rows.len(),STOCK_COUNT as usize);assert_eq!(rows,stock(&run));
         let tears:Vec<_>=rows.iter().filter(|s|s.kind==3&&s.id==erdtree_tower::elite::TEAR as i32).collect();
         assert!(tears.len()<=1);
         if let Some(tear)=tears.first(){count+=1;assert_eq!((tear.price,tear.quantity),(5000,1));}
-        combinations.insert((!tears.is_empty(),rows.iter().any(|s|s.kind==3&&s.id==8000)));
     }
-    assert!((440..=560).contains(&count),"Tear frequency: {count}/1000");assert_eq!(combinations.len(),4);
+    assert!((440..=560).contains(&count),"Tear frequency: {count}/1000");
 }
 #[test]
 fn saved_special_prices_update_without_restocking_or_double_discounting() {
@@ -167,10 +160,10 @@ fn whetblades_have_thirty_percent_chance_cost_6000_and_skip_owned_blades() {
         let blades:Vec<_>=rows.iter().filter(|s|s.kind==3&&(8970..=8974).contains(&s.id)).collect();assert!(blades.len()<=1);
         assert_eq!(rows.len(),STOCK_COUNT as usize);assert_eq!(rows,stock(&run));
         if let Some(blade)=blades.first(){count+=1;seen.insert(blade.id);assert_eq!((blade.price,blade.quantity),(6000,1));}
-        combinations.insert((!blades.is_empty(),rows.iter().any(|s|s.kind==3&&s.id==10020),rows.iter().any(|s|s.kind==3&&s.id==8000)));
+        combinations.insert((!blades.is_empty(),rows.iter().any(|s|s.kind==3&&s.id==10020)));
         run.claimed_items.extend(all.iter().copied());assert!(stock(&run).iter().all(|s|s.kind!=3||!(8970..=8974).contains(&s.id)));
     }
-    assert!((240..=360).contains(&count),"Whetblade frequency: {count}/1000");assert_eq!(seen.len(),5);assert_eq!(combinations.len(),8);
+    assert!((240..=360).contains(&count),"Whetblade frequency: {count}/1000");assert_eq!(seen.len(),5);assert_eq!(combinations.len(),4);
     for id in 8970..=8974 {let owned=all.iter().copied().filter(|v|*v!=(0x40000000|id)).collect::<Vec<_>>();assert_eq!(whetblade_offer(0,&owned),Some(id as i32));}
 }
 #[test]
@@ -433,12 +426,8 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     if let Some(id)=erdtree_tower::rewards::shop_crystal_offer(run,visit as u64) {
         result[21]=Stock{kind:3,id:(id&0x0fffffff) as i32,price:3000,quantity:1};
     }
-    if key_offer(hash(run.seed ^ visit as u64 ^ 0x8000cafe)) {
-        result.push(Stock{kind:3,id:8000,price:2500,quantity:1});
-    } else {
-        let pool=extras("food").into_iter().filter(|s|!result.iter().any(|r|r.kind==s.kind&&r.id==s.id)).collect();
-        result.extend(select(pool,1,run.seed ^ 0x8000cafe,visit));
-    }
+    let pool=extras("food").into_iter().filter(|s|!result.iter().any(|r|r.kind==s.kind&&r.id==s.id)).collect();
+    result.extend(select(pool,1,run.seed ^ 0x8000cafe,visit));
     result.push(Stock{kind:0,id:50000000,price:20,quantity:-1});
     let arrows=[50010000,50090000,50100000,50200000];
     let arrow=arrows[hash(run.reward_seed() ^ visit as u64 ^ 0xa440) as usize%arrows.len()];
@@ -1130,7 +1119,7 @@ mod tests {
                 for (group,quantity) in [("food",5),("knife",-1)] {
                     let pool=extras(group);
                     let selected:Vec<_>=rows.iter().filter(|s|pool.iter().any(|p|p.kind==s.kind&&p.id==s.id)).collect();
-                    assert_eq!(selected.len(),if group=="knife"{2-usize::from(rows.iter().any(|s|s.kind==3&&(8970..=8974).contains(&s.id)))}else{usize::from(!rows.iter().any(|s|s.kind==3&&s.id==erdtree_tower::elite::TEAR as i32))+usize::from(spirit==0&&!crystal)+usize::from(!rows.iter().any(|s|s.kind==3&&s.id==8000))});
+                    assert_eq!(selected.len(),if group=="knife"{2-usize::from(rows.iter().any(|s|s.kind==3&&(8970..=8974).contains(&s.id)))}else{usize::from(!rows.iter().any(|s|s.kind==3&&s.id==erdtree_tower::elite::TEAR as i32))+usize::from(spirit==0&&!crystal)+1});
                     assert!(selected.iter().all(|s|s.quantity==quantity));
                 }
                 let pots:Vec<_>=rows.iter().filter(|s|extras("pot").iter().any(|p|p.kind==s.kind&&p.id==s.id)).collect();

@@ -113,8 +113,8 @@ pub fn validate(empowered:bool)->Result<(),String> {
 struct Foe {handle:FieldInsHandle,hp:i32,hurt:Instant,proud:bool,reborn:bool}
 /// 联机：各端记录本机玩家的实际受击，房主按新增命中结算对应 Boss 的吸血。
 #[derive(Default)]
-pub struct Fight {key:Option<(u64,u8,usize)>,affixes:Vec<Affix>,empowered:bool,foes:Vec<Foe>,flasks:Option<u8>,shield_at:Option<Instant>,shield_until:Option<Instant>,rot_at:Option<Instant>,dd_at:Option<Instant>,missing:bool,player_hp:Option<i32>,
-    leech:super::leech::Tracker,leech_deltas:erdtree_tower::leech::Deltas,dd_deltas:erdtree_tower::leech::Deltas,drinks:erdtree_tower::party_law::DrinkDeltas,
+pub struct Fight {key:Option<(u64,u8,usize)>,affixes:Vec<Affix>,empowered:bool,foes:Vec<Foe>,flasks:Option<u8>,shield_at:Option<Instant>,shield_until:Option<Instant>,rot_at:Option<Instant>,dd_at:Option<Instant>,missing:bool,
+    leech:super::leech::Tracker,leech_deltas:erdtree_tower::leech::Deltas,rot_deltas:erdtree_tower::leech::Deltas,dd_deltas:erdtree_tower::leech::Deltas,drinks:erdtree_tower::party_law::DrinkDeltas,
     /// 荆棘：最近的自己（与自己召唤物）弹体的位置，用来判断伤害是不是远程打的
     bullets:Vec<(Instant,[f32;3])>,adaptation:super::adaptation::Tracker}
 /// 一次伤害的反弹量：远程减半
@@ -150,12 +150,16 @@ impl Fight {
             self.adaptation.sync(world,handles);
         }
         let mut leech_hits=Vec::new();
+        let mut rot_hits=0u64;
         let mut dd_hits=0u64;
-        if (self.affixes.contains(&Affix::Leeching)||self.affixes.contains(&Affix::DestinedDeath))&&let Some(key)=self.key {
+        if (self.affixes.contains(&Affix::Leeching)||self.affixes.contains(&Affix::Rot)||self.affixes.contains(&Affix::DestinedDeath))&&let Some(key)=self.key {
             self.leech.sync(world,key,handles);
             if self.affixes.contains(&Affix::Leeching)&&authority {
                 if let Some(local)=super::leech::report() {leech_hits.extend(self.leech_deltas.take(key,0,&local));}
                 for (player,report) in hits {leech_hits.extend(self.leech_deltas.take(key,*player,report));}
+            }
+            if self.affixes.contains(&Affix::Rot)&&let Some(local)=super::leech::report() {
+                rot_hits=self.rot_deltas.take(key,0,&local).into_iter().fold(0u64,|n,(_,c)|n.saturating_add(c));
             }
             if self.affixes.contains(&Affix::DestinedDeath)&&let Some(local)=super::leech::report() {
                 dd_hits=self.dd_deltas.take(key,0,&local).into_iter().fold(0u64,|n,(_,c)|n.saturating_add(c));
@@ -172,9 +176,6 @@ impl Fight {
             &&handles.iter().filter_map(|h|world.chr_ins_by_handle(h)).any(|c|c.special_effect.entries().any(|e|e.param_id==SHIELD)) {
             self.shield_until=Some(now+Duration::from_secs(5));
         }
-        // 腐败仍使用本机血量差；吸血独立按真实命中计数。
-        let player_hp=world.main_player.as_ref().map(|p|p.chr_ins.modules.data.hp);
-        let taken=match (self.player_hp,player_hp) {(Some(before),Some(after)) if after<before=>before-after,_=>0};self.player_hp=player_hp;
         let own:Vec<FieldInsHandle>=world.main_player.as_ref().map(|p|p.chr_ins.field_ins_handle).into_iter().chain(super::spirits::local_handles(world)).collect();
         let mut reflected=0i64;
         let thorned=self.affixes.contains(&Affix::Thorned);
@@ -235,10 +236,10 @@ impl Fight {
         let reflected=reflected.min(THORN_CAP);
         if reflected>0 {
             let data=&mut player.chr_ins.modules.data;
-            data.hp=(i64::from(data.hp)-reflected).max(1) as i32;self.player_hp=Some(data.hp);
+            data.hp=(i64::from(data.hp)-reflected).max(1) as i32;
         }
-        // 腐败的：攻击附带猩红腐败，玩家每次受伤积累一次（词条强化积累两次）；同一次攻击的多段伤害 0.4 秒内只算一次。每个玩家在本机给自己挂
-        if self.affixes.contains(&Affix::Rot)&&taken>0&&self.rot_at.is_none_or(|at|now>=at) {
+        // 腐败的：仅由 Boss 真实命中触发（排除血狂自伤、荆棘反弹、腐败持续掉血等非受击扣血）；同一次攻击的多段伤害 0.4 秒内只算一次。每个玩家在本机给自己挂
+        if self.affixes.contains(&Affix::Rot)&&rot_hits>0&&self.rot_at.is_none_or(|at|now>=at) {
             for _ in 0..tuning.rot_per_hit {player.chr_ins.apply_speffect(ROT_BUILDUP,true);}
             self.rot_at=Some(now+Duration::from_millis(400));
         }

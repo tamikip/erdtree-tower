@@ -113,7 +113,7 @@
   "致命舞步": "Fatal Dance",
   "装备负重越轻，全部动作越快\n空载时动作速度最高 +30%": "Lighter equip load accelerates all actions,\nup to +30% speed at zero load.",
   "见切·时隙": "Mikiri Time-Slip",
-  "翻滚无敌帧擦过敌人攻击时\n8 米内敌人减速 85%（2.5 秒）\n自身加速 35%（冷却 6 秒）": "Grazing an enemy attack during dodge i-frames\nslows enemies within 8m by 85% (2.5s)\nand speeds yourself up by 35% (6s cooldown).",
+  "翻滚无敌帧擦过敌人攻击时\n8 米内敌人减速 80%（2 秒）\n冷却 10 秒": "Grazing an enemy attack during dodge i-frames\nslows enemies within 8m by 80% (2s)\n(10s cooldown).",
   "碎冰裂血": "Shattering Hemorrhage",
   "冻伤中的敌人触发出血时\n追加 8% 生命伤害（Boss 2%）\n并解除冻伤以便再次叠满": "Triggering Hemorrhage on a frostbitten foe\ndeals 8% max HP bonus damage (2% on bosses)\nand clears Frostbite so it can build up again."
 }

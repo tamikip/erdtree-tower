@@ -103,7 +103,9 @@ static POOLS:LazyLock<Vec<Enemy>>=LazyLock::new(||include_str!("../../scene-asse
     // party 为已补齐联机实体的追加敌人；solo 保留用于未移植敌人。DLC 与追加敌人的停用标记在第 7 列（保留联机实体编号）。
     let flag=p.get(5).copied().unwrap_or("");let extra=p.get(6).copied().unwrap_or("");
     assert!(matches!(flag,""|"retired"|"dlc"|"solo"|"party")&&matches!(extra,"")||(matches!(flag,"dlc"|"party")&&matches!(extra,"retired"|"ext")),"Invalid enemy pool flag");
-    let mut spec=Enemy{retired:flag=="retired"||extra=="retired",dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],p[2].parse().unwrap(),p[0].parse().unwrap(),kind)};
+    let model:i32=p[2].parse().unwrap();
+    // c5410 实际是原版野生鹿/羊模型（无攻击能力），保留槽位但停用抽取
+    let mut spec=Enemy{retired:flag=="retired"||extra=="retired"||model==5410,dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],model,p[0].parse().unwrap(),kind)};
     // 扩充怪池的变体：第 8、9 列是原版参数行与 AI 行（同一模型的不同武器 / 打法），塔内参数行是 900000000 + 原版行；
     // 没有这两列时与原有怪池相同，用模型号×10000（两种写法对基础行算出的编号一样）
     if let (Some(source),Some(think))=(p.get(7),p.get(8)) {
@@ -1135,7 +1137,7 @@ mod tests {
                 if e.kind==NodeKind::Monster {assert!(!["巨蚁"].contains(&e.name),"{}",e.name);}
             }
         }}
-        assert_eq!(POOLS.iter().filter(|e|e.retired&&e.kind==NodeKind::Monster&&e.act>=2).count(),17,"2026-11-29 restored eight weak enemies");
+        assert_eq!(POOLS.iter().filter(|e|e.retired&&e.kind==NodeKind::Monster&&e.act>=2).count(),18,"2026-11-29 restored eight weak enemies; c5410 wildlife retired");
     }
     #[test]
     fn slow_enemies_leave_the_act_two_and_three_pools() {

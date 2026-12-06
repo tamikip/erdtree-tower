@@ -160,12 +160,12 @@ pub fn fatal_dance_speed(weight:f32,max_load:f32)->f32 {
     if !weight.is_finite()||!max_load.is_finite()||max_load<=0.0 {return 1.0;}
     1.0+(FATAL_DANCE_MAX_PERCENT as f32/100.0)*(1.0-(weight/max_load).clamp(0.0,1.0))
 }
-/// 见切·时隙：翻滚/后撤无敌帧擦过敌人攻击时，周围 8 米敌人减速至 15%，自身动作加速 35%，持续 2.5 秒，冷却 6 秒
+/// 见切·时隙：翻滚/后撤无敌帧擦过敌人攻击时，周围 8 米敌人减速 80%，持续 2 秒，内置冷却 10 秒
 pub const MIKIRI_RADIUS:f32=8.0;
-pub const MIKIRI_SLOW_PERCENT:u32=85;
-pub const MIKIRI_HASTE_PERCENT:u32=35;
-pub const MIKIRI_DURATION_MS:u64=2500;
-pub const MIKIRI_COOLDOWN_MS:u64=6000;
+pub const MIKIRI_SLOW_PERCENT:u32=80;
+pub const MIKIRI_HASTE_PERCENT:u32=0;
+pub const MIKIRI_DURATION_MS:u64=2000;
+pub const MIKIRI_COOLDOWN_MS:u64=10_000;
 /// 碎冰裂血：冻伤中的敌人触发出血时追加的最大生命伤害（百分比），Boss 有独立上限
 pub const SHATTER_PERCENT:u32=8;
 pub const SHATTER_BOSS_PERCENT:u32=2;
@@ -211,7 +211,7 @@ impl Ember {
         Self::Unseen=>"魔法、祷告、箭矢与投掷道具\n不再触发敌人读指令闪避".into(),
         Self::Plague=>"破除敌人与 Boss 的异常免疫\n异常反复发作时抗性不再上涨".into(),
         Self::FatalDance=>format!("装备负重越轻，全部动作越快\n空载时动作速度最高 +{FATAL_DANCE_MAX_PERCENT}%"),
-        Self::Mikiri=>format!("翻滚无敌帧擦过敌人攻击时\n8 米内敌人减速 {MIKIRI_SLOW_PERCENT}%（2.5 秒）\n自身加速 {MIKIRI_HASTE_PERCENT}%（冷却 6 秒）"),
+        Self::Mikiri=>format!("翻滚无敌帧擦过敌人攻击时\n8 米内敌人减速 {MIKIRI_SLOW_PERCENT}%（2 秒）\n冷却 10 秒"),
         Self::Shatter=>format!("冻伤中的敌人触发出血时\n追加 {SHATTER_PERCENT}% 生命伤害（Boss {SHATTER_BOSS_PERCENT}%）\n并解除冻伤以便再次叠满"),
         Self::VenomFletch=>format!("弓弩命中随机附加 {VENOM_BUILDUP} 点异常\n目标每存在 1 种异常状态\n弓弩伤害 +{VENOM_STEP_PERCENT}%"),
         Self::HunterMark=>format!("弓弩命中同一目标 {HUNTER_MARK_HITS} 次标记猎物\n持续 {HUNTER_MARK_SECONDS} 秒，猎物受伤 +{HUNTER_MARK_DAMAGE_PERCENT}%\n击杀被标记目标回复 {HUNTER_MARK_HEAL_PERCENT}% 生命\n与 {HUNTER_MARK_FP_PERCENT}% 专注"),

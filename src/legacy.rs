@@ -60,10 +60,22 @@ impl ClassLegacy {
         self.talisman=if talisman==default_talisman(class) {0}else{talisman};Ok(())
     }
 }
+/// 可在局外养成自选的大卢恩（开局自动发放入包并装备到「大卢恩」槽位，配合卢恩弯弧触发恩惠）
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct GreatRune {pub id:u32,pub name:&'static str,pub summary:&'static str}
+pub const GREAT_RUNES:[GreatRune;6]=[
+    GreatRune{id:191,name:"葛瑞克的大卢恩",summary:"全能力值 +5"},
+    GreatRune{id:192,name:"拉塔恩的大卢恩",summary:"最大生命、专注、精力 +15%"},
+    GreatRune{id:193,name:"蒙葛特的大卢恩",summary:"最大生命 +25%"},
+    GreatRune{id:194,name:"拉卡德的大卢恩",summary:"打倒敌人时回复生命"},
+    GreatRune{id:195,name:"蒙格的大卢恩",summary:"赋予召唤物鲜血赐福，周围出血时强化攻击"},
+    GreatRune{id:196,name:"玛莲妮亚的大卢恩",summary:"受伤后攻击可夺回失去血量，圣杯瓶回复量降低"},
+];
+pub fn great_rune(id:u32)->Option<&'static GreatRune> {GREAT_RUNES.iter().find(|r|r.id==id)}
 /// 一个角色存档下全部职业的传承
 #[derive(Clone,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(default)]
-pub struct Legacy {pub classes:Vec<(Class,ClassLegacy)>,pub training:crate::weapon_training::Training}
+pub struct Legacy {pub classes:Vec<(Class,ClassLegacy)>,pub training:crate::weapon_training::Training,pub great_rune:u32}
 impl Legacy {
     pub fn training_balance(&self)->u32 {self.classes.iter().fold(0u32,|n,(_,c)|n.saturating_add(c.xp)).saturating_sub(self.training.spent())}
     pub fn upgrade_training(&mut self,kind:u8)->Result<(),&'static str> {
@@ -80,6 +92,10 @@ impl Legacy {
         if let Some(i)=self.classes.iter().position(|(c,_)|*c==class) {return &mut self.classes[i].1;}
         self.classes.push((class,ClassLegacy::default()));&mut self.classes.last_mut().unwrap().1
     }
+    pub fn choose_great_rune(&mut self,id:u32)->Result<(),&'static str> {
+        if id!=0&&great_rune(id).is_none() {return Err("无效的大卢恩");}
+        self.great_rune=id;Ok(())
+    }
     pub fn encode(&self)->String {serde_json::to_string(self).unwrap_or_default()}
     /// 逐条读取：职业重做前的旧职业（已移除）跳过，其余职业的熟练度保留
     pub fn decode(text:&str)->Self {
@@ -88,7 +104,8 @@ impl Legacy {
             .filter_map(|entry|serde_json::from_value::<(Class,ClassLegacy)>(entry.clone()).ok()).collect());
         let mut training=value.get("training").and_then(|v|serde_json::from_value::<crate::weapon_training::Training>(v.clone()).ok()).filter(|t|t.valid()).unwrap_or_default();
         training.migrate();
-        Self{classes,training}
+        let great_rune=value.get("great_rune").and_then(|v|v.as_u64()).and_then(|v|u32::try_from(v).ok()).filter(|&id|great_rune(id).is_some()).unwrap_or(0);
+        Self{classes,training,great_rune}
     }
     /// 记一局结算：给这一局的职业加经验，返回变化（调试旅程不计）
     pub fn award(&mut self,record:&Record)->Option<Gain> {
@@ -201,5 +218,18 @@ mod tests {
         for node in 0..run.nodes.len() {assert!(!crate::rewards::offers(&run,node).contains(&crate::Reward::Item(0x20000000|2090)));}
         run.phase=Phase::Combat{id:0};
         assert!(run.set_start_talisman(2150).is_err());
+    }
+    #[test]
+    fn great_rune_selection_validates_and_round_trips() {
+        let mut legacy=Legacy::default();
+        assert_eq!(legacy.great_rune,0);
+        assert!(legacy.choose_great_rune(999).is_err());
+        for rune in GREAT_RUNES {
+            legacy.choose_great_rune(rune.id).unwrap();
+            assert_eq!(Legacy::decode(&legacy.encode()).great_rune,rune.id);
+        }
+        legacy.choose_great_rune(0).unwrap();
+        assert_eq!(Legacy::decode(&legacy.encode()).great_rune,0);
+        assert_eq!(Legacy::decode(r#"{"great_rune":999}"#).great_rune,0);
     }
 }

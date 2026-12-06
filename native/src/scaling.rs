@@ -19,10 +19,18 @@ fn promoted_act3_tier(current_tier:i32,npc_id:i32)->Option<i32> {
     }
 }
 fn sync_endless_effect(act:u8)->bool {
-    let Some((hp,atk))=erdtree_tower::scaling::endless_rates(act) else{return false;};
+    let Some((hp,cut,atk))=erdtree_tower::scaling::endless_effect_params(act) else{return false;};
     let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return false;};
     let Some(row)=params.get_mut::<SpEffectParam>(ENDLESS_EFFECT as u32) else{return false;};
     row.set_max_hp_rate(hp);
+    row.set_slash_damage_cut_rate(cut);
+    row.set_blow_damage_cut_rate(cut);
+    row.set_thrust_damage_cut_rate(cut);
+    row.set_neutral_damage_cut_rate(cut);
+    row.set_magic_damage_cut_rate(cut);
+    row.set_fire_damage_cut_rate(cut);
+    row.set_thunder_damage_cut_rate(cut);
+    row.set_dark_damage_cut_rate(cut);
     row.set_physics_attack_power_rate(atk);
     row.set_magic_attack_power_rate(atk);
     row.set_fire_attack_power_rate(atk);
@@ -140,6 +148,7 @@ impl Growth {
             if self.applied.contains(handle){continue;}
             let Some(chr)=world.chr_ins_by_handle_mut(handle) else{continue};
             if chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag(){continue;}
+            let full_before=chr.modules.data.hp==chr.modules.data.max_hp;
             if endless {
                 let npc_id=chr.npc_param_id;
                 let lower:Vec<_>=chr.special_effect.entries().map(|e|e.param_id).filter_map(|id|promoted_act3_tier(id,npc_id).map(|next|(id,next))).collect();
@@ -154,6 +163,9 @@ impl Growth {
             if step>0 {
                 let id=GROWTH_FIRST+i32::from(step);
                 if !chr.special_effect.entries().any(|e|e.param_id==id) {chr.apply_speffect(id,false);}
+            }
+            if full_before&&chr.modules.data.max_hp>chr.modules.data.hp {
+                chr.modules.data.hp=chr.modules.data.max_hp;
             }
             self.applied.push(*handle);
         }

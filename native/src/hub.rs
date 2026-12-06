@@ -368,8 +368,16 @@ impl Hub {
         if self.start && party_ready {
             // 开局护符：职业传承选用的护符，未选时用这个职业的默认护符；发放失败时保持待开局，下一帧重试
             let talisman=super::legacy::talisman(self.owner,super::class_from_archetype(self.chosen).unwrap_or(Class::Vagabond));
+            let great_rune=super::legacy::great_rune(self.owner);
             super::items::give(&[((0x20000000|talisman) as i32,1,-1)])?;
-            super::log(format!("TOWER_LEGACY start talisman={talisman}"));
+            if great_rune!=0 {
+                super::items::give(&[((0x40000000|great_rune) as i32,1,-1)])?;
+                super::legacy::set_pending_great_rune(great_rune);
+                super::log(format!("TOWER_LEGACY start talisman={talisman} great_rune={great_rune}"));
+            } else {
+                super::legacy::clear_great_rune(unsafe {world.main_player.as_mut().unwrap().player_game_data.as_mut()});
+                super::log(format!("TOWER_LEGACY start talisman={talisman}"));
+            }
             self.active=false;self.start=false;
             if let Some(room)=self.room.take(){room.retire(world);}
             let class=super::class_from_archetype(self.chosen).unwrap_or(Class::Vagabond);

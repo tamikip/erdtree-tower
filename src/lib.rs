@@ -791,7 +791,7 @@ impl Run {
             boss_test: None,
             mausoleum_test: None,
             event_test: None,
-            event_rules: 7,
+            event_rules: 8,
             act:1,
             seed,
             initial_seed: Some(seed),
@@ -1204,8 +1204,9 @@ impl Run {
             Reward::Item(id)=>{
                 let item=rewards::lookup(id).ok_or("未知奖励物品")?;
                 let boss=matches!(self.phase,Phase::Reward{id:node,..} if self.nodes[node].kind==NodeKind::Boss)&&elite::LEGENDARY.contains(&affixes::base(id));
-                if (!item.kind.allowed(self.class)&&!boss)||(self.claimed_items.contains(&id)&&!(boss&&item.kind==rewards::ItemKind::Weapon)) {return Err("该奖励不可领取".into());}
-                if !self.claimed_items.contains(&id){self.claimed_items.push(id);}
+                let repeatable=id==rewards::RUNE_ARC;
+                if (!item.kind.allowed(self.class)&&!boss)||(!repeatable&&self.claimed_items.contains(&id)&&!(boss&&item.kind==rewards::ItemKind::Weapon)) {return Err("该奖励不可领取".into());}
+                if !repeatable&&!self.claimed_items.contains(&id){self.claimed_items.push(id);}
                 // 拿到骨灰就记下它的等级：召唤后骨灰会用掉，不能等下一场胜利再看背包
                 if let (Some(level),Some(peak))=(rewards::spirit_level(id),self.spirit_peak) {self.spirit_peak=Some(peak.max(level));}
             },
@@ -1417,7 +1418,7 @@ impl Run {
             || !self.valid_start_talisman()
             || self.weapon_preference.is_some_and(|p|!p.valid())
             || !weapon_training::valid_preferences(&self.weapon_preferences)
-            || self.event_rules>7
+            || self.event_rules>8
             || self.frenzy_flask_cut>8
             || (!self.ember_rewards&&!self.embers.is_empty())
             || self.embers.iter().enumerate().any(|(i,e)|self.embers[..i].contains(e))

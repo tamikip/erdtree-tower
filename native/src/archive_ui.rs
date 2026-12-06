@@ -24,7 +24,7 @@ pub struct Archive {records:Vec<Record>,codex:Codex,bosses:Vec<(u8,String)>,affi
     /// 称号页：已解锁的称号编号（按全部旅程档案算）、选中的行
     titles:Vec<u8>,title_row:usize,
     /// 光环页：已解锁的光环编号、选中的行
-    auras:Vec<u8>,aura_row:usize,weapon_row:usize,weapon_group:usize,appearance:crate::transmog_ui::Page}
+    auras:Vec<u8>,aura_row:usize,weapon_row:usize,weapon_group:usize,appearance:crate::transmog_ui::Page,rune_row:usize}
 impl Archive {
     pub fn progression(records:Vec<Record>)->Self {
         let mut archive=Self::new(records);
@@ -49,7 +49,7 @@ impl Archive {
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|t|t.as_secs());
         let legacy=owner.map(|owner|(owner,crate::legacy::load(owner)));
         let class=recent_class(&recent).and_then(|c|Class::PLAYABLE.iter().position(|x|*x==c)).unwrap_or(0);
-        Self{records:recent,codex,bosses,affixes,tab:0,selected:0,focus:0,follow:true,opened:None,now,legacy,class,talent:0,column:1,notice:None,titles,title_row:0,auras,aura_row:0,weapon_row:1,weapon_group:0,appearance:Default::default()}
+        Self{records:recent,codex,bosses,affixes,tab:0,selected:0,focus:0,follow:true,opened:None,now,legacy,class,talent:0,column:1,notice:None,titles,title_row:0,auras,aura_row:0,weapon_row:1,weapon_group:0,appearance:Default::default(),rune_row:0}
     }
     fn unlocked(&self,item:Item)->bool {
         match item {
@@ -139,6 +139,11 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
         if pressed(&[Key::Space,Key::GamepadFaceUp]) {train_weapon(archive,true,ui.time());}
     } else if archive.tab==6 {
         // Appearance navigation and search are handled inside its panel.
+    } else if archive.tab==7 {
+        let count=heritage::GREAT_RUNES.len()+1;
+        if pressed(&[Key::UpArrow,Key::W,Key::GamepadDpadUp]) {archive.rune_row=archive.rune_row.saturating_sub(1);}
+        if pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]) {archive.rune_row=(archive.rune_row+1).min(count-1);}
+        if pressed(&[Key::Enter,Key::GamepadFaceDown]) {choose_great_rune(archive,archive.rune_row,ui.time());}
     } else {
         for (keys,dx,dy) in [(&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft][..],-1.0,0.0),(&[Key::RightArrow,Key::D,Key::GamepadDpadRight][..],1.0,0.0),
             (&[Key::UpArrow,Key::W,Key::GamepadDpadUp][..],0.0,-1.0),(&[Key::DownArrow,Key::S,Key::GamepadDpadDown][..],0.0,1.0)] {
@@ -165,7 +170,7 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
             if active {ui.get_window_draw_list().add_rect(p(x-46.0,130.0),p(x+46.0,132.0),ImColor32::from_rgba(214,180,112,230)).filled(true).build();}
         }
         let draw=ui.get_window_draw_list();ornament(&draw,p(800.0,150.0),420.0*s,s);drop(draw);
-        match archive.tab {0=>history(ui,archive,icon,&mut action,moved,ready,s,ox,oy),1=>codex(ui,archive,&layout,icon,moved,s,ox,oy),2=>legacy(ui,archive,icon,moved,ready,s,ox,oy),3=>titles(ui,archive,moved,ready,s,ox,oy),4=>auras(ui,archive,moved,ready,s,ox,oy),5=>weapons(ui,archive,icon,ready,s,ox,oy),_=>crate::transmog_ui::draw(ui,&mut archive.appearance,icon,ready,s,ox,oy)}
+        match archive.tab {0=>history(ui,archive,icon,&mut action,moved,ready,s,ox,oy),1=>codex(ui,archive,&layout,icon,moved,s,ox,oy),2=>legacy(ui,archive,icon,moved,ready,s,ox,oy),3=>titles(ui,archive,moved,ready,s,ox,oy),4=>auras(ui,archive,moved,ready,s,ox,oy),5=>weapons(ui,archive,icon,ready,s,ox,oy),6=>crate::transmog_ui::draw(ui,&mut archive.appearance,icon,ready,s,ox,oy),_=>great_runes(ui,archive,moved,ready,s,ox,oy)}
         archive.follow=false;
         // 底部：操作提示与返回
         use crate::pad::{self,Input,Pad};
@@ -177,8 +182,9 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
             3=>&[(Some(pad::MOVE_Y),"选择"),(Some(pad::CONFIRM),"佩戴 / 摘下"),(None,"联机时队友头顶的名牌会显示你的称号")],
             4=>&[(Some(pad::MOVE_Y),"选择"),(Some(pad::CONFIRM),"换上 / 摘下"),(None,"只有光效、不加数值，联机时队友也看得到")],
             5=>&[(Some(pages),"分类"),(Some(pad::MOVE),"选择"),(Some(pad::CONFIRM),"开关"),(Some(Input::new(Pad::Y,"Space")),"升级")],
-            _ if !crate::transmog::unlocked()=>&[(None,erdtree_tower::transmog::LOCKED_REASON)],
-            _=>&[(Some(Input::new(Pad::Sticks,"")),"切换部位"),(Some(pages),"翻页"),(None,"点击防具立即幻化 · 外观按角色保存")]};
+            6 if !crate::transmog::unlocked()=>&[(None,erdtree_tower::transmog::LOCKED_REASON)],
+            6=>&[(Some(Input::new(Pad::Sticks,"")),"切换部位"),(Some(pages),"翻页"),(None,"点击防具立即幻化 · 外观按角色保存")],
+            _=>&[(Some(pad::MOVE_Y),"选择"),(Some(pad::CONFIRM),"选用"),(None,"开局自动装备，搭配卢恩弯弧触发大卢恩恩惠")]};
         pad::hints(ui,p(60.0,856.0),0.0,hint,22.0*s,15.0*s,DIM,pad::Tone::Light);
         let pos=p(1220.0,822.0);let extent=[320.0*s,60.0*s];
         ui.set_cursor_screen_pos(pos);ui.set_window_font_scale(s);
@@ -385,7 +391,7 @@ fn codex(ui:&Ui,archive:&mut Archive,layout:&Layout,icon:&mut dyn FnMut(u32)->Op
     text(p(1130.0,764.0),"只统计非调试旅程，整局结束后计入",DIM,0.76,0.0);
 }
 
-const TABS:[&str;7]=["往期旅程","图鉴","传承","称号","光环","武器偏好","防具幻化"];
+const TABS:[&str;8]=["往期旅程","图鉴","传承","称号","光环","武器偏好","防具幻化","大卢恩"];
 const NO_AURA:erdtree_tower::auras::Aura=erdtree_tower::auras::Aura{id:0,name:"无光环",vfx:-1,source:"无特效",unlock:"默认设置",color:0xB0AAA0};
 fn aura_choice(row:usize)->Option<&'static erdtree_tower::auras::Aura> {if row==0 {Some(&NO_AURA)}else{erdtree_tower::auras::AURAS.get(row-1)}}
 /// 换上第 row 个光环；已经挂着时摘下
@@ -616,6 +622,51 @@ fn legacy(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<TextureId
         text(1506.0,y+50.0,&unlock,if locked{RED}else{DIM},0.78,1.0);
     }
 }
+fn great_rune_choice(row:usize)->Option<&'static heritage::GreatRune> {row.checked_sub(1).and_then(|i|heritage::GREAT_RUNES.get(i))}
+fn choose_great_rune(archive:&mut Archive,row:usize,now:f64) {
+    let Some((owner,_))=archive.legacy.as_ref() else {archive.notice=Some(("载入角色后才能选择大卢恩".into(),now));return;};
+    let owner=*owner;
+    let chosen=great_rune_choice(row);
+    let id=chosen.map_or(0,|r|r.id);
+    let mut data=crate::legacy::load(owner);
+    let result=data.choose_great_rune(id).map_err(str::to_owned).and_then(|_|crate::legacy::save(owner,&data));
+    archive.notice=Some((match result {
+        Ok(())=>{
+            archive.legacy=Some((owner,data));
+            match chosen {Some(r)=>format!("下一局将携带并装备「{}」",r.name),None=>"下一局不携带大卢恩".into()}
+        },
+        Err(error)=>error,
+    },now));
+}
+#[allow(clippy::too_many_arguments)]
+fn great_runes(ui:&Ui,archive:&mut Archive,moved:bool,ready:bool,s:f32,ox:f32,oy:f32) {
+    let p=|x:f32,y:f32|[ox+x*s,oy+y*s];
+    let text=|x:f32,y:f32,value:&str,color:[f32;4],scale:f32,align:f32| {
+        ui.set_window_font_scale(scale*s);ui.set_cursor_screen_pos([ox+x*s-ui.calc_text_size(crate::i18n::t(value))[0]*align,oy+y*s]);ui.text_colored(color,crate::i18n::t(value));
+    };
+    let Some((_,data))=archive.legacy.clone() else {
+        text(800.0,460.0,"载入角色后才能选择大卢恩",DIM,1.0,0.5);return;
+    };
+    let current=heritage::great_rune(data.great_rune).map_or("无大卢恩",|r|r.name);
+    text(800.0,174.0,&format!("下一局开局装备：{current}"),MUTED,0.9,0.5);
+    let rows=std::iter::once((0u32,"无大卢恩","开局不携带大卢恩")).chain(heritage::GREAT_RUNES.iter().map(|r|(r.id,r.name,r.summary)));
+    for (row,(id,name,summary)) in rows.enumerate() {
+        let (x,y)=(360.0,214.0+row as f32*82.0);
+        ui.set_cursor_screen_pos(p(x,y));ui.set_window_font_scale(s);
+        if ui.invisible_button(format!("great-rune-{row}"),[880.0*s,72.0*s])&&ready {archive.rune_row=row;choose_great_rune(archive,row,ui.time());}
+        if ui.is_item_hovered()&&moved {archive.rune_row=row;}
+        let focus=archive.rune_row==row;let on=data.great_rune==id;
+        let draw=ui.get_window_draw_list();
+        draw.add_rect(p(x,y),p(x+880.0,y+72.0),ImColor32::from_rgba(24,20,16,if focus{224}else{155})).filled(true).rounding(6.0*s).build();
+        if focus||on {draw.add_rect(p(x,y),p(x+880.0,y+72.0),ImColor32::from_rgba(214,180,112,if on{240}else{140})).rounding(6.0*s).thickness(if on{2.4}else{1.5}*s).build();}
+        drop(draw);
+        text(x+28.0,y+12.0,name,if on{GOLD}else if focus{WHITE}else{MUTED},1.08,0.0);
+        text(x+28.0,y+44.0,summary,if on{BOON}else{DIM},0.84,0.0);
+        if on {text(x+850.0,y+24.0,"已选用",GOLD,0.95,1.0);}
+        else if focus {text(x+850.0,y+24.0,"选用  [A]",MUTED,0.88,1.0);}
+    }
+    if let Some((notice,at))=&archive.notice {if ui.time()-at<3.0 {text(800.0,800.0,notice,GOLD,0.9,0.5);}}
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,6 +690,12 @@ mod tests {
         assert_eq!(aura_choice(0).unwrap().id,0);
         for (row,aura) in erdtree_tower::auras::AURAS.iter().enumerate(){assert_eq!(aura_choice(row+1).unwrap().id,aura.id);}
         assert!(aura_choice(erdtree_tower::auras::AURAS.len()+1).is_none());
+    }
+    #[test]
+    fn great_rune_list_starts_with_none_and_covers_all_runes() {
+        assert!(great_rune_choice(0).is_none());
+        for (row,rune) in heritage::GREAT_RUNES.iter().enumerate() {assert_eq!(great_rune_choice(row+1).unwrap().id,rune.id);}
+        assert!(great_rune_choice(heritage::GREAT_RUNES.len()+1).is_none());
     }
     #[test]
     fn progression_opens_legacy_with_class_focus_without_changing_archive_default() {

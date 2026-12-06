@@ -37,14 +37,21 @@ impl Compatibility {
         if self.assets!=other.assets {
             return Err(format!("你和队友的爬塔场景资源不一致，可能有人的文件缺失或被改动过。请所有人在启动器里点「校验并修复文件」，然后重启游戏。（资源码：你 {}，对方 {}）",short(&self.assets),short(&other.assets)));
         }
-        for (index,(_,label,max)) in RULES.iter().enumerate() {
-            let (mine,theirs)=(self.rules[index],other.rules[index]);
-            if mine==theirs {continue;}
-            let shown=|v:i32|if *max==1 {if v==1{"开".to_string()}else{"关".to_string()}}else{v.to_string()};
-            return Err(format!("你和队友的联机设置「{label}」不同（你：{}，对方：{}）。这项需要全队一致：请在启动器的联机设置里改成一样，然后重启游戏。",shown(mine),shown(theirs)));
-        }
+        // 无缝联机规则设置（rules）允许队友之间不同，组队时统一以房主为准，不再拦截握手
         Ok(())
     }
+}
+/// 无缝设置提示：队员与房主的 ersc_settings.ini 规则不同时提示以房主为准（不拦截组队）
+pub fn rules_notice(host:&Compatibility,guest:&Compatibility)->Option<String> {
+    let mut diffs=Vec::new();
+    for (index,(_,label,max)) in RULES.iter().enumerate() {
+        let (h,g)=(host.rules[index],guest.rules[index]);
+        if h==g {continue;}
+        let shown=|v:i32|if *max==1 {if v==1{"开".to_string()}else{"关".to_string()}}else{v.to_string()};
+        diffs.push(format!("{label}：你 {} / 房主 {}",shown(g),shown(h)));
+    }
+    if diffs.is_empty() {return None;}
+    Some(format!("你的无缝联机设置与房主不同（{}），本局以房主设置为准。",diffs.join("；")))
 }
 /// 插件提示：对方装的插件和本机不同时列出来（插件不影响组队，只帮大家知道出问题时先查哪里）
 pub fn plugin_notice(peer:u64,mine:&Compatibility,theirs:&Compatibility)->Option<String> {

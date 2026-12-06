@@ -524,6 +524,10 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if let Some(text) = super::ashes::gem_text(table, query, &|t, q| unsafe { original(t, q) }) {
         return text;
     }
+    // 菲雅 / 癫火契约等原版对话菜单里的余烬名称与确认文本（补齐新增余烬并同步最新描述）
+    if let Some(text) = super::custom_event_ui::talk_text(table, query, &|t, q| unsafe { original(t, q) }) {
+        return text;
+    }
     // HansFix 惜别泪滴：新增祷告在原版文本表里没有条目
     if raw.is_null() && query == super::tears::SPELL {
         if let Some(text) = super::tears::text(table, &|t, q| unsafe { original(t, q) }) {

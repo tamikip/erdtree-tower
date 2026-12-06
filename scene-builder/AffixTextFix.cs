@@ -136,7 +136,7 @@ static class AffixTextFix {
         Console.WriteLine($"Checked {remap.Count} affix text remaps against the reward details");
     }
     /// 敌人显示名改名（旧名 → 新名）：enemy-pools.txt 里改了名字的敌人，写文字时把已有的那一条换成新名
-    static readonly Dictionary<string,string> PoolRenames=new(){{"小姓","随从"}};
+    static readonly Dictionary<string,string> PoolRenames=new(){{"小姓","随从"},{"黑头罩怪","一代白金之子"}};
     public const int PoolNameFirst=9610000,BarNameFirst=9700000,BarNameStride=200,BossNameFirst=9600000,BarMarker=9620099;
     // 新增 8 种 Boss 词条后的组合：接在最早的 111 个组合之后，编号区间与标记见 src/boss_affixes.rs
     public const int LegacyCombos=111,BarNameSecond=9722200,BarNameSecondStride=144,BarMarkerV2=9620098,BarTagTest=9799999;

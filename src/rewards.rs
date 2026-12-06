@@ -2,10 +2,10 @@ use crate::{Class,Reward,Run};
 use std::sync::LazyLock;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ItemKind {Weapon,Armor,Sorcery,Incantation,Spirit,Talisman,Crystal,Tool}
+pub enum ItemKind {Weapon,Armor,Sorcery,Incantation,Spirit,Talisman,Crystal,Tool,Consumable}
 impl ItemKind {
     pub fn label(self)->&'static str {
-        match self {Self::Weapon=>"武器",Self::Armor=>"防具",Self::Sorcery=>"魔法",Self::Incantation=>"祷告",Self::Spirit=>"骨灰",Self::Talisman=>"护符",Self::Crystal=>"结晶露滴",Self::Tool=>"砥石刀"}
+        match self {Self::Weapon=>"武器",Self::Armor=>"防具",Self::Sorcery=>"魔法",Self::Incantation=>"祷告",Self::Spirit=>"骨灰",Self::Talisman=>"护符",Self::Crystal=>"结晶露滴",Self::Tool=>"砥石刀",Self::Consumable=>"消耗品"}
     }
     pub fn allowed(self,class:Class)->bool {
         match self {Self::Sorcery=>class.sorcerer(),Self::Incantation=>class.cleric(),_=>true}
@@ -14,7 +14,7 @@ impl ItemKind {
 pub struct Item {pub id:u32,pub name:&'static str,pub kind:ItemKind}
 impl Item {
     pub fn random_eligible(&self)->bool {
-        crate::dlc::item_allowed(self.id)&&!capture_only(self.id)&&self.id!=(0x40000000|11019)&&self.kind!=ItemKind::Armor&&(self.kind!=ItemKind::Talisman||(!self.name.contains(['+','＋'])
+        crate::dlc::item_allowed(self.id)&&!capture_only(self.id)&&self.id!=(0x40000000|11019)&&!matches!(self.kind,ItemKind::Armor|ItemKind::Consumable)&&(self.kind!=ItemKind::Talisman||(!self.name.contains(['+','＋'])
             &&!matches!(self.id&0x0fffffff,1100|2140|4060|6040|6060|6070|6080|6090)))
     }
 }
@@ -33,6 +33,7 @@ fn parse(text:&'static str)->Vec<Item> {text.lines().map(|line| {
         "talisman"=>(ItemKind::Talisman,0x20000000),
         "crystal"=>(ItemKind::Crystal,0x40000000),
         "tool"=>(ItemKind::Tool,0x40000000),
+        "consumable"=>(ItemKind::Consumable,0x40000000),
         "sorcery"=>(ItemKind::Sorcery,0x40000000),"incantation"=>(ItemKind::Incantation,0x40000000),"spirit"=>(ItemKind::Spirit,0x40000000),_=>panic!("Invalid reward catalog"),
     };
     Item{id:tag|parts.next().unwrap().parse::<u32>().unwrap(),name:parts.next().unwrap(),kind}
@@ -102,7 +103,7 @@ const VARIANT_SPIRITS:[(i32,u32);88]=[
     (3061,230000), // 法姆亚兹拉的骷髅大兽人 → 亚兹拉的兽人
     (3180,232000), // 大型灰狼 → 离群野狼
     (3500,212000), // 黑色骷髅 → 骸骨民兵
-    (3670,229000), // 黑头罩怪 → 蛇人
+    (3670,229000), // 一代白金之子 → 蛇人
     (4191,2204000), // 粪金龟 → 蜘蛛蝎
     (4300,240000), // 普通活尸 → 徘徊权贵
     (4371,250000), // 普通士兵 → 葛瑞克士兵
@@ -290,6 +291,7 @@ fn reward_spirit_level(run:&Run,id:u32,entropy:u64,cap:u32)->u32 {
     base+(crate::mix(entropy^u64::from(base)^0xa541_e7e1)%u64::from(cap.min(u32::from(SPIRIT_MAX))+1)) as u32
 }
 
+pub const RUNE_ARC:u32=0x40000000|190;
 pub fn offers(run:&Run,node:usize)->Vec<Reward> {offers_with(run,node,true)}
 pub(crate) fn before_memory_catalyst(run:&Run,node:usize)->Vec<Reward> {offers_with(run,node,false)}
 fn offers_with(run:&Run,node:usize,memory_needs_catalyst:bool)->Vec<Reward> {
@@ -369,6 +371,7 @@ fn offers_currency(run:&Run,node:usize,currency:u32,memory_needs_catalyst:bool)-
             0..=9 if run.flask_bonus<4=>result[1]=Reward::FlaskCapacity,
             10..=19 if run.memory_bonus<6&&has_catalyst=>result[1]=Reward::MemorySlot,
             20..=29 if run.class.sorcerer()&&!run.star_stream=>result[1]=Reward::StarStream,
+            30..=41 if !result.contains(&Reward::Item(RUNE_ARC))=>result[1]=Reward::Item(RUNE_ARC),
             _=>{},
         }
     }
@@ -381,6 +384,8 @@ fn chest_offers(run:&Run,node:usize)->Vec<Reward> {
     if roll%100<25 {
         let buffs=crate::elite::available_buffs(run);
         if !buffs.is_empty(){result[1]=Reward::TalismanBuff(buffs[crate::mix(roll^1) as usize%buffs.len()]);}
+    } else if roll%100<40&&!result.contains(&Reward::Item(RUNE_ARC)) {
+        result[1]=Reward::Item(RUNE_ARC);
     }
     if let Some(id)=crystal_offer_with_chance(run,node as u64,0xc715,8){result[2]=Reward::Item(id);}
     if crate::mix(roll^2)%100<20 {

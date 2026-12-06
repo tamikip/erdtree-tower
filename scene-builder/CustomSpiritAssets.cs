@@ -134,6 +134,7 @@ static class CustomSpiritAssets {
             Add("NpcParam",npc);
             var think=new PARAM.Row(Row("NpcThinkParam",s.Think)){ID=thinkId,Name="Tower custom spirit AI "+s.Name};
             Set(think,"isBuddyAI",1);
+            Set(think,"TeamAttackEffectivity",0);Set(think,"thinkAttr_doAdmirer",0);
             if(s.Id==309000)SilverSphereAssets.ConfigureThink(think);
             if(s.Model is 5391 or 4601 or 4600) {
                 Set(think,"logicId",10000);Set(think,"disableLocalSteering",0);

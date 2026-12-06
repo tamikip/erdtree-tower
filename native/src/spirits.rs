@@ -212,6 +212,11 @@ pub fn local_handles(world:&WorldChrMan)->Vec<eldenring::cs::FieldInsHandle> {
         .flat_map(|pair|pair.second.iter()).filter(|group|!group.is_remote)
         .filter_map(|group|live_chr(group).map(|chr|chr.field_ins_handle)).collect()
 }
+pub fn all_handles(world:&WorldChrMan)->Vec<eldenring::cs::FieldInsHandle> {
+    world.summon_buddy_manager.groups.iter()
+        .flat_map(|pair|pair.second.iter())
+        .filter_map(|group|live_chr(group).map(|chr|chr.field_ins_handle)).collect()
+}
 pub fn local_living_handles(world:&WorldChrMan)->Vec<eldenring::cs::FieldInsHandle> {
     let Some(owner)=world.main_player.as_ref().map(|p|unsafe {p.player_game_data.as_ref()}.character_event_id as i32) else{return Vec::new();};
     world.summon_buddy_manager.groups.iter().filter(|pair|pair.first==owner)
@@ -515,8 +520,14 @@ fn repair_troll_think(row:&mut eldenring::param::NPC_THINK_PARAM_ST)->bool {
     if row.disable_dark()==0 {row.set_disable_dark(1);changed=true;}
     changed
 }
+fn tune_spirit_aggression(row:&mut eldenring::param::NPC_THINK_PARAM_ST)->bool {
+    let mut changed=false;
+    if row.team_attack_effectivity()!=0 {row.set_team_attack_effectivity(0);changed=true;}
+    if row.think_attr_do_admirer()!=0 {row.set_think_attr_do_admirer(0);changed=true;}
+    changed
+}
 pub fn repair_custom_spirit_ai() {
-    use eldenring::cs::{NpcParam,NpcThinkParam,SoloParamRepository};
+    use eldenring::cs::{BuddyParam,NpcParam,NpcThinkParam,SoloParamRepository};
     static DONE:AtomicBool=AtomicBool::new(false);
     if DONE.load(Ordering::Relaxed) {return;}
     let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return};
@@ -534,6 +545,20 @@ pub fn repair_custom_spirit_ai() {
         if let Some(row)=params.get_mut::<NpcParam>(custom)&&restore_anim_set(row,source_sp0) {restored.push((custom,source_sp0));}
     }
     if !restored.is_empty() {super::log(format!("Custom spirit animation sets restored: {restored:?}"));}
+    // 提升所有骨灰（原版 + 自制）攻击欲望：清零 TeamAttackEffectivity（避免多只骨灰在 team 47 里互相谦让轮流出手）
+    // 与 thinkAttr_doAdmirer（关闭绕圈围观状态）。只动友军段（>= 100_000_000），不影响敌人 AI。
+    let buddy_thinks:std::collections::BTreeSet<u32>=params.rows::<BuddyParam>()
+        .flat_map(|(_,row)|[row.npc_think_param_id(),row.npc_think_param_id_ridden()])
+        .filter(|&id|id>=100_000_000)
+        .map(|id|id as u32)
+        .collect();
+    let mut tuned_thinks=0usize;
+    for id in &buddy_thinks {
+        if let Some(row)=params.get_mut::<NpcThinkParam>(*id)&&tune_spirit_aggression(row) {tuned_thinks+=1;}
+    }
+    if tuned_thinks>0 {
+        super::log(format!("Spirit ash aggression tuned: {tuned_thinks}/{} NpcThinkParam rows (team_attack_effectivity=0, do_admirer=0)",buddy_thinks.len()));
+    }
     if found_npc==0&&found_think==0 {return;}
     if found_npc==TROLL_KNIGHT_NPCS.len()&&found_think==TROLL_SPIRIT_THINKS.len() {DONE.store(true,Ordering::Relaxed);}
     if fixed_npc>0||fixed_think>0 {

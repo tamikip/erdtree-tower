@@ -273,12 +273,20 @@ fn heavy_cast_effective_mp(selected:u32,latch:Option<(u32,Instant)>,now:Instant)
 const PLAYER_STACKING:[Ember;4]=[Ember::Godslayer,Ember::Harvest,Ember::SoulEater,Ember::Chain];
 /// 处刑者的血宴：致命一击之后这么久之内自己打死的敌人算处决击杀（每次致命一击只算一只）
 const HARVEST_WINDOW:Duration=Duration::from_secs(4);
+/// 无尽高层叠层余烬写入 SpEffectParam 时的引擎安全上限：防止攻击溢出变成 0 伤害或最大生命溢出
+const SAFE_ATTACK_RATE_CAP:f32=20.0;
+const SAFE_HP_RATE_CAP:f32=10.0;
+fn safe_rates(rates:embers::Rates)->embers::Rates {
+    embers::Rates{attack:rates.attack.min(SAFE_ATTACK_RATE_CAP),hp:rates.hp.min(SAFE_HP_RATE_CAP),cut:rates.cut}
+}
 fn holds(row:&SP_EFFECT_PARAM_ST,ember:Ember,rates:embers::Rates)->bool {
+    let rates=safe_rates(rates);
     if ember==Ember::SpiritKeeper {row.physics_attack_power_rate()==rates.attack&&row.slash_damage_cut_rate()==rates.cut}
     else if ember==Ember::Battlemage {row.slash_damage_cut_rate()==rates.cut}
     else {row.physics_attack_rate()==rates.attack&&row.max_hp_rate()==rates.hp}
 }
 fn write(row:&mut SP_EFFECT_PARAM_ST,ember:Ember,rates:embers::Rates) {
+    let rates=safe_rates(rates);
     if ember==Ember::Battlemage {
         let c=rates.cut;
         row.set_slash_damage_cut_rate(c);row.set_blow_damage_cut_rate(c);row.set_thrust_damage_cut_rate(c);row.set_neutral_damage_cut_rate(c);

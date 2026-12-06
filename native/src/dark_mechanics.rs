@@ -4,7 +4,7 @@
 //! - `Ember::Unseen`（无形之幕）：运行时放开玩家远程弹体（箭矢/法术/祷告/投掷道具）的 `isDisableAiProjectileDodge`，卸下还原。
 //! - `Ember::Plague`（万疫之源）：运行时清空 `ResistCorrectParam` 抗性递增、钳制 `NpcParam` 免疫级抗性并摘除敌对角色免疫特效，卸下还原。
 //! - `Ember::FatalDance`（致命舞步）：按装备负重比例在 `ChrIns_PreBehavior` 加速玩家动作（空载最高 +30%）。
-//! - `Ember::Mikiri`（见切·时隙）：翻滚/后撤原版无敌帧擦过敌人攻击或弹体时，触发 2.5 秒周围 8m 敌人 85% 减速 + 自身 35% 加速（冷却 6 秒）。
+//! - `Ember::Mikiri`（见切·时隙）：翻滚/后撤原版无敌帧擦过敌人攻击或弹体时，触发 2 秒周围 8m 敌人 80% 减速（内置冷却 10 秒）。
 //! - `Ember::Shatter`（碎冰裂血）：冻伤中的敌人触发出血时追加 8% 最大生命伤害（Boss 上限 2%）并解除冻伤以便再次叠满。
 //!
 //! 动态武器机制词条（9875100 + kind * 4 + tier）：
@@ -753,9 +753,12 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
         if active
             && let Some(ppos) = player_pos
         {
+            let allies = super::spirits::all_handles(world);
             let r2 = embers::MIKIRI_RADIUS * embers::MIKIRI_RADIUS;
             for chr in world.chr_sets.iter().flatten().flat_map(|s| s.characters()) {
                 if Some(chr.field_ins_handle) == player_handle
+                    || allies.contains(&chr.field_ins_handle)
+                    || is_friendly_team(chr.team_type)
                     || chr.npc_id == 1000
                     || chr.modules.data.hp <= 0
                     || chr.chr_flags1c5.death_flag()
@@ -935,12 +938,12 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
             let duration = ember_ms.max(armor_ms);
             let cooldown = if armor_ms >= ember_ms { duration + 5000 } else { embers::MIKIRI_COOLDOWN_MS };
             eng.mikiri_until = Some(now + Duration::from_millis(duration));
-            eng.mikiri_ward_until = Some(now + Duration::from_millis(800));
+            eng.mikiri_ward_until = armor_mikiri.is_some().then(|| now + Duration::from_millis(800));
             eng.mikiri_cd_until = Some(now + Duration::from_millis(cooldown));
             eng.mikiri_factor = if armor_mikiri.is_some() { 0.1 } else { (100 - embers::MIKIRI_SLOW_PERCENT) as f32 / 100.0 };
-            eng.mikiri_haste = ember_mikiri;
+            eng.mikiri_haste = false;
             super::armor_mechanics::on_mikiri(player);
-            super::log(format!("DARK_MOD mikiri triggered: slow x{} for {duration}ms, self haste={ember_mikiri}", eng.mikiri_factor));
+            super::log(format!("DARK_MOD mikiri triggered: slow x{} for {duration}ms, cd={cooldown}ms", eng.mikiri_factor));
         }
 
         // 发布自定义无敌标志给 ChrIns_PrePhysicsSafe
@@ -990,12 +993,19 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
     });
 }
 
+fn is_friendly_team(team: u8) -> bool {
+    matches!(team, 0 | 1 | 2 | 3 | 4 | 5 | 47 | 48)
+}
+
 fn mikiri_threat_nearby(world: &WorldChrMan, player: &PlayerIns) -> bool {
     let ppos = player.chr_ins.modules.physics.position;
     let phandle = player.chr_ins.field_ins_handle;
+    let allies = super::spirits::all_handles(world);
     // 1. 周围敌人正处于攻击动画的有效阶段（0.15~0.80）且在威胁距离内
     for chr in world.chr_sets.iter().flatten().flat_map(|s| s.characters()) {
         if chr.field_ins_handle == phandle
+            || allies.contains(&chr.field_ins_handle)
+            || is_friendly_team(chr.team_type)
             || chr.npc_id == 1000
             || chr.modules.data.hp <= 0
             || chr.chr_flags1c5.death_flag()
@@ -1028,7 +1038,10 @@ fn mikiri_threat_nearby(world: &WorldChrMan, player: &PlayerIns) -> bool {
     if let Ok(bullets) = unsafe { CSBulletManager::instance() } {
         for b in bullets.bullets() {
             let owner = b.targeting_owner.owner_chr_handle;
-            if owner == phandle {
+            if owner == phandle
+                || allies.contains(&owner)
+                || world.chr_ins_by_handle(&owner).is_some_and(|c| is_friendly_team(c.team_type))
+            {
                 continue;
             }
             let q = b.physics.position;

@@ -2618,6 +2618,7 @@ fn tick_locked() {
         super::name_tags::load(identity);
         super::auras::load(identity);
     }
+    super::legacy::poll_equip_great_rune(player_data);
     if state.hub.is_none() {
         if state.hub_failed.is_some_and(|(owner,at)|owner==identity&&at.elapsed()<Duration::from_secs(5)){return;}
         match super::hub::Hub::new(identity,player_data.archetype) {

@@ -153,6 +153,56 @@ fn ember_name(e: Ember) -> i32 {
 fn ember_info(e: Ember) -> i32 {
     EMBER_INFO + e.index() as i32
 }
+fn ember_by_index(index: usize) -> Option<Ember> {
+    Ember::ALL.into_iter().chain([Ember::Stride]).find(|e| e.index() == index)
+}
+fn format_ember_talk(query: i32) -> Option<String> {
+    let english = erdtree_tower::localization::english();
+    if (EMBER_NAME..EMBER_NAME + 100).contains(&query) {
+        let e = ember_by_index((query - EMBER_NAME) as usize)?;
+        return Some(crate::i18n::t(e.name()));
+    }
+    if (EMBER_INFO..EMBER_INFO + 300).contains(&query) {
+        let rel = query - EMBER_INFO;
+        let offset = (rel / 100) * 100;
+        let e = ember_by_index((rel % 100) as usize)?;
+        let (cost_zh, cost_en) = match offset {
+            0 => ("销毁已选的余烬，换取这一枚？", "Burn your selected ember to receive this one?"),
+            100 => ("花费 2000 卢恩领取？", "Spend 2,000 runes to receive this ember?"),
+            200 => ("失去当前生命的 80%（至少保留 1 点），领取这枚余烬和 2000 卢恩？", "Lose 80% of current HP (retaining at least 1 HP) for this ember and 2,000 runes?"),
+            _ => return None,
+        };
+        let effect = e.effect();
+        if english {
+            let quality = if e.quality() >= 3 { "Legendary" } else { "Epic" };
+            let name = erdtree_tower::localization::translate_en(e.name());
+            let effect = erdtree_tower::localization::translate_en(&effect);
+            return Some(format!("[{quality}] {name}\n{effect}\n{cost_en}"));
+        }
+        let quality = if e.quality() >= 3 { "传说" } else { "史诗" };
+        let zh = format!("[{quality}] {}\n{}\n{cost_zh}", e.name(), effect);
+        return Some(erdtree_tower::localization::text(&zh).into_owned());
+    }
+    None
+}
+/// 为原版 `EventTextForTalk` 补全并同步余烬选项与确认说明（含后续新增余烬与最新数值文本）
+pub fn talk_text(table: usize, query: i32, original: &dyn Fn(usize, i32) -> *const u16) -> Option<*const u16> {
+    if !(EMBER_NAME..EMBER_INFO + 300).contains(&query) {
+        return None;
+    }
+    if original(table, LABEL).is_null() {
+        return None;
+    }
+    let lang = if erdtree_tower::localization::english() { 2u8 } else if erdtree_tower::localization::traditional() { 1 } else { 0 };
+    static CACHE: std::sync::LazyLock<Mutex<std::collections::HashMap<(i32, u8), Box<[u16]>>>> =
+        std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    let mut cache = CACHE.lock().ok()?;
+    if let Some(cached) = cache.get(&(query, lang)) {
+        return Some(cached.as_ptr());
+    }
+    let text = format_ember_talk(query)?;
+    Some(cache.entry((query, lang)).or_insert_with(|| text.encode_utf16().chain([0]).collect()).as_ptr())
+}
 
 static MENU: Mutex<Option<Session>> = Mutex::new(None);
 static PENDING: Mutex<Option<Request>> = Mutex::new(None);

@@ -145,7 +145,7 @@
 1|weak|4430|650|监牢石头虫|party|ext
 1|weak|4375|650|灵庙无头士兵|party|ext
 2|weak|4372|1100|雷卢卡利亚居民兵|party|ext
-2|weak|3670|1100|黑头罩怪|party|ext
+2|weak|3670|1100|一代白金之子|party|ext
 2|weak|4373|1100|癫火普通小兵|party|ext
 3|elite|3061|5500|法姆亚兹拉的骷髅大兽人|party|ext
 1|weak|5110|650|灵魂蚯蚓|dlc|ext
