@@ -581,6 +581,11 @@ pub fn custom_classes() -> Vec<CustomClassDef> {
     REGISTRY.lock().map_or_else(|_| Vec::new(), |r| r.classes.clone())
 }
 
+/// 按 ID 查询自定义职业定义（供构筑面板等界面渲染）
+pub fn custom_class(id: &str) -> Option<CustomClassDef> {
+    REGISTRY.lock().ok()?.classes.iter().find(|c| c.id == id).cloned()
+}
+
 pub fn set_selected_custom_class(id: Option<String>) {
     if let Ok(mut reg) = REGISTRY.lock() {
         reg.selected_custom_class = id;

@@ -155,16 +155,26 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
             // 职业与机制
             heading(ui, s, "职业", None);
             let role = erdtree_tower::Class::PLAYABLE.iter().position(|c| *c == run.class).map(|i| &crate::class_ui::ROLES[i]);
+            let custom_role = run.extensions.custom_class.as_deref().and_then(crate::plugin_host::custom_class);
             {
                 let pos = ui.cursor_screen_pos();let right = content_right(ui);
-                let color = role.map_or(WHITE, |r| [f32::from(r.accent.0) / 255.0, f32::from(r.accent.1) / 255.0, f32::from(r.accent.2) / 255.0, 1.0]);
-                let mut y = wrapped(ui, pos, right, crate::map_ui::class_name(run.class), color, 1.0 * s) + 3.0 * s;
-                match role {
-                    Some(role) => {
-                        y = wrapped(ui, [pos[0], y], right, &role_heading(role), GOLD, 0.86 * s) + 2.0 * s;
-                        y = wrapped(ui, [pos[0], y], right, role.mechanic.1, BOON, 0.84 * s);
+                let color = if custom_role.is_some() { GOLD } else { role.map_or(WHITE, |r| [f32::from(r.accent.0) / 255.0, f32::from(r.accent.1) / 255.0, f32::from(r.accent.2) / 255.0, 1.0]) };
+                let title = custom_role.as_ref().map_or_else(|| crate::map_ui::class_name(run.class).to_owned(), |c| c.name.clone());
+                let mut y = wrapped(ui, pos, right, &title, color, 1.0 * s) + 3.0 * s;
+                if let Some(custom) = &custom_role {
+                    y = wrapped(ui, [pos[0], y], right, &format!("{} · {}", custom.role, custom.passive_name), GOLD, 0.86 * s) + 2.0 * s;
+                    y = wrapped(ui, [pos[0], y], right, &custom.passive_desc, BOON, 0.84 * s) + 4.0 * s;
+                    if let Some(role) = role {
+                        y = wrapped(ui, [pos[0], y], right, &format!("继承基础职业「{}」：{}", role.name, role.mechanic.1), MUTED, 0.8 * s);
                     }
-                    None => {y = wrapped(ui, [pos[0], y], right, "旧版职业：沿用原来的职业被动", MUTED, 0.84 * s);}
+                } else {
+                    match role {
+                        Some(role) => {
+                            y = wrapped(ui, [pos[0], y], right, &role_heading(role), GOLD, 0.86 * s) + 2.0 * s;
+                            y = wrapped(ui, [pos[0], y], right, role.mechanic.1, BOON, 0.84 * s);
+                        }
+                        None => {y = wrapped(ui, [pos[0], y], right, "旧版职业：沿用原来的职业被动", MUTED, 0.84 * s);}
+                    }
                 }
                 ui.set_cursor_screen_pos([pos[0], y + 8.0 * s]);ui.dummy([0.0, 0.0]);
             }
