@@ -117,6 +117,7 @@ mod parkour_barrier;
 mod event_hosts;
 mod spirits;
 mod bloodstain;
+mod plugin_host;
 mod run_screen;
 mod runtime;
 mod party;
@@ -837,8 +838,8 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         crash_guard::install();
         options::init(diagnostics::module_path(address));
         diagnostics::watchdog();
-        // 加载器在游戏启动阶段加载插件；稍等片刻再扫描，单人也会把插件列表写进日志
-        std::thread::spawn(||{std::thread::sleep(std::time::Duration::from_secs(20));plugins::loaded();});
+        // 加载器在游戏启动阶段加载插件；稍等片刻再扫描并初始化导出 erdtree_tower_plugin_init 的插件 DLL
+        std::thread::spawn(||{std::thread::sleep(std::time::Duration::from_secs(20));plugins::loaded();plugin_host::init_loaded_plugins();});
         if std::env::var("ERDTREE_TOWER_PREVIEW").as_deref() != Ok("1") {
             log("Initialization stopped: launcher marker missing");
             return;

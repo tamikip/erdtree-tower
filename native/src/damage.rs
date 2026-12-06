@@ -84,12 +84,15 @@ unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
         }
     }
     let observer=OBSERVER.load(Ordering::Acquire);
-    if observer==0||module==0||packet==0||hp<=0||attacker==0 {return;}
+    if module==0||packet==0||hp<=0 {return;}
     let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
     let Some(chr)=(unsafe {target.as_ref()}) else{return};
     let damage=hp.saturating_sub(chr.modules.data.hp);
     if damage<=0 {return;}
-    let hit=Hit{attacker:Some(unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()}),
+    let attacker_handle=if attacker==0 {None}else{Some(unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()})};
+    let _=std::panic::catch_unwind(||super::plugin_host::on_damage_hit(chr.field_ins_handle,attacker_handle,damage,hp));
+    if observer==0||attacker_handle.is_none() {return;}
+    let hit=Hit{attacker:attacker_handle,
         target:chr.field_ins_handle,target_address:target as usize,hp_before:hp,damage,
         power:unsafe {(packet as *const [f32;5]).read_unaligned()},
         percent:unsafe {((packet+0x1e8) as *const [f32;5]).read_unaligned()}};

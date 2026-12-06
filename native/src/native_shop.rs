@@ -460,6 +460,12 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     }
     affix_stock(run,visit,&mut result);
     withdraw_goods(&mut result);
+    for custom in super::plugin_host::pick_shop_items(run,visit) {
+        if result.len()>=erdtree_tower::merchant::MAX_STOCK {break;}
+        if !result.iter().any(|s|s.kind==custom.item_kind&&s.id==custom.item_id) {
+            result.push(Stock{kind:custom.item_kind,id:custom.item_id,price:custom.price,quantity:custom.quantity});
+        }
+    }
     result
 }
 fn additional_stock(run:&Run,visit:usize,existing:&[Stock])->Vec<Stock> {

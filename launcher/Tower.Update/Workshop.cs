@@ -1,0 +1,378 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Tower.Update
+{
+    /// <summary>
+    /// 启动器创意工坊：自动从 GitHub 拉取带专属主题标识 `erdtree-tower-mod` 的仓库，
+    /// 读取仓库根目录 `erdtree-tower-mod.json` 清单与最新 Release 的 .dll/.zip 资产，
+    /// 并复用 `Plugins` 管理器安全安装/更新/卸载到 `plugins/` 目录。
+    /// </summary>
+    public sealed class Workshop
+    {
+        public const string Topic = "erdtree-tower-mod";
+        public const string ManifestFile = "erdtree-tower-mod.json";
+        public const string StateFileName = ".workshop.json";
+        const long MaxDownloadBytes = 256L * 1024 * 1024;
+
+        static readonly string[] AllowedDownloadHosts =
+        {
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "raw.githubusercontent.com",
+        };
+
+        public sealed class ModInfo
+        {
+            public string Repo { get; set; } = "";
+            public string ModId { get; set; } = "";
+            public string Name { get; set; } = "";
+            public string Description { get; set; } = "";
+            public string Author { get; set; } = "";
+            public string DefaultBranch { get; set; } = "main";
+            public int Stars { get; set; }
+            public string Version { get; set; } = "";
+            public string Scope { get; set; } = "gameplay";
+            public int ApiVersion { get; set; } = 1;
+            public string HtmlUrl { get; set; } = "";
+            public string DownloadUrl { get; set; } = "";
+            public string AssetName { get; set; } = "";
+            public bool HasManifest { get; set; }
+            public bool Installed { get; set; }
+            public string InstalledVersion { get; set; } = "";
+            public bool UpdateAvailable { get; set; }
+            public List<string> InstalledPaths { get; set; } = new List<string>();
+        }
+
+        public sealed class Manifest
+        {
+            public string Id { get; set; } = "";
+            public string Name { get; set; } = "";
+            public string Description { get; set; } = "";
+            public string Author { get; set; } = "";
+            public string Version { get; set; } = "";
+            public string Scope { get; set; } = "gameplay";
+            public int ApiVersion { get; set; } = 1;
+            public string Asset { get; set; } = "";
+        }
+
+        public sealed class InstalledRecord
+        {
+            public string Repo { get; set; } = "";
+            public string Version { get; set; } = "";
+            public List<string> Paths { get; set; } = new List<string>();
+        }
+
+        readonly string installDir;
+        readonly Plugins plugins;
+
+        public Workshop(string installDir)
+        {
+            this.installDir = installDir;
+            plugins = new Plugins(installDir);
+        }
+
+        string StateFile => Path.Combine(plugins.Dir, StateFileName);
+
+        public static bool IsAllowedDownloadUrl(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+            if (!uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) return false;
+            return AllowedDownloadHosts.Any(h => uri.Host.Equals(h, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static List<ModInfo> ParseSearchResponse(string json)
+        {
+            var result = new List<ModInfo>();
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                return result;
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.TryGetProperty("archived", out var arch) && arch.ValueKind == JsonValueKind.True) continue;
+                if (item.TryGetProperty("disabled", out var dis) && dis.ValueKind == JsonValueKind.True) continue;
+                var fullName = Str(item, "full_name");
+                if (string.IsNullOrWhiteSpace(fullName) || !fullName.Contains('/')) continue;
+                var hasTopic = item.TryGetProperty("topics", out var topics) && topics.ValueKind == JsonValueKind.Array &&
+                    topics.EnumerateArray().Any(t => t.ValueKind == JsonValueKind.String && Topic.Equals(t.GetString(), StringComparison.OrdinalIgnoreCase));
+                if (!hasTopic) continue;
+                var owner = item.TryGetProperty("owner", out var ow) && ow.ValueKind == JsonValueKind.Object ? Str(ow, "login") : "";
+                result.Add(new ModInfo
+                {
+                    Repo = fullName,
+                    Name = Str(item, "name"),
+                    Description = Str(item, "description"),
+                    Author = owner,
+                    DefaultBranch = string.IsNullOrWhiteSpace(Str(item, "default_branch")) ? "main" : Str(item, "default_branch"),
+                    Stars = item.TryGetProperty("stargazers_count", out var st) && st.TryGetInt32(out var stars) ? stars : 0,
+                    HtmlUrl = Str(item, "html_url"),
+                });
+            }
+            return result;
+        }
+
+        public static Manifest? ParseManifest(string json)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                var r = doc.RootElement;
+                if (r.ValueKind != JsonValueKind.Object) return null;
+                var id = Str(r, "id");
+                var name = Str(r, "name");
+                if (string.IsNullOrWhiteSpace(id) && string.IsNullOrWhiteSpace(name)) return null;
+                var scope = Str(r, "scope").ToLowerInvariant();
+                if (scope != "client" && scope != "client_only" && scope != "gameplay") scope = "gameplay";
+                return new Manifest
+                {
+                    Id = id,
+                    Name = name,
+                    Description = Str(r, "description"),
+                    Author = Str(r, "author"),
+                    Version = Str(r, "version"),
+                    Scope = scope == "client_only" ? "client" : scope,
+                    ApiVersion = r.TryGetProperty("api_version", out var av) && av.TryGetInt32(out var v) ? v : 1,
+                    Asset = Str(r, "asset"),
+                };
+            }
+            catch (JsonException) { return null; }
+        }
+
+        public static (string tag, string assetName, string downloadUrl) PickReleaseAsset(string releaseJson, string? preferredAsset = null)
+        {
+            using var doc = JsonDocument.Parse(releaseJson);
+            var root = doc.RootElement;
+            var tag = Str(root, "tag_name");
+            if (!root.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
+                return (tag, "", "");
+            var candidates = new List<(string name, string url)>();
+            foreach (var asset in assets.EnumerateArray())
+            {
+                var name = Str(asset, "name");
+                var url = Str(asset, "browser_download_url");
+                if (!IsAllowedDownloadUrl(url)) continue;
+                if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    candidates.Add((name, url));
+            }
+            if (candidates.Count == 0) return (tag, "", "");
+            if (!string.IsNullOrWhiteSpace(preferredAsset))
+            {
+                var exact = candidates.FirstOrDefault(c => c.name.Equals(preferredAsset, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrEmpty(exact.url)) return (tag, exact.name, exact.url);
+            }
+            var firstZip = candidates.FirstOrDefault(c => c.name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
+            var chosen = !string.IsNullOrEmpty(firstZip.url) ? firstZip : candidates[0];
+            return (tag, chosen.name, chosen.url);
+        }
+
+        public Dictionary<string, InstalledRecord> LoadInstalled()
+        {
+            if (!File.Exists(StateFile)) return new Dictionary<string, InstalledRecord>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var list = JsonSerializer.Deserialize<List<InstalledRecord>>(File.ReadAllText(StateFile)) ?? new List<InstalledRecord>();
+                var active = new HashSet<string>(plugins.List().Where(p => p.Exists).Select(p => p.Path), StringComparer.OrdinalIgnoreCase);
+                var map = new Dictionary<string, InstalledRecord>(StringComparer.OrdinalIgnoreCase);
+                foreach (var rec in list)
+                {
+                    if (string.IsNullOrWhiteSpace(rec.Repo)) continue;
+                    rec.Paths = rec.Paths.Where(p => active.Contains(p)).ToList();
+                    if (rec.Paths.Count > 0) map[rec.Repo] = rec;
+                }
+                return map;
+            }
+            catch { return new Dictionary<string, InstalledRecord>(StringComparer.OrdinalIgnoreCase); }
+        }
+
+        void SaveInstalled(Dictionary<string, InstalledRecord> records)
+        {
+            Directory.CreateDirectory(plugins.Dir);
+            var json = JsonSerializer.Serialize(records.Values.OrderBy(r => r.Repo, StringComparer.OrdinalIgnoreCase).ToList(),
+                new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(StateFile, json, new UTF8Encoding(false));
+        }
+
+        public async Task<List<ModInfo>> FetchAsync(HttpClient http, string? query, CancellationToken ct)
+        {
+            var q = $"topic:{Topic}+archived:false";
+            if (!string.IsNullOrWhiteSpace(query)) q += "+" + Uri.EscapeDataString(query!.Trim());
+            var searchUrl = $"https://api.github.com/search/repositories?q={q}&sort=stars&order=desc&per_page=40";
+            var searchJson = await GetStringAsync(http, searchUrl, ct).ConfigureAwait(false);
+            var mods = ParseSearchResponse(searchJson);
+            var installed = LoadInstalled();
+
+            using var gate = new SemaphoreSlim(6);
+            var tasks = mods.Select(async mod =>
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await EnrichAsync(http, mod, installed, ct).ConfigureAwait(false);
+                }
+                finally { gate.Release(); }
+            });
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+            return mods;
+        }
+
+        async Task EnrichAsync(HttpClient http, ModInfo mod, Dictionary<string, InstalledRecord> installed, CancellationToken ct)
+        {
+            string? preferredAsset = null;
+            var manifestUrl = $"https://raw.githubusercontent.com/{mod.Repo}/{Uri.EscapeDataString(mod.DefaultBranch)}/{ManifestFile}";
+            var manifestJson = await TryGetStringAsync(http, manifestUrl, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(manifestJson))
+            {
+                var m = ParseManifest(manifestJson!);
+                if (m != null)
+                {
+                    mod.HasManifest = true;
+                    if (!string.IsNullOrWhiteSpace(m.Id)) mod.ModId = m.Id;
+                    if (!string.IsNullOrWhiteSpace(m.Name)) mod.Name = m.Name;
+                    if (!string.IsNullOrWhiteSpace(m.Description)) mod.Description = m.Description;
+                    if (!string.IsNullOrWhiteSpace(m.Author)) mod.Author = m.Author;
+                    if (!string.IsNullOrWhiteSpace(m.Version)) mod.Version = m.Version;
+                    mod.Scope = m.Scope;
+                    mod.ApiVersion = m.ApiVersion;
+                    preferredAsset = m.Asset;
+                }
+            }
+
+            var releaseUrl = $"https://api.github.com/repos/{mod.Repo}/releases/latest";
+            var releaseJson = await TryGetStringAsync(http, releaseUrl, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(releaseJson))
+            {
+                var (tag, assetName, downloadUrl) = PickReleaseAsset(releaseJson!, preferredAsset);
+                if (string.IsNullOrWhiteSpace(mod.Version) && !string.IsNullOrWhiteSpace(tag)) mod.Version = tag.TrimStart('v', 'V');
+                mod.AssetName = assetName;
+                mod.DownloadUrl = downloadUrl;
+            }
+
+            if (installed.TryGetValue(mod.Repo, out var rec))
+            {
+                mod.Installed = true;
+                mod.InstalledVersion = rec.Version;
+                mod.InstalledPaths = new List<string>(rec.Paths);
+                mod.UpdateAvailable = !string.IsNullOrWhiteSpace(mod.Version) && !string.Equals(mod.Version, rec.Version, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public async Task<List<string>> InstallAsync(HttpClient http, ModInfo mod, CancellationToken ct)
+        {
+            if (string.IsNullOrWhiteSpace(mod.Repo) || !IsAllowedDownloadUrl(mod.DownloadUrl))
+                throw new InvalidOperationException("该工坊条目缺少合法的 GitHub Release 下载链接");
+            var tempRoot = Path.Combine(Path.GetTempPath(), "tower-workshop-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempRoot);
+            try
+            {
+                var safeName = Path.GetFileName(string.IsNullOrWhiteSpace(mod.AssetName) ? new Uri(mod.DownloadUrl).AbsolutePath : mod.AssetName);
+                if (string.IsNullOrWhiteSpace(safeName)) safeName = "mod.zip";
+                var filePath = Path.Combine(tempRoot, safeName);
+                await DownloadFileAsync(http, mod.DownloadUrl, filePath, ct).ConfigureAwait(false);
+                return InstallLocalAsset(mod.Repo, mod.Version, filePath);
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            }
+        }
+
+        public List<string> InstallLocalAsset(string repo, string version, string assetFilePath)
+        {
+            var records = LoadInstalled();
+            if (records.TryGetValue(repo, out var prev))
+            {
+                foreach (var oldPath in prev.Paths) plugins.Remove(oldPath);
+                records.Remove(repo);
+            }
+
+            var added = new List<string>();
+            if (assetFilePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                added.Add(plugins.AddDll(assetFilePath));
+            }
+            else if (assetFilePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                var extractDir = Path.Combine(Path.GetDirectoryName(assetFilePath)!, "extracted");
+                Directory.CreateDirectory(extractDir);
+                ZipFile.ExtractToDirectory(assetFilePath, extractDir);
+                var payloadDir = ResolveZipPayloadDir(extractDir);
+                added.AddRange(plugins.AddFolder(payloadDir));
+            }
+            else
+            {
+                throw new InvalidOperationException("仅支持 .dll 或 .zip 格式的工坊发布包");
+            }
+
+            records[repo] = new InstalledRecord { Repo = repo, Version = version ?? "", Paths = added };
+            SaveInstalled(records);
+            return added;
+        }
+
+        public void Uninstall(string repo)
+        {
+            var records = LoadInstalled();
+            if (!records.TryGetValue(repo, out var rec)) return;
+            foreach (var p in rec.Paths) plugins.Remove(p);
+            records.Remove(repo);
+            SaveInstalled(records);
+        }
+
+        static string ResolveZipPayloadDir(string extractDir)
+        {
+            if (Directory.GetFiles(extractDir, "*.dll", SearchOption.TopDirectoryOnly).Length > 0)
+                return extractDir;
+            var subdirs = Directory.GetDirectories(extractDir);
+            if (subdirs.Length == 1 && Directory.GetFiles(subdirs[0], "*.dll", SearchOption.TopDirectoryOnly).Length > 0)
+                return subdirs[0];
+            return extractDir;
+        }
+
+        static async Task<string> GetStringAsync(HttpClient http, string url, CancellationToken ct)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("ErdtreeTowerLauncher/1.0");
+            req.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        }
+
+        static async Task<string?> TryGetStringAsync(HttpClient http, string url, CancellationToken ct)
+        {
+            try { return await GetStringAsync(http, url, ct).ConfigureAwait(false); }
+            catch { return null; }
+        }
+
+        static async Task DownloadFileAsync(HttpClient http, string url, string destination, CancellationToken ct)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("ErdtreeTowerLauncher/1.0");
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            using var input = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var output = File.Create(destination);
+            var buffer = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = await input.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false)) > 0)
+            {
+                total += read;
+                if (total > MaxDownloadBytes) throw new InvalidOperationException("工坊发布包超过 256 MB 大小限制");
+                await output.WriteAsync(buffer, 0, read, ct).ConfigureAwait(false);
+            }
+        }
+
+        static string Str(JsonElement el, string prop) =>
+            el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+    }
+}

@@ -409,6 +409,10 @@ pub(crate) fn reward_description(run: &Run, reward: &Reward) -> String {
         Reward::MemorySlot=>"记忆栏位 +1；魔法与祷告共用，本局生效".into(),
         Reward::StarStream=>"彗星亚兹勒随视角左右瞄准，光束保持水平；本局生效".into(),
         Reward::Ember(ember)=>format!("余烬「{}」：{}；本局生效",ember.name(),erdtree_tower::localization::inline(&ember.effect())),
+        Reward::CustomEmber(id)=>crate::plugin_host::custom_ember(id).map_or_else(
+            ||format!("扩展余烬「{id}」；本局生效"),
+            |e|format!("余烬「{}」：{}；本局生效",e.name,erdtree_tower::localization::inline(&e.effect)),
+        ),
         Reward::TalismanBuff(id)=>format!("{}：直接生效，不占护符栏位，持续本局",erdtree_tower::rewards::lookup(0x20000000|id).map_or("护符效果",|i|i.name)),
         Reward::SacredTear=>"圣杯滴露 ×1：交给服务 NPC 提升红、蓝瓶恢复量".into(),
         Reward::UpgradeStone=>"强化石 ×1：在营地铁匠或商店强化一次武器（也可升阶护符、调灵骨灰）；可保留".into(),

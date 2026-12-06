@@ -70,6 +70,7 @@ fn custom_spirit_cards_have_details_icons_and_quality_through_39() {
 fn quality(run:&Run,reward:&Reward)->usize {
     if matches!(reward,Reward::MemorySlot){return 1;}
     if let Reward::Ember(ember)=reward {return usize::from(ember.quality());}
+    if let Reward::CustomEmber(id)=reward {return usize::from(crate::plugin_host::custom_ember(id).map_or(2,|e|e.quality));}
     if matches!(reward,Reward::StarStream|Reward::UpgradeStone){return 2;}
     if let Some(id)=item_id(run,reward) && let Some(roll)=erdtree_tower::spirit_affixes::roll_item(run.reward_seed(),id) {
         return usize::from(roll.tier);
@@ -394,6 +395,7 @@ pub fn ember_icon(ember:erdtree_tower::embers::Ember)->Option<u32> {
 const EXTRA_ICONS:u32=990100;
 fn card_icon(run:&Run,reward:&Reward)->Option<u32> {
     if let Reward::Ember(ember)=reward {return ember_icon(*ember);}
+    if matches!(reward,Reward::CustomEmber(_)) {return ember_icon(erdtree_tower::embers::Ember::Mikiri);}
     let extra=match reward {Reward::UpgradeWeapon=>Some(0),Reward::FlaskCapacity=>Some(1),Reward::MemorySlot=>Some(2),Reward::Gold(_)=>Some(3),Reward::UpgradeStone=>Some(4),_=>None};
     if let Some(index)=extra {return Some(EXTRA_ICONS+index);}
     let id=match reward {Reward::StarStream=>Some(0x40000000|4200),_=>item_id(run,reward)};
@@ -830,10 +832,14 @@ impl Panel {
                     Reward::MemorySlot=>("增益","记忆扩容".into(),"记忆栏位 +1\n魔法与祷告共用，本局生效".into()),
                     Reward::StarStream=>("增益","星流引导".into(),"彗星亚兹勒随视角左右瞄准\n光束保持水平".into()),
                     Reward::Ember(ember)=>("余烬",ember.name().into(),ember.effect().into()),
+                    Reward::CustomEmber(id)=>crate::plugin_host::custom_ember(id).map_or_else(
+                        ||("余烬",id.clone(),"插件扩展余烬".into()),
+                        |e|("余烬",e.name,e.effect),
+                    ),
                 };
                 let tier=quality(run,reward);
                 // 余烬：卡面与名字按余烬的品质着色，类别写成“余烬 · 品质”，外加一圈余火色的外框，和普通奖励区分开
-                let ember=matches!(reward,Reward::Ember(_));
+                let ember=matches!(reward,Reward::Ember(_)|Reward::CustomEmber(_));
                 let quality_color=rarity_color(tier);
                 let ember_category=format!("余烬 · {}",["普通","稀有","史诗","传说"][tier.min(3)]);
                 // 武器卡：类别后面写上武器种类（“传说武器 · 大剑”）

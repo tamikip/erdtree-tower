@@ -31,6 +31,11 @@ namespace Tower.Launcher
         readonly HttpClient http;
         readonly string? mirror;
         readonly Plugins plugins;
+        readonly Workshop workshop;
+        readonly HttpClient workshopHttp;
+        List<Workshop.ModInfo> workshopMods = new List<Workshop.ModInfo>();
+        bool workshopLoading;
+        string? workshopBusyRepo;
         MultiSource source;
 
         ReleaseManifest? latest;
@@ -62,6 +67,9 @@ namespace Tower.Launcher
             http.DefaultRequestHeaders.UserAgent.ParseAdd($"ErdtreeTowerLauncher/{typeof(TowerHost).Assembly.GetName().Version}");
             mirror = ReadMirror(paths.SourcesFile);
             plugins = new Plugins(paths.InstallDir);
+            workshop = new Workshop(paths.InstallDir);
+            workshopHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
+            workshopHttp.DefaultRequestHeaders.UserAgent.ParseAdd($"ErdtreeTowerLauncher/{typeof(TowerHost).Assembly.GetName().Version}");
             source = CreateSource();
         }
 
@@ -159,6 +167,10 @@ namespace Tower.Launcher
                 case "lobby.quick": _ = LobbyConnectAsync(null, "", "", true); break;
                 case "lobby.code": _ = LobbyConnectAsync(null, Text(payload, "code"), "", false); break;
                 case "lobby.close": CloseLobby(); break;
+                case "workshop.list": _ = WorkshopListAsync(Text(payload, "query")); break;
+                case "workshop.install": _ = WorkshopInstallAsync(Text(payload, "repo")); break;
+                case "workshop.uninstall": WorkshopUninstall(Text(payload, "repo")); break;
+                case "workshop.open": OpenUrl(Text(payload, "url")); break;
                 case "game.locate": OpenFolder(paths.InstallDir); break;
                 case "settings.change":
                     Change(Text(payload, "key"), payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("value", out var value) ? value : default);
@@ -354,6 +366,114 @@ namespace Tower.Launcher
             PushValues(InstallState.Load(paths.InstallDir));
             if (message != null) Toast(message + (GameRunning() ? "，下次启动游戏生效" : ""), "success");
             else if (GameRunning()) Toast("下次启动游戏生效", "info");
+        }
+
+        void PushWorkshop(string? error = null)
+        {
+            form.Post("workshop", "state", new
+            {
+                topic = Workshop.Topic,
+                manifest = Workshop.ManifestFile,
+                loading = workshopLoading,
+                busyRepo = workshopBusyRepo ?? "",
+                error = error ?? "",
+                mods = workshopMods.Select(m => new
+                {
+                    repo = m.Repo,
+                    modId = m.ModId,
+                    name = m.Name,
+                    description = m.Description,
+                    author = m.Author,
+                    stars = m.Stars,
+                    version = m.Version,
+                    scope = m.Scope,
+                    apiVersion = m.ApiVersion,
+                    htmlUrl = m.HtmlUrl,
+                    downloadUrl = m.DownloadUrl,
+                    assetName = m.AssetName,
+                    hasManifest = m.HasManifest,
+                    installed = m.Installed,
+                    installedVersion = m.InstalledVersion,
+                    updateAvailable = m.UpdateAvailable,
+                }).ToList(),
+            });
+        }
+
+        async Task WorkshopListAsync(string query)
+        {
+            if (workshopLoading) return;
+            workshopLoading = true;
+            PushWorkshop();
+            try
+            {
+                workshopMods = await workshop.FetchAsync(workshopHttp, query, CancellationToken.None);
+                workshopLoading = false;
+                PushWorkshop();
+            }
+            catch (Exception e)
+            {
+                workshopLoading = false;
+                PushWorkshop(Describe(e));
+            }
+        }
+
+        async Task WorkshopInstallAsync(string repo)
+        {
+            if (workshopBusyRepo != null) return;
+            var mod = workshopMods.FirstOrDefault(m => m.Repo.Equals(repo, StringComparison.OrdinalIgnoreCase));
+            if (mod == null) return;
+            var answer = MessageBox.Show(form,
+                LauncherLanguage.Pick(
+                    $"即将从创意工坊安装第三方扩展「{mod.Name}」（{mod.Repo}）。\n扩展 DLL 会随游戏一起运行，请确认你信任该作者。\n\n继续安装？",
+                    $"即將從創意工坊安裝第三方擴展「{mod.Name}」（{mod.Repo}）。\n擴展 DLL 會隨遊戲一起執行，請確認你信任該作者。\n\n繼續安裝？",
+                    $"Install third-party workshop mod \"{mod.Name}\" ({mod.Repo})?\nExtension DLLs run with the game. Continue?"),
+                MainForm.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (answer != DialogResult.Yes) return;
+            workshopBusyRepo = mod.Repo;
+            PushWorkshop();
+            try
+            {
+                var added = await workshop.InstallAsync(workshopHttp, mod, CancellationToken.None);
+                mod.Installed = true;
+                mod.InstalledVersion = mod.Version;
+                mod.UpdateAvailable = false;
+                mod.InstalledPaths = added;
+                workshopBusyRepo = null;
+                PluginsChanged($"已从创意工坊安装「{mod.Name}」（{added.Count} 个 DLL）");
+                PushWorkshop();
+            }
+            catch (Exception e)
+            {
+                workshopBusyRepo = null;
+                PushWorkshop(Describe(e));
+            }
+        }
+
+        void WorkshopUninstall(string repo)
+        {
+            if (workshopBusyRepo != null) return;
+            var mod = workshopMods.FirstOrDefault(m => m.Repo.Equals(repo, StringComparison.OrdinalIgnoreCase));
+            var label = mod?.Name ?? repo;
+            if (MessageBox.Show(form,
+                LauncherLanguage.Pick($"卸载创意工坊扩展「{label}」？\n复制进 plugins 文件夹的相关文件也会删除。", $"卸載創意工坊擴展「{label}」？\n複製進 plugins 資料夾的相關檔案也會刪除。", $"Uninstall workshop mod \"{label}\"? Files in plugins/ will be removed."),
+                MainForm.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            try
+            {
+                workshop.Uninstall(repo);
+                if (mod != null)
+                {
+                    mod.Installed = false;
+                    mod.InstalledVersion = "";
+                    mod.UpdateAvailable = false;
+                    mod.InstalledPaths.Clear();
+                }
+                PluginsChanged($"已卸载「{label}」");
+                PushWorkshop();
+            }
+            catch (Exception e)
+            {
+                PushWorkshop(Describe(e));
+            }
         }
 
         void ChangeOption(string key, JsonElement value)

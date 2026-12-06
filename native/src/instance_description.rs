@@ -528,6 +528,10 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if let Some(text) = super::custom_event_ui::talk_text(table, query, &|t, q| unsafe { original(t, q) }) {
         return text;
     }
+    // 第三方扩展插件通过 register_fmg_text 注册的自定义文本
+    if let Some(text) = super::plugin_host::fmg_text(query) {
+        return text;
+    }
     // HansFix 惜别泪滴：新增祷告在原版文本表里没有条目
     if raw.is_null() && query == super::tears::SPELL {
         if let Some(text) = super::tears::text(table, &|t, q| unsafe { original(t, q) }) {

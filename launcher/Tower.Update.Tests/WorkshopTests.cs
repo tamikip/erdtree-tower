@@ -1,0 +1,85 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using Tower.Update;
+using Xunit;
+
+namespace Tower.Update.Tests
+{
+    public class WorkshopTests
+    {
+        [Fact]
+        public void ParseSearchResponse_FiltersToActiveReposWithTowerTopic()
+        {
+            var json = @"{
+                ""items"": [
+                    { ""full_name"": ""alice/storm-embers"", ""name"": ""storm-embers"", ""description"": ""New embers"", ""default_branch"": ""main"", ""stargazers_count"": 42, ""html_url"": ""https://github.com/alice/storm-embers"", ""archived"": false, ""owner"": { ""login"": ""alice"" }, ""topics"": [""elden-ring"", ""erdtree-tower-mod""] },
+                    { ""full_name"": ""bob/archived-mod"", ""name"": ""archived-mod"", ""archived"": true, ""owner"": { ""login"": ""bob"" }, ""topics"": [""erdtree-tower-mod""] },
+                    { ""full_name"": ""carol/unrelated"", ""name"": ""unrelated"", ""archived"": false, ""owner"": { ""login"": ""carol"" }, ""topics"": [""elden-ring""] }
+                ]
+            }";
+            var mods = Workshop.ParseSearchResponse(json);
+            Assert.Single(mods);
+            Assert.Equal("alice/storm-embers", mods[0].Repo);
+            Assert.Equal("alice", mods[0].Author);
+            Assert.Equal(42, mods[0].Stars);
+        }
+
+        [Fact]
+        public void ParseManifest_And_PickReleaseAsset_EnforceAllowlist()
+        {
+            var manifest = Workshop.ParseManifest(@"{ ""id"": ""alice.storm"", ""name"": ""风暴余烬"", ""version"": ""1.2.0"", ""scope"": ""gameplay"", ""api_version"": 1, ""asset"": ""storm.zip"" }");
+            Assert.NotNull(manifest);
+            Assert.Equal("alice.storm", manifest!.Id);
+            Assert.Equal("gameplay", manifest.Scope);
+            Assert.Equal("storm.zip", manifest.Asset);
+
+            var release = @"{
+                ""tag_name"": ""v1.2.0"",
+                ""assets"": [
+                    { ""name"": ""evil.dll"", ""browser_download_url"": ""https://evil.example.com/evil.dll"" },
+                    { ""name"": ""storm.zip"", ""browser_download_url"": ""https://github.com/alice/storm-embers/releases/download/v1.2.0/storm.zip"" }
+                ]
+            }";
+            var (tag, name, url) = Workshop.PickReleaseAsset(release, manifest.Asset);
+            Assert.Equal("v1.2.0", tag);
+            Assert.Equal("storm.zip", name);
+            Assert.StartsWith("https://github.com/", url);
+            Assert.False(Workshop.IsAllowedDownloadUrl("http://github.com/a/b.dll"));
+            Assert.False(Workshop.IsAllowedDownloadUrl("https://evil.example.com/a.dll"));
+        }
+
+        [Fact]
+        public void InstallLocalAsset_And_Uninstall_RoundTripWithPlugins()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "tower-ws-test-" + Guid.NewGuid().ToString("N"));
+            var staging = Path.Combine(root, "staging");
+            Directory.CreateDirectory(staging);
+            try
+            {
+                var dll = Path.Combine(staging, "hello_ember.dll");
+                File.WriteAllBytes(dll, new byte[] { 0x4D, 0x5A, 0x90, 0x00 });
+                var zip = Path.Combine(staging, "hello_ember.zip");
+                using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+                {
+                    archive.CreateEntryFromFile(dll, "hello_ember/hello_ember.dll");
+                }
+
+                var ws = new Workshop(root);
+                var installed = ws.InstallLocalAsset("alice/storm-embers", "1.2.0", zip);
+                Assert.Single(installed);
+                var map = ws.LoadInstalled();
+                Assert.True(map.ContainsKey("alice/storm-embers"));
+                Assert.Equal("1.2.0", map["alice/storm-embers"].Version);
+
+                ws.Uninstall("alice/storm-embers");
+                Assert.Empty(ws.LoadInstalled());
+                Assert.Empty(new Plugins(root).List());
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+    }
+}

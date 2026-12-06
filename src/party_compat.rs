@@ -9,16 +9,20 @@ pub const RULES:[(&str,&str,i32);10]=[
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct Compatibility {
     pub tower_build:String,pub seamless_version:String,pub seamless_hash:String,pub assets:String,pub rules:[i32;10],
-    /// 额外加载的插件（文件名:哈希前 8 位）。只用来提示，不参与一致性检查；没有插件时不写入消息，和旧版本互通
+    /// 额外加载的纯客户端插件（文件名:哈希前 8 位）。只用来提示，不参与一致性检查；没有插件时不写入消息，和旧版本互通
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     pub plugins:Vec<String>,
+    /// 通过插件 API 注册的玩法扩展 Mod（`mod_id@version`，按字典序排序）。联机时强校验全队一致；为空时不写入消息，兼容旧版本
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub gameplay_mods:Vec<String>,
 }
 impl Compatibility {
     pub fn validate(&self)->RuleResult<()> {
         if [&self.tower_build,&self.seamless_hash,&self.assets].iter().any(|s|s.len()!=16||!s.bytes().all(|b|b.is_ascii_hexdigit()))
             ||self.seamless_version.is_empty()||self.seamless_version.len()>24||!self.seamless_version.bytes().all(|b|b.is_ascii_digit()||b==b'.')
             ||self.rules.iter().zip(RULES).any(|(&v,(_,_,max))|v<0||v>max)
-            ||self.plugins.len()>32||self.plugins.iter().any(|p|p.is_empty()||p.chars().count()>96||p.chars().any(char::is_control)){return Err("本机的爬塔联机信息异常。请在启动器里点「校验并修复文件」，然后重启游戏。".into());}
+            ||self.plugins.len()>32||self.plugins.iter().any(|p|p.is_empty()||p.chars().count()>96||p.chars().any(char::is_control))
+            ||self.gameplay_mods.len()>64||self.gameplay_mods.iter().any(|m|m.is_empty()||m.chars().count()>96||m.chars().any(char::is_control)){return Err("本机的爬塔联机信息异常。请在启动器里点「校验并修复文件」，然后重启游戏。".into());}
         Ok(())
     }
     pub fn check(&self,other:&Self)->RuleResult<()> {
@@ -36,6 +40,10 @@ impl Compatibility {
         }
         if self.assets!=other.assets {
             return Err(format!("你和队友的爬塔场景资源不一致，可能有人的文件缺失或被改动过。请所有人在启动器里点「校验并修复文件」，然后重启游戏。（资源码：你 {}，对方 {}）",short(&self.assets),short(&other.assets)));
+        }
+        if self.gameplay_mods!=other.gameplay_mods {
+            let show=|list:&[String]|if list.is_empty(){"无".to_string()}else{list.join("、")};
+            return Err(format!("你和队友加载的玩法扩展 Mod 不一致（你：{}，对方：{}）。玩法扩展需要全队安装相同版本，请同步 plugins 文件夹后重启游戏。",show(&self.gameplay_mods),show(&other.gameplay_mods)));
         }
         // 无缝联机规则设置（rules）允许队友之间不同，组队时统一以房主为准，不再拦截握手
         Ok(())

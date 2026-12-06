@@ -366,10 +366,17 @@ impl Hub {
         }
         super::run_screen::hub_ready();
         if self.start && party_ready {
-            // 开局护符：职业传承选用的护符，未选时用这个职业的默认护符；发放失败时保持待开局，下一帧重试
-            let talisman=super::legacy::talisman(self.owner,super::class_from_archetype(self.chosen).unwrap_or(Class::Vagabond));
+            // 开局护符：若选用了插件自定义职业且配置了开局护符，优先使用；否则取职业传承选用的护符
+            let base_class=super::class_from_archetype(self.chosen).unwrap_or(Class::Vagabond);
+            let custom_class=super::plugin_host::selected_custom_class().filter(|c|c.base_class==base_class);
+            let talisman=custom_class.as_ref().and_then(|c|(c.starting_talisman!=0).then_some(c.starting_talisman))
+                .unwrap_or_else(||super::legacy::talisman(self.owner,base_class));
             let great_rune=super::legacy::great_rune(self.owner);
             super::items::give(&[((0x20000000|talisman) as i32,1,-1)])?;
+            if let Some(cls)=&custom_class && !cls.starting_items.is_empty() {
+                super::items::give(&cls.starting_items)?;
+                super::log(format!("PLUGIN_API start custom_class={} items={}",cls.id,cls.starting_items.len()));
+            }
             if great_rune!=0 {
                 super::items::give(&[((0x40000000|great_rune) as i32,1,-1)])?;
                 super::legacy::set_pending_great_rune(great_rune);
@@ -395,7 +402,8 @@ impl Hub {
             run.set_law(std::mem::take(&mut self.law))?;
             run.set_endless(std::mem::take(&mut self.endless))?;
             if !run.law.is_empty()||run.endless {super::log(format!("TOWER_LAW start code={} score={} endless={}",run.law.code(),run.law.score(),run.endless));}
-            run.set_start_talisman(talisman)?;
+            if let Some(cls)=custom_class {run.extensions.custom_class=Some(cls.id);}
+            if erdtree_tower::legacy::talismans(class).contains(&talisman) {run.set_start_talisman(talisman)?;}
             run.weapon_preferences=super::legacy::load(self.owner).training.preferences();
             return Ok(Some(run));
         }

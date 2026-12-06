@@ -175,8 +175,9 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
                 let boon = if oath.level == 0 {oath.kind.boon().to_owned()} else {oath.kind.boon_at(oath.level)};
                 entry(ui, s, Badge::Level(LEVELS[usize::from(oath.level.min(3))]), oath.kind.name(), WHITE, &[(erdtree_tower::localization::inline(&boon), BOON)]);
             }
-            heading(ui, s, "余烬", Some(run.embers.len()).filter(|n| *n > 0));
-            if run.embers.is_empty() {empty(ui, s, "还没有余烬：普通战与精英战的奖励里可能出现");}
+            let ember_count = run.embers.len() + run.extensions.custom_embers.len();
+            heading(ui, s, "余烬", Some(ember_count).filter(|n| *n > 0));
+            if ember_count == 0 {empty(ui, s, "还没有余烬：普通战与精英战的奖励里可能出现");}
             for ember in &run.embers {
                 let mut lines=Vec::new();
                 let mut name=ember.name().to_owned();
@@ -193,6 +194,14 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
                 lines.push((erdtree_tower::localization::inline(&ember.effect()), BOON));
                 if let Some(label)=crate::reward_ui::ember_class_label(*ember) {lines.push((label, MUTED));}
                 entry(ui, s, Badge::Icon(crate::reward_ui::ember_icon(*ember).and_then(&mut *icon), None), &name, crate::reward_ui::rarity_color(usize::from(ember.quality())), &lines);
+            }
+            for id in &run.extensions.custom_embers {
+                let (name, effect, quality) = crate::plugin_host::custom_ember(id).map_or_else(
+                    || (id.clone(), "已卸载插件的扩展余烬".to_owned(), 2u8),
+                    |e| (e.name, e.effect, e.quality),
+                );
+                let lines = [(erdtree_tower::localization::inline(&effect), BOON), ("扩展余烬".to_owned(), MUTED)];
+                entry(ui, s, Badge::Icon(crate::reward_ui::ember_icon(erdtree_tower::embers::Ember::Mikiri).and_then(&mut *icon), None), &name, crate::reward_ui::rarity_color(usize::from(quality)), &lines);
             }
             if !run.elite_buffs.is_empty() {
                 heading(ui, s, "护符赐福", Some(run.elite_buffs.len()));

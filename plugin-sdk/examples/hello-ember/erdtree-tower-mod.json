@@ -1,0 +1,10 @@
+{
+  "id": "example.hello_ember",
+  "name": "黄金火花示例扩展",
+  "description": "演示 Erdtree Tower Plugin SDK v1 的自定义余烬、职业、Boss 词条、商店货位与事件房扩展。",
+  "author": "ErdtreeTower",
+  "version": "1.0.0",
+  "scope": "gameplay",
+  "api_version": 1,
+  "asset": "hello_ember_plugin.dll"
+}

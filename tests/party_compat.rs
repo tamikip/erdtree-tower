@@ -6,7 +6,7 @@ fn wire(message:Message)->Message {
 }
 
 fn profile()->Compatibility {
-    Compatibility{tower_build:"0123456789abcdef".into(),seamless_version:"2.0.3".into(),seamless_hash:"123456789abcdef0".into(),assets:"23456789abcdef01".into(),rules:[0,0,1,1,100,20,30,100,20,80],plugins:vec![]}
+    Compatibility{tower_build:"0123456789abcdef".into(),seamless_version:"2.0.3".into(),seamless_hash:"123456789abcdef0".into(),assets:"23456789abcdef01".into(),rules:[0,0,1,1,100,20,30,100,20,80],plugins:vec![],gameplay_mods:vec![]}
 }
 fn state(local:u64,profile:Compatibility)->Handshake {
     Handshake::new(Roster{local,host:1,members:vec![1,2]},100+local,42).unwrap().with_compatibility(profile).unwrap()
@@ -121,4 +121,18 @@ fn plugins_are_informational_and_omitted_when_empty() {
     assert!(note.contains("fps.dll")&&!note.contains("0123abcd"));
     assert!(erdtree_tower::party_compat::plugin_notice(1,&modded,&modded).is_none());
     let mut bad=profile();bad.plugins=vec!["".into()];assert!(bad.validate().is_err());
+}
+
+#[test]
+fn gameplay_mods_require_exact_match_while_client_plugins_do_not() {
+    let plain=profile();
+    let json=serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("gameplay_mods"),"no gameplay mods: wire format unchanged");
+    let mut modded=profile();
+    modded.gameplay_mods=vec!["demo.hello_ember@1.0.0".into()];
+    assert!(plain.check(&modded).unwrap_err().contains("玩法扩展 Mod 不一致"));
+    let mut same=profile();
+    same.gameplay_mods=vec!["demo.hello_ember@1.0.0".into()];
+    same.plugins=vec!["fps.dll:0123abcd".into()];
+    assert!(modded.check(&same).is_ok(),"matching gameplay mods allow different client plugins");
 }

@@ -1924,6 +1924,8 @@ pub fn tick() {
             super::frost_shackle::finish_frame(world,clear_fx);
             super::spirit_affixes::finish_frame(world,clear_fx);
             super::dark_mechanics::finish_frame(world,clear_fx);
+            let in_combat=state.view.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Combat{..}));
+            super::plugin_host::tick(world,state.view.run.as_mut(),in_combat);
         }
         sync_map(&mut state);
         super::mausoleum::sync_visibility(state.view.run.as_ref());

@@ -58,6 +58,7 @@ pub mod dance;
 pub mod dance_party;
 pub mod dance_stage;
 pub mod new_events;
+pub mod plugin_api;
 
 pub type RuleResult<T> = Result<T, String>;
 
@@ -188,6 +189,8 @@ pub enum Reward {
     MemorySlot,
     StarStream,
     Ember(embers::Ember),
+    /// 插件注册的自定义余烬（`mod_id:ember_name`），存入 `Run.extensions.custom_embers`
+    CustomEmber(String),
     /// 强化石（营地强化凭证 7500100）：在营地铁匠或商店强化一次武器（也可升阶护符、调灵骨灰）
     UpgradeStone,
 }
@@ -274,6 +277,9 @@ pub struct Run {
     /// 叠层余烬的层数（整局保留）：击倒、致命一击由运行时记录，精英与 Boss 胜利在 win_combat 里记录
     #[serde(default,skip_serializing_if="embers::Stacks::is_empty")]
     pub ember_stacks: embers::Stacks,
+    /// 插件扩展存档槽（自定义职业、自定义余烬、扩展 Boss 词条与自定义键值）；未装扩展时完全省略，100% 兼容旧档
+    #[serde(default,skip_serializing_if="plugin_api::RunExtensions::is_empty")]
+    pub extensions: plugin_api::RunExtensions,
     /// 战斗法师：在铁匠处附加了 S 补正的武器（武器参数行，0 智力 / 1 信仰），读档后由运行时重新写进内存参数
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     pub battlemage: Vec<(u32,u8)>,
@@ -787,6 +793,7 @@ impl Run {
             frenzy_curse: false,
             frenzy_flask_cut: 0,
             ember_stacks: Default::default(),
+            extensions: Default::default(),
             debug: false,
             boss_test: None,
             mausoleum_test: None,
@@ -1180,6 +1187,10 @@ impl Run {
                 if !self.ember_rewards||self.embers.contains(&ember){return Err("余烬已获得或无效".into());}
                 self.embers.push(ember);
             },
+            Reward::CustomEmber(id)=>{
+                if !self.ember_rewards||self.extensions.has_ember(&id){return Err("扩展余烬已获得或无效".into());}
+                self.extensions.grant_ember(id)?;
+            },
             Reward::TalismanBuff(id)=>{
                 if !elite::BUFFS.contains(&id)||self.elite_buffs.contains(&id){return Err("护符效果已获得或无效".into());}
                 self.elite_buffs.push(id);
@@ -1519,6 +1530,7 @@ impl Run {
             || !self.bells.valid()
             || self.shop_stock.as_ref().is_some_and(|stock|stock.items.len()>merchant::MAX_STOCK
                 || !matches!(self.phase, Phase::Node { id } if id==stock.node&&self.nodes[id].kind == NodeKind::Shop))
+            || self.extensions.validate().is_err()
         {
             return fail();
         }

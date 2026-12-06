@@ -113,7 +113,7 @@ pub fn validate(empowered:bool)->Result<(),String> {
 struct Foe {handle:FieldInsHandle,hp:i32,hurt:Instant,proud:bool,reborn:bool}
 /// 联机：各端记录本机玩家的实际受击，房主按新增命中结算对应 Boss 的吸血。
 #[derive(Default)]
-pub struct Fight {key:Option<(u64,u8,usize)>,affixes:Vec<Affix>,empowered:bool,foes:Vec<Foe>,flasks:Option<u8>,shield_at:Option<Instant>,shield_until:Option<Instant>,rot_at:Option<Instant>,dd_at:Option<Instant>,missing:bool,
+pub struct Fight {key:Option<(u64,u8,usize)>,affixes:Vec<Affix>,custom_affix:Option<erdtree_tower::plugin_api::CustomBossAffixDef>,empowered:bool,foes:Vec<Foe>,flasks:Option<u8>,shield_at:Option<Instant>,shield_until:Option<Instant>,rot_at:Option<Instant>,dd_at:Option<Instant>,missing:bool,
     leech:super::leech::Tracker,leech_deltas:erdtree_tower::leech::Deltas,rot_deltas:erdtree_tower::leech::Deltas,dd_deltas:erdtree_tower::leech::Deltas,drinks:erdtree_tower::party_law::DrinkDeltas,
     /// 荆棘：最近的自己（与自己召唤物）弹体的位置，用来判断伤害是不是远程打的
     bullets:Vec<(Instant,[f32;3])>,adaptation:super::adaptation::Tracker}
@@ -126,12 +126,24 @@ impl Fight {
     /// empowered：苦难律法「词条强化」
     pub fn begin(&mut self,key:(u64,u8,usize),affixes:Vec<Affix>,empowered:bool) {
         if self.key==Some(key){return;}
-        if !affixes.is_empty(){super::log(format!("BOSS_AFFIX node={} act={} affixes={}{}",key.2,key.1,erdtree_tower::boss_affixes::title(&affixes),if empowered{" (empowered)"}else{""}));}
-        *self=Self{key:Some(key),affixes,empowered,..Default::default()};
+        let custom_affix=super::plugin_host::pick_boss_affix(key);
+        if !affixes.is_empty()||custom_affix.is_some(){
+            let extra=custom_affix.as_ref().map_or(String::new(),|c|format!(" +custom={}",c.id));
+            super::log(format!("BOSS_AFFIX node={} act={} affixes={}{}{extra}",key.2,key.1,erdtree_tower::boss_affixes::title(&affixes),if empowered{" (empowered)"}else{""}));
+        }
+        *self=Self{key:Some(key),affixes,custom_affix,empowered,..Default::default()};
     }
     fn tuning(&self)->&'static Tuning {if self.empowered {&STRONG}else{&NORMAL}}
     pub fn affixes(&self)->&[Affix] {&self.affixes}
-    pub fn title(&self)->Option<String> {(!self.affixes.is_empty()).then(||erdtree_tower::boss_affixes::title(&self.affixes))}
+    pub fn title(&self)->Option<String> {
+        let base=(!self.affixes.is_empty()).then(||erdtree_tower::boss_affixes::title(&self.affixes));
+        match (base,self.custom_affix.as_ref()) {
+            (Some(b),Some(c))=>Some(format!("{b} · {}",c.title)),
+            (Some(b),None)=>Some(b),
+            (None,Some(c))=>Some(c.title.clone()),
+            (None,None)=>None,
+        }
+    }
     /// 屏幕上方的护盾提示：(文字, 是否为预警)。展开前 2 秒预警，展开中倒计时
     pub fn alert(&self)->Option<(String,bool)> {
         if !self.affixes.contains(&Affix::Golden) {return None;}
@@ -143,7 +155,7 @@ impl Fight {
     }
     /// authority：房主或单人（只有它改 Boss 的状态）；party：联机（荆棘只按自己与自己召唤物的伤害反弹）；team：联机时全队的喝药次数
     pub fn tick(&mut self,world:&mut WorldChrMan,handles:&[FieldInsHandle],authority:bool,party:bool,flasks:Option<u8>,team:Option<&[(u64,u64)]>,hits:&[(u64,erdtree_tower::leech::Hits)]) {
-        if self.affixes.is_empty(){return;}
+        if self.affixes.is_empty()&&self.custom_affix.is_none(){return;}
         if let Err(error)=validate(self.empowered){if !self.missing{super::log(error);self.missing=true;}return;}
         if self.affixes.contains(&Affix::Adaptive) {
             if !super::adaptation::ready()&&!self.missing {super::log("ADAPTATION unavailable: pre-HP interface failed to install");self.missing=true;}
@@ -191,7 +203,18 @@ impl Fight {
         for handle in handles {
             let Some(chr)=world.chr_ins_by_handle_mut(handle) else{continue};
             if chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag(){continue;}
-            let index=match self.foes.iter().position(|f|f.handle==*handle) {Some(i)=>i,None=>{self.foes.push(Foe{handle:*handle,hp:chr.modules.data.hp,hurt:now,proud:false,reborn:false});self.foes.len()-1}};
+            let index=match self.foes.iter().position(|f|f.handle==*handle) {
+                Some(i)=>i,
+                None=>{
+                    if let Some(c)=&self.custom_affix && (c.hp_rate-1.0).abs()>0.001 && chr.modules.data.max_hp>0 {
+                        let scaled=((chr.modules.data.max_hp as f64)*f64::from(c.hp_rate)).clamp(1.0,900_000.0) as i32;
+                        chr.modules.data.max_hp=scaled;
+                        chr.modules.data.hp=scaled;
+                    }
+                    self.foes.push(Foe{handle:*handle,hp:chr.modules.data.hp,hurt:now,proud:false,reborn:false});
+                    self.foes.len()-1
+                }
+            };
             let foe=&mut self.foes[index];
             let (hp,max)=(chr.modules.data.hp,chr.modules.data.max_hp);
             // 荆棘：单人按 Boss 受到的伤害；联机只按自己与自己召唤物打的（看 last_hit_by），由各自在本机反弹给自己

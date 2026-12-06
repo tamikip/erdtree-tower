@@ -1,0 +1,364 @@
+//! 爬塔插件扩展模型（v1）：定义玩法扩展 Mod、自定义余烬、自定义职业、Boss 词条、
+//! 自定义事件房、商店货位以及存档侧扩展状态（`RunExtensions`）。
+//! 保持纯数据结构与校验逻辑，便于单元测试与跨平台编译；实际 C ABI 导出见 `native/src/plugin_host.rs`。
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use crate::{Class, RuleResult};
+
+pub const API_VERSION: u32 = 1;
+pub const MAX_CUSTOM_EMBERS: usize = 128;
+pub const MAX_CUSTOM_STATE_ENTRIES: usize = 128;
+pub const MAX_CUSTOM_STATE_VALUE_BYTES: usize = 512;
+
+/// 插件作用域：决定联机握手时是否要求全队一致
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u32)]
+pub enum ModScope {
+    /// 纯客户端插件（如画面/HUD/帧率）：联机时只提示队友，不拦截组队
+    ClientOnly = 0,
+    /// 玩法扩展插件（新职业、新余烬、新词条、战斗机制等）：联机时要求全队版本一致
+    Gameplay = 1,
+}
+
+impl ModScope {
+    pub fn from_raw(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::ClientOnly),
+            1 => Some(Self::Gameplay),
+            _ => None,
+        }
+    }
+}
+
+/// 校验插件 ID / 命名空间标识符（如 `author.my_mod` 或 `author.my_mod:ember_name`）
+pub fn valid_id(id: &str) -> bool {
+    (2..=64).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-' | b':'))
+        && !id.starts_with(['.', '_', '-', ':'])
+        && !id.ends_with(['.', '_', '-', ':'])
+}
+
+pub fn valid_version(version: &str) -> bool {
+    (1..=24).contains(&version.len())
+        && version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_'))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModDescriptor {
+    pub id: String,
+    pub version: String,
+    pub name: String,
+    pub author: String,
+    pub scope: ModScope,
+}
+
+impl ModDescriptor {
+    pub fn validate(&self) -> RuleResult<()> {
+        if !valid_id(&self.id) || self.id.contains(':') {
+            return Err(format!("无效的插件 ID：{}", self.id));
+        }
+        if !valid_version(&self.version) {
+            return Err(format!("无效的插件版本号：{}", self.version));
+        }
+        if self.name.trim().is_empty() || self.name.chars().count() > 64 {
+            return Err("插件名称为空或过长".into());
+        }
+        if self.author.chars().count() > 64 {
+            return Err("插件作者名过长".into());
+        }
+        Ok(())
+    }
+
+    /// 联机握手用的稳定标识：`id@version`
+    pub fn compat_key(&self) -> String {
+        format!("{}@{}", self.id, self.version)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomEmberDef {
+    pub id: String,
+    pub name: String,
+    pub effect: String,
+    /// 2 = 史诗，3 = 传说
+    pub quality: u8,
+    /// 奖励池权重（0 表示不进随机池，只能由插件主动发放）
+    pub weight: u16,
+    /// 允许抽取的职业位掩码（按 `Class::PLAYABLE` 顺序，0xFF 表示全职业）
+    pub class_mask: u8,
+}
+
+impl CustomEmberDef {
+    pub fn validate(&self) -> RuleResult<()> {
+        if !valid_id(&self.id) || !self.id.contains(':') {
+            return Err(format!("自定义余烬 ID 必须为 mod_id:name 格式：{}", self.id));
+        }
+        if self.name.trim().is_empty() || self.name.chars().count() > 48 {
+            return Err("自定义余烬名称无效".into());
+        }
+        if self.effect.trim().is_empty() || self.effect.chars().count() > 300 {
+            return Err("自定义余烬说明无效".into());
+        }
+        if !matches!(self.quality, 2 | 3) {
+            return Err("自定义余烬品质只支持 2（史诗）或 3（传说）".into());
+        }
+        Ok(())
+    }
+
+    pub fn allowed_for(&self, class: Class) -> bool {
+        if self.class_mask == 0xFF {
+            return true;
+        }
+        Class::PLAYABLE
+            .iter()
+            .position(|c| *c == class)
+            .is_some_and(|i| (self.class_mask & (1u8 << i)) != 0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomClassDef {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub passive_name: String,
+    pub passive_desc: String,
+    /// 复用的基础原版出身职业（决定基础属性与武器池偏好）
+    pub base_class: Class,
+    /// 开局额外发放的物品：(tagged_item_id, quantity, ash_of_war_or_neg1)
+    pub starting_items: Vec<(i32, i32, i32)>,
+    /// 开局护符编号（0 表示沿用 base_class 默认护符）
+    pub starting_talisman: u32,
+}
+
+impl CustomClassDef {
+    pub fn validate(&self) -> RuleResult<()> {
+        if !valid_id(&self.id) || !self.id.contains(':') {
+            return Err(format!("自定义职业 ID 必须为 mod_id:name 格式：{}", self.id));
+        }
+        if self.name.trim().is_empty() || self.name.chars().count() > 32 {
+            return Err("自定义职业名称无效".into());
+        }
+        if self.starting_items.len() > 16 {
+            return Err("自定义职业开局物品不能超过 16 项".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomBossAffixDef {
+    pub id: String,
+    pub title: String,
+    pub desc: String,
+    pub weight: u16,
+    pub hp_rate: f32,
+    pub atk_rate: f32,
+    pub damage_cut_rate: f32,
+}
+
+impl CustomBossAffixDef {
+    pub fn validate(&self) -> RuleResult<()> {
+        if !valid_id(&self.id) || !self.id.contains(':') {
+            return Err(format!("自定义 Boss 词条 ID 必须为 mod_id:name 格式：{}", self.id));
+        }
+        if self.title.trim().is_empty() || self.title.chars().count() > 32 {
+            return Err("自定义 Boss 词条标题无效".into());
+        }
+        if !self.hp_rate.is_finite() || !(0.1..=10.0).contains(&self.hp_rate) {
+            return Err("自定义 Boss 词条血量倍率超出安全范围 (0.1..=10.0)".into());
+        }
+        if !self.atk_rate.is_finite() || !(0.1..=5.0).contains(&self.atk_rate) {
+            return Err("自定义 Boss 词条攻击倍率超出安全范围 (0.1..=5.0)".into());
+        }
+        if !self.damage_cut_rate.is_finite() || !(0.05..=2.0).contains(&self.damage_cut_rate) {
+            return Err("自定义 Boss 词条承伤倍率超出安全范围 (0.05..=2.0)".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomEventDef {
+    pub id: String,
+    pub title: String,
+    pub desc: String,
+    pub weight: u16,
+    pub min_act: u8,
+}
+
+impl CustomEventDef {
+    pub fn validate(&self) -> RuleResult<()> {
+        if !valid_id(&self.id) || !self.id.contains(':') {
+            return Err(format!("自定义事件 ID 必须为 mod_id:name 格式：{}", self.id));
+        }
+        if self.title.trim().is_empty() || self.title.chars().count() > 48 {
+            return Err("自定义事件标题无效".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomShopItemDef {
+    pub id: String,
+    /// 0=Weapon, 1=Armor, 2=Talisman, 3=Goods, 4=AshOfWar
+    pub item_kind: u8,
+    pub item_id: i32,
+    pub price: i32,
+    pub quantity: i16,
+    pub weight: u16,
+}
+
+impl CustomShopItemDef {
+    pub fn validate(&self) -> RuleResult<()> {
+        if !valid_id(&self.id) || !self.id.contains(':') {
+            return Err(format!("自定义商店货位 ID 必须为 mod_id:name 格式：{}", self.id));
+        }
+        if self.item_kind > 4 || self.item_id <= 0 || self.price < 0 || self.quantity <= 0 {
+            return Err("自定义商店货位参数无效".into());
+        }
+        Ok(())
+    }
+}
+
+/// 挂在 `Run` 上的扩展存档槽：无扩展时完全省略序列化，100% 兼容旧档与原版局
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunExtensions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_embers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_boss_affixes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_state: BTreeMap<String, String>,
+}
+
+impl RunExtensions {
+    pub fn is_empty(&self) -> bool {
+        self.custom_class.is_none()
+            && self.custom_embers.is_empty()
+            && self.custom_boss_affixes.is_empty()
+            && self.custom_state.is_empty()
+    }
+
+    pub fn grant_ember(&mut self, id: impl Into<String>) -> RuleResult<bool> {
+        let id = id.into();
+        if !valid_id(&id) || !id.contains(':') {
+            return Err(format!("无效的扩展余烬 ID：{id}"));
+        }
+        if self.custom_embers.contains(&id) {
+            return Ok(false);
+        }
+        if self.custom_embers.len() >= MAX_CUSTOM_EMBERS {
+            return Err("扩展余烬数量已达上限".into());
+        }
+        self.custom_embers.push(id);
+        Ok(true)
+    }
+
+    pub fn has_ember(&self, id: &str) -> bool {
+        self.custom_embers.iter().any(|e| e == id)
+    }
+
+    pub fn set_state(&mut self, key: impl Into<String>, value: impl Into<String>) -> RuleResult<()> {
+        let key = key.into();
+        let value = value.into();
+        if !valid_id(&key) || !key.contains(':') {
+            return Err(format!("无效的扩展状态键：{key}"));
+        }
+        if value.len() > MAX_CUSTOM_STATE_VALUE_BYTES {
+            return Err("扩展状态值超出长度上限".into());
+        }
+        if !self.custom_state.contains_key(&key) && self.custom_state.len() >= MAX_CUSTOM_STATE_ENTRIES {
+            return Err("扩展状态条目已达上限".into());
+        }
+        self.custom_state.insert(key, value);
+        Ok(())
+    }
+
+    pub fn validate(&self) -> RuleResult<()> {
+        if let Some(c) = &self.custom_class
+            && (!valid_id(c) || !c.contains(':'))
+        {
+            return Err(format!("存档中的自定义职业 ID 无效：{c}"));
+        }
+        if self.custom_embers.len() > MAX_CUSTOM_EMBERS
+            || self.custom_embers.iter().any(|e| !valid_id(e) || !e.contains(':'))
+        {
+            return Err("存档中的扩展余烬列表无效".into());
+        }
+        if self.custom_boss_affixes.len() > 32
+            || self.custom_boss_affixes.iter().any(|a| !valid_id(a) || !a.contains(':'))
+        {
+            return Err("存档中的扩展 Boss 词条无效".into());
+        }
+        if self.custom_state.len() > MAX_CUSTOM_STATE_ENTRIES
+            || self.custom_state.iter().any(|(k, v)| !valid_id(k) || !k.contains(':') || v.len() > MAX_CUSTOM_STATE_VALUE_BYTES)
+        {
+            return Err("存档中的扩展状态无效".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptors_and_definitions_validate_strictly() {
+        let m = ModDescriptor {
+            id: "demo.hello_ember".into(),
+            version: "1.0.0".into(),
+            name: "Hello Ember".into(),
+            author: "tamikip".into(),
+            scope: ModScope::Gameplay,
+        };
+        m.validate().unwrap();
+        assert_eq!(m.compat_key(), "demo.hello_ember@1.0.0");
+        assert!(ModDescriptor { id: "Bad:Id".into(), ..m.clone() }.validate().is_err());
+
+        let ember = CustomEmberDef {
+            id: "demo.hello_ember:storm_step".into(),
+            name: "风暴步".into(),
+            effect: "翻滚后短暂加速".into(),
+            quality: 3,
+            weight: 100,
+            class_mask: 0xFF,
+        };
+        ember.validate().unwrap();
+        assert!(ember.allowed_for(Class::Samurai));
+        assert!(CustomEmberDef { quality: 1, ..ember.clone() }.validate().is_err());
+
+        let affix = CustomBossAffixDef {
+            id: "demo.hello_ember:arcane".into(),
+            title: "奥术的".into(),
+            desc: "血量 +20%".into(),
+            weight: 50,
+            hp_rate: 1.2,
+            atk_rate: 1.1,
+            damage_cut_rate: 1.0,
+        };
+        affix.validate().unwrap();
+        assert!(CustomBossAffixDef { hp_rate: 99.0, ..affix }.validate().is_err());
+    }
+
+    #[test]
+    fn run_extensions_omit_when_empty_and_round_trip_when_populated() {
+        let empty = RunExtensions::default();
+        assert!(empty.is_empty());
+        let mut ext = RunExtensions::default();
+        assert!(ext.grant_ember("demo.mod:spark").unwrap());
+        assert!(!ext.grant_ember("demo.mod:spark").unwrap());
+        ext.set_state("demo.mod:stacks", "7").unwrap();
+        ext.custom_class = Some("demo.mod:spellblade".into());
+        ext.validate().unwrap();
+        let json = serde_json::to_string(&ext).unwrap();
+        let decoded: RunExtensions = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, ext);
+        assert!(decoded.has_ember("demo.mod:spark"));
+    }
+}

@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn failed_preflight_answers_late_peers_without_offering_a_session() {
         use erdtree_tower::{party_handshake::{Handshake,Message as HandshakeMessage},party_compat::Compatibility};
-        let profile=Compatibility{tower_build:"0123456789abcdef".into(),seamless_version:"2.0.3".into(),seamless_hash:"123456789abcdef0".into(),assets:"23456789abcdef01".into(),rules:[0,0,1,1,100,20,30,100,20,80],plugins:vec![]};
+        let profile=Compatibility{tower_build:"0123456789abcdef".into(),seamless_version:"2.0.3".into(),seamless_hash:"123456789abcdef0".into(),assets:"23456789abcdef01".into(),rules:[0,0,1,1,100,20,30,100,20,80],plugins:vec![],gameplay_mods:vec![]};
         let make=|id,profile|Handshake::new(Roster{local:id,host:1,members:vec![1,2,3]},100+id,42).unwrap().with_compatibility(profile).unwrap();
         let mut host=make(1,profile.clone());let mut late=make(3,profile.clone());let mut bad=profile;bad.rules[4]=35;
         let bad=make(2,bad);let mut failure=None;

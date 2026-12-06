@@ -55,6 +55,23 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
     };
     if pressed(&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft]) {step(screen,ROLES.len()-1);}
     if pressed(&[Key::RightArrow,Key::D,Key::GamepadDpadRight]) {step(screen,1);}
+    let custom_classes=crate::plugin_host::custom_classes();
+    if !custom_classes.is_empty()&&pressed(&[Key::Tab,Key::GamepadR1]) {
+        let cur=crate::plugin_host::selected_custom_class();
+        let next=match cur.and_then(|c|custom_classes.iter().position(|x|x.id==c.id)) {
+            None=>Some(0),
+            Some(i) if i+1<custom_classes.len()=>Some(i+1),
+            _=>None,
+        };
+        if let Some(idx)=next {
+            let cls=&custom_classes[idx];
+            crate::plugin_host::set_selected_custom_class(Some(cls.id.clone()));
+            if let Some(base)=erdtree_tower::Class::PLAYABLE.iter().position(|c|*c==cls.base_class) {screen.focus=base;}
+        } else {
+            crate::plugin_host::set_selected_custom_class(None);
+        }
+        crate::sfx::play("hover");
+    }
     // 确认键不吃按住连发：按住 Enter 不会在选定后自动确认
     if ready&&[Key::Enter,Key::GamepadFaceDown].iter().any(|k|ui.is_key_pressed_no_repeat(*k)) {choose(screen,screen.focus);}
     else if pressed(&[Key::Escape,Key::GamepadFaceRight]) {
@@ -202,6 +219,30 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
                 if crate::archive_style::button_pad(ui,"class-confirm","确认",Some(crate::pad::CONFIRM),p(bx,y0),p(bx+bw,y0+46.0),crate::archive_style::Tone::Primary,s)&&ready {choose(screen,index);}
                 if crate::archive_style::button_pad(ui,"class-cancel","重新选择",Some(crate::pad::BACK),p(bx+bw+gap,y0),p(bx+bw*2.0+gap,y0+46.0),crate::archive_style::Tone::Normal,s)&&ready {screen.chosen=None;crate::sfx::play("close");}
             },
+        }
+        if !custom_classes.is_empty() {
+            let selected=crate::plugin_host::selected_custom_class();
+            let count=custom_classes.len()+1;
+            let bw=148.0f32.min(1200.0/count as f32);
+            let total=count as f32*bw+(count.saturating_sub(1)) as f32*8.0;
+            let mut x=800.0-total*0.5;
+            let y=106.0;
+            for i in 0..count {
+                let is_on=match i {0=>selected.is_none(),_=>selected.as_ref().is_some_and(|c|c.id==custom_classes[i-1].id)};
+                let label=if i==0 {"原版职业"}else{custom_classes[i-1].name.as_str()};
+                let tone=if is_on {crate::archive_style::Tone::Primary}else{crate::archive_style::Tone::Normal};
+                if crate::archive_style::button_pad(ui,&format!("custom-class-{i}"),label,None,p(x,y),p(x+bw,y+34.0),tone,s)&&ready {
+                    if i==0 {
+                        crate::plugin_host::set_selected_custom_class(None);
+                    } else {
+                        let cls=&custom_classes[i-1];
+                        crate::plugin_host::set_selected_custom_class(Some(cls.id.clone()));
+                        if let Some(base)=erdtree_tower::Class::PLAYABLE.iter().position(|c|*c==cls.base_class) {screen.focus=base;}
+                    }
+                    crate::sfx::play("hover");
+                }
+                x+=bw+8.0;
+            }
         }
     });
     // 离场：选定的卡外扩一圈金光，全屏渐暗

@@ -283,6 +283,7 @@
     'social-wiki': '<path d="M12 5v16M12 5C9 3 5 3 2 4v15c3-1 7-1 10 2 3-3 7-3 10-2V4c-3-1-7-1-10 1Z"/>',
     'social-home': '<path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/>',
     'social-lobby': '<circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6M21 21v-3a6 6 0 0 0-4-5.65"/>',
+    'social-workshop': '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/>',
     'social-feedback': '<path d="M5 3h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8l-5 3V5a2 2 0 0 1 2-2Z"/><path d="M12 7v5M12 15h.01"/>',
     'social-history': '<path d="M3 4v5h5M3 9a9 9 0 1 1 0 6"/><path d="M12 7v5l3 2"/>',
     'social-folder': '<path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18"/>',
@@ -316,6 +317,7 @@
         }
         if (item.action) {
           if (item.action === 'lobby') { openLobby(); return; }
+          if (item.action === 'workshop') { openWorkshop(); return; }
           if (item.action === 'troubleshoot') { openSettings('troubleshoot'); return; }
           bridge.settings.action(item.action);
           return;
@@ -926,6 +928,122 @@
       old.remove();
     }
   }
+
+  /* ================= 创意工坊 =================
+     自动从 GitHub 拉取带有专属标识 topic:erdtree-tower-mod 的扩展仓库，
+     读取 erdtree-tower-mod.json 清单并支持一键安装/更新/卸载到 plugins/。 */
+  var workshopState = { loading: false, error: '', mods: [], query: '', busyRepo: '', topic: 'erdtree-tower-mod' };
+
+  function openWorkshop() {
+    workshopState = { loading: true, error: '', mods: [], query: '', busyRepo: '', topic: 'erdtree-tower-mod' };
+    closeModal();
+    var backdrop = el('div', 'modal-backdrop');
+    var dlg = el('div', 'set-dialog lobby-dialog');
+    dlg.id = 'workshopDialog';
+    dlg.setAttribute('role', 'dialog');
+    dlg.setAttribute('aria-modal', 'true');
+    dlg.setAttribute('aria-label', '创意工坊');
+    backdrop.appendChild(dlg);
+    document.body.appendChild(backdrop);
+    backdrop.addEventListener('click', function (e) { if (e.target === backdrop) closeModal(); });
+    renderWorkshop();
+    bridge.workshop.list('');
+  }
+
+  function renderWorkshop() {
+    var dlg = document.getElementById('workshopDialog');
+    if (!dlg) return;
+    var W = workshopState;
+    var q = (W.query || '').trim().toLowerCase();
+    var shown = (W.mods || []).filter(function (m) {
+      if (!q) return true;
+      var hay = ((m.name || '') + ' ' + (m.repo || '') + ' ' + (m.author || '') + ' ' + (m.description || '')).toLowerCase();
+      return hay.indexOf(q) >= 0;
+    });
+    var html = '<button class="set-close" data-ws="close" aria-label="关闭">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg></button>' +
+      '<div class="lobby-body" data-view="list">' +
+      '<header class="lobby-head"><div class="lobby-title"><h2>创意工坊</h2>' +
+      '<span class="lobby-en">WORKSHOP / TOPIC: ' + esc(W.topic || 'erdtree-tower-mod') + '</span><span class="lobby-rule"></span></div>' +
+      '<div class="lobby-sub" role="note">自动检索带专属标识 <strong>erdtree-tower-mod</strong> 的 GitHub 爬塔扩展仓库；玩法扩展联机时要求全队版本一致。</div></header>' +
+      '<div style="display:flex;gap:8px;align-items:center;margin:8px 0 12px">' +
+      '<input id="wsSearch" class="lobby-input" style="flex:1" placeholder="搜索扩展名称、作者或简介…" value="' + esc(W.query || '') + '">' +
+      '<button class="btn-ghost" data-ws="refresh"' + (W.loading ? ' disabled' : '') + '>' + (W.loading ? '拉取中…' : '刷新工坊') + '</button>' +
+      '<button class="btn-ghost" data-ws="plugins">本地插件管理</button>' +
+      '</div>';
+
+    if (W.error) {
+      html += '<div class="lobby-error" style="margin-bottom:10px">' + esc(W.error) + '</div>';
+    }
+    if (W.loading && !W.mods.length) {
+      html += '<div class="lobby-empty" style="padding:48px 0;text-align:center;opacity:.8">正在从 GitHub 创意工坊拉取爬塔扩展仓库…</div>';
+    } else if (!shown.length) {
+      html += '<div class="lobby-empty" style="padding:48px 0;text-align:center;opacity:.8">' +
+        (W.mods.length ? '没有匹配的工坊扩展' : '暂未发现带有 erdtree-tower-mod 标识的公开仓库。开发者给仓库打上该 Topic 并发布 Release (.dll / .zip) 即可自动出现在这里。') +
+        '</div>';
+    } else {
+      html += '<div class="lobby-list" style="max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:8px">';
+      shown.forEach(function (m) {
+        var busy = W.busyRepo && W.busyRepo.toLowerCase() === (m.repo || '').toLowerCase();
+        var scopeTag = m.scope === 'client' ? '纯客户端' : '玩法扩展';
+        var ver = m.version ? 'v' + m.version : '未发布版本';
+        var canDownload = !!m.downloadUrl;
+        var actionBtn = '';
+        if (busy) {
+          actionBtn = '<button class="btn-ghost" disabled>安装中…</button>';
+        } else if (m.installed && m.updateAvailable && canDownload) {
+          actionBtn = '<button class="btn-ghost primary" data-ws="install" data-repo="' + esc(m.repo) + '">更新至 ' + esc(ver) + '</button>' +
+            '<button class="btn-ghost" data-ws="uninstall" data-repo="' + esc(m.repo) + '">卸载</button>';
+        } else if (m.installed) {
+          actionBtn = '<span style="color:#d8a848;font-size:12px;margin-right:6px">已安装</span>' +
+            '<button class="btn-ghost" data-ws="uninstall" data-repo="' + esc(m.repo) + '">卸载</button>';
+        } else if (canDownload) {
+          actionBtn = '<button class="btn-ghost primary" data-ws="install" data-repo="' + esc(m.repo) + '">一键安装</button>';
+        } else {
+          actionBtn = '<button class="btn-ghost" disabled title="该仓库尚未发布包含 .dll 或 .zip 的 Release">暂无发布包</button>';
+        }
+        html += '<div class="lobby-room" style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;border:1px solid rgba(216,168,72,.22);border-radius:8px;background:rgba(20,17,13,.75)">' +
+          '<div style="min-width:0;flex:1">' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+              '<strong style="font-size:15px;color:#f5ebd6">' + esc(m.name || m.repo) + '</strong>' +
+              '<span style="font-size:11px;padding:1px 6px;border-radius:4px;background:rgba(216,168,72,.18);color:#e6c478">' + esc(scopeTag) + '</span>' +
+              '<span style="font-size:12px;opacity:.75">' + esc(ver) + '</span>' +
+              '<span style="font-size:12px;opacity:.7">★ ' + esc(String(m.stars || 0)) + '</span>' +
+              '<span style="font-size:12px;opacity:.65">by ' + esc(m.author || '') + '</span>' +
+            '</div>' +
+            '<div style="font-size:12px;opacity:.78;margin-top:4px;word-break:break-word">' + esc(m.description || m.repo) + '</div>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0">' +
+            (m.htmlUrl ? '<button class="btn-ghost" data-ws="open" data-url="' + esc(m.htmlUrl) + '">主页</button>' : '') +
+            actionBtn +
+          '</div></div>';
+      });
+      html += '</div>';
+    }
+    html += '</div>';
+    dlg.innerHTML = html;
+    var input = dlg.querySelector('#wsSearch');
+    if (input) {
+      input.addEventListener('input', function () {
+        workshopState.query = input.value;
+        renderWorkshop();
+        var again = document.getElementById('wsSearch');
+        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+      });
+    }
+  }
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-ws]');
+    if (!btn) return;
+    var act = btn.getAttribute('data-ws');
+    if (act === 'close') { closeModal(); return; }
+    if (act === 'refresh') { workshopState.loading = true; workshopState.error = ''; renderWorkshop(); bridge.workshop.list(workshopState.query || ''); return; }
+    if (act === 'plugins') { openSettings('plugins'); return; }
+    if (act === 'install') { bridge.workshop.install(btn.getAttribute('data-repo')); return; }
+    if (act === 'uninstall') { bridge.workshop.uninstall(btn.getAttribute('data-repo')); return; }
+    if (act === 'open') { bridge.workshop.open(btn.getAttribute('data-url')); return; }
+  });
 
   /* ================= 联机大厅 =================
      房间列表由宿主用 Steam 大厅查询（TowerHost.LobbyListAsync），开房 / 加入时宿主写好无缝联机密码再启动游戏。
@@ -2251,6 +2369,15 @@
         return;
       }
 
+      if (msg.type === 'workshop' && msg.action === 'state') {
+        workshopState.loading = !!p.loading;
+        workshopState.error = p.error || '';
+        workshopState.busyRepo = p.busyRepo || '';
+        if (p.topic) workshopState.topic = p.topic;
+        if (Array.isArray(p.mods)) workshopState.mods = p.mods;
+        renderWorkshop();
+        return;
+      }
       if (msg.type === 'lobby' && (msg.action === 'busy' || msg.action === 'idle')) {
         lobbyState.busy = msg.action === 'busy'; renderLobby(); return;
       }

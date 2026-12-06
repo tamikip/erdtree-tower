@@ -36,6 +36,7 @@ window.HOYO_CONFIG = {
     { icon: 'social-afdian', label: '爱发电 · 支持作者', short: '爱发电', href: 'https://ifdian.net/a/tamikip' },
     { icon: 'social-home', label: '项目主页', short: '主页', href: 'https://github.com/tamikip/erdtree-tower' },
     { icon: 'social-lobby', label: '联机大厅', short: '大厅', action: 'lobby' },
+    { icon: 'social-workshop', label: '创意工坊', short: '工坊', action: 'workshop' },
     { icon: 'social-wiki', label: 'Wiki 百科', short: '百科', action: 'openWiki' },
     { icon: 'social-feedback', label: '问题修复', short: '修复', action: 'troubleshoot' },
     { icon: 'social-history', label: '更新日志与历史', short: '更新', action: 'releaseHistory' },

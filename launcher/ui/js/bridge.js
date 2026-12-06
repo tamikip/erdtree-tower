@@ -119,6 +119,14 @@
       code: function (code) { post('lobby', 'code', { code: code }); },
       close: function () { post('lobby', 'close'); },
     },
+
+    /* 创意工坊（宿主 TowerHost 的 workshop.*）：自动检索带 erdtree-tower-mod 标识的仓库并安装到 plugins/ */
+    workshop: {
+      list: function (query) { post('workshop', 'list', { query: query || '' }); },
+      install: function (repo) { post('workshop', 'install', { repo: repo || '' }); },
+      uninstall: function (repo) { post('workshop', 'uninstall', { repo: repo || '' }); },
+      open: function (url) { post('workshop', 'open', { url: url || '' }); },
+    },
     settings: {
       change: function (key, value) {
         post('settings', 'change', { key: key, value: value });
