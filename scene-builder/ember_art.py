@@ -34,7 +34,12 @@ ATLASES = [("emblems.png", 4, 3, ["无声处刑", "鲜血君王的赐福", "永�
            ("emblems-phalanx.png", 1, 1, ["卡利亚剑阵"], 990042),
            ("emblems-heavycast.png", 1, 1, ["重咏之威"], 990043),
            ("emblems-huntermark.png", 1, 1, ["狩猎印记"], 990044),
-           ("emblems-venomfletch.png", 1, 1, ["百毒淬羽"], 990045)]
+           ("emblems-venomfletch.png", 1, 1, ["百毒淬羽"], 990045),
+           ("emblems-unseen.png", 1, 1, ["无形之幕"], 990046),
+           ("emblems-plague.png", 1, 1, ["万疫之源"], 990047),
+           ("emblems-fataldance.png", 1, 1, ["致命舞步"], 990048),
+           ("emblems-mikiri.png", 1, 1, ["见切·时隙"], 990049),
+           ("emblems-shatter.png", 1, 1, ["碎冰裂血"], 990050)]
 
 assets = Path(sys.argv[1])
 destination = assets / "reward-icons"

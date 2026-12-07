@@ -181,9 +181,9 @@ impl Ember {
     // Retained only for old saves and archived runs.
     pub fn retired(self)->bool {matches!(self,Self::Stride)}
     pub fn index(self)->usize {match self {Self::Stride=>36,Self::FrostShackle=>37,Self::Tent=>38,Self::Capture=>39,Self::Glintblade=>40,Self::Mind=>41,Self::Phalanx=>42,Self::HeavyCast=>43,Self::HunterMark=>44,Self::VenomFletch=>45,Self::Unseen=>46,Self::Plague=>47,Self::FatalDance=>48,Self::Mikiri=>49,Self::Shatter=>50,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
-    /// 奖励卡徽记使用独立序号；新增余烬暂未独立绘制徽记前复用相近徽记号，保证图集完整可用。
-    pub fn emblem_index(self)->usize {match self {Self::Unseen|Self::Mikiri=>25,Self::Plague=>1,Self::FatalDance=>0,Self::Shatter=>2,_=>self.index()}}
-    pub fn icon_index(self)->usize {match self {Self::Phalanx=>40,Self::HeavyCast=>23,Self::HunterMark=>25,Self::VenomFletch=>1,Self::Unseen|Self::Mikiri=>25,Self::Plague=>1,Self::FatalDance=>0,Self::Shatter=>2,_=>self.index()}}
+    /// 每枚余烬都有自己的徽记（奖励卡 990000+序号）与原生物品图标（65000+序号，由 ember-pickup-patch 打进菜单图集）。
+    pub fn emblem_index(self)->usize {self.index()}
+    pub fn icon_index(self)->usize {self.index()}
     pub fn name(self)->&'static str {match self {
         Self::Unseen=>"无形之幕",
         Self::Plague=>"万疫之源",
@@ -587,7 +587,7 @@ mod tests {
         use super::*;
         assert_eq!(Ember::Phalanx.index(),42);
         assert_eq!(Ember::Phalanx.emblem_index(),42);
-        assert_eq!(Ember::Phalanx.icon_index(),40);
+        assert_eq!(Ember::Phalanx.icon_index(),42);
         assert_eq!(Ember::Phalanx.quality(),2);
         assert_eq!(Ember::Phalanx.classes(),Some(&[crate::Class::Astrologer][..]));
         assert!(!Ember::Phalanx.needs_casting());
@@ -599,7 +599,7 @@ mod tests {
         use super::*;
         assert_eq!(Ember::HeavyCast.index(),43);
         assert_eq!(Ember::HeavyCast.emblem_index(),43);
-        assert_eq!(Ember::HeavyCast.icon_index(),23);
+        assert_eq!(Ember::HeavyCast.icon_index(),43);
         assert_eq!(Ember::HeavyCast.quality(),2);
         assert!(Ember::HeavyCast.needs_casting());
         assert_eq!(Ember::HeavyCast.classes(),Some(&[crate::Class::Astrologer,crate::Class::Prophet][..]));
@@ -614,7 +614,7 @@ mod tests {
         use super::*;
         assert_eq!(Ember::HunterMark.index(),44);
         assert_eq!(Ember::HunterMark.emblem_index(),44);
-        assert_eq!(Ember::HunterMark.icon_index(),25);
+        assert_eq!(Ember::HunterMark.icon_index(),44);
         assert_eq!(Ember::HunterMark.quality(),2);
         assert_eq!(Ember::HunterMark.classes(),Some(&[crate::Class::Samurai][..]));
         assert!(Ember::HunterMark.affects_enemies()&&!Ember::HunterMark.needs_casting()&&!Ember::HunterMark.needs_spirit());
@@ -623,7 +623,7 @@ mod tests {
         assert_eq!(hunter_mark_restore(0,HUNTER_MARK_HEAL_PERCENT),0);
         assert_eq!(Ember::VenomFletch.index(),45);
         assert_eq!(Ember::VenomFletch.emblem_index(),45);
-        assert_eq!(Ember::VenomFletch.icon_index(),1);
+        assert_eq!(Ember::VenomFletch.icon_index(),45);
         assert_eq!(Ember::VenomFletch.quality(),2);
         assert_eq!(Ember::VenomFletch.classes(),Some(&[crate::Class::Samurai][..]));
         assert!(Ember::VenomFletch.affects_enemies()&&!Ember::VenomFletch.needs_casting()&&!Ember::VenomFletch.needs_spirit());

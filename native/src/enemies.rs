@@ -741,20 +741,21 @@ pub fn disable_lingering_props() {
 
 /// 龙王圆形平台（m13_00_00_00 / 0x0d000000）的 MSB 里保留了原版龙王普拉顿桑克斯（c4520_9000，仅靠 EMEVD Event 0 一次性关闭）。
 /// 联机无缝同步、死亡复活、客机后进或流式加载竞态时，原版龙王可能被引擎重新启用并在平台正中刷出。
-/// 爬塔怪池、Boss 池与骨灰均不包含 c4520；在龙王平台每帧兜底禁用并强制卸载任意游离的 c4520（不写死/不扣血，避免触发原版击杀奖励）。
+/// 爬塔怪池、Boss 池与骨灰均不包含 c4520；在龙王平台每帧兜底禁用任意游离的 c4520（不写死/不扣血，避免触发原版击杀奖励）。
 const DRAGONLORD_BLOCK:i32=0x0d000000;
 const DRAGONLORD_MODEL:i32=4520;
 fn is_stray_dragonlord(block:i32,npc_id:i32,is_party_slot:bool)->bool {
     block==DRAGONLORD_BLOCK&&npc_id==DRAGONLORD_MODEL&&!is_party_slot
 }
+/// 只禁用、不强制卸载：守卫在读图时就会碰到这只龙（加载状态还是 Unloaded），这时强制卸载会让游戏释放还在读取中的资源。
+/// 用 YAFSML（patch_mem=1，游戏堆换成 mimalloc）时，两次在龙王平台落地的闪退都在守卫出手后 0.2～0.5 秒，
+/// 崩在 mimalloc 检查空闲链表时发现链表被写坏（释放后又被写入），所以不再动它的加载状态。
 fn suppress_dragonlord_flags(flags:&mut eldenring::cs::ChrDebugFlags)->bool {
-    let active=!flags.character_disabled()||!flags.force_unloaded()||!flags.disabled_updates()||!flags.disabled_hit()||flags.force_loaded();
+    let active=!flags.character_disabled()||!flags.disabled_updates()||!flags.disabled_hit();
     if active {
-        flags.set_force_loaded(false);
         flags.set_disabled_hit(true);
         flags.set_disabled_updates(true);
         flags.set_character_disabled(true);
-        flags.set_force_unloaded(true);
     }
     active
 }
@@ -794,7 +795,8 @@ mod tests {
         let mut flags=eldenring::cs::ChrDebugFlags(0);
         flags.set_force_loaded(true);
         assert!(super::suppress_dragonlord_flags(&mut flags));
-        assert!(flags.character_disabled()&&flags.force_unloaded()&&flags.disabled_updates()&&flags.disabled_hit()&&!flags.force_loaded());
+        assert!(flags.character_disabled()&&flags.disabled_updates()&&flags.disabled_hit());
+        assert!(!flags.force_unloaded()&&flags.force_loaded(),"load state is left to the game");
         assert!(!super::suppress_dragonlord_flags(&mut flags),"idempotent once suppressed");
     }
     #[test]

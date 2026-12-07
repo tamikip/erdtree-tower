@@ -11,10 +11,11 @@ static class EmberPickupAssets {
         var order=Regex.Match(source,@"pub const ALL:[^=]+?=\[(.*?)\];",RegexOptions.Singleline).Groups[1].Value;
         var keys=Regex.Matches(order,@"Self::(\w+)").Select(m=>m.Groups[1].Value).ToArray();
         var names=Regex.Matches(source,@"Self::(\w+)=>""([^""]+)""").GroupBy(m=>m.Groups[1].Value).ToDictionary(g=>g.Key,g=>g.First().Groups[2].Value);
-        if(keys.Length!=45||keys.Distinct().Count()!=45||keys[36]!="FrostShackle"||keys[37]!="Tent"||keys[38]!="Capture"||keys[39]!="Glintblade"||keys[40]!="Mind"||keys[41]!="Phalanx"||keys[42]!="HeavyCast"||keys[43]!="HunterMark"||keys[44]!="VenomFletch"||keys.Any(k=>!names.ContainsKey(k)))throw new Exception("Ember catalogue mismatch");
+        if(keys.Length!=50||keys.Distinct().Count()!=50||keys[45]!="Unseen"||keys[46]!="Plague"||keys[47]!="FatalDance"||keys[48]!="Mikiri"||keys[49]!="Shatter"||keys[36]!="FrostShackle"||keys[37]!="Tent"||keys[38]!="Capture"||keys[39]!="Glintblade"||keys[40]!="Mind"||keys[41]!="Phalanx"||keys[42]!="HeavyCast"||keys[43]!="HunterMark"||keys[44]!="VenomFletch"||keys.Any(k=>!names.ContainsKey(k)))throw new Exception("Ember catalogue mismatch");
         int Index(int i)=>i>=36?i+1:i;
-        int Icon(int i)=>Index(i) switch {42=>40,43=>23,44=>25,45=>1,var x=>x};
-        const int ArtCount=46;
+        // 每枚余烬都有自己的徽记（990000+序号），原生图标 65000+序号；990036 是已移除的疾行者的轻羽，图集里照旧占位
+        int Icon(int i)=>Index(i);
+        const int ArtCount=51;
         Directory.CreateDirectory(output);
         var reg=SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(Path.Combine(input,"regulation.bin"));
         var file=reg.Files.Single(f=>Path.GetFileNameWithoutExtension(f.Name)=="EquipParamGoods");

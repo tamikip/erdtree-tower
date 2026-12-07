@@ -66,8 +66,7 @@ Subject: Black Knife assassin's footwork: a hooded assassin silhouette caught mi
 Identical style, rim, disc size and lighting to an existing set of ember emblems so it reads as part of the set. Transparent canvas outside the disc.
 
 
-emblems-resonance.png（灵唤师的共鸣 990026）：目前是占位图，由程序绘制（深色金属圆盘、金色饰边、直立的剑、背后青色灵火与三道共鸣弧线），不是 gpt-image-2 生成的。
-换成正式版：用下面的提示词以 gpt-image-2 单独生成（background=transparent，1254×1254），覆盖 emblems-resonance.png，再运行 python scene-builder/ember_art.py scene-assets。
+emblems-resonance.png（灵唤师的共鸣 990026）：原先是程序绘制的占位图，2026-12-07 换成用下面的提示词以 gpt-image-2 单独生成的正式版（background=transparent，quality high，生成两张挑了剑身更清楚的一张），同样清掉透明度不超过 8 的像素。
 emblems-resonance.png prompt (transparent background):
 Production game UI icon on a truly transparent background. Square image with ONE single emblem centered with generous empty transparent padding, no frame, no backdrop. The emblem is a round medallion-like sigil, straight-on flat orthographic, no perspective. Style: premium restrained dark fantasy, Elden Ring inspired, antique gold fine line engraving with a single glowing ember accent color, carved on a small charcoal black weathered metal disc with a thin gold rim; subtle warm inner glow like a smoldering coal, never cartoonish, never glossy plastic. Absolutely NO text, letters, runes, numbers, labels or watermarks.
 Subject: spirit caller's resonance: an upright longsword engraved in gold at the center, behind it a translucent spectral warrior spirit rising from wisps of teal flame and mirroring the sword's stance, three thin concentric resonance arcs pulsing outward from the hilt linking blade and spirit, ember accent spectral teal with a warm gold core.
@@ -157,4 +156,35 @@ emblems-venomfletch.png（百毒淬羽 990045）由 gpt-image-2 单独生成（b
 emblems-venomfletch.png prompt (transparent background):
 Production game UI icon on a truly transparent background. Square image with ONE single emblem centered with generous empty transparent padding, no frame, no backdrop. The emblem is a round medallion-like sigil, straight-on flat orthographic, no perspective. Style: premium restrained dark fantasy, Elden Ring inspired, antique gold fine line engraving with a single glowing ember accent color, carved on a small charcoal black weathered metal disc with a thin gold rim; subtle warm inner glow like a smoldering coal, never cartoonish, never glossy plastic. Absolutely NO text, letters, runes, numbers, labels or watermarks.
 Subject: venomed fletching: two crossed slender hunting arrows bound at the center by an engraved gold alchemical clasp, their barbed arrowheads and dark feathered fletching dripping with luminous toxic venom droplets and trailing swirling wisps of emerald poison and scarlet rot mist, ember accent glowing venomous emerald-green with a subtle scarlet-violet glint.
+Identical style, rim, disc size and lighting to an existing set of ember emblems so it reads as part of the set. Transparent canvas outside the disc.
+
+
+emblems-unseen.png（无形之幕 990046）由 gpt-image-2 单独生成（background=transparent，quality high），同样清掉透明度不超过 8 的像素。
+emblems-unseen.png prompt (transparent background):
+Production game UI icon on a truly transparent background. Square image with ONE single emblem centered with generous empty transparent padding, no frame, no backdrop. The emblem is a round medallion-like sigil, straight-on flat orthographic, no perspective. Style: premium restrained dark fantasy, Elden Ring inspired, antique gold fine line engraving with a single glowing ember accent color, carved on a small charcoal black weathered metal disc with a thin gold rim; subtle warm inner glow like a smoldering coal, never cartoonish, never glossy plastic. Absolutely NO text, letters, runes, numbers, labels or watermarks.
+Subject: veil of the unseen: a translucent hooded veil drifting in the air, an arrow and a small glowing spell bolt passing straight through a startled enemy eye that is turned away and cannot see them, faint shimmering ripples where they pass, ember accent pale silver-violet.
+Identical style, rim, disc size and lighting to an existing set of ember emblems so it reads as part of the set. Transparent canvas outside the disc.
+
+emblems-plague.png（万疫之源 990047）由 gpt-image-2 单独生成（background=transparent，quality high），同样清掉透明度不超过 8 的像素。
+emblems-plague.png prompt (transparent background):
+Production game UI icon on a truly transparent background. Square image with ONE single emblem centered with generous empty transparent padding, no frame, no backdrop. The emblem is a round medallion-like sigil, straight-on flat orthographic, no perspective. Style: premium restrained dark fantasy, Elden Ring inspired, antique gold fine line engraving with a single glowing ember accent color, carved on a small charcoal black weathered metal disc with a thin gold rim; subtle warm inner glow like a smoldering coal, never cartoonish, never glossy plastic. Absolutely NO text, letters, runes, numbers, labels or watermarks.
+Subject: wellspring of all plagues: a cracked engraved urn pouring out several braided streams of different afflictions (green poison droplets, scarlet rot spores, crimson blood, icy frost shards, violet madness flame) swirling around a cracked ward-shield that is breaking apart, ember accent sickly emerald with scarlet glints.
+Identical style, rim, disc size and lighting to an existing set of ember emblems so it reads as part of the set. Transparent canvas outside the disc.
+
+emblems-fataldance.png（致命舞步 990048）由 gpt-image-2 单独生成（background=transparent，quality high），同样清掉透明度不超过 8 的像素。
+emblems-fataldance.png prompt (transparent background):
+Production game UI icon on a truly transparent background. Square image with ONE single emblem centered with generous empty transparent padding, no frame, no backdrop. The emblem is a round medallion-like sigil, straight-on flat orthographic, no perspective. Style: premium restrained dark fantasy, Elden Ring inspired, antique gold fine line engraving with a single glowing ember accent color, carved on a small charcoal black weathered metal disc with a thin gold rim; subtle warm inner glow like a smoldering coal, never cartoonish, never glossy plastic. Absolutely NO text, letters, runes, numbers, labels or watermarks.
+Subject: fatal dance: a lightly armored dancer silhouette mid-spin on one foot, a short curved blade in each hand, long trailing motion arcs and a few fluttering feathers to show weightlessness and speed, ember accent bright warm white-gold.
+Identical style, rim, disc size and lighting to an existing set of ember emblems so it reads as part of the set. Transparent canvas outside the disc.
+
+emblems-mikiri.png（见切·时隙 990049）由 gpt-image-2 单独生成（background=transparent，quality high），同样清掉透明度不超过 8 的像素。
+emblems-mikiri.png prompt (transparent background):
+Production game UI icon on a truly transparent background. Square image with ONE single emblem centered with generous empty transparent padding, no frame, no backdrop. The emblem is a round medallion-like sigil, straight-on flat orthographic, no perspective. Style: premium restrained dark fantasy, Elden Ring inspired, antique gold fine line engraving with a single glowing ember accent color, carved on a small charcoal black weathered metal disc with a thin gold rim; subtle warm inner glow like a smoldering coal, never cartoonish, never glossy plastic. Absolutely NO text, letters, runes, numbers, labels or watermarks.
+Subject: mikiri time-slit: an enemy greatsword swing frozen in mid-air as it passes a nimble rolling figure, the scene sliced by a thin vertical slit of light where time slows, a small stopped hourglass with suspended sand grains beside it, ember accent cool pale cyan.
+Identical style, rim, disc size and lighting to an existing set of ember emblems so it reads as part of the set. Transparent canvas outside the disc.
+
+emblems-shatter.png（碎冰裂血 990050）由 gpt-image-2 单独生成（background=transparent，quality high），同样清掉透明度不超过 8 的像素。
+emblems-shatter.png prompt (transparent background):
+Production game UI icon on a truly transparent background. Square image with ONE single emblem centered with generous empty transparent padding, no frame, no backdrop. The emblem is a round medallion-like sigil, straight-on flat orthographic, no perspective. Style: premium restrained dark fantasy, Elden Ring inspired, antique gold fine line engraving with a single glowing ember accent color, carved on a small charcoal black weathered metal disc with a thin gold rim; subtle warm inner glow like a smoldering coal, never cartoonish, never glossy plastic. Absolutely NO text, letters, runes, numbers, labels or watermarks.
+Subject: shattering frost and blood: a block of jagged ice encasing a clawed wound, splitting apart with sharp cracks as a burst of crimson blood erupts from inside, frost shards and red droplets scattering outward, ember accent icy blue clashing with crimson.
 Identical style, rim, disc size and lighting to an existing set of ember emblems so it reads as part of the set. Transparent canvas outside the disc.
