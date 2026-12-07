@@ -60,7 +60,7 @@ fn withdraw_owned_whetblades(stock:&mut [Stock],run:&Run) {
 }
 /// 最终售价：苦难律法「奸商」，再按旅程位置浮动（Run::shop_position_percent），取整到 10（1000 以上取整到 50）
 fn final_price(run:&Run,base:i32)->i32 {
-    let price=super::law::shop_price(run.law,base);
+    let price=super::inscriptions::apply_shop_discount(super::law::shop_price(run.law,base));
     let percent=run.shop_position_percent();
     if price<=0||percent==100 {return price;}
     let scaled=i64::from(price)*i64::from(percent)/100;let unit=if scaled>=1000 {50}else{10};

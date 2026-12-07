@@ -67,8 +67,10 @@ pub fn class_entry(seed:Option<u64>,law:bool,current:Class) {
     show(Screen::Class{screen:crate::class_ui::ClassScreen::new(focus),seed,law});
 }
 fn law_screen(seed:Option<u64>,class:Class)->Screen {
-    let mut screen=crate::law_ui::LawScreen::new(Law::default());screen.seed=seed;
+    let (last_law,last_endless)=crate::legacy::owner().map(crate::law::last).unwrap_or_default();
+    let mut screen=crate::law_ui::LawScreen::new(last_law);screen.seed=seed;
     screen.endless_unlocked=erdtree_tower::endless_unlocked(&crate::run_log::records());
+    screen.endless=last_endless&&screen.endless_unlocked;
     let record=crate::legacy::owner().and_then(|owner|crate::law::best(owner,class)).map(|best|(best,crate::map_ui::class_name(class).to_owned()));
     Screen::Law{screen,seed,record,class}
 }
@@ -85,7 +87,11 @@ pub fn draw(ui:&Ui,icon:&mut dyn FnMut(u32)->Option<TextureId>)->bool {
     let mut next=None;
     let done=match current {
         Screen::Law{screen:law,seed,record,class}=>match crate::law_ui::draw(ui,law,record.as_ref().map(|(best,class)|(*best,class.as_str()))) {
-            Some(crate::law_ui::LawAction::Start(law,endless))=>{if let Ok(mut start)=LAW_START.lock(){*start=Some((*seed,law,*class,endless));}true},
+            Some(crate::law_ui::LawAction::Start(law,endless))=>{
+                if let Some(owner)=crate::legacy::owner() {crate::law::save_last(owner,law,endless);}
+                if let Ok(mut start)=LAW_START.lock(){*start=Some((*seed,law,*class,endless));}
+                true
+            },
             // 返回：回到选择职业
             Some(crate::law_ui::LawAction::Back)=>{next=Some(Screen::Class{screen:crate::class_ui::ClassScreen::new(Class::PLAYABLE.iter().position(|c|c==class).unwrap_or(0)),seed:*seed,law:true});true},
             Some(crate::law_ui::LawAction::Archive)=>{next=Some(Screen::Archive(Box::new(crate::archive_ui::Archive::new(crate::run_log::records()))));false},

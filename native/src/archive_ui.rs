@@ -23,8 +23,8 @@ pub struct Archive {records:Vec<Record>,codex:Codex,bosses:Vec<(u8,String)>,affi
     legacy:Option<((u32,i32),Legacy)>,class:usize,talent:usize,column:usize,notice:Option<(String,f64)>,
     /// 称号页：已解锁的称号编号（按全部旅程档案算）、选中的行
     titles:Vec<u8>,title_row:usize,
-    /// 光环页：已解锁的光环编号、选中的行
-    auras:Vec<u8>,aura_row:usize,weapon_row:usize,weapon_group:usize,appearance:crate::transmog_ui::Page,rune_row:usize}
+    weapon_row:usize,weapon_group:usize,appearance:crate::transmog_ui::Page,rune_row:usize,
+    inscription:crate::inscription_ui::InscriptionState}
 impl Archive {
     pub fn progression(records:Vec<Record>)->Self {
         let mut archive=Self::new(records);
@@ -37,7 +37,6 @@ impl Archive {
         let owner=crate::legacy::owner();
         let unlocks=owner.map(crate::cosmetic_unlocks::Unlocks::load).unwrap_or_default();
         let titles=erdtree_tower::titles::TITLES.iter().map(|t|t.id).filter(|id|unlocks.title(*id,&records)).collect();
-        let auras=erdtree_tower::auras::AURAS.iter().map(|a|a.id).filter(|id|unlocks.aura(*id,&records)).collect();
         let recent:Vec<Record>=records.into_iter().rev().take(LIMIT).collect();
         let mut bosses:Vec<(u8,String)>=Vec::new();
         for group in crate::enemies::debug_encounters() {
@@ -49,7 +48,7 @@ impl Archive {
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|t|t.as_secs());
         let legacy=owner.map(|owner|(owner,crate::legacy::load(owner)));
         let class=recent_class(&recent).and_then(|c|Class::PLAYABLE.iter().position(|x|*x==c)).unwrap_or(0);
-        Self{records:recent,codex,bosses,affixes,tab:0,selected:0,focus:0,follow:true,opened:None,now,legacy,class,talent:0,column:1,notice:None,titles,title_row:0,auras,aura_row:0,weapon_row:1,weapon_group:0,appearance:Default::default(),rune_row:0}
+        Self{records:recent,codex,bosses,affixes,tab:0,selected:0,focus:0,follow:true,opened:None,now,legacy,class,talent:0,column:1,notice:None,titles,title_row:0,weapon_row:1,weapon_group:0,appearance:Default::default(),rune_row:0,inscription:Default::default()}
     }
     fn unlocked(&self,item:Item)->bool {
         match item {
@@ -121,12 +120,6 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
         if pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]) {archive.title_row=(archive.title_row+1).min(count-1);}
         if pressed(&[Key::Enter,Key::GamepadFaceDown]) {wear(archive,archive.title_row,ui.time());}
     } else if archive.tab==4 {
-        // 最后一行是「战斗中也显示」开关
-        let count=erdtree_tower::auras::AURAS.len()+2;
-        if pressed(&[Key::UpArrow,Key::W,Key::GamepadDpadUp]) {archive.aura_row=archive.aura_row.saturating_sub(1);}
-        if pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]) {archive.aura_row=(archive.aura_row+1).min(count-1);}
-        if pressed(&[Key::Enter,Key::GamepadFaceDown]) {wear_aura(archive,archive.aura_row,ui.time());}
-    } else if archive.tab==5 {
         if pressed(&[Key::PageUp,Key::GamepadL2]) {set_weapon_group(archive,(archive.weapon_group+7)%8);}
         if pressed(&[Key::PageDown,Key::GamepadR2]) {set_weapon_group(archive,(archive.weapon_group+1)%8);}
         let rows=weapon_rows(archive.weapon_group);let mut index=rows.iter().position(|r|*r==archive.weapon_row).unwrap_or(0);
@@ -137,13 +130,18 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
         archive.weapon_row=rows[index];
         if pressed(&[Key::Enter,Key::GamepadFaceDown]) {train_weapon(archive,false,ui.time());}
         if pressed(&[Key::Space,Key::GamepadFaceUp]) {train_weapon(archive,true,ui.time());}
-    } else if archive.tab==6 {
+    } else if archive.tab==5 {
         // Appearance navigation and search are handled inside its panel.
-    } else if archive.tab==7 {
-        let count=heritage::GREAT_RUNES.len()+1;
-        if pressed(&[Key::UpArrow,Key::W,Key::GamepadDpadUp]) {archive.rune_row=archive.rune_row.saturating_sub(1);}
-        if pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]) {archive.rune_row=(archive.rune_row+1).min(count-1);}
+    } else if archive.tab==6 {
+        // 0 = 不携带（标题右侧），1..=6 = 3×2 卡片
+        let r=archive.rune_row.min(heritage::GREAT_RUNES.len());
+        if pressed(&[Key::UpArrow,Key::W,Key::GamepadDpadUp]) {archive.rune_row=if r>3{r-3}else{0};}
+        if pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]) {archive.rune_row=if r==0{1}else if r<=3{r+3}else{r};}
+        if pressed(&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft])&&r>=1&&(r-1)%3>0 {archive.rune_row=r-1;}
+        if pressed(&[Key::RightArrow,Key::D,Key::GamepadDpadRight])&&r>=1&&(r-1)%3<2 {archive.rune_row=r+1;}
         if pressed(&[Key::Enter,Key::GamepadFaceDown]) {choose_great_rune(archive,archive.rune_row,ui.time());}
+    } else if archive.tab==7 {
+        crate::inscription_ui::handle_input(ui,&mut archive.inscription,&mut archive.legacy,&mut archive.notice);
     } else {
         for (keys,dx,dy) in [(&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft][..],-1.0,0.0),(&[Key::RightArrow,Key::D,Key::GamepadDpadRight][..],1.0,0.0),
             (&[Key::UpArrow,Key::W,Key::GamepadDpadUp][..],0.0,-1.0),(&[Key::DownArrow,Key::S,Key::GamepadDpadDown][..],0.0,1.0)] {
@@ -161,16 +159,31 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
             text(800.0,26.0,"旅 程 档 案",GOLD,if title.is_some(){1.9*20.0/32.0}else{1.9},0.5);
         }
         // 分页标签
+        let tab_step=(1440.0/TABS.len() as f32).min(160.0);
         for (i,label) in TABS.into_iter().enumerate() {
-            let x=800.0-(TABS.len()-1) as f32*80.0+i as f32*160.0;let active=archive.tab==i;
-            ui.set_cursor_screen_pos(p(x-80.0,92.0));ui.set_window_font_scale(s);
-            if ui.invisible_button(format!("tab-{i}"),[160.0*s,40.0*s])&&ready {archive.tab=i;archive.follow=true;}
+            let x=800.0-(TABS.len()-1) as f32*tab_step*0.5+i as f32*tab_step;let active=archive.tab==i;
+            ui.set_cursor_screen_pos(p(x-tab_step*0.5,92.0));ui.set_window_font_scale(s);
+            if ui.invisible_button(format!("tab-{i}"),[tab_step*s,40.0*s])&&ready {archive.tab=i;archive.follow=true;}
             let hover=ui.is_item_hovered();
             text(x,98.0,label,if active{GOLD}else if hover{WHITE}else{MUTED},TAB_FONT_SCALE,0.5);
-            if active {ui.get_window_draw_list().add_rect(p(x-46.0,130.0),p(x+46.0,132.0),ImColor32::from_rgba(214,180,112,230)).filled(true).build();}
+            if active {ui.get_window_draw_list().add_rect(p(x-42.0,130.0),p(x+42.0,132.0),ImColor32::from_rgba(214,180,112,230)).filled(true).build();}
         }
         let draw=ui.get_window_draw_list();ornament(&draw,p(800.0,150.0),420.0*s,s);drop(draw);
-        match archive.tab {0=>history(ui,archive,icon,&mut action,moved,ready,s,ox,oy),1=>codex(ui,archive,&layout,icon,moved,s,ox,oy),2=>legacy(ui,archive,icon,moved,ready,s,ox,oy),3=>titles(ui,archive,moved,ready,s,ox,oy),4=>auras(ui,archive,moved,ready,s,ox,oy),5=>weapons(ui,archive,icon,ready,s,ox,oy),6=>crate::transmog_ui::draw(ui,&mut archive.appearance,icon,ready,s,ox,oy),_=>great_runes(ui,archive,moved,ready,s,ox,oy)}
+        match archive.tab {
+            0=>history(ui,archive,icon,&mut action,moved,ready,s,ox,oy),
+            1=>codex(ui,archive,&layout,icon,moved,s,ox,oy),
+            2=>legacy(ui,archive,icon,moved,ready,s,ox,oy),
+            3=>titles(ui,archive,moved,ready,s,ox,oy),
+            4=>weapons(ui,archive,icon,ready,s,ox,oy),
+            5=>crate::transmog_ui::draw(ui,&mut archive.appearance,icon,ready,s,ox,oy),
+            6=>great_runes(ui,archive,icon,moved,ready,s,ox,oy),
+            _=>{
+                crate::inscription_ui::draw(ui,icon,&mut archive.inscription,&mut archive.legacy,&mut archive.notice,ready,s,ox,oy);
+                if let Some((msg,at))=&archive.notice && ui.time()-at<3.2 {
+                    text(800.0,814.0,msg,GOLD,0.88,0.5);
+                }
+            }
+        }
         archive.follow=false;
         // 底部：操作提示与返回
         use crate::pad::{self,Input,Pad};
@@ -180,11 +193,11 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
             1=>&[(Some(pad::MOVE),"选择"),(None,"鼠标悬停查看"),(Some(pad::TABS),"切换分页")],
             2=>&[(Some(pad::MOVE_Y),"选择"),(Some(Input::new(Pad::DpadX,"→")),"护符列表"),(Some(pad::CONFIRM),"选用"),(None,"每个职业单独计算，下一局生效")],
             3=>&[(Some(pad::MOVE_Y),"选择"),(Some(pad::CONFIRM),"佩戴 / 摘下"),(None,"联机时队友头顶的名牌会显示你的称号")],
-            4=>&[(Some(pad::MOVE_Y),"选择"),(Some(pad::CONFIRM),"换上 / 摘下"),(None,"只有光效、不加数值，联机时队友也看得到")],
-            5=>&[(Some(pages),"分类"),(Some(pad::MOVE),"选择"),(Some(pad::CONFIRM),"开关"),(Some(Input::new(Pad::Y,"Space")),"升级")],
-            6 if !crate::transmog::unlocked()=>&[(None,erdtree_tower::transmog::LOCKED_REASON)],
-            6=>&[(Some(Input::new(Pad::Sticks,"")),"切换部位"),(Some(pages),"翻页"),(None,"点击防具立即幻化 · 外观按角色保存")],
-            _=>&[(Some(pad::MOVE_Y),"选择"),(Some(pad::CONFIRM),"选用"),(None,"开局自动装备，搭配卢恩弯弧触发大卢恩恩惠")]};
+            4=>&[(Some(pages),"分类"),(Some(pad::MOVE),"选择"),(Some(pad::CONFIRM),"开关"),(Some(Input::new(Pad::Y,"Space")),"升级")],
+            5 if !crate::transmog::unlocked()=>&[(None,erdtree_tower::transmog::LOCKED_REASON)],
+            5=>&[(Some(Input::new(Pad::Sticks,"")),"切换部位"),(Some(pages),"翻页"),(None,"点击防具立即幻化 · 外观按角色保存")],
+            6=>&[(Some(pad::MOVE),"选择"),(Some(pad::CONFIRM),"选用"),(None,"开局自动装备，搭配卢恩弯弧触发大卢恩恩惠")],
+            _=>crate::inscription_ui::hints(&archive.inscription)};
         pad::hints(ui,p(60.0,856.0),0.0,hint,22.0*s,15.0*s,DIM,pad::Tone::Light);
         let pos=p(1220.0,822.0);let extent=[320.0*s,60.0*s];
         ui.set_cursor_screen_pos(pos);ui.set_window_font_scale(s);
@@ -391,69 +404,7 @@ fn codex(ui:&Ui,archive:&mut Archive,layout:&Layout,icon:&mut dyn FnMut(u32)->Op
     text(p(1130.0,764.0),"只统计非调试旅程，整局结束后计入",DIM,0.76,0.0);
 }
 
-const TABS:[&str;8]=["往期旅程","图鉴","传承","称号","光环","武器偏好","防具幻化","大卢恩"];
-const NO_AURA:erdtree_tower::auras::Aura=erdtree_tower::auras::Aura{id:0,name:"无光环",vfx:-1,source:"无特效",unlock:"默认设置",color:0xB0AAA0};
-fn aura_choice(row:usize)->Option<&'static erdtree_tower::auras::Aura> {if row==0 {Some(&NO_AURA)}else{erdtree_tower::auras::AURAS.get(row-1)}}
-/// 换上第 row 个光环；已经挂着时摘下
-fn wear_aura(archive:&mut Archive,row:usize,now:f64) {
-    if row==COMBAT_ROW {toggle_aura_combat(archive,now);return;}
-    let Some(aura)=aura_choice(row) else{return;};
-    let Some((owner,_))=archive.legacy else{archive.notice=Some(("载入角色后才能更换光环".into(),now));return;};
-    if aura.id!=0&&!archive.auras.contains(&aura.id) {archive.notice=Some((format!("尚未解锁：{}",aura.unlock),now));return;}
-    let id=if crate::auras::worn()==aura.id {0}else{aura.id};
-    archive.notice=Some((match crate::auras::choose(owner,id) {Ok(())=>if id==0 {"已摘下光环".into()}else{format!("已换上「{}」",aura.name)},Err(error)=>error},now));
-}
-/// 光环列表下面的开关行
-const COMBAT_ROW:usize=erdtree_tower::auras::AURAS.len()+1;
-fn toggle_aura_combat(archive:&mut Archive,now:f64) {
-    let Some((owner,_))=archive.legacy else{archive.notice=Some(("载入角色后才能更改光环设置".into(),now));return;};
-    archive.notice=Some((match crate::auras::toggle_combat(owner) {
-        Ok(true)=>"战斗中也显示光环（可能挡住部分视野）".into(),Ok(false)=>"战斗中自动隐藏光环".into(),Err(error)=>error},now));
-}
-#[allow(clippy::too_many_arguments)]
-fn auras(ui:&Ui,archive:&mut Archive,moved:bool,ready:bool,s:f32,ox:f32,oy:f32) {
-    let p=|x:f32,y:f32|[ox+x*s,oy+y*s];
-    let text=|x:f32,y:f32,value:&str,color:[f32;4],scale:f32,align:f32| {
-        ui.set_window_font_scale(scale*s);ui.set_cursor_screen_pos([ox+x*s-ui.calc_text_size(crate::i18n::t(value))[0]*align,oy+y*s]);ui.text_colored(color,crate::i18n::t(value));
-    };
-    let worn=crate::auras::worn();
-    text(800.0,176.0,&format!("已解锁 {} / {}",archive.auras.len(),erdtree_tower::auras::AURAS.len()),MUTED,0.9,0.5);
-    for (row,aura) in std::iter::once(&NO_AURA).chain(erdtree_tower::auras::AURAS.iter()).enumerate() {
-        let (x,y)=(400.0,214.0+row as f32*56.0);let lit=aura.id==0||archive.auras.contains(&aura.id);
-        ui.set_cursor_screen_pos(p(x,y));ui.set_window_font_scale(s);
-        if ui.invisible_button(format!("aura-{row}"),[800.0*s,50.0*s])&&ready {archive.aura_row=row;wear_aura(archive,row,ui.time());}
-        if ui.is_item_hovered()&&moved {archive.aura_row=row;}
-        let focus=archive.aura_row==row;let on=worn==aura.id;
-        let draw=ui.get_window_draw_list();
-        draw.add_rect(p(x,y),p(x+800.0,y+50.0),ImColor32::from_rgba(24,20,16,if focus{220}else{150})).filled(true).rounding(6.0*s).build();
-        if focus||on {draw.add_rect(p(x,y),p(x+800.0,y+50.0),ImColor32::from_rgba(214,180,112,if on{240}else{140})).rounding(6.0*s).thickness(if on{2.5}else{1.5}*s).build();}
-        let c=aura.color;let (r,g,b)=((c>>16) as u8,(c>>8) as u8,c as u8);
-        let pulse=if aura.id==0 {0.6}else if lit {0.6+0.4*(ui.time() as f32*2.2+row as f32).sin().abs()}else{0.25};
-        draw.add_circle(p(x+34.0,y+28.0),15.0*s,ImColor32::from_rgba(r,g,b,(70.0*pulse) as u8)).filled(true).build();
-        draw.add_circle(p(x+34.0,y+28.0),8.0*s,ImColor32::from_rgba(r,g,b,(255.0*pulse) as u8)).filled(true).build();
-        drop(draw);
-        let color=if lit{[f32::from(r)/255.0,f32::from(g)/255.0,f32::from(b)/255.0,1.0]}else{DIM};
-        text(x+64.0,y+8.0,if lit{aura.name}else{"？？？"},color,1.05,0.0);
-        text(x+64.0,y+32.0,&if aura.id==0 {"不显示任何光效".into()}else{format!("原版光效：{}",aura.source)},MUTED,0.72,0.0);
-        text(x+330.0,y+18.0,aura.unlock,if lit{MUTED}else{DIM},0.8,0.0);
-        if on {text(x+770.0,y+16.0,if aura.id==0 {"已选用"}else{"已换上"},GOLD,0.95,1.0);}
-    }
-    // 开关行：默认战斗中隐藏，敌人在场时不挡视野；离开战斗自动恢复
-    let (x,y)=(400.0,214.0+COMBAT_ROW as f32*56.0+8.0);let combat=crate::auras::in_combat();
-    ui.set_cursor_screen_pos(p(x,y));ui.set_window_font_scale(s);
-    if ui.invisible_button("aura-combat",[800.0*s,40.0*s])&&ready {archive.aura_row=COMBAT_ROW;toggle_aura_combat(archive,ui.time());}
-    if ui.is_item_hovered()&&moved {archive.aura_row=COMBAT_ROW;}
-    let focus=archive.aura_row==COMBAT_ROW;
-    let draw=ui.get_window_draw_list();
-    draw.add_rect(p(x,y),p(x+800.0,y+40.0),ImColor32::from_rgba(24,20,16,if focus{220}else{120})).filled(true).rounding(6.0*s).build();
-    if focus {draw.add_rect(p(x,y),p(x+800.0,y+40.0),ImColor32::from_rgba(214,180,112,140)).rounding(6.0*s).thickness(1.5*s).build();}
-    drop(draw);
-    text(x+24.0,y+10.0,"战斗中显示光环",if focus{GOLD}else{MUTED},0.9,0.0);
-    text(x+330.0,y+11.0,if combat{"开：战斗时也挂着，可能挡住部分视野"}else{"关：敌人出现时自动摘下，战斗结束后恢复"},MUTED,0.75,0.0);
-    text(x+770.0,y+10.0,if combat{"开"}else{"关"},if combat{GOLD}else{MUTED},0.95,1.0);
-    if let Some((notice,at))=&archive.notice {if ui.time()-at<3.0 {text(800.0,850.0,notice,GOLD,0.9,0.5);}}
-}
-/// 称号在自绘界面里的样子（与原版名牌上的 HUD 特效同色）
+const TABS:[&str;8]=["往期旅程","图鉴","传承","称号","武器偏好","防具幻化","大卢恩","铭刻"];
 pub fn title_style(style:erdtree_tower::titles::Style)->crate::fancy_text::Style {
     use crate::fancy_text::Effect;use erdtree_tower::titles::Style as T;
     let (color,accent)=style.colors();let rgb=|c:u32|[(c>>16) as u8,(c>>8) as u8,c as u8];
@@ -639,7 +590,12 @@ fn choose_great_rune(archive:&mut Archive,row:usize,now:f64) {
     },now));
 }
 #[allow(clippy::too_many_arguments)]
-fn great_runes(ui:&Ui,archive:&mut Archive,moved:bool,ready:bool,s:f32,ox:f32,oy:f32) {
+/// 大卢恩：6 枚大卢恩排成 3×2 卡片（GPT 绘制的卢恩图，贴图 991060+序号），「不携带」放在标题右侧
+const GREAT_RUNE_ICON_BASE:u32=991060;
+fn great_rune_accent(id:u32)->[u8;3] {
+    match id {191=>[236,196,104],192=>[222,96,72],193=>[196,166,108],194=>[232,112,52],195=>[204,42,52],196=>[222,86,86],_=>[200,180,130]}
+}
+fn great_runes(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<TextureId>,moved:bool,ready:bool,s:f32,ox:f32,oy:f32) {
     let p=|x:f32,y:f32|[ox+x*s,oy+y*s];
     let text=|x:f32,y:f32,value:&str,color:[f32;4],scale:f32,align:f32| {
         ui.set_window_font_scale(scale*s);ui.set_cursor_screen_pos([ox+x*s-ui.calc_text_size(crate::i18n::t(value))[0]*align,oy+y*s]);ui.text_colored(color,crate::i18n::t(value));
@@ -647,25 +603,58 @@ fn great_runes(ui:&Ui,archive:&mut Archive,moved:bool,ready:bool,s:f32,ox:f32,oy
     let Some((_,data))=archive.legacy.clone() else {
         text(800.0,460.0,"载入角色后才能选择大卢恩",DIM,1.0,0.5);return;
     };
-    let current=heritage::great_rune(data.great_rune).map_or("无大卢恩",|r|r.name);
-    text(800.0,174.0,&format!("下一局开局装备：{current}"),MUTED,0.9,0.5);
-    let rows=std::iter::once((0u32,"无大卢恩","开局不携带大卢恩")).chain(heritage::GREAT_RUNES.iter().map(|r|(r.id,r.name,r.summary)));
-    for (row,(id,name,summary)) in rows.enumerate() {
-        let (x,y)=(360.0,214.0+row as f32*82.0);
+    let current=heritage::great_rune(data.great_rune).map_or("不携带大卢恩",|r|r.name);
+    text(160.0,176.0,"下一局开局装备：",MUTED,0.9,0.0);
+    ui.set_window_font_scale(0.9*s);let w=ui.calc_text_size(crate::i18n::t("下一局开局装备："))[0]/s;
+    text(160.0+w,176.0,current,GOLD,0.9,0.0);
+    // 不携带
+    {
+        let (x,y,w,h)=(1240.0,168.0,200.0,38.0);
         ui.set_cursor_screen_pos(p(x,y));ui.set_window_font_scale(s);
-        if ui.invisible_button(format!("great-rune-{row}"),[880.0*s,72.0*s])&&ready {archive.rune_row=row;choose_great_rune(archive,row,ui.time());}
-        if ui.is_item_hovered()&&moved {archive.rune_row=row;}
-        let focus=archive.rune_row==row;let on=data.great_rune==id;
+        if ui.invisible_button("great-rune-0",[w*s,h*s])&&ready {archive.rune_row=0;choose_great_rune(archive,0,ui.time());}
+        if ui.is_item_hovered()&&moved {archive.rune_row=0;}
+        let (focus,on)=(archive.rune_row==0,data.great_rune==0);
         let draw=ui.get_window_draw_list();
-        draw.add_rect(p(x,y),p(x+880.0,y+72.0),ImColor32::from_rgba(24,20,16,if focus{224}else{155})).filled(true).rounding(6.0*s).build();
-        if focus||on {draw.add_rect(p(x,y),p(x+880.0,y+72.0),ImColor32::from_rgba(214,180,112,if on{240}else{140})).rounding(6.0*s).thickness(if on{2.4}else{1.5}*s).build();}
+        draw.add_rect(p(x,y),p(x+w,y+h),ImColor32::from_rgba(24,20,16,if focus{230}else{170})).filled(true).rounding(4.0*s).build();
+        draw.add_rect(p(x,y),p(x+w,y+h),ImColor32::from_rgba(214,180,112,if on{240}else if focus{150}else{50})).rounding(4.0*s).thickness(if on{2.0}else{1.2}*s).build();
         drop(draw);
-        text(x+28.0,y+12.0,name,if on{GOLD}else if focus{WHITE}else{MUTED},1.08,0.0);
-        text(x+28.0,y+44.0,summary,if on{BOON}else{DIM},0.84,0.0);
-        if on {text(x+850.0,y+24.0,"已选用",GOLD,0.95,1.0);}
-        else if focus {text(x+850.0,y+24.0,"选用  [A]",MUTED,0.88,1.0);}
+        text(x+w*0.5,y+9.0,"不携带大卢恩",if on{GOLD}else if focus{WHITE}else{MUTED},0.82,0.5);
     }
-    if let Some((notice,at))=&archive.notice {if ui.time()-at<3.0 {text(800.0,800.0,notice,GOLD,0.9,0.5);}}
+    for (i,rune) in heritage::GREAT_RUNES.iter().enumerate() {
+        let row=i+1;let (x,y,w,h)=(160.0+(i%3) as f32*440.0,222.0+(i/3) as f32*290.0,400.0,270.0);
+        ui.set_cursor_screen_pos(p(x,y));ui.set_window_font_scale(s);
+        if ui.invisible_button(format!("great-rune-{row}"),[w*s,h*s])&&ready {archive.rune_row=row;choose_great_rune(archive,row,ui.time());}
+        if ui.is_item_hovered()&&moved {archive.rune_row=row;}
+        let (focus,on)=(archive.rune_row==row,data.great_rune==rune.id);
+        let ac=great_rune_accent(rune.id);
+        let draw=ui.get_window_draw_list();
+        draw.add_rect_filled_multicolor(p(x,y),p(x+w,y+h),ImColor32::from_rgba(24,20,15,232),ImColor32::from_rgba(24,20,15,232),ImColor32::from_rgba(10,9,7,240),ImColor32::from_rgba(10,9,7,240));
+        // 卢恩背后的光晕
+        let glow=if on{1.0}else if focus{0.75}else{0.45};
+        for (k,r) in [(0,92.0),(1,70.0),(2,50.0)] {
+            draw.add_circle(p(x+w*0.5,y+100.0),r*s,ImColor32::from_rgba(ac[0],ac[1],ac[2],((10+k*8) as f32*glow) as u8)).filled(true).num_segments(40).build();
+        }
+        if let Some(tex)=icon(GREAT_RUNE_ICON_BASE+i as u32) {
+            let light=if on||focus{255}else{185};
+            draw.add_image(tex,p(x+w*0.5-82.0,y+18.0),p(x+w*0.5+82.0,y+182.0)).col(ImColor32::from_rgba(light,light,light,255)).build();
+        } else {
+            let (cx,cy,r)=(x+w*0.5,y+100.0,52.0);
+            draw.add_polyline(vec![p(cx,cy-r),p(cx+r*0.7,cy),p(cx,cy+r),p(cx-r*0.7,cy)],ImColor32::from_rgba(ac[0],ac[1],ac[2],200)).filled(true).build();
+        }
+        let border=if on {ImColor32::from_rgba(214,180,112,245)} else if focus {ImColor32::from_rgba(214,180,112,150)} else {ImColor32::from_rgba(214,180,112,40)};
+        draw.add_rect(p(x,y),p(x+w,y+h),border).thickness(if on{2.4}else{1.2}*s).build();
+        draw.add_rect(p(x,y),p(x+w,y+4.0),ImColor32::from_rgba(ac[0],ac[1],ac[2],if on{240}else{110})).filled(true).build();
+        if on {
+            // 已选用：顶部角标
+            draw.add_polyline(vec![p(x+w-86.0,y),p(x+w,y),p(x+w,y+30.0),p(x+w-86.0,y+30.0),p(x+w-74.0,y+15.0)],ImColor32::from_rgba(150,118,58,240)).filled(true).build();
+        }
+        drop(draw);
+        if on {text(x+w-38.0,y+6.0,"已选用",[0.12,0.09,0.05,1.0],0.72,0.5);}
+        text(x+w*0.5,y+192.0,rune.name,if on{GOLD}else if focus{WHITE}else{MUTED},1.04,0.5);
+        text(x+w*0.5,y+224.0,rune.summary,if on{[0.86,0.8,0.64,1.0]}else{DIM},0.76,0.5);
+        if focus&&!on {text(x+w*0.5,y+248.0,"点击或按确认选用",MUTED,0.62,0.5);}
+    }
+    if let Some((notice,at))=&archive.notice {if ui.time()-at<3.0 {text(800.0,806.0,notice,GOLD,0.9,0.5);}}
 }
 #[cfg(test)]
 mod tests {
@@ -684,12 +673,6 @@ mod tests {
         }
         let mut archive=Archive::new(vec![]);
         for group in 0..WEAPON_GROUPS.len(){set_weapon_group(&mut archive,group);assert!(weapon_rows(group).contains(&archive.weapon_row));}
-    }
-    #[test]
-    fn aura_list_starts_with_no_effect_and_preserves_existing_ids() {
-        assert_eq!(aura_choice(0).unwrap().id,0);
-        for (row,aura) in erdtree_tower::auras::AURAS.iter().enumerate(){assert_eq!(aura_choice(row+1).unwrap().id,aura.id);}
-        assert!(aura_choice(erdtree_tower::auras::AURAS.len()+1).is_none());
     }
     #[test]
     fn great_rune_list_starts_with_none_and_covers_all_runes() {

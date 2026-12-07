@@ -29,15 +29,14 @@ pub const TITLES:[Title;7]=[
     Title{id:4,text:"长夜之王",style:Style::Blood,unlock:"苦难律法 210 分以上登顶"},
     Title{id:5,text:"危机之王",style:Style::Star,unlock:"苦难律法 280 分以上登顶"},
     Title{id:6,text:"百战之身",style:Style::Frost,unlock:"完成 20 局旅程"},
-    Title{id:7,text:"孤狼",style:Style::Moon,unlock:"立下「孤狼」登顶（该律法已停用，之前解锁的保留）"},
+    Title{id:7,text:"无尽行者",style:Style::Moon,unlock:"无尽模式抵达第 10 幕"},
 ];
 /// 称号与名字之间的分隔符（原版 Boss 名里也用它，原版字体有）
 pub const SEPARATOR:char='·';
 
 pub fn lookup(id:u8)->Option<&'static Title> {TITLES.iter().find(|t|t.id==id)}
-pub fn listed(owned:&[u8])->impl Iterator<Item=&'static Title> + use<> {
-    let legacy=owned.contains(&7);
-    TITLES.iter().filter(move |t|t.id!=7||legacy)
+pub fn listed(_owned:&[u8])->impl Iterator<Item=&'static Title> + use<> {
+    TITLES.iter()
 }
 /// 按旅程档案判断是否解锁（调试旅程不算）
 pub fn unlocked(id:u8,records:&[Record])->bool {
@@ -50,7 +49,8 @@ pub fn unlocked(id:u8,records:&[Record])->bool {
         4=>won().any(|r|r.law.score()>=210),
         5=>won().any(|r|r.law.score()>=280),
         6=>real().count()>=20,
-        7=>won().any(|r|r.law.lone_wolf()),
+        // 无尽模式打到第 10 幕；原「孤狼」称号（带停用的孤狼律法登顶）解锁过的玩家照样保留
+        7=>real().any(|r|r.endless&&r.act>=10)||won().any(|r|r.law.lone_wolf()),
         _=>false,
     }
 }
@@ -58,7 +58,9 @@ pub fn unlocked(id:u8,records:&[Record])->bool {
 pub fn worn(id:u8,records:&[Record])->Option<&'static Title> {lookup(id).filter(|t|unlocked(t.id,records))}
 /// 去掉名字前已经加上的称号（只认已知称号，玩家自己起的名字里带“·”不受影响）
 pub fn strip(name:&str)->&str {
-    TITLES.iter().find_map(|t|name.strip_prefix(t.text).and_then(|rest|rest.strip_prefix(SEPARATOR))).unwrap_or(name)
+    // 改过名的旧称号也认，避免名牌上残留“孤狼·”
+    const RENAMED:[&str;1]=["孤狼"];
+    TITLES.iter().map(|t|t.text).chain(RENAMED).find_map(|t|name.strip_prefix(t).and_then(|rest|rest.strip_prefix(SEPARATOR))).unwrap_or(name)
 }
 /// 名牌上显示的名字：称号·名字（先去掉旧称号，换称号或摘掉称号都不会叠加）
 pub fn decorate(name:&str,title:Option<&Title>)->String {
@@ -73,7 +75,7 @@ mod tests {
     fn level_one(c:char)->bool {
         // 称号用到的字，都已核对是 GB2312 一级常用字（区码 0xB0–0xD7，原版文本量大，原版字体都有）；
         // 新称号的字先用 python 的 "字".encode("gb2312") 核对区码再加进来
-        const ALLOWED:&str="褪色者登顶艰难之王长夜危机百战身孤狼";
+        const ALLOWED:&str="褪色者登顶艰难之王长夜危机百战身无尽行";
         ALLOWED.contains(c)
     }
     #[test]
@@ -89,25 +91,26 @@ mod tests {
     fn decorating_replaces_the_previous_title_and_keeps_player_dots() {
         let gold=lookup(2);let wolf=lookup(7);
         assert_eq!(decorate("Tarnished",gold),"登顶者·Tarnished");
-        assert_eq!(decorate("登顶者·Tarnished",wolf),"孤狼·Tarnished");
-        assert_eq!(decorate("孤狼·Tarnished",None),"Tarnished");
+        assert_eq!(decorate("登顶者·Tarnished",wolf),"无尽行者·Tarnished");
+        assert_eq!(decorate("无尽行者·Tarnished",None),"Tarnished");
         assert_eq!(decorate("A·B",gold),"登顶者·A·B","a dot in the player's own name is kept");
         assert_eq!(strip("A·B"),"A·B");
     }
     #[test]
     fn unlocks_follow_the_archive() {
-        assert!(listed(&[1]).all(|t|t.id!=7));
-        assert!(listed(&[1,7]).any(|t|t.id==7));
+        assert!(listed(&[1]).any(|t|t.id==7),"无尽行者 is listed for everyone");
         let run=Run::new(1,Class::Hero);
         let mut won=Record::new(&run,vec![],vec![],0);won.result=Outcome::Won;
         let lost=Record::new(&run,vec![],vec![],0);
         assert!(unlocked(1,&[])&&!unlocked(2,&[lost.clone()])&&unlocked(2,&[won.clone()]));
         assert!(!unlocked(3,&[won.clone()]));
-        // 孤狼已停用，选不上；之前带着它登顶的档案照样解锁称号
+        // 孤狼律法已停用；之前带着它登顶的档案照样解锁称号 7（原「孤狼」，现「无尽行者」）
         let mut hard=won.clone();hard.law=crate::law::Law((0..crate::law::NODES.len()).fold(crate::law::Law::default(),|l,id|l.toggle(id)).0|1<<14);
         assert!(unlocked(3,std::slice::from_ref(&hard))&&unlocked(5,std::slice::from_ref(&hard))&&unlocked(7,std::slice::from_ref(&hard)));
         let mut debug=hard.clone();debug.debug=true;assert!(!unlocked(5,&[debug]),"debug runs do not count");
-        assert!(!unlocked(6,&vec![lost.clone();19])&&unlocked(6,&vec![lost;20]));
+        assert!(!unlocked(6,&vec![lost.clone();19])&&unlocked(6,&vec![lost.clone();20]));
+        let mut deep=lost.clone();deep.endless=true;deep.act=9;assert!(!unlocked(7,std::slice::from_ref(&deep)));
+        deep.act=10;assert!(unlocked(7,std::slice::from_ref(&deep)),"endless act 10 unlocks 无尽行者 even when the run ends in death");
         assert!(worn(4,&[won.clone()]).is_none()&&worn(2,&[won]).is_some()&&worn(0,&[]).is_none());
     }
 }

@@ -8,7 +8,10 @@ use erdtree_tower::{journal::Record,legacy::{Gain,Legacy}};
 static OWNER:Mutex<Option<(u32,i32)>>=Mutex::new(None);
 /// 开局发放的大卢恩（`items::give` 异步进包，轮询到进包后立即装备到 `great_rune` 槽位）
 static PENDING_GREAT_RUNE:AtomicU32=AtomicU32::new(0);
-pub fn set_owner(owner:(u32,i32)) {if let Ok(mut current)=OWNER.lock(){*current=Some(owner);}}
+pub fn set_owner(owner:(u32,i32)) {
+    if let Ok(mut current)=OWNER.lock(){*current=Some(owner);}
+    super::inscriptions::refresh(owner);
+}
 pub fn owner()->Option<(u32,i32)> {OWNER.lock().ok().and_then(|o|*o)}
 fn path(owner:(u32,i32))->std::path::PathBuf {super::hub::path(owner,"legacy")}
 pub fn load(owner:(u32,i32))->Legacy {std::fs::read_to_string(path(owner)).map(|t|Legacy::decode(&t)).unwrap_or_default()}

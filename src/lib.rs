@@ -40,12 +40,12 @@ pub mod merchant;
 pub mod journal;
 pub mod score;
 pub mod legacy;
+pub mod inscription;
 pub mod weapon_training;
 pub mod spell_affixes;
 pub mod talisman_passives;
 pub mod transmog;
 pub mod titles;
-pub mod auras;
 pub mod themes;
 
 pub mod music;
@@ -906,6 +906,12 @@ impl Run {
 
     pub fn reward_seed(&self)->u64 {
         self.personal_reward_seed.map_or(self.seed,|seed|mix(seed ^ (u64::from(self.act)<<48) ^ 0x726577617264))
+    }
+
+    /// 整局不变的骨灰词条种子：跨幕（第 1→2→3→无尽幕）保持一致，避免已持有骨灰换幕后词条重随
+    pub fn spirit_affix_seed(&self)->u64 {
+        self.personal_reward_seed
+            .map_or_else(||self.initial_seed.unwrap_or(self.seed),|seed|mix(seed ^ 0x5370_6972_6974_4166))
     }
 
     pub fn align_party_start(&mut self,seed:u64)->RuleResult<()> {

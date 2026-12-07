@@ -314,4 +314,20 @@ mod tests {
             assert!(roll_item(42, 0x40000000 | weapon).is_some(), "spirit {weapon}");
         }
     }
+
+    #[test]
+    fn spirit_affix_seed_stays_stable_across_acts() {
+        let mut run = crate::Run::new_personal(42, crate::Class::Confessor, 987654);
+        let act1_seed = run.spirit_affix_seed();
+        let act1_reward = run.reward_seed();
+        run.act = 2;
+        run.seed = 99999;
+        assert_ne!(run.reward_seed(), act1_reward, "reward_seed changes per act");
+        assert_eq!(run.spirit_affix_seed(), act1_seed, "spirit_affix_seed must stay constant across acts");
+        let mut fixed = crate::Run::new(42, crate::Class::Confessor);
+        let fixed_act1 = fixed.spirit_affix_seed();
+        fixed.act = 3;
+        fixed.seed = 77777;
+        assert_eq!(fixed.spirit_affix_seed(), fixed_act1);
+    }
 }

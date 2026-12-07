@@ -99,6 +99,28 @@ pub fn record(owner:(u32,i32),run:&Run)->Result<(),String> {
     Ok(())
 }
 
+/// 记忆上一次开局选定的苦难律法与无尽模式开关，下次开局自动恢复
+fn last_path(owner:(u32,i32))->std::path::PathBuf {super::hub::path(owner,"law-last")}
+fn format_last(law:Law,endless:bool)->String {format!("{}|{}\n",law.current().code(),u8::from(endless))}
+fn parse_last(text:&str)->Option<(Law,bool)> {
+    let line=text.lines().next()?.trim();
+    let (code,endless)=match line.split_once('|') {
+        Some((c,e))=>(c.trim(),matches!(e.trim(),"1"|"true")),
+        None=>(line,false),
+    };
+    Some((Law::parse(code)?.current(),endless))
+}
+pub fn last(owner:(u32,i32))->(Law,bool) {
+    std::fs::read_to_string(last_path(owner)).ok().and_then(|s|parse_last(&s)).unwrap_or_default()
+}
+pub fn save_last(owner:(u32,i32),law:Law,endless:bool) {
+    let path=last_path(owner);
+    let tmp=path.with_extension("tmp");
+    if let Err(e)=std::fs::write(&tmp,format_last(law,endless)).and_then(|_|std::fs::rename(&tmp,&path)) {
+        super::log(format!("TOWER_LAW save last failed: {e}"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +144,13 @@ mod tests {
         let text:String=records.iter().map(|(c,s)|format!("{c:?}|{s}\n")).collect();
         assert_eq!(parse_best(&text),vec![(Class::Samurai,200),(Class::Hero,40)]);
         assert!(parse_best("garbage\nNobody|5\n").is_empty());
+    }
+    #[test]
+    fn last_selection_roundtrips_law_and_endless() {
+        let picked=law(&[0,1,8,21]);
+        assert_eq!(parse_last(&format_last(picked,true)),Some((picked,true)));
+        assert_eq!(parse_last(&format_last(Law::default(),false)),Some((Law::default(),false)));
+        assert_eq!(parse_last(&picked.code()),Some((picked,false)));
+        assert_eq!(parse_last("not-a-law|1"),None);
     }
 }

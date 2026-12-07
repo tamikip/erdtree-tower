@@ -404,6 +404,22 @@ impl Hub {
             if !run.law.is_empty()||run.endless {super::log(format!("TOWER_LAW start code={} score={} endless={}",run.law.code(),run.law.score(),run.endless));}
             if let Some(cls)=custom_class {run.extensions.custom_class=Some(cls.id);}
             if erdtree_tower::legacy::talismans(class).contains(&talisman) {run.set_start_talisman(talisman)?;}
+            let ins=super::inscriptions::refresh(self.owner);
+            let pdata=unsafe {player.player_game_data.as_mut()};
+            if ins.start_runes>0 {
+                run.gold=run.gold.saturating_add(ins.start_runes);
+                pdata.rune_count=run.gold;
+            }
+            if ins.start_memory_slots>0 {
+                run.memory_bonus=run.memory_bonus.saturating_add(ins.start_memory_slots).min(6);
+                pdata.unlocked_magic_slots=2+run.memory_bonus;
+            }
+            if ins.start_rune_arcs>0 {
+                let _=super::items::give(&[((0x40000000|190) as i32,i32::from(ins.start_rune_arcs),-1)]);
+            }
+            if !ins.is_neutral()||ins.start_runes>0||ins.start_memory_slots>0||ins.start_rune_arcs>0 {
+                super::log(format!("TOWER_INSCRIPTION start runes=+{} mem=+{} arcs=+{} overload={}",ins.start_runes,ins.start_memory_slots,ins.start_rune_arcs,ins.overload_slots));
+            }
             run.weapon_preferences=super::legacy::load(self.owner).training.preferences();
             return Ok(Some(run));
         }

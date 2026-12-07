@@ -37,6 +37,8 @@ struct Bindings {
     dropped: HashMap<u32, VecDeque<Identity>>,
     /// 当前商店节点的货单预览词条映射：`variant -> Identity`。
     shop_offers: HashMap<u32, Identity>,
+    /// 最近获得（发放 / 拾取）的动态词条装备缓存，供游戏原生「获取窗口」横幅即时解析新词条名。
+    recent_grants: HashMap<u32, (Identity, std::time::Instant)>,
     party: Party,
 }
 
@@ -104,6 +106,7 @@ pub fn select(owner: Owner) -> Result<(), String> {
         seen: None,
         dropped: HashMap::new(),
         shop_offers: HashMap::new(),
+        recent_grants: HashMap::new(),
         party: Party::default(),
     };
     Ok(())
@@ -158,6 +161,18 @@ pub fn shop_offer(item: u32) -> Option<Identity> {
         .lock()
         .ok()
         .and_then(|state| state.shop_offers.get(&key).copied())
+}
+
+pub fn recent_grant(item: u32) -> Option<Identity> {
+    let key = variant(item);
+    let now = std::time::Instant::now();
+    BINDINGS.lock().ok().and_then(|state| {
+        state
+            .recent_grants
+            .get(&key)
+            .filter(|(_, at)| now.duration_since(*at) < std::time::Duration::from_secs(12))
+            .map(|(id, _)| *id)
+    })
 }
 
 fn copies(data: &PlayerGameData, id: u32) -> HashSet<u32> {
@@ -219,6 +234,11 @@ pub fn grant(
     } else {
         None
     };
+    if let Some(id_pair) = seed
+        && let Ok(mut state) = BINDINGS.lock()
+    {
+        state.recent_grants.insert(id, (id_pair, std::time::Instant::now()));
+    }
     let before = copies(data, id);
     give(data)?;
     let after = copies(data, id);
@@ -236,6 +256,7 @@ pub fn grant(
         } else {
             (data.character_id, sort)
         };
+        state.recent_grants.insert(id, (resolved, std::time::Instant::now()));
         if let Some(seen) = state.seen.as_mut() {
             seen.insert((id, sort), resolved);
         }
@@ -411,6 +432,9 @@ pub fn observe(data: &PlayerGameData, shop_open: bool, sell_open: bool) {
         (owner, bound)
     };
     for (v, sort, id, reason) in bound {
+        if let Ok(mut state) = BINDINGS.lock() {
+            state.recent_grants.insert(v, (id, std::time::Instant::now()));
+        }
         persist(owner, v, sort, id);
         super::log(format!(
             "CARD_AFFIX bound({reason}) item={v} sort={sort} identity=({}, {})",

@@ -60,7 +60,7 @@ pub const ARTS_FP_CUT_PERCENT:u32=15;
 pub const ARTS_STAMINA_CUT_PERCENT:u32=15;
 /// 直接扣敌人生命的余烬对 Boss 每次最多扣最大生命的 1%
 pub const BOSS_CAP_PERCENT:u32=1;
-/// 处刑者的血宴：按敌人类型分别乘 1.02、1.05、1.10；点数仅用于显示，旧存档点数按原规则保留。
+/// 处刑者的血宴：按敌人类型分别按基础最大生命线性叠加 +2%、+5%、+10%（不再指数复利）。
 pub const HARVEST_POINTS:[u32;3]=[2,5,10];
 /// 红狮子的不退：生命低于这个比例时，强韧度提高（受到的削韧 ×100/(100+LAST_STAND_POISE_PERCENT)，原版牛羊护符 +33% 即 ×0.75）
 pub const LAST_STAND_HP_PERCENT:u32=40;
@@ -379,7 +379,7 @@ pub fn stack_rates(ember:Ember,stacks:u32)->Option<Rates> {
         Ember::Chain=>Rates{attack:step(CHAIN_STEP_PERCENT),..plain},
         Ember::Godslayer=>Rates{attack:step(SLAYER_ATTACK_PERCENT),hp:step(SLAYER_HP_PERCENT),..plain},
         Ember::Battlemage=>Rates{cut:battlemage_cut(stacks),..plain},
-        Ember::Harvest=>Rates{hp:(1.0+HARVEST_STEP_PERCENT as f32/100.0).powi(stacks.min(HARVEST_POINT_CAP) as i32),..plain},
+        Ember::Harvest=>Rates{hp:1.0+(HARVEST_STEP_PERCENT as f32)*(stacks.min(HARVEST_POINT_CAP) as f32)/100.0,..plain},
         Ember::SpiritKeeper=>Rates{attack:step(KEEPER_ATTACK_PERCENT),cut:(1.0-KEEPER_CUT_PERCENT as f32/100.0).powi(stacks.min(10_000) as i32),..plain},
         _=>return None,
     })
@@ -412,19 +412,10 @@ impl Stacks {
         }
     }
     pub fn rates(&self,ember:Ember)->Option<Rates> {
-        let mut rates=stack_rates(ember,self.level(ember))?;
-        if ember==Ember::Harvest {
-            let new_points=self.harvest_kills.iter().zip(HARVEST_POINTS).map(|(&n,p)|u64::from(n)*u64::from(p)).sum::<u64>();
-            let legacy=u64::from(self.harvest).saturating_sub(new_points).min(u64::from(HARVEST_POINT_CAP));
-            let mut hp=1.01f64.powi(legacy as i32);
-            for (n,p) in self.harvest_kills.into_iter().zip(HARVEST_POINTS) {hp*=(1.0+f64::from(p)/100.0).powi(n.min(HARVEST_POINT_CAP) as i32);}
-            rates.hp=hp.min(1.01f64.powi(HARVEST_POINT_CAP as i32)) as f32;
-        }
-        Some(rates)
+        stack_rates(ember,self.level(ember))
     }
     pub fn bonus(&self,ember:Ember)->Option<String> {
-        if ember==Ember::Harvest {Some(format!("最大生命 +{}%",((self.rates(ember)?.hp-1.0)*100.0).round() as i64))}
-        else {ember.stack_bonus(self.level(ember))}
+        ember.stack_bonus(self.level(ember))
     }
     pub fn gain_in_room(&mut self,held:&[Ember],event:Gain,key:(u64,u8,usize))->Vec<Ember> {
         if !matches!(event,Gain::Critical)||!held.contains(&Ember::Chain) {return self.gain(held,event);}
@@ -753,23 +744,24 @@ mod tests {
         assert!(Ember::LastStand.quality()==2&&Ember::LastStand.classes()==Some(&[crate::Class::Vagabond,crate::Class::Hero][..])&&!Ember::LastStand.stacking());
     }
     #[test]
-    fn harvest_compounds_on_execution_kills_by_enemy_rank() {
+    fn harvest_scales_linearly_on_execution_kills_by_enemy_rank() {
         let held=[Ember::Harvest];let mut stacks=Stacks::default();
         assert!(stacks.gain(&held,Gain::Kill{rank:2,spirit:false}).is_empty(),"ordinary kills do not count");
         assert!(stacks.gain(&held,Gain::Critical).is_empty());
         assert_eq!(stacks.gain(&held,Gain::CriticalKill{rank:0}),vec![Ember::Harvest]);assert_eq!(stacks.harvest,2);
         stacks.gain(&held,Gain::CriticalKill{rank:1});stacks.gain(&held,Gain::CriticalKill{rank:2});assert_eq!(stacks.harvest,17);
-        let hp=stacks.rates(Ember::Harvest).unwrap().hp;assert!((hp-1.02*1.05*1.10).abs()<1e-4,"compounds: {hp}");
-        assert!(stack_rates(Ember::Harvest,100).unwrap().hp>2.7,"1.01^100 is about 2.7x, not 2x");
+        let hp=stacks.rates(Ember::Harvest).unwrap().hp;assert!((hp-1.17).abs()<1e-5,"linear on base hp: {hp}");
+        assert!((stack_rates(Ember::Harvest,100).unwrap().hp-2.0).abs()<1e-5,"100 points is +100% (2.0x), not exponential");
         assert!(stack_rates(Ember::Harvest,u32::MAX).unwrap().hp.is_finite());
         assert_eq!(Ember::Harvest.stack_bonus(9).unwrap(),"最大生命 +9%");
+        assert_eq!(stacks.bonus(Ember::Harvest).unwrap(),"最大生命 +17%");
         let restored:Stacks=serde_json::from_str(&serde_json::to_string(&stacks).unwrap()).unwrap();
         assert_eq!(restored,stacks);assert_eq!(restored.rates(Ember::Harvest),stacks.rates(Ember::Harvest));
         let mut legacy:Stacks=serde_json::from_str(r#"{"harvest":9}"#).unwrap();
         let old_hp=legacy.rates(Ember::Harvest).unwrap().hp;
-        assert!((old_hp-1.01f32.powi(9)).abs()<1e-4);
+        assert!((old_hp-1.09).abs()<1e-5);
         legacy.gain(&held,Gain::CriticalKill{rank:2});
-        assert!((legacy.rates(Ember::Harvest).unwrap().hp-old_hp*1.10).abs()<1e-4);
+        assert!((legacy.rates(Ember::Harvest).unwrap().hp-1.19).abs()<1e-5);
         let mut other=Stacks::default();assert!(other.gain(&[Ember::Chain],Gain::CriticalKill{rank:2}).is_empty(),"needs the ember");
         assert!(Ember::Harvest.stacking()&&Ember::Harvest.quality()==3&&Ember::Harvest.classes().is_none());
         assert_eq!(serde_json::to_string(&Stacks::default()).unwrap().contains("harvest"),false,"old saves stay unchanged");

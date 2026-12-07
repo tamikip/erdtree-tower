@@ -1,0 +1,11 @@
+{
+ "style": "Style: a single relic item icon in the manner of dark fantasy action-RPG item art inspired by the mood of Elden Ring, original design. Painterly realistic rendering with fine brushwork. The object is a great rune: a heavy rune sigil of carved metal and stone, palm-sized, shown slightly tilted in three-quarter view, centered and filling about 75 percent of the square, glowing from within with its signature color, faint motes of light around it. Muted desaturated palette with that signature color as the only strong accent, soft light from upper left. Strong readable silhouette. Fully transparent background, no ground shadow, no frame, no border, no text, no letters, no watermark.",
+ "images": {
+  "r191": {"size": "1024x1024", "background": "transparent", "prompt": "Great rune of a grafted lord: a radiant golden sigil whose arms branch out like many grafted limbs and roots, warm gold glow."},
+  "r192": {"size": "1024x1024", "background": "transparent", "prompt": "Great rune of a starscourge general: a crimson-orange sigil with a swirling gravitational vortex at its center and tiny stars orbiting it, red-violet glow."},
+  "r193": {"size": "1024x1024", "background": "transparent", "prompt": "Great rune of an omen king: a dark tarnished-gold sigil overgrown with small curved horns and thorns, a dim golden glow under shadow."},
+  "r194": {"size": "1024x1024", "background": "transparent", "prompt": "Great rune of a blasphemous lord: a sigil of blackened iron with molten lava cracks and a coiled serpent around it, fiery red-orange glow."},
+  "r195": {"size": "1024x1024", "background": "transparent", "prompt": "Great rune of a lord of blood: a deep blood-red sigil shaped with a three-pronged trident motif, thin drips of blood running down it, crimson glow."},
+  "r196": {"size": "1024x1024", "background": "transparent", "prompt": "Great rune of a rot goddess: a sigil of pale gold entwined with blooming scarlet rot flowers and petals drifting off, scarlet glow."}
+ }
+}

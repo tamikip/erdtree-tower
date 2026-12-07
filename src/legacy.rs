@@ -75,9 +75,40 @@ pub fn great_rune(id:u32)->Option<&'static GreatRune> {GREAT_RUNES.iter().find(|
 /// 一个角色存档下全部职业的传承
 #[derive(Clone,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(default)]
-pub struct Legacy {pub classes:Vec<(Class,ClassLegacy)>,pub training:crate::weapon_training::Training,pub great_rune:u32}
+pub struct Legacy {
+    pub classes:Vec<(Class,ClassLegacy)>,
+    pub training:crate::weapon_training::Training,
+    pub great_rune:u32,
+    pub inscriptions:crate::inscription::Inscriptions,
+}
 impl Legacy {
-    pub fn training_balance(&self)->u32 {self.classes.iter().fold(0u32,|n,(_,c)|n.saturating_add(c.xp)).saturating_sub(self.training.spent())}
+    pub fn training_balance(&self)->u32 {
+        self.classes.iter().fold(0u32,|n,(_,c)|n.saturating_add(c.xp))
+            .saturating_sub(self.training.spent())
+            .saturating_sub(self.inscriptions.spent_points())
+    }
+    /// 特质所在的那一层是否已达到职业熟练度门槛
+    pub fn trait_unlocked(&self,id:u8)->bool {
+        crate::inscription::trait_by_id(id).is_some_and(|t|self.get(t.class).level()>=t.unlock_level())
+    }
+    pub fn learn_trait(&mut self,id:u8)->Result<(),&'static str> {
+        let level=crate::inscription::trait_by_id(id).map_or(0,|t|self.get(t.class).level());
+        let balance=self.training_balance();
+        self.inscriptions.learn_trait(id,level,balance)
+    }
+    pub fn toggle_trait(&mut self,id:u8)->Result<bool,&'static str> {
+        self.inscriptions.toggle_trait(id)
+    }
+    pub fn toggle_core(&mut self,id:u8)->Result<bool,&'static str> {
+        self.inscriptions.toggle_core(id)
+    }
+    pub fn upgrade_core(&mut self,id:u8)->Result<u8,&'static str> {
+        let balance=self.training_balance();
+        self.inscriptions.upgrade_core(id,balance)
+    }
+    pub fn inscription_modifiers(&self)->crate::inscription::Modifiers {
+        self.inscriptions.modifiers()
+    }
     pub fn upgrade_training(&mut self,kind:u8)->Result<(),&'static str> {
         if !crate::weapon_training::known(kind){return Err("无效的武器类型");}
         let cost=self.training.cost_for(kind).ok_or("此类武器偏好已满级")?;
@@ -105,7 +136,9 @@ impl Legacy {
         let mut training=value.get("training").and_then(|v|serde_json::from_value::<crate::weapon_training::Training>(v.clone()).ok()).filter(|t|t.valid()).unwrap_or_default();
         training.migrate();
         let great_rune=value.get("great_rune").and_then(|v|v.as_u64()).and_then(|v|u32::try_from(v).ok()).filter(|&id|great_rune(id).is_some()).unwrap_or(0);
-        Self{classes,training,great_rune}
+        let mut inscriptions=value.get("inscriptions").and_then(|v|serde_json::from_value::<crate::inscription::Inscriptions>(v.clone()).ok()).unwrap_or_default();
+        inscriptions.sanitize();
+        Self{classes,training,great_rune,inscriptions}
     }
     /// 记一局结算：给这一局的职业加经验，返回变化（调试旅程不计）
     pub fn award(&mut self,record:&Record)->Option<Gain> {

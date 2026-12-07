@@ -244,6 +244,17 @@ fn shop_fallback(query: u32) -> Option<(u32, u32, u32)> {
     Some((a, item, b))
 }
 
+/// 物品获取弹窗（Item Acquisition）期间的回退：直接读取刚发放/拾取的词条身份，避免弹出旧 FMG 词条前缀
+fn recent_grant_fallback(query: u32) -> Option<(u32, u32, u32)> {
+    let item = if erdtree_tower::talisman_passives::variant(query | 0x20000000).is_some() {
+        query | 0x20000000
+    } else {
+        query
+    };
+    let (a, b) = super::card_affixes::recent_grant(item)?;
+    Some((a, item, b))
+}
+
 /// 非菜单界面（如战斗 HUD / 拾取横幅）下的轻量回退：仅查已装备的 6 个武器槽位
 fn equipped_weapon_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> {
     let game = ptr(base + 0x3d64fb8)?;
@@ -583,6 +594,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
         }
         shop_fallback(id)
             .or_else(|| inventory_fallback(base, id))
+            .or_else(|| recent_grant_fallback(id))
             .or_else(|| is_name.then(|| equipped_weapon_fallback(base, id)).flatten())
     });
     let Some((character, item, sort)) = selected else {

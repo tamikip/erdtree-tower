@@ -52,15 +52,20 @@ class NameTagGlow(unittest.TestCase):
                 high = ch.encode('gb2312')[0]
                 self.assertTrue(0xB0 <= high <= 0xD7, f'{text}: {ch} may be missing from the native font')
 
-    def test_patch_only_touches_teammate_names_and_refuses_twice(self):
+    def test_patch_only_touches_teammate_names_and_retitles_when_patched_again(self):
         patched = tag.patch_source(SOURCE)
         self.assertIn('addEventListener(flash.events.Event.ENTER_FRAME,this.towerTagUpdate);', patched)
         self.assertIn('this.parent.name.indexOf("RemotePCTag") != 0', patched)
         self.assertIn('this.name != "Name"', patched)
         self.assertNotIn('getTimer', patched)
         self.assertNotIn('function(', patched.replace('private function', ''))
+        # 已打过补丁的 HUD 再跑一次只换称号表：表一样时结果不变，称号改名时只有称号表那一行变
+        self.assertEqual(tag.patch_source(patched), patched)
+        stale = patched.replace(tag.escape(tag.TITLES[-1][0]), tag.escape('旧称号'))
+        self.assertNotEqual(stale, patched)
+        self.assertEqual(tag.patch_source(stale), patched)
         with self.assertRaises(ValueError):
-            tag.patch_source(patched)
+            tag.retitle_source(SOURCE)
 
 
 if __name__ == '__main__':

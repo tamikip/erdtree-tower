@@ -6,6 +6,7 @@ RemotePCTagN.Name.Text_0.Text and its clip class, _01_000_FE_fla.EnemyTag_ColorT
 effect only runs for the instance named "Name" directly under a RemotePCTag. Only a known title before the first "·" is styled; the player's
 own name keeps the game's colour. Usage:
 python scene-builder/native_name_tag_glow.py --ffdec <ffdec.jar> --original <dir with 01_000_fe.gfx> --output <new dir> [--java <java>]
+Running it on an already patched HUD only swaps the title table (renamed or added titles).
 """
 import argparse
 import hashlib
@@ -29,7 +30,7 @@ STYLES = [
     ('鲜血', 0xB01E2E, 0xFF5A6A, 3), ('星辉', 0x8C7CFF, 0x7CF0FF, 4), ('寒霜', 0x6CB8F0, 0xE0F6FF, 0), ('月光', 0x9CA8D8, 0xF0F2FF, 1),
 ]
 # 称号与所用特效（src/titles.rs 的 TITLES：文字、Style 序号）
-TITLES = [('褪色者', 0), ('登顶者', 1), ('艰难之王', 2), ('长夜之王', 3), ('危机之王', 4), ('百战之身', 5), ('孤狼', 6)]
+TITLES = [('褪色者', 0), ('登顶者', 1), ('艰难之王', 2), ('长夜之王', 3), ('危机之王', 4), ('百战之身', 5), ('无尽行者', 6)]
 
 
 def members():
@@ -140,10 +141,24 @@ def members():
 '''
 
 
+def retitle_source(source):
+    """名牌特效已经打过补丁时，只替换称号表（改名或新增称号用），其余脚本不动。"""
+    import re
+    names = 'private var towerTitleNames:Array = [' + ','.join(escape(text) for text, _ in TITLES) + '];'
+    kinds = 'private var towerTitleStyles:Array = [' + ','.join(str(style) for _, style in TITLES) + '];'
+    for pattern, line in ((r'private var towerTitleNames:Array = \[[^\]]*\];', names), (r'private var towerTitleStyles:Array = \[[^\]]*\];', kinds)):
+        if len(re.findall(pattern, source)) != 1:
+            raise ValueError('Unexpected title table in patched name tag class')
+        source = re.sub(pattern, lambda _: line, source)
+    return source
+
+
 def patch_source(source):
     anchor = f'      public function {CLASS}()'
     frame = 'addFrameScript(0,this.frame1);'
-    if source.count(anchor) != 1 or source.count(frame) != 1 or 'towerTagUpdate' in source:
+    if 'towerTagUpdate' in source:
+        return retitle_source(source)
+    if source.count(anchor) != 1 or source.count(frame) != 1:
         raise ValueError('Unexpected name tag class; refusing to patch')
     source = source.replace(anchor, members() + '\n' + anchor)
     return source.replace(frame, frame + '\n         addEventListener(flash.events.Event.ENTER_FRAME,this.towerTagUpdate);')

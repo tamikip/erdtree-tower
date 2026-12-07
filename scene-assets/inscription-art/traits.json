@@ -1,0 +1,35 @@
+{
+ "style": "Style: a sprite sheet of 12 skill-tree emblem icons for a dark fantasy action RPG, original designs. Each icon is an engraved metal relief emblem in pale antique gold and silver, monochrome, with soft highlights, bold simple silhouette, minimal fine detail so it reads at 48 pixels. Exactly 12 icons laid out in a strict grid of 4 columns and 3 rows, each icon centered in its own equal cell with wide empty space between cells, all icons the same size. Fully transparent background, no frames, no borders, no circles around the icons, no grid lines, no text, no letters, no numbers, no watermark.",
+ "images": {
+  "vagabond": {
+   "size": "1536x1024",
+   "background": "transparent",
+   "prompt": "The 12 emblems in reading order (left to right, top to bottom): 1. a kite shield bashing forward with short impact lines; 2. a wall made of stacked overlapping shields; 3. a round flask beside a small tied ration pouch; 4. a sword thrusting out from behind a raised shield; 5. a slanted shield with gusts of wind sliding off it; 6. a heavy plate pauldron with rivets; 7. a long lance pointing forward with speed lines; 8. a tattered banner on a tall pole planted in the ground; 9. a shield with a flame and a lightning bolt glancing off it; 10. a horned armored breastplate covered in thick scales; 11. a fortified castle gate with a knight helm above it; 12. a tall greatshield wrapped with an oath ribbon."
+  },
+  "hero": {
+   "size": "1536x1024",
+   "background": "transparent",
+   "prompt": "The 12 emblems in reading order (left to right, top to bottom): 1. a great axe in a wide swing arc; 2. a shaggy fur hide pelt; 3. a horned helm shouting with breath lines; 4. a war hammer shattering a shield into pieces; 5. a muscular forearm with three claw scars; 6. a sack spilling glowing coins; 7. two axes crossed with a shockwave ring; 8. a heart wrapped in thorny vines; 9. a clenched fist inside a whirlwind; 10. a drop of blood boiling with flames; 11. a towering giant silhouette standing firm; 12. a fist striking a mountain peak that cracks."
+  },
+  "samurai": {
+   "size": "1536x1024",
+   "background": "transparent",
+   "prompt": "The 12 emblems in reading order (left to right, top to bottom): 1. a curved katana with motion lines; 2. a single light feather; 3. a small hidden coin pouch with a drawstring; 4. a sheathed katana with a gleam at the half-drawn blade; 5. a sandal with wind swirls around it; 6. a hawk eye with a thin crosshair; 7. a blade fading into mist at its tip; 8. a running figure followed by two fading afterimages; 9. a traveler's backpack half in shadow; 10. one horizontal flash slash splitting a circle in two; 11. a crow flying through a gust of wind; 12. a hooded hand passing a coin."
+  },
+  "astrologer": {
+   "size": "1536x1024",
+   "background": "transparent",
+   "prompt": "The 12 emblems in reading order (left to right, top to bottom): 1. a glintstone crystal with rings of resonance; 2. a dome made of tiny stars; 3. a small spring fountain pouring stars; 4. orbit lines converging to one bright point; 5. a hexagonal arcane barrier; 6. a seated meditating figure with breath lines; 7. a cluster of falling shooting stars; 8. a hand covered with crystal shards; 9. an open book with constellations above it; 10. a full moon with radiating rays; 11. an eye whose iris is a spiral galaxy; 12. a sorcerer staff topped with a crescent moon and a small crown."
+  },
+  "prophet": {
+   "size": "1536x1024",
+   "background": "transparent",
+   "prompt": "The 12 emblems in reading order (left to right, top to bottom): 1. a sacred flame rising from a small brazier; 2. praying hands under a halo; 3. a dewdrop falling into a flask; 4. a raised hand calling down a lightning bolt; 5. a radiant round shield with concentric rings; 6. a rolled scroll with prayer beads; 7. two raised fingers wreathed in fire; 8. a tree with glowing roots sheltering a small figure; 9. a curved golden arc fragment; 10. a wild flame shaped like an eye; 11. an overflowing chalice; 12. a broad golden tree canopy."
+  },
+  "confessor": {
+   "size": "1536x1024",
+   "background": "transparent",
+   "prompt": "The 12 emblems in reading order (left to right, top to bottom): 1. a spectral hand clasping a living hand; 2. a dim lantern above dark water; 3. a merchant's hand bell with coins; 4. three spirit wisps circling; 5. a contract scroll with a ghostly seal; 6. a gravestone with a coin resting on it; 7. a ghostly warrior pointing forward; 8. a skull exhaling mist; 9. a small funeral urn of ashes; 10. a ringing bell with spirits rising from it; 11. a lantern and a pair of merchant scales; 12. a protective blue spirit flame cupped by two hands."
+  }
+ }
+}
