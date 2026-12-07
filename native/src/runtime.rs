@@ -4814,8 +4814,6 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                     }
                     next.gold=data.rune_count;
                     let bonus=next.resolve_frenzy_altar(pact,ember_pick,&items)?;
-                    for &item in &items {super::items::give_reward(data,item)?;}
-                    if bonus>0 {data.rune_count=next.gold;state.view.runes=next.gold;}
                     if pact==FrenzyPact::BurnFlask && let Some(flasks)=state.flasks.as_mut() {
                         flasks.set_bonus(data,next.class,next.flask_bonus,next.total_flask_cut())?;
                         flasks.restore(data,next.flasks,next.flask_blue)?;
@@ -4828,7 +4826,10 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                         vitals.hp=(vitals.hp/5).max(1);
                         next.hp=normalized_hp(vitals.hp,vitals.max_hp);
                     }
+                    let next_gold=next.gold;
                     record_checked(&next)?;state.view.run=Some(next);
+                    for &item in &items {super::items::give_reward(data,item)?;}
+                    if bonus>0 {data.rune_count=next_gold;state.view.runes=next_gold;}
                     room.view.message=match pact {
                         FrenzyPact::BurnFlask=>"癫火祭坛：已燃尽 1 瓶圣杯上限，获赐传说武器与高阶护符！请从传送门离开。".into(),
                         FrenzyPact::BloodMadness=>format!("癫火祭坛：献血成狂！获得余烬{}与 {bonus} 卢恩。请从传送门离开。",ember_pick.map(|e|format!("「{}」",e.name())).unwrap_or_default()),

@@ -10,9 +10,9 @@ static class EnemyPoolAssets {
         PARAM Read(string name) {var p=PARAM.Read(File_(name).Bytes);p.ApplyParamdef(PARAMDEF.XmlDeserialize($"work/SoulsRandomizers/diste/Defs/{name}.xml"));return p;}
         var npcs=Read("NpcParam");var think=Read("NpcThinkParam");var before=npcs.Rows.Count;
         var added=new List<int>();
-        // Verified source AI from the DLC map placements; these models share differently numbered AI rows.
-        foreach(var (model,sourceId,replace) in new[]{(5251,52512010,false),(5061,50600200,false),(5850,58500100,true)}) {
-            int id=model*10000;
+        // Verified source AI from the DLC map placements; these models/variants share differently numbered AI rows.
+        // 58400090: 双头剑黑骑士（58400390, spEffect 5402）原配 58400090 为大锤 battleGoalID=584000，替换为双头剑 AI 58401090（battleGoalID=584010）。
+        foreach(var (id,sourceId,replace) in new[]{(52510000,52512010,false),(50610000,50600200,false),(58500000,58500100,true),(58400090,58401090,true)}) {
             if(replace)think.Rows.RemoveAll(r=>r.ID==id);
             if(!think.Rows.Any(r=>r.ID==id))think.Rows.Add(new PARAM.Row(think.Rows.Single(r=>r.ID==sourceId)){ID=id,Name="Tower DLC AI alias"});
         }

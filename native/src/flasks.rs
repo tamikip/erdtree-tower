@@ -16,8 +16,12 @@ pub struct Flasks {
 }
 
 fn capacity(_class:Class,bonus:u8,cut:[u8;2])->Result<[u8;2],String> {
-    if bonus>4||cut.iter().any(|c|*c>2){return Err("圣杯容量增益无效".into());}
-    Ok([5+bonus-cut[0],5+bonus-cut[1]])
+    if bonus>4||cut[0]>10||cut[1]>2 {return Err("圣杯容量增益无效".into());}
+    let base=5+bonus;
+    let red=base.saturating_sub(cut[0]);
+    let overflow=cut[0].saturating_sub(base);
+    let blue=base.saturating_sub(cut[1]).saturating_sub(overflow);
+    if red==0&&blue==0 {Ok([1,0])} else {Ok([red,blue])}
 }
 
 /// 总数按记录的蓝瓶数分回红蓝；某一色超出容量时多出来的给另一色
@@ -540,5 +544,18 @@ mod tests {
             None
         );
         assert_eq!(resolve_flask([(goods(1001), 4)].into_iter(), 1050), None);
+    }
+
+    #[test]
+    fn capacity_handles_frenzy_burn_stacked_with_temperance_law() {
+        // 节制 III ([2, 2]) + 燃尽圣杯 1 次 => cut=[3, 2]，总上限 5
+        assert_eq!(capacity(Class::Vagabond, 0, [3, 2]).unwrap(), [2, 3]);
+        // 红瓶扣完溢出到蓝瓶：bonus=0, cut=[6, 2] => 红 0 蓝 2，总上限 2
+        assert_eq!(capacity(Class::Vagabond, 0, [6, 2]).unwrap(), [0, 2]);
+        // 极端保底至少 1 瓶
+        assert_eq!(capacity(Class::Vagabond, 0, [10, 2]).unwrap(), [1, 0]);
+        // 非法增益/扣除依然拒绝
+        assert!(capacity(Class::Vagabond, 5, [0, 0]).is_err());
+        assert!(capacity(Class::Vagabond, 0, [0, 3]).is_err());
     }
 }

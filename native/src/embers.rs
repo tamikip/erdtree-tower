@@ -273,11 +273,20 @@ fn heavy_cast_effective_mp(selected:u32,latch:Option<(u32,Instant)>,now:Instant)
 const PLAYER_STACKING:[Ember;4]=[Ember::Godslayer,Ember::Harvest,Ember::SoulEater,Ember::Chain];
 /// 处刑者的血宴：致命一击之后这么久之内自己打死的敌人算处决击杀（每次致命一击只算一只）
 const HARVEST_WINDOW:Duration=Duration::from_secs(4);
-/// 无尽高层叠层余烬写入 SpEffectParam 时的引擎安全上限：防止攻击溢出变成 0 伤害或最大生命溢出
-const SAFE_ATTACK_RATE_CAP:f32=20.0;
+/// 无尽高层叠层余烬写入 SpEffectParam 时的引擎安全上限（所有叠层余烬联合总乘积）：防止伤害/生命溢出失效
+const SAFE_ATTACK_RATE_CAP:f32=16.0;
 const SAFE_HP_RATE_CAP:f32=10.0;
 fn safe_rates(rates:embers::Rates)->embers::Rates {
     embers::Rates{attack:rates.attack.min(SAFE_ATTACK_RATE_CAP),hp:rates.hp.min(SAFE_HP_RATE_CAP),cut:rates.cut}
+}
+fn cap_stacking_rates(mut rates:embers::Rates,attack_budget:&mut f32,hp_budget:&mut f32)->embers::Rates {
+    let a=rates.attack.max(1.0).min(*attack_budget);
+    let h=rates.hp.max(1.0).min(*hp_budget);
+    *attack_budget=(*attack_budget/a).max(1.0);
+    *hp_budget=(*hp_budget/h).max(1.0);
+    rates.attack=a;
+    rates.hp=h;
+    rates
 }
 fn holds(row:&SP_EFFECT_PARAM_ST,ember:Ember,rates:embers::Rates)->bool {
     let rates=safe_rates(rates);
@@ -502,9 +511,14 @@ pub fn sync(chr:&mut ChrIns,run:Option<&Run>,fight:&Fight,spirit_alive:bool,spir
     if fight.frenzy>0 {want.push(frenzy_effect(fight.frenzy));}
     let present:Vec<_>=chr.special_effect.entries().map(|e|e.param_id).collect();
     let stacks=run.map(|r|r.ember_stacks).unwrap_or_default();
+    let mut attack_budget=SAFE_ATTACK_RATE_CAP;
+    let mut hp_budget=SAFE_HP_RATE_CAP;
     for ember in PLAYER_STACKING {
         let level=if embers.contains(&ember) {stacks.level(ember)}else{0};
-        let want=stacks.rates(ember).and_then(|rates|scaled_slot_rates(ember,level,&present,rates));
+        let want=(level>0).then(||stacks.rates(ember)).flatten().and_then(|rates|{
+            let capped=cap_stacking_rates(rates,&mut attack_budget,&mut hp_budget);
+            scaled_slot_rates(ember,level,&present,capped)
+        });
         swap(chr,&present,ember,want);
     }
     // 战斗法师的减伤：按智力、信仰较高者，能力值变了就换一行
@@ -1503,5 +1517,17 @@ mod tests {
         // Unreinforceable or rate <= 1.0 falls back to 185.0 without dividing by zero
         assert_eq!(battlemage_base_correct(1.0),185.0);
         assert_eq!(battlemage_base_correct(0.0),185.0);
+    }
+    #[test]
+    fn combined_stacking_embers_respect_total_attack_and_hp_budget() {
+        let mut atk_budget=SAFE_ATTACK_RATE_CAP;
+        let mut hp_budget=SAFE_HP_RATE_CAP;
+        let r1=cap_stacking_rates(embers::Rates{attack:8.0,hp:5.0,cut:1.0},&mut atk_budget,&mut hp_budget);
+        let r2=cap_stacking_rates(embers::Rates{attack:10.0,hp:4.0,cut:1.0},&mut atk_budget,&mut hp_budget);
+        let r3=cap_stacking_rates(embers::Rates{attack:5.0,hp:3.0,cut:1.0},&mut atk_budget,&mut hp_budget);
+        assert!((r1.attack*r2.attack*r3.attack-SAFE_ATTACK_RATE_CAP).abs()<1e-4);
+        assert!((r1.hp*r2.hp*r3.hp-SAFE_HP_RATE_CAP).abs()<1e-4);
+        assert_eq!(r3.attack,1.0);
+        assert_eq!(r3.hp,1.0);
     }
 }
