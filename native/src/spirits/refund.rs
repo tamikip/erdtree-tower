@@ -109,8 +109,19 @@ impl Ledger {
             Refund{goods,quantity,post_spend_max:count(&self.inventory,goods).saturating_sub(quantity),target:None,confirmed:false}
         }).collect()
     }
+    /// 战斗结束时没有任何成员活着的那组骨灰都算战死：成员可能在我们看到它倒地之前就被游戏移除（掉出场地、死亡后立即消失），
+    /// 这种情况原来既不返还也不记进战死名单，营地「复活骨灰」里就找不到
+    fn mark_vanished_as_lost(&mut self) {
+        for u in &mut self.uses {
+            if !u.loss_recorded&&!u.members.is_empty()&&u.members.values().all(|(alive,_)|!*alive) {
+                let keys:Vec<u64>=u.members.keys().copied().collect();
+                u.killed.extend(keys);
+            }
+        }
+    }
     fn settle(&mut self)->Vec<Refund> {
-        if self.closed{return Vec::new();}self.closed=true;
+        if self.closed{return Vec::new();}
+        self.mark_vanished_as_lost();self.closed=true;
         let mut counts=BTreeMap::<u32,(u32,u32)>::new();
         for usage in &self.uses {let entry=counts.entry(usage.goods).or_default();entry.0+=1;entry.1+=u32::from(usage.members.values().any(|(alive,_)|*alive));}
         counts.into_iter().filter_map(|(goods,(spent,surviving))| {
@@ -178,7 +189,7 @@ pub(crate) fn observe(world:&WorldChrMan) {
 pub(crate) fn settle(world:&WorldChrMan,summoner:bool)->Vec<Refund> {
     observe(world);
     let Ok(mut ledger)=LEDGER.lock() else{return Vec::new();};
-    if !summoner {ledger.closed=true;return Vec::new();}
+    if !summoner {if !ledger.closed{ledger.mark_vanished_as_lost();}ledger.closed=true;return Vec::new();}
     if !ledger.closed {for (index,usage) in ledger.uses.iter().enumerate() {
         super::super::log(format!("ASH_GROUP victory use={} goods={} living={} tracked={}",index+1,usage.goods,usage.members.values().filter(|(alive,_)|*alive).count(),usage.members.len()));
     }}
@@ -226,6 +237,18 @@ pub(crate) fn refund_rejected(data:&mut eldenring::cs::PlayerGameData,fallback_b
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn groups_that_vanish_without_being_seen_dead_still_count_as_fallen(){
+        let mut l=two();let t=Instant::now();
+        l.observe(&[member(1,10,true),member(2,10,true),member(3,20,true)],false,t);
+        // 第一组的两只直接从列表里消失（没看到倒地），第二组还活着
+        l.observe(&[member(3,20,true)],false,t);
+        assert!(l.take_losses().is_empty(),"not yet: the fight is still going");
+        let plan=l.settle();
+        assert_eq!(plan.iter().map(|r|(r.goods,r.quantity)).collect::<Vec<_>>(),[(200,1)],"the living group is refunded");
+        assert_eq!(l.take_losses(),[0x40000000|100],"the vanished group is recorded for camp revival");
+        assert!(l.take_losses().is_empty());
+    }
     #[test]
     fn camp_records_one_dead_group_and_ignores_cleanup(){
         let mut l=two();let t=Instant::now();

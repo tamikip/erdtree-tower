@@ -171,6 +171,9 @@ pub fn frenzy_talisman(run: &Run, node: usize, salt: u64) -> u32 {
         .filter(|i| i.kind == ItemKind::Talisman && i.random_eligible())
         .map(|i| i.id)
         .collect();
+    // 拿到过的护符（不论品质）不再出现，同类都拿过时才回到全部护符里抽
+    let fresh: Vec<u32> = pool.iter().copied().filter(|id| !crate::rewards::owned_family(run, *id)).collect();
+    let pool = if fresh.is_empty() { pool } else { fresh };
     let base = pool[(roll as usize) % pool.len()];
     crate::talismans::roll(run, base, roll, true)
 }

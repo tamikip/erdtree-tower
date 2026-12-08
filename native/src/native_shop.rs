@@ -535,10 +535,11 @@ fn migrate_shop_spells(run:&Run,stock:&mut [Stock]) {
         if affix_spell(run,visit,slot,item){item.price=final_price(run,weapon_price(super::reward_ui::item_quality(0x40000000|item.id as u32)));}
     }
 }
-/// 已经拿到过的魔法 / 祷告（不论前缀）在商店里标为售罄
+/// 已经拿到过的魔法 / 祷告、武器、防具、护符、骨灰（不论前缀、品质、等级）在商店里标为售罄
 fn withdraw_owned_spells(stock:&mut [Stock],run:&Run) {
-    for item in stock.iter_mut().filter(|item|is_spell(item)) {
-        if erdtree_tower::spell_affixes::owned(run,0x40000000|item.id as u32){item.quantity=0;}
+    for item in stock.iter_mut().filter(|item|item.quantity!=0) {
+        let id=match item.kind {0=>item.id as u32,1=>0x10000000|item.id as u32,2=>0x20000000|item.id as u32,_=>0x40000000|item.id as u32};
+        if erdtree_tower::rewards::owned_family(run,id){item.quantity=0;}
     }
 }
 fn withdraw_owned_ruby(stock:&mut [Stock],run:&Run) {
@@ -664,6 +665,24 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
     withdraw_owned_ruby(&mut stock,run);
     withdraw_owned_spells(&mut stock,run);
     refresh_special_prices(&mut stock,run);
+    // regulation.bin 里还没有这枚余烬的显示物品或商店收据（新余烬要在 Windows 上跑 ember-pickup-patch 与 shop-ember-receipts）：
+    // 换成一枚资源齐全的余烬；都不行就标售罄，不再因此整个商店进不去
+    let ember_id=|e:&erdtree_tower::embers::Ember|(super::ember_notice::GOODS_BASE+e.index() as u32) as i32;
+    let ember_ready=|id:i32|params.get::<EquipParamGoods>(id as u32).is_some()&&params.get::<EquipParamGoods>(ember_receipt(id as u32)).is_some();
+    if stock.iter().any(|i|i.kind==3&&shop_ember(i.id).is_some()&&!ember_ready(i.id)) {
+        let held:Vec<i32>=stock.iter().filter(|i|i.kind==3).map(|i|i.id).collect();
+        let mut spare:Vec<i32>=erdtree_tower::embers::Ember::ALL.iter().filter(|e|run.ember_rewards&&!run.embers.contains(e)&&!e.retired())
+            .map(ember_id).filter(|id|ember_ready(*id)&&!held.contains(id)).collect();
+        let placeholder=erdtree_tower::embers::Ember::ALL.iter().map(ember_id).find(|id|ember_ready(*id));
+        for item in stock.iter_mut().filter(|i|i.kind==3&&shop_ember(i.id).is_some()&&!ember_ready(i.id)) {
+            let old=item.id;
+            if item.quantity>0&&!spare.is_empty() {
+                let id=spare.remove(0);
+                item.id=id;item.price=final_price(run,weapon_price(shop_ember(id).map_or(0,|e|e.quality())));
+            } else if let Some(id)=placeholder {item.id=id;item.quantity=0;}
+            super::log(format!("SHOP_EMBER missing receipt for {old}; replaced with {} quantity={}",item.id,item.quantity));
+        }
+    }
     if stock.len()>MAX_STOCK as usize {return Err("商店货单数量与原生商品槽位不符".into());}
     for i in 0..MAX_STOCK {
         if params.get::<ShopLineupParam>(GOODS + i).is_none() {
