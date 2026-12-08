@@ -1913,8 +1913,12 @@ pub fn tick() {
             let in_active_run=state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Won|Phase::Dead))
                 && !state.hub.as_ref().is_some_and(|h|h.active);
             super::spirit_affixes::set_run_seed(if in_active_run {state.view.run.as_ref().map_or(0,|r|r.spirit_affix_seed())}else{0});
-            super::armor_mechanics::sync(world,in_active_run);
-            super::dark_mechanics::sync_player(world,&active_embers,in_active_run);
+            let mut modifiers=super::inscriptions::current();
+            super::armor_mechanics::sync(world,in_active_run,&mut modifiers);
+            super::dark_mechanics::sync_player(world,&active_embers,in_active_run,&mut modifiers);
+            if let Some(player)=world.main_player.as_mut(){
+                super::inscriptions::sync(&mut player.chr_ins,in_active_run,modifiers);
+            }
             super::dark_mechanics::ensure_neutral_armor();
             super::weapon_mechanics::ensure_weapon_extras();
             super::weapon_mechanics::sync(world,in_active_run);
@@ -2456,7 +2460,7 @@ fn tick_locked() {
     let ember_state=if practice {&state.ember_practice}else{&state.ember_fight};
     // HansFix 固有战技测试：把选中的战技写进测试战灰行（ashes.rs）
     if let Some(player)=world.main_player.as_mut() {super::ashes::borrow_tick(player);super::ashes::tick(player);}
-    if let Some(player)=world.main_player.as_mut(){let greatshield_guard=super::embers::bulwark_guard(player);let light=super::contracts::light_load(unsafe {player.player_game_data.as_ref()});super::contracts::sync(&mut player.chr_ins,contract_run,light);super::elite::sync(&mut player.chr_ins,contract_run);super::passives::sync(&mut player.chr_ins,contract_run);super::law::sync(&mut player.chr_ins,contract_run,state.law_fight.overtime());super::inscriptions::sync(&mut player.chr_ins,contract_run);super::embers::sync(&mut player.chr_ins,contract_run,ember_state,spirit_alive,spirit_link,greatshield_guard);let data=player.player_game_data.as_ptr();if !game.warp_requested&&i32::from(player.current_block_id)!=-1&&state.hub.as_ref().is_none_or(|h|!h.active){super::card_affixes::observe(unsafe {&*data},super::native_talk::shop_menu_open(),super::native_talk::sell_menu_open());}super::starsurge::sync(&mut player.chr_ins,contract_run);super::weapon_glow::sync(&mut player.chr_ins,unsafe {&*data},super::weapon_glow::clock());super::affix_stack::sync(&mut player.chr_ins,unsafe {&*data});}
+    if let Some(player)=world.main_player.as_mut(){let greatshield_guard=super::embers::bulwark_guard(player);let light=super::contracts::light_load(unsafe {player.player_game_data.as_ref()});super::contracts::sync(&mut player.chr_ins,contract_run,light);super::elite::sync(&mut player.chr_ins,contract_run);super::passives::sync(&mut player.chr_ins,contract_run);super::law::sync(&mut player.chr_ins,contract_run,state.law_fight.overtime());super::embers::sync(&mut player.chr_ins,contract_run,ember_state,spirit_alive,spirit_link,greatshield_guard);let data=player.player_game_data.as_ptr();if !game.warp_requested&&i32::from(player.current_block_id)!=-1&&state.hub.as_ref().is_none_or(|h|!h.active){super::card_affixes::observe(unsafe {&*data},super::native_talk::shop_menu_open(),super::native_talk::sell_menu_open());}super::starsurge::sync(&mut player.chr_ins,contract_run);super::weapon_glow::sync(&mut player.chr_ins,unsafe {&*data},super::weapon_glow::clock());super::affix_stack::sync(&mut player.chr_ins,unsafe {&*data});}
     // 处决期间敌人不再无敌，我方照旧无敌（旅程进行中）
     super::throw_guard::sync(world,contract_run.is_some_and(|run|!matches!(run.phase,Phase::Dead|Phase::Won)));
     if let Some(player)=world.main_player.as_mut(){super::legacy_effects::strip(&mut player.chr_ins);}

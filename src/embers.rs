@@ -154,16 +154,21 @@ pub fn capture_chance_permille(hp:i32,max:i32)->Option<u32> {
 /// 倍率计算的点数上限：只防浮点溢出（1.01^1000 约 2 万倍），正常一局远远到不了，规则上视为不设上限
 pub const HARVEST_POINT_CAP:u32=1000;
 
-/// 致命舞步：空载最高动作速度加成（百分比），按装备负重比例线性递减至 0
-pub const FATAL_DANCE_MAX_PERCENT:u32=30;
-pub fn fatal_dance_speed(weight:f32,max_load:f32)->f32 {
+/// 致命舞步：空载最高物理攻击加成（百分比），按装备负重比例线性递减至 0
+pub const FATAL_DANCE_MAX_PERCENT:u32=15;
+pub fn fatal_dance_attack_rate(weight:f32,max_load:f32)->f32 {
     if !weight.is_finite()||!max_load.is_finite()||max_load<=0.0 {return 1.0;}
     1.0+(FATAL_DANCE_MAX_PERCENT as f32/100.0)*(1.0-(weight/max_load).clamp(0.0,1.0))
+}
+#[test]
+fn fatal_dance_physical_bonus_scales_with_load() {
+    for (weight,max,rate) in [(0.0,80.0,1.15),(40.0,80.0,1.075),(90.0,80.0,1.0),(0.0,0.0,1.0)] {
+        assert!((fatal_dance_attack_rate(weight,max)-rate).abs()<0.0001);
+    }
 }
 /// 见切·时隙：翻滚/后撤无敌帧擦过敌人攻击时，周围 8 米敌人减速 80%，持续 2 秒，内置冷却 10 秒
 pub const MIKIRI_RADIUS:f32=8.0;
 pub const MIKIRI_SLOW_PERCENT:u32=80;
-pub const MIKIRI_HASTE_PERCENT:u32=0;
 pub const MIKIRI_DURATION_MS:u64=2000;
 pub const MIKIRI_COOLDOWN_MS:u64=10_000;
 /// 碎冰裂血：冻伤中的敌人触发出血时追加的最大生命伤害（百分比），Boss 有独立上限
@@ -210,7 +215,7 @@ impl Ember {
     pub fn effect(self)->String {match self {
         Self::Unseen=>"魔法、祷告、箭矢与投掷道具\n不再触发敌人读指令闪避".into(),
         Self::Plague=>"破除敌人与 Boss 的异常免疫\n异常反复发作时抗性不再上涨".into(),
-        Self::FatalDance=>format!("装备负重越轻，全部动作越快\n空载时动作速度最高 +{FATAL_DANCE_MAX_PERCENT}%"),
+        Self::FatalDance=>format!("装备负重越轻，物理攻击力越高\n空载时物理攻击力最高 +{FATAL_DANCE_MAX_PERCENT}%"),
         Self::Mikiri=>format!("翻滚无敌帧擦过敌人攻击时\n8 米内敌人减速 {MIKIRI_SLOW_PERCENT}%（2 秒）\n冷却 10 秒"),
         Self::Shatter=>format!("冻伤中的敌人触发出血时\n追加 {SHATTER_PERCENT}% 生命伤害（Boss {SHATTER_BOSS_PERCENT}%）\n并解除冻伤以便再次叠满"),
         Self::VenomFletch=>format!("弓弩命中随机附加 {VENOM_BUILDUP} 点异常\n目标每存在 1 种异常状态\n弓弩伤害 +{VENOM_STEP_PERCENT}%"),

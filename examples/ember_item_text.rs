@@ -6,7 +6,9 @@ fn main() {
         let effect = ember.effect();
         let english = translate_en(&effect).into_owned();
         let traditional = to_traditional(&effect).into_owned();
-        (9_900_000 + ember.index(), [effect, traditional, english])
+        let name = ember.name();
+        (9_900_000 + ember.index(), [effect, traditional, english, format!("余烬：{name}"),
+            format!("餘燼：{}", to_traditional(name)), format!("Embers: {}", translate_en(name))])
     }).collect();
     println!("{}", serde_json::to_string(&rows).unwrap());
 }

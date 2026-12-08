@@ -111,7 +111,7 @@
   "万疫之源": "Source of All Plagues",
   "破除敌人与 Boss 的异常免疫\n异常反复发作时抗性不再上涨": "Strips status immunities from all enemies and bosses\nand stops resistance buildup on repeated procs.",
   "致命舞步": "Fatal Dance",
-  "装备负重越轻，全部动作越快\n空载时动作速度最高 +30%": "Lighter equip load accelerates all actions,\nup to +30% speed at zero load.",
+  "装备负重越轻，物理攻击力越高\n空载时物理攻击力最高 +15%": "Lighter equip load increases physical attack power,\nup to +15% at zero load.",
   "见切·时隙": "Mikiri Time-Slip",
   "翻滚无敌帧擦过敌人攻击时\n8 米内敌人减速 80%（2 秒）\n冷却 10 秒": "Grazing an enemy attack during dodge i-frames\nslows enemies within 8m by 80% (2s)\n(10s cooldown).",
   "碎冰裂血": "Shattering Hemorrhage",

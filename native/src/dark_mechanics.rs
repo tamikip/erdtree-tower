@@ -3,16 +3,16 @@
 //! 规则改变器余烬（Ember）：
 //! - `Ember::Unseen`（无形之幕）：运行时放开玩家远程弹体（箭矢/法术/祷告/投掷道具）的 `isDisableAiProjectileDodge`，卸下还原。
 //! - `Ember::Plague`（万疫之源）：运行时清空 `ResistCorrectParam` 抗性递增、钳制 `NpcParam` 免疫级抗性并摘除敌对角色免疫特效，卸下还原。
-//! - `Ember::FatalDance`（致命舞步）：按装备负重比例在 `ChrIns_PreBehavior` 加速玩家动作（空载最高 +30%）。
+//! - `Ember::FatalDance`（致命舞步）：按装备负重比例提高物理攻击力（空载最高 +15%）。
 //! - `Ember::Mikiri`（见切·时隙）：翻滚/后撤原版无敌帧擦过敌人攻击或弹体时，触发 2 秒周围 8m 敌人 80% 减速（内置冷却 10 秒）。
 //! - `Ember::Shatter`（碎冰裂血）：冻伤中的敌人触发出血时追加 8% 最大生命伤害（Boss 上限 2%）并解除冻伤以便再次叠满。
 //!
 //! 动态武器机制词条（9875100 + kind * 4 + tier）：
-//! - `k=9`  寸劲：重击蓄力期间在 `ChrIns_PreBehavior` 加快蓄力动作（-15%/-22%/-30%/-40% 蓄力时间）。
+//! - `k=9`  寸劲：蓄力重击时降低架势损失。
 //! - `k=10` 飞鸿：起跳后在 `ChrIns_PrePhysicsSafe` 赋予 0.18~0.42s 翻滚同款无敌帧。
 //! - `k=11` 巨人杀手：命中同一目标每第 3 击额外造成 1.5%~4.0% 最大生命伤害（Boss 1.0%~2.5%）。
-//! - `k=12` 转念：切换单/双手持握后 3 秒内下次攻击动作加快 15%~45%。
-//! - `k=13` 巧手：弓拉弦与弩装填动作加快 15%~40%。
+//! - `k=12` 转念：切换单/双手持握后 3 秒内下次攻击提高物理攻击力 15%~45%。
+//! - `k=13` 巧手：弓弩动作降低精力消耗 15%~40%。
 //! - `k=14..18` 血狂 / 渴血 / 瘟疫爆发 / 惊醒 / 积蓄：见 `weapon_mechanics.rs`。
 
 use std::collections::{HashMap, HashSet};
@@ -602,58 +602,14 @@ struct CombatTrack {
 }
 
 #[derive(Default)]
-struct ChargeTrace {
-    held: bool,
-    start: Option<Instant>,
-    last: Option<(i32, bool, bool, bool, u32, bool)>,
-}
-
-impl ChargeTrace {
-    fn sample(&mut self, player: &PlayerIns, now: Instant, desired: f32, written: bool, clear: bool) {
-        let chr = &player.chr_ins;
-        let input = &chr.modules.action_request;
-        let held = input.action_requests.r2() || input.action_timers.r2 > 0.0;
-        if held && !self.held {
-            self.start = Some(now);
-            self.last = None;
-            let asm = &player.chr_asm;
-            let right = asm.equipment.active_weapon_slot(ChrAsmHand::Right);
-            let tier = active_weapon_trait_tier(player, QUICK_CHARGE_KIND);
-            crate::log(format!("CHARGE_TRACE press right={} quick_charge_tier={tier:?} steady_tier={:?}", asm.equipment_param_ids[right], super::armor_mechanics::tier(player, ArmorPrefix::Steady)));
-        }
-        self.held = held;
-        let Some(start) = self.start else { return };
-        let elapsed = now.duration_since(start).as_millis();
-        if elapsed > 5000 {
-            self.start = None;
-            return;
-        }
-        let time = &chr.modules.time_act;
-        let anim = time.anim_queue.get(time.read_idx as usize).map_or(-1, |a| a.anim_id);
-        let effect = chr.special_effect.entries().any(|e| e.param_id == 100280);
-        let request = input.action_requests.r2();
-        let state = (anim, held, request, effect, desired.to_bits(), written);
-        if self.last != Some(state) {
-            let matched = effect || (request && is_heavy_charge_anim(anim));
-            let speed = chr.modules.behavior.animation_speed;
-            crate::log(format!("CHARGE_TRACE t_ms={elapsed} anim={anim} held={held} r2_request={request} hold_s={:.3} effect100280={effect} charge_match={matched} clear={clear} desired={desired:.3} speed={speed:.3} wrote={written}", input.action_timers.r2));
-            self.last = Some(state);
-        }
-    }
-}
-
-#[derive(Default)]
 struct Engine {
-    charge_trace: ChargeTrace,
-    charge_request: Option<(FieldInsHandle, i32, f32)>,
-    charge_write: Option<(usize, f32, f32)>,
     owner: Option<FieldInsHandle>,
     unseen: UnseenState,
     plague: PlagueState,
     // 飞鸿：起跳无敌
     was_jumping: bool,
     leap_until: Option<Instant>,
-    // 转念：切单双持下击加速
+    // 转念：切单双持下击物理攻击加成
     last_grip: Option<bool>,
     stance_until: Option<(Instant, f32)>,
     stance_swinging: bool,
@@ -662,12 +618,8 @@ struct Engine {
     mikiri_ward_until: Option<Instant>,
     mikiri_cd_until: Option<Instant>,
     mikiri_foes: Vec<SlowedFoe>,
-    /// 本次见切的减速倍率与是否给自己加速（余烬见切；防具见切减速更多、不加速）
+    /// 本次见切的减速倍率（防具见切减速更多）
     mikiri_factor: f32,
-    mikiri_haste: bool,
-    // 玩家动作加速（寸劲、转念、巧手、疾风、处刑、致命舞步、见切自身加速）：帧首还原、帧尾写入
-    player_speed_desired: f32,
-    player_speed_written: Option<(f32, f32)>,
     // 战斗敌人追踪（碎冰裂血 & 巨人杀手）
     combat_key: Option<(u64, u8, usize)>,
     tracks: Vec<CombatTrack>,
@@ -680,60 +632,14 @@ fn with_engine<R>(f: impl FnOnce(&mut Engine) -> R) -> R {
     f(guard.get_or_insert_with(Engine::default))
 }
 
-/// 在其他速度修改器运行前先还原上一帧写入的玩家加速与见切敌人减速（与 `frost_shackle::begin_frame` 协同）
+/// 在其他速度修改器运行前先还原上一帧写入的见切敌人减速（与 `frost_shackle::begin_frame` 协同）
 pub fn begin_frame(world: &mut WorldChrMan) {
     with_engine(|eng| {
-        if let Some(player) = world.main_player.as_mut() {
-            restore_speed(&mut player.chr_ins.modules.behavior.animation_speed, &mut eng.player_speed_written);
-        } else {
-            eng.player_speed_written = None;
-        }
         for foe in &mut eng.mikiri_foes {
             if let Some(chr) = world.chr_ins_by_handle_mut(&foe.handle)
                 && chr as *mut ChrIns as usize == foe.address
             {
                 restore_speed(&mut chr.modules.behavior.animation_speed, &mut foe.written);
-            }
-        }
-    });
-}
-
-/// Set the character playback rate before the engine prepares the character's animation update.
-pub fn charge_before_behavior(_: &FD4TaskData) {
-    with_engine(|eng| {
-        let Some((owner, anim, rate)) = eng.charge_request.take() else { return };
-        let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else { return };
-        let Some(player) = world.main_player.as_mut() else { return };
-        let chr = &mut player.chr_ins;
-        if chr.field_ins_handle != owner || chr.modules.as_ptr().is_null() { return; }
-        let modules = &mut chr.modules;
-        if modules.behavior.as_ptr().is_null() || modules.time_act.as_ptr().is_null() { return; }
-        let time = &modules.time_act;
-        if !time.anim_queue.get(time.read_idx as usize).is_some_and(|a| a.anim_id == anim) { return; }
-        let speed = &mut modules.behavior.animation_speed;
-        let base = *speed;
-        if !base.is_finite() || base <= 0.0 { return; }
-        *speed = base * rate;
-        eng.charge_write = Some((speed as *mut f32 as usize, base, *speed));
-    });
-}
-
-pub fn charge_after_behavior(_: &FD4TaskData) {
-    with_engine(|eng| {
-        let Some((addr, base, applied)) = eng.charge_write.take() else { return };
-        let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else { return };
-        let Some(player) = world.main_player.as_mut() else { return };
-        if player.chr_ins.modules.as_ptr().is_null() || player.chr_ins.modules.behavior.as_ptr().is_null() { return; }
-        let m = &mut player.chr_ins.modules;
-        let speed = &mut m.behavior.animation_speed;
-        if speed as *mut f32 as usize == addr {
-            let after = *speed;
-            if after == applied { *speed = base; }
-            if eng.charge_trace.start.is_some() && !m.time_act.as_ptr().is_null() {
-                let t = &m.time_act;
-                if let Some(a) = t.anim_queue.get(t.read_idx as usize) {
-                    crate::log(format!("CHARGE_PLAYBACK anim={} play_s={:.4} base={base:.3} applied={applied:.3} after={after:.3}", a.anim_id, a.play_time));
-                }
             }
         }
     });
@@ -808,55 +714,27 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
         });
 
         if clear {
-            eng.charge_request = None;
             eng.mikiri_until = None;
             eng.mikiri_ward_until = None;
             eng.leap_until = None;
             eng.stance_until = None;
             eng.tracks.clear();
             eng.combat_key = None;
-            eng.player_speed_desired = 1.0;
-            if let Some(player) = world.main_player.as_mut() {
-                restore_speed(&mut player.chr_ins.modules.behavior.animation_speed, &mut eng.player_speed_written);
-            } else {
-                eng.player_speed_written = None;
-            }
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
             STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
-        } else if eng.player_speed_desired > 1.0001
-            && let Some(player) = world.main_player.as_mut()
-            && player.chr_ins.modules.data.hp > 0
-            && !player.chr_ins.chr_flags1c5.death_flag()
-        {
-            let cur = &mut player.chr_ins.modules.behavior.animation_speed;
-            if cur.is_finite() && *cur > 0.0 && *cur < eng.player_speed_desired {
-                let before = *cur;
-                *cur = eng.player_speed_desired;
-                eng.player_speed_written = Some((before, *cur));
-            }
-        }
-        static TRACE: OnceLock<bool> = OnceLock::new();
-        if *TRACE.get_or_init(|| crate::options::dir().join("charge-trace.enable").is_file()) {
-            if let Some(player) = world.main_player.as_ref().filter(|p| p.chr_ins.modules.data.hp > 0) {
-                eng.charge_trace.sample(player, now, eng.player_speed_desired, eng.player_speed_written.is_some(), clear);
-            } else {
-                eng.charge_trace = ChargeTrace::default();
-            }
         }
     });
 }
 
 /// 每帧同步玩家侧余烬（无形、万疫、致命舞步、见切）与武器机制词条（寸劲、飞鸿、转念、巧手）
-pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run: bool) {
+pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run: bool, modifiers: &mut erdtree_tower::inscription::Modifiers) {
     let now = Instant::now();
     with_engine(|eng| {
-        eng.charge_request = None;
         let has = |e: Ember| in_active_run && held_embers.contains(&e);
         eng.unseen.sync(has(Ember::Unseen), now);
         eng.plague.sync(world, has(Ember::Plague), now);
 
         let Some(player) = world.main_player.as_ref() else {
-            eng.player_speed_desired = 1.0;
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
             STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
             return;
@@ -864,7 +742,7 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
         let handle = player.chr_ins.field_ins_handle;
         let hp = player.chr_ins.modules.data.hp;
         let alive = hp > 0 && !player.chr_ins.chr_flags1c5.death_flag();
-        if eng.owner != Some(handle) || !alive {
+        if eng.owner != Some(handle) || !alive || !in_active_run {
             eng.owner = Some(handle);
             eng.was_jumping = false;
             eng.leap_until = None;
@@ -873,7 +751,6 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
             eng.stance_swinging = false;
             eng.mikiri_until = None;
             eng.mikiri_ward_until = None;
-            eng.player_speed_desired = 1.0;
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
             STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
             return;
@@ -893,14 +770,12 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
         }
         eng.was_jumping = jumping_now;
 
-        // 2. 转念（武器词条 k=12）：切换单双持后 3 秒内下次攻击加速
+        // 转念：切换握法后保留三秒的攻击机会，按出手时仍装备的品质结算。
         let grip = grip_is_two_handed(player.chr_asm.equipment.arm_style);
         if let (Some(prev), Some(curr)) = (eng.last_grip, grip)
             && prev != curr
         {
-            let weapon = active_weapon_trait_tier(player, STANCE_SWIFT_KIND).map(weapon_rolls::stance_swift_rate);
-            let armor = super::armor_mechanics::tier(player, ArmorPrefix::Turn).map(|t| 1.0 + ArmorPrefix::Turn.value(t) / 100.0);
-            if let Some(rate) = weapon.into_iter().chain(armor).reduce(f32::max) {
+            if let Some(rate) = stance_attack_bonus(player) {
                 eng.stance_until = Some((now + Duration::from_secs(3), rate));
                 eng.stance_swinging = false;
             }
@@ -916,7 +791,7 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
                 eng.stance_swinging = false;
             } else if attacking_now {
                 eng.stance_swinging = true;
-                stance_mult = rate;
+                stance_mult = rate.min(stance_attack_bonus(player).unwrap_or(1.0));
             } else if eng.stance_swinging {
                 // 下一次攻击结束，消耗转念增益
                 eng.stance_until = None;
@@ -941,7 +816,6 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
             eng.mikiri_ward_until = armor_mikiri.is_some().then(|| now + Duration::from_millis(800));
             eng.mikiri_cd_until = Some(now + Duration::from_millis(cooldown));
             eng.mikiri_factor = if armor_mikiri.is_some() { 0.1 } else { (100 - embers::MIKIRI_SLOW_PERCENT) as f32 / 100.0 };
-            eng.mikiri_haste = false;
             super::armor_mechanics::on_mikiri(player);
             super::log(format!("DARK_MOD mikiri triggered: slow x{} for {duration}ms, cd={cooldown}ms", eng.mikiri_factor));
         }
@@ -952,49 +826,45 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
         CUSTOM_IFRAME.store(custom_iframe, Ordering::Relaxed);
         STRIP_ROLL_IFRAME.store(in_active_run && super::armor_mechanics::strip_roll_iframe(), Ordering::Relaxed);
 
-        // 4. 聚合玩家动作速度倍率发布给 ChrIns_PreBehavior
-        let mut mult = 1.0f32;
+        // 将装备的条件加成合并到本帧的原生特效。
         if has(Ember::FatalDance) {
             let pgd = unsafe { player.player_game_data.as_ref() };
             if let Some((w, max)) = equip_load(pgd) {
-                mult *= embers::fatal_dance_speed(w, max);
+                modifiers.phys_attack_rate *= embers::fatal_dance_attack_rate(w, max);
             }
-        }
-        if eng.mikiri_haste && eng.mikiri_until.is_some_and(|t| now < t) {
-            mult *= 1.0 + embers::MIKIRI_HASTE_PERCENT as f32 / 100.0;
         }
         // 寸劲（k=9）：重击蓄力 SpEffect 100280，或按住 R2 处于单/双手重击蓄力动画
         let holding_r2 = player.chr_ins.modules.action_request.action_requests.r2();
         let charging = player.chr_ins.special_effect.entries().any(|e| e.param_id == 100280)
             || (holding_r2 && is_heavy_charge_anim(anim_id));
         if charging {
-            let weapon = active_weapon_trait_tier(player, QUICK_CHARGE_KIND).map(weapon_rolls::quick_charge_rate);
-            let armor = super::armor_mechanics::tier(player, ArmorPrefix::Steady).map(|t| 1.0 / (1.0 - ArmorPrefix::Steady.value(t) / 100.0));
+            let weapon = active_weapon_trait_tier(player, QUICK_CHARGE_KIND).map(weapon_rolls::quick_charge_poise_cut);
+            let armor = super::armor_mechanics::tier(player, ArmorPrefix::Steady).map(|t| ArmorPrefix::Steady.value(t));
             if let Some(rate) = weapon.into_iter().chain(armor).reduce(f32::max) {
-                eng.charge_request = Some((handle, anim_id, rate));
+                modifiers.toughness_cut_rate *= 1.0 - rate / 100.0;
             }
         }
         // 转念（k=12）
-        mult *= stance_mult;
+        modifiers.phys_attack_rate *= stance_mult;
         // 巧手（k=13）：弓拉弦 / 弩装填
         if is_bow_or_crossbow_anim(anim_id) {
-            let weapon = active_weapon_trait_tier(player, QUICK_DRAW_KIND).map(weapon_rolls::quick_draw_rate);
-            let armor = super::armor_mechanics::tier(player, ArmorPrefix::Deft).map(|t| 1.0 + ArmorPrefix::Deft.value(t) / 100.0);
+            let weapon = active_weapon_trait_tier(player, QUICK_DRAW_KIND).map(weapon_rolls::quick_draw_cost_cut);
+            let armor = super::armor_mechanics::tier(player, ArmorPrefix::Deft).map(|t| ArmorPrefix::Deft.value(t));
             if let Some(rate) = weapon.into_iter().chain(armor).reduce(f32::max) {
-                mult *= rate;
+                modifiers.stamina_cost_rate *= 1.0 - rate / 100.0;
             }
         }
-        // 防具：疾风（移动中）、处刑（致命一击后）
-        if in_active_run {
-            mult *= super::armor_mechanics::speed_mult();
-        }
-
-        eng.player_speed_desired = if mult > 1.0001 { mult.min(2.25) } else { 1.0 };
     });
 }
 
 fn is_friendly_team(team: u8) -> bool {
     matches!(team, 0 | 1 | 2 | 3 | 4 | 5 | 47 | 48)
+}
+
+fn stance_attack_bonus(player: &PlayerIns) -> Option<f32> {
+    let weapon = active_weapon_trait_tier(player, STANCE_SWIFT_KIND).map(weapon_rolls::stance_attack_rate);
+    let armor = super::armor_mechanics::tier(player, ArmorPrefix::Turn).map(|t| 1.0 + ArmorPrefix::Turn.value(t) / 100.0);
+    weapon.into_iter().chain(armor).reduce(f32::max)
 }
 
 fn mikiri_threat_nearby(world: &WorldChrMan, player: &PlayerIns) -> bool {

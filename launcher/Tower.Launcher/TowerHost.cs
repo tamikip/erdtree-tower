@@ -390,6 +390,7 @@ namespace Tower.Launcher
                     apiVersion = m.ApiVersion,
                     htmlUrl = m.HtmlUrl,
                     downloadUrl = m.DownloadUrl,
+                    iconUrl = m.IconUrl,
                     assetName = m.AssetName,
                     hasManifest = m.HasManifest,
                     installed = m.Installed,

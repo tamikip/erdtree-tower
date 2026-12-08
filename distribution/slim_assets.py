@@ -32,6 +32,7 @@ def build_icon_codec(project, output):
 def prepare(project, stage, game):
     project, stage, game = map(lambda p: Path(p).resolve(), (project, stage, game))
     targets = (*TARGETS, ENGLISH_THEME) if (stage / 'scene-assets' / ENGLISH_THEME).is_file() else TARGETS
+    targets += tuple(path for path in ('menu/low/01_common.tpf.dcx','locales/en-US/menu/low/01_common.tpf.dcx') if (stage/'scene-assets'/path).is_file())
     if stage == project or stage == game or stage == project / 'scene-assets':
         raise ValueError('Use a separate distribution stage')
     patches = stage / 'asset-patches'
@@ -94,8 +95,6 @@ def prepare(project, stage, game):
     shutil.copy2(project / 'licenses/bcdec.txt', stage / 'licenses/bcdec.txt')
     for relative in targets:
         (stage / 'scene-assets' / relative).unlink()
-    for relative in ('menu/low/01_common.tpf.dcx', 'menu/low/01_common.sblytbnd.dcx', 'locales/en-US/menu/low/01_common.tpf.dcx'):
-        (stage / 'scene-assets' / relative).unlink(missing_ok=True)
     for icon in icons:
         (stage / 'scene-assets/reward-icons' / f"{icon['Id']}.rgba").unlink()
     (stage / 'asset-mode.txt').write_text('local-v1\n', encoding='ascii')

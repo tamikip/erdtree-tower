@@ -65,7 +65,7 @@ namespace Tower.Assets
                 AssetManifest manifest;
                 using (var stream = File.OpenRead(manifestPath)) manifest = (AssetManifest)new DataContractJsonSerializer(typeof(AssetManifest)).ReadObject(stream);
                 var paths = manifest.Files == null ? new HashSet<string>() : new HashSet<string>(manifest.Files.Select(f => f.Path));
-                var allowed = Targets.Concat(new[] { EnglishMenuPath });
+                var allowed = Targets.Concat(new[] { EnglishMenuPath, "menu/low/01_common.tpf.dcx", "locales/en-US/menu/low/01_common.tpf.dcx" });
                 if (manifest.Version != 1 || manifest.Files == null || paths.Count != manifest.Files.Length ||
                     !paths.IsSupersetOf(Targets) || !paths.IsSubsetOf(allowed)) throw new InvalidDataException("Invalid asset manifest");
 
@@ -73,7 +73,7 @@ namespace Tower.Assets
                 if (manifest.EmberDetailIcons)
                     EmberDetails.Restore(package, game, state, validation || forceVerify, NoLinks);
                 bool needEnglish = validation || AssetLanguage.NeedsEnglish(package, game);
-                var activeFiles = manifest.Files.Where(f => f.Path != EnglishMenuPath || needEnglish).ToList();
+                var activeFiles = manifest.Files.Where(f => !f.Path.StartsWith("locales/en-US/", StringComparison.Ordinal) || needEnglish).ToList();
 
                 var pending = new List<AssetRecipe>();
                 int checkedFiles = 0;

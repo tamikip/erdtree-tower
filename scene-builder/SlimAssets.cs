@@ -11,6 +11,8 @@ static class SlimAssets
         var pending = new List<string> { "menu/hi/01_common.tpf.dcx", "sfx/sfxbnd_commoneffects.ffxbnd.dcx" };
         const string englishTheme="locales/en-US/menu/hi/01_common.tpf.dcx";
         if(File.Exists(Path.Combine(assets,englishTheme)))pending.Add(englishTheme);
+        foreach(var low in new[]{"menu/low/01_common.tpf.dcx","locales/en-US/menu/low/01_common.tpf.dcx"})
+            if(File.Exists(Path.Combine(assets,low)))pending.Add(low);
         var recipes = new List<AssetRecipe>();
         foreach (var archive in new[] { "DLC", "Data0", "Data1", "Data2", "Data3" })
         {
@@ -19,7 +21,7 @@ static class SlimAssets
             using var data = File.OpenRead(Path.Combine(game, archive + ".bdt"));
             foreach (var path in pending.ToArray())
             {
-                string sourcePath=path==englishTheme?"menu/hi/01_common.tpf.dcx":path;
+                string sourcePath=path.StartsWith("locales/en-US/")?path["locales/en-US/".Length..]:path;
                 ulong hash = 0; foreach (char c in "/" + sourcePath) hash = unchecked(hash * 0x85 + c);
                 if (!entries.TryGetValue(hash, out var entry)) continue;
                 var original = entry.ReadFile(data);

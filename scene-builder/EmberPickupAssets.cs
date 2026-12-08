@@ -84,7 +84,13 @@ static class EmberPickupAssets {
         var msgPath="msg/zhocn/item_dlc02.msgbnd.dcx";var msg=BND4.Read(Path.Combine(input,msgPath));
         foreach(var f in msg.Files.Where(f=>Path.GetFileNameWithoutExtension(f.Name).Split("_dlc")[0]=="GoodsName")) {
             var fmg=FMG.Read(f.Bytes);
-            for(int i=0;i<keys.Length;i++){var entry=fmg.Entries.SingleOrDefault(e=>e.ID==GoodsBase+Index(i));if(entry!=null&&entry.Text!="余烬："+names[keys[i]])throw new Exception("FMG ID collision");if(entry!=null)fmg.Entries.Remove(entry);fmg.Entries.Add(new FMG.Entry(GoodsBase+Index(i),"余烬："+names[keys[i]]));}
+            for(int i=0;i<keys.Length;i++){
+                int id=GoodsBase+Index(i);string name="余烬："+names[keys[i]];
+                var entry=fmg.Entries.SingleOrDefault(e=>e.ID==id);
+                bool previousName=id==9900015&&keys[i]=="SpiritCommand"&&entry?.Text=="余烬：灵唤铃的号令";
+                if(entry!=null&&entry.Text!=name&&!previousName)throw new Exception($"FMG ID collision: {id}");
+                fmg[id]=name;
+            }
             f.Bytes=fmg.Write();
         }
         var tables=ItemTextTables.Read(msg);
@@ -106,6 +112,15 @@ static class EmberPickupAssets {
         foreach(var (lang,index) in new[]{("zhocn",0),("zhotw",1),("engus",2)}){
             var relative=Path.Combine("msg",lang,"item_dlc02.msgbnd.dcx");var dest=Path.Combine(output,relative);
             var binder=BND4.Read(File.Exists(dest)?dest:Path.Combine(input,relative));
+            foreach(var file in binder.Files.Where(f=>Path.GetFileNameWithoutExtension(f.Name).Split("_dlc")[0]=="GoodsName")){
+                var table=FMG.Read(file.Bytes);
+                foreach(var (id,labels) in rows){
+                    var old=table[id];
+                    if(string.IsNullOrWhiteSpace(old)||id==9900015&&old is "餘燼：靈喚鈴的號令" or "Embers: Spiritcaller's Command")
+                        table[id]=labels[3+index];
+                }
+                table.Entries.Sort((a,b)=>a.ID.CompareTo(b.ID));file.Bytes=table.Write();
+            }
             var files=binder.Files.Where(f=>Path.GetFileNameWithoutExtension(f.Name).Split("_dlc")[0] is "GoodsInfo" or "GoodsCaption").ToArray();
             if(files.Length!=6)throw new Exception($"Missing ember text tables: {lang}");
             foreach(var file in files){

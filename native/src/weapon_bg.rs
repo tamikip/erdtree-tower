@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use eldenring::cs::{EquipParamAccessory, EquipParamProtector, EquipParamWeapon, SoloParamRepository};
+use eldenring::cs::{EquipParamAccessory, EquipParamGoods, EquipParamProtector, EquipParamWeapon, SoloParamRepository};
 use fromsoftware_shared::FromStatic;
 use hudhook::{RenderContext, imgui::TextureId};
 
@@ -38,6 +38,8 @@ static ICON_MAP: LazyLock<HashMap<u16, [u16; 4]>> = LazyLock::new(|| {
 });
 
 static BG_TEXTURES: Mutex<[Option<TextureId>; 4]> = Mutex::new([None; 4]);
+static BASE_ICONS: LazyLock<HashMap<u16,u16>> = LazyLock::new(|| ICON_MAP.iter()
+    .flat_map(|(&base,ids)|ids.iter().map(move |&id|(id,base))).collect());
 static PATCH_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 
 /// 查询基础装备图标在指定品质（0 普通 / 1 稀有 / 2 史诗 / 3 传说）对应的带背景图标编号
@@ -116,6 +118,7 @@ pub fn ensure_patched() {
     for (id, row) in repo.rows_mut::<EquipParamWeapon>() {
         let variant = id / 10_000 * 10_000;
         let Some(tier) = super::reward_ui::known_weapon_quality(variant) else {
+            if let Some(&base)=BASE_ICONS.get(&row.icon_id()){row.set_icon_id(base);}
             continue;
         };
         let cur = row.icon_id();
@@ -132,6 +135,8 @@ pub fn ensure_patched() {
     let (mut arm_changed, mut arm_matched) = (0usize, 0usize);
     for (id, row) in repo.rows_mut::<EquipParamProtector>() {
         let Some(tier) = super::reward_ui::known_armor_quality(id) else {
+            if let Some(&base)=BASE_ICONS.get(&row.icon_id_m()){row.set_icon_id_m(base);}
+            if let Some(&base)=BASE_ICONS.get(&row.icon_id_f()){row.set_icon_id_f(base);}
             continue;
         };
         let cur_m = row.icon_id_m();
@@ -159,6 +164,7 @@ pub fn ensure_patched() {
     let (mut tal_changed, mut tal_matched) = (0usize, 0usize);
     for (id, row) in repo.rows_mut::<EquipParamAccessory>() {
         let Some(tier) = super::reward_ui::known_talisman_quality(id) else {
+            if let Some(&base)=BASE_ICONS.get(&row.icon_id()){row.set_icon_id(base);}
             continue;
         };
         let cur = row.icon_id();
@@ -172,8 +178,16 @@ pub fn ensure_patched() {
         }
     }
 
+    let mut spells_changed=0;
+    for spell in erdtree_tower::spell_affixes::VARIANTS.iter() {
+        let Some(row)=repo.get_mut::<EquipParamGoods>(spell.item.id & 0x0fff_ffff) else {continue};
+        if let Some(icon)=packed_framed_icon_id(row.icon_id(),spell.tier,limit) {
+            row.set_icon_id(icon);
+            spells_changed+=1;
+        }
+    }
     crate::log(format!(
-        "WEAPON_BG Style A applied (limit={limit}): weapons={wep_changed}/{wep_matched}, armors={arm_changed}/{arm_matched}, talismans={tal_changed}/{tal_matched}"
+        "WEAPON_BG Style A applied (limit={limit}): weapons={wep_changed}/{wep_matched}, armors={arm_changed}/{arm_matched}, talismans={tal_changed}/{tal_matched}, spells={spells_changed}"
     ));
 }
 
@@ -184,9 +198,16 @@ mod tests {
 
     #[test]
     fn weapon_bg_map_is_complete_and_collision_free() {
-        assert_eq!(ICON_MAP.len(), 1469);
+        assert_eq!(ICON_MAP.len(), 1667);
         assert!(framed_icon_id(10000, 0).is_some()); // weapon
-        assert!(framed_icon_id(6000, 2).is_some()); // armor
+        assert!(framed_icon_id(13000, 2).is_some()); // armor
+        for line in include_str!("../../scene-assets/spell-affix-details.tsv").lines() {
+            let mut cols=line.split('\t');
+            let spell=erdtree_tower::spell_affixes::variant(cols.next().unwrap().parse().unwrap()).unwrap();
+            let icon=cols.next().unwrap().parse().unwrap();
+            assert!(packed_framed_icon_id(icon,spell.tier,55876).is_none());
+            assert!(packed_framed_icon_id(icon,spell.tier,56668).is_some());
+        }
         assert!(framed_icon_id(18000, 3).is_some()); // talisman
         assert!(framed_icon_id(65100, 3).is_some()); // custom trigger talisman
         assert_eq!(parse_packed_limit("style=A\nicons=1912\n"), 51_912);
@@ -209,6 +230,6 @@ mod tests {
                 assert!(seen.insert(framed), "duplicate framed icon {framed}");
             }
         }
-        assert_eq!(seen.len(), 1469 * 4);
+        assert_eq!(seen.len(), ICON_MAP.len() * 4);
     }
 }

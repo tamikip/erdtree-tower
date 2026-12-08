@@ -948,12 +948,6 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
             CSTaskGroupIndex::ChrIns_PrePhysicsSafe,
         );
         std::mem::forget(pre_physics_task);
-        for (callback, group) in [
-            (dark_mechanics::charge_before_behavior as fn(&FD4TaskData), CSTaskGroupIndex::WorldChrMan_PrePhysics),
-            (dark_mechanics::charge_after_behavior as fn(&FD4TaskData), CSTaskGroupIndex::ChrIns_BehaviorSafe),
-        ] {
-            std::mem::forget(task.run_recurring(callback, group));
-        }
         log("Character capture task registered");
         let camera_task=task.run_recurring(dance_camera::tick as fn(&FD4TaskData),CSTaskGroupIndex::CameraStep);
         std::mem::forget(camera_task);

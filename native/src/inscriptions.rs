@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use eldenring::cs::{ChrIns, ChrInsExt, SoloParamRepository, SpEffectParam};
 use fromsoftware_shared::FromStatic;
-use erdtree_tower::{Phase, Run, inscription::Modifiers};
+use erdtree_tower::inscription::Modifiers;
 
 pub const SLOTS: [i32; 2] = [9670150, 9670151];
 
@@ -98,9 +98,7 @@ fn write_row(row: &mut eldenring::param::SP_EFFECT_PARAM_ST, m: &Modifiers) {
 }
 
 /// 每帧同步：仅在旅程进行中挂上铭刻效果，死亡/通关/大赐福自动摘除
-pub fn sync(chr: &mut ChrIns, run: Option<&Run>) {
-    let active = run.is_some_and(|r| !matches!(r.phase, Phase::Dead | Phase::Won));
-    let m = current();
+pub fn sync(chr: &mut ChrIns, active: bool, m: Modifiers) {
     let present: Vec<i32> = chr.special_effect.entries().map(|e| e.param_id).collect();
     if !active || m.is_neutral() {
         for id in SLOTS {
