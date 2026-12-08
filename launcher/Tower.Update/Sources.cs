@@ -91,7 +91,10 @@ namespace Tower.Update
             catch (Exception) { return null; }
         }
 
-        public async Task<byte[]> RangeAsync(string tag, string asset, long offset, long length, CancellationToken cancel)
+        public Task<byte[]> RangeAsync(string tag, string asset, long offset, long length, CancellationToken cancel) =>
+            RangeAsync(tag, asset, offset, length, cancel, null);
+
+        internal async Task<byte[]> RangeAsync(string tag, string asset, long offset, long length, CancellationToken cancel, Action? received)
         {
             if (length == 0) return Array.Empty<byte>();
             var range = new RangeHeaderValue(offset, offset + length - 1);
@@ -99,9 +102,26 @@ namespace Tower.Update
             EnsureSuccess(response, $"更新数据 {tag}/{asset}");
             // 服务器不支持分段时会回 200 和整个文件：拒绝，避免把整包当成一段数据
             if (response.StatusCode != System.Net.HttpStatusCode.PartialContent) throw new IOException("下载服务器不支持分段下载");
-            var data = await ReadBodyAsync(response, c => c.ReadAsByteArrayAsync(), cancel).ConfigureAwait(false);
-            if (data.LongLength != length) throw new IOException($"下载的数据长度不对：{data.LongLength}/{length}");
-            return data;
+            received?.Invoke();
+            var returned = response.Content.Headers.ContentRange;
+            if (returned != null && (returned.From != offset || returned.To != offset + length - 1))
+                throw new IOException("下载服务器返回了错误的数据区间");
+            return await ReadBodyAsync(response, async content =>
+            {
+                using var stream = await content.ReadAsStreamAsync().ConfigureAwait(false);
+                var data = new byte[checked((int)length)];
+                int position = 0;
+                while (position < data.Length)
+                {
+                    int count = await stream.ReadAsync(data, position, Math.Min(65536, data.Length - position), cancel).ConfigureAwait(false);
+                    if (count == 0) throw new IOException($"下载的数据长度不对：{position}/{length}");
+                    position += count;
+                    received?.Invoke();
+                }
+                if (await stream.ReadAsync(new byte[1], 0, 1, cancel).ConfigureAwait(false) != 0)
+                    throw new IOException("下载的数据超过请求长度");
+                return data;
+            }, cancel).ConfigureAwait(false);
         }
 
         public async Task<ReleaseManifest> VersionAsync(string tag, CancellationToken cancel)
@@ -293,13 +313,16 @@ namespace Tower.Update
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
                 timeout.CancelAfter(RangeTimeout);
                 try {
-                    var data = await lines[i].Value.RangeAsync(tag, asset, offset, length, timeout.Token).ConfigureAwait(false);
+                    var line = lines[i].Value;
+                    var data = line is HttpReleaseSource http
+                        ? await http.RangeAsync(tag, asset, offset, length, timeout.Token, () => timeout.CancelAfter(RangeTimeout)).ConfigureAwait(false)
+                        : await line.RangeAsync(tag, asset, offset, length, timeout.Token).ConfigureAwait(false);
                     Chosen = lines[i].Key;
                     return data;
                 }
                 catch (Exception e) when (!cancel.IsCancellationRequested && (e is IOException || e is HttpRequestException || e is OperationCanceledException))
                 {
-                    last = e;
+                    last = e is OperationCanceledException ? new IOException($"{lines[i].Key} 下载超时", e) : e;
                     lock (gate) { if (order.Remove(i)) order.Add(i); }
                 }
             }

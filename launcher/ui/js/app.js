@@ -25,7 +25,7 @@
     box.className = 'launch-status' + (p.phase === 'failed' ? ' failed' : '') + (!known && p.active ? ' indeterminate' : '');
     box.innerHTML = '<div class="launch-status-head"><strong>' + esc(p.text || '正在启动') + '</strong><span>' +
       Math.floor(seconds / 60) + ':' + ('0' + seconds % 60).slice(-2) + '</span></div>' +
-      '<div class="launch-status-detail">' + esc(p.detail || '请稍候，无需重复启动') + '</div>' +
+      (p.detail ? '<div class="launch-status-detail">' + esc(p.detail) + '</div>' : '') +
       (p.active ? '<div class="launch-status-detail" role="note">' + esc(steamReminder) + '</div>' : '') +
       '<div class="launch-status-track" role="progressbar" aria-label="当前启动阶段" aria-valuemin="0" aria-valuemax="100"' +
       (known ? ' aria-valuenow="' + Math.round(percent) + '"' : '') + '><span style="width:' +

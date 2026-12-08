@@ -30,6 +30,7 @@ namespace Tower.Assets
         public SourceRepair[] Repairs { get; set; }
         public string Patch { get; set; }
         public string PatchHash { get; set; }
+        public bool UsesMenuDictionary { get; set; }
         public string Header { get; set; }
         public int DecodedSize { get; set; }
         public string DecodedHash { get; set; }

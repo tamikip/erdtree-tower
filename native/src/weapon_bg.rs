@@ -42,6 +42,18 @@ static BASE_ICONS: LazyLock<HashMap<u16,u16>> = LazyLock::new(|| ICON_MAP.iter()
     .flat_map(|(&base,ids)|ids.iter().map(move |&id|(id,base))).collect());
 static PATCH_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 
+pub fn appearance_icon(id: u16) -> u16 {
+    BASE_ICONS.get(&id).copied().unwrap_or(id)
+}
+
+#[test]
+fn appearance_uses_loose_equipment_icons() {
+    for &id in &[51924, 51925, 51926, 51927, 13002] {
+        assert_eq!(appearance_icon(id), 13002);
+    }
+    assert_eq!(appearance_icon(0), 0);
+}
+
 /// 查询基础装备图标在指定品质（0 普通 / 1 稀有 / 2 史诗 / 3 传说）对应的带背景图标编号
 pub fn framed_icon_id(base_icon: u16, tier: u8) -> Option<u16> {
     ICON_MAP.get(&base_icon).map(|ids| ids[usize::from(tier.min(3))])

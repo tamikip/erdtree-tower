@@ -66,7 +66,7 @@ namespace Tower.Assets
                 using (var stream = File.OpenRead(manifestPath)) manifest = (AssetManifest)new DataContractJsonSerializer(typeof(AssetManifest)).ReadObject(stream);
                 var paths = manifest.Files == null ? new HashSet<string>() : new HashSet<string>(manifest.Files.Select(f => f.Path));
                 var allowed = Targets.Concat(new[] { EnglishMenuPath, "menu/low/01_common.tpf.dcx", "locales/en-US/menu/low/01_common.tpf.dcx" });
-                if (manifest.Version != 1 || manifest.Files == null || paths.Count != manifest.Files.Length ||
+                if ((manifest.Version != 1 && manifest.Version != 2) || manifest.Files == null || paths.Count != manifest.Files.Length ||
                     !paths.IsSupersetOf(Targets) || !paths.IsSubsetOf(allowed)) throw new InvalidDataException("Invalid asset manifest");
 
                 var state = RestoreState.Load(Path.Combine(folder, ".restore-state.json"), NoLinks);
@@ -100,6 +100,7 @@ namespace Tower.Assets
                 byte[] preloadedAtlas = null;
                 string cachedSourceKey = null;
                 byte[] cachedSource = null;
+                FileStream menuDictionary = null;
                 try
                 {
                     for (int index = 0; index < pending.Count; index++)
@@ -144,7 +145,28 @@ namespace Tower.Assets
                         if (AssetHash.FileHash(patch) != file.PatchHash) throw new InvalidDataException("补丁损坏，请在启动器校验并修复文件。");
                         byte[] decoded;
                         Progress.Report("building", staged.Count, pending.Count, "正在生成本地资源", Progress.Name(file.Path) + " · 合并模组内容");
-                        using (var stream = File.OpenRead(patch)) decoded = AssetPatch.Apply(source, stream, file.DecodedSize);
+                        if (file.UsesMenuDictionary && menuDictionary == null)
+                        {
+                            var basis = manifest.Files.Single(f => f.Path == "menu/hi/01_common.tpf.dcx");
+                            string basisPath = Path.Combine(folder, "menu_hi_01_common.tpf.dcx.patch");
+                            NoLinks(basisPath);
+                            if (basis.UsesMenuDictionary || AssetHash.FileHash(basisPath) != basis.PatchHash)
+                                throw new InvalidDataException("共享菜单图集校验失败。");
+                            menuDictionary = new FileStream(Path.Combine(folder, Guid.NewGuid() + ".tmp"), FileMode.CreateNew,
+                                FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.DeleteOnClose);
+                            using (var input = File.OpenRead(basisPath))
+                            using (var zip = new System.IO.Compression.DeflateStream(input, System.IO.Compression.CompressionMode.Decompress))
+                            {
+                                byte[] buffer = new byte[131072];
+                                int count;
+                                while ((count = zip.Read(buffer, 0, buffer.Length)) != 0)
+                                {
+                                    if (menuDictionary.Length + count > int.MaxValue) throw new InvalidDataException("Invalid menu dictionary size");
+                                    menuDictionary.Write(buffer, 0, count);
+                                }
+                            }
+                        }
+                        using (var stream = File.OpenRead(patch)) decoded = AssetPatch.Apply(source, stream, file.DecodedSize, file.UsesMenuDictionary ? menuDictionary : null);
                         if (AssetHash.Of(decoded) != file.DecodedHash) throw new InvalidDataException("Asset patch verification failed");
 
                         bool keepSourceForNext = index + 1 < pending.Count && SourceKey(pending[index + 1]) == key;
@@ -197,7 +219,7 @@ namespace Tower.Assets
                     Console.WriteLine("本地资源生成完成，校验通过。");
                     IconRestore.Restore(package, game, manifest, validation, NoLinks, state, preloadedAtlas);
                 }
-                finally { foreach (var item in staged) if (File.Exists(item.Item1)) File.Delete(item.Item1); }
+                finally { menuDictionary?.Dispose(); foreach (var item in staged) if (File.Exists(item.Item1)) File.Delete(item.Item1); }
             }
         }
     }

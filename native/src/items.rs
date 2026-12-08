@@ -232,7 +232,12 @@ pub fn same_reward_item(a:eldenring::cs::ItemId,b:eldenring::cs::ItemId)->bool {
 }
 pub fn check_reward(data:&eldenring::cs::PlayerGameData,id:u32)->Result<u64,String> {
     let (item,name)=reward_item(id)?;let before=held(data,item);
-    if item.category()==eldenring::cs::ItemCategory::Goods&&before>0 {return Err(format!("已拥有{name}，请选择其他奖励"));}
+    if id==erdtree_tower::rewards::RUNE_ARC {
+        let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"奖励物品参数未就绪")?;
+        let goods=params.get::<EquipParamGoods>(item.param_id()).ok_or("卢恩弯弧参数不存在")?;
+        let limit=i32::from(goods.max_num())+i32::from(goods.max_repository_num());
+        if limit>0 && before>=limit as u64 {return Err(format!("{name}的背包和仓库数量已满，请选择其他奖励"));}
+    } else if item.category()==eldenring::cs::ItemCategory::Goods&&before>0 {return Err(format!("已拥有{name}，请选择其他奖励"));}
     Ok(before)
 }
 pub fn give_reward(data:&mut eldenring::cs::PlayerGameData,id:u32)->Result<(),String> {

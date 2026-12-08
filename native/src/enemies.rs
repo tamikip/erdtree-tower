@@ -104,8 +104,8 @@ static POOLS:LazyLock<Vec<Enemy>>=LazyLock::new(||include_str!("../../scene-asse
     let flag=p.get(5).copied().unwrap_or("");let extra=p.get(6).copied().unwrap_or("");
     assert!(matches!(flag,""|"retired"|"dlc"|"solo"|"party")&&matches!(extra,"")||(matches!(flag,"dlc"|"party")&&matches!(extra,"retired"|"ext")),"Invalid enemy pool flag");
     let model:i32=p[2].parse().unwrap();
-    // 巨型骷髅与无攻击能力的野生动物保留联机槽位，但退出抽取池。
-    let mut spec=Enemy{retired:flag=="retired"||extra=="retired"||matches!(model,4960|5410),dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],model,p[0].parse().unwrap(),kind)};
+    // 粪金龟、巨型骷髅与无攻击能力的野生动物保留联机槽位，但退出抽取池。
+    let mut spec=Enemy{retired:flag=="retired"||extra=="retired"||matches!(model,4191|4960|5410),dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],model,p[0].parse().unwrap(),kind)};
     // 扩充怪池的变体：第 8、9 列是原版参数行与 AI 行（同一模型的不同武器 / 打法），塔内参数行是 900000000 + 原版行；
     // 没有这两列时与原有怪池相同，用模型号×10000（两种写法对基础行算出的编号一样）
     if let (Some(source),Some(think))=(p.get(7),p.get(8)) {

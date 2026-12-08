@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import uuid
 import os
+from menu_dictionary import share_menu_patches
 
 TARGETS = (
     'menu/hi/01_common.tpf.dcx',
@@ -57,6 +58,7 @@ def prepare(project, stage, game):
     manifest_path = patches / 'manifest.json'
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     manifest['EmberDetailIcons'] = True
+    share_menu_patches(patches, manifest)
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
     shutil.copytree(patches, validation / 'asset-patches')
     helper = validation / 'helper/Tower.AssetRestore.exe'

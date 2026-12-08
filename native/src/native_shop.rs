@@ -176,7 +176,7 @@ fn owned_whetblades_are_hidden_without_refilling_other_saved_stock() {
 /// 特殊弩箭：雷电、调香师、黑钥、倒刺；特殊大弩箭：雷电、爆炸
 const SPECIAL_BOLTS:[i32;4]=[52010000,52020000,52030000,52040000];
 const SPECIAL_GREATBOLTS:[i32;2]=[53010000,53020000];
-fn withdrawn(item:&Stock)->bool {item.kind==3&&matches!(item.id,910|920|930|950|960|1150|1160|1170|1180|1190|1200)}
+fn withdrawn(item:&Stock)->bool {(item.kind==4&&item.id==super::random_ashes::RADAHN_RAIN_GEM)||(item.kind==3&&matches!(item.id,910|920|930|950|960|1150|1160|1170|1180|1190|1200))}
 fn withdraw_goods(stock:&mut [Stock]) {
     for item in stock.iter_mut().filter(|item|withdrawn(item)) {item.quantity=0;}
 }
@@ -374,7 +374,7 @@ fn preferred_weapons(mut pool:Vec<Stock>,count:usize,run:&Run,visit:usize)->Vec<
 fn offered(item:&Stock)->bool {
     let id=item.id as u32;
     match item.kind {0=>erdtree_tower::dlc::item_allowed(id),1=>erdtree_tower::dlc::item_allowed(0x10000000|id),2=>erdtree_tower::dlc::item_allowed(0x20000000|id),
-        3=>erdtree_tower::dlc::item_allowed(0x40000000|id),4=>erdtree_tower::dlc::gem_allowed(id),_=>true}
+        3=>erdtree_tower::dlc::item_allowed(0x40000000|id),4=>!withdrawn(item)&&erdtree_tower::dlc::gem_allowed(id),_=>true}
 }
 fn extras(group:&str)->Vec<Stock> {
     include_str!("../../scene-assets/shop-extras.txt").lines().filter_map(|line| {

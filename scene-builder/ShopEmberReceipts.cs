@@ -29,12 +29,13 @@ static class ShopEmberReceipts {
         var displays=goods.Rows.Where(r=>r.ID>=9900000 && r.ID<=9900050 && r.Name?.StartsWith("Tower ember display ")==true).ToArray();
         if(!Enumerable.Range(9900042,4).Concat(Enumerable.Range(9900046,5)).All(id=>displays.Any(r=>r.ID==id))||displays.Length<50)throw new Exception("Incomplete ember display rows; run ember-pickup-patch first");
         var ids=displays.Select(r=>r.ID).ToHashSet();
+        var ownedReceipts=new HashSet<int>();
         foreach(var display in displays){
             int id=display.ID&0x7fffff;
             string name="Shop receipt "+display.Name;
             var existing=goods.Rows.SingleOrDefault(r=>r.ID==id);
             if(existing!=null && existing.Name!=name)throw new Exception($"Goods collision {id}");
-            if(existing!=null)goods.Rows.Remove(existing);
+            if(existing!=null){ownedReceipts.Add(id);goods.Rows.Remove(existing);}
             goods.Rows.Add(new PARAM.Row(display){ID=id,Name=name});
         }
         goods.Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));file.Bytes=goods.Write();
@@ -66,7 +67,10 @@ static class ShopEmberReceipts {
                         int id=e.ID&0x7fffff;
                         if(key=="GoodsName"&&!string.IsNullOrWhiteSpace(e.Text))named.Add(e.ID);
                         var prior=text.Entries.SingleOrDefault(x=>x.ID==id);
-                        if(prior!=null && prior.Text!=e.Text)throw new Exception($"Text collision {lang}/{key}/{id}");
+                        if(prior!=null && prior.Text!=e.Text){
+                            if(!ownedReceipts.Contains(id))throw new Exception($"Text collision {lang}/{key}/{id}");
+                            prior.Text=e.Text;
+                        }
                         if(prior==null)text.Entries.Add(new FMG.Entry(id,e.Text));
                     }
                     text.Entries.Sort((a,b)=>a.ID.CompareTo(b.ID));f.Bytes=text.Write();changed=true;

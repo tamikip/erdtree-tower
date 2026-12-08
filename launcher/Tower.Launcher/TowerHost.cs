@@ -646,6 +646,7 @@ namespace Tower.Launcher
 
         static string PackageLabel(int build, string display, bool beta)
         {
+            if (beta && build == 141) return "2.6.0 Beta 3";
             if (beta && (build == 138 || build == 139)) return "2.6.0 Beta 2";
             return Versions.PlayerLabel(display) + (beta ? " 抢先测试版" : "");
         }
@@ -1185,13 +1186,10 @@ namespace Tower.Launcher
                 var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
                 var process = LoggedLaunch.Start(powershell, arguments, paths.InstallDir, logs);
                 launchWorker = (process.Id, process.StartTime.ToUniversalTime());
-                Toast("正在启动黄金树爬塔…", "info", 6000);
                 var localAssets = UsesLocalAssets();
-                launchProgress.Set(localAssets ? "checking" : "starting", localAssets ? "正在检查本地资源" : "正在启动加载器",
-                    localAssets ? "首次生成或修复可能需要数分钟；进度会实时更新" : settings.Loader);
+                launchProgress.Set(localAssets ? "checking" : "starting", localAssets ? "正在检查本地资源" : "正在启动加载器");
                 PushLaunchProgress();
                 var launchWaitTicks = localAssets ? 3600 : 120;
-                if (localAssets) Toast("正在检查本地资源；首次生成或修复可能需要数分钟，请勿重复启动", "info", 12000);
                 if (mode == HostSettings.Seamless && Seamless() is { } seamless && seamless.Installed && !seamless.Version().Verified)
                     Toast("这个无缝联机版本还没验证过：照常启动，联机复活修复会自动关闭；联机双方要用同一个版本", "warn", 8000);
                 // The launch worker may outlive the game. It no longer owns the launch gate after handoff.

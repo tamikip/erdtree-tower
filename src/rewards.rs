@@ -382,7 +382,7 @@ fn offers_currency(run:&Run,node:usize,currency:u32,memory_needs_catalyst:bool)-
             0..=9 if run.flask_bonus<4=>result[1]=Reward::FlaskCapacity,
             10..=19 if run.memory_bonus<6&&has_catalyst=>result[1]=Reward::MemorySlot,
             20..=29 if run.class.sorcerer()&&!run.star_stream=>result[1]=Reward::StarStream,
-            30..=41 if !result.contains(&Reward::Item(RUNE_ARC))=>result[1]=Reward::Item(RUNE_ARC),
+            30..=35 if !result.contains(&Reward::Item(RUNE_ARC))=>result[1]=Reward::Item(RUNE_ARC),
             _=>{},
         }
     }
@@ -395,7 +395,7 @@ fn chest_offers(run:&Run,node:usize)->Vec<Reward> {
     if roll%100<25 {
         let buffs=crate::elite::available_buffs(run);
         if !buffs.is_empty(){result[1]=Reward::TalismanBuff(buffs[crate::mix(roll^1) as usize%buffs.len()]);}
-    } else if roll%100<40&&!result.contains(&Reward::Item(RUNE_ARC)) {
+    } else if roll%100<31&&!result.contains(&Reward::Item(RUNE_ARC)) {
         result[1]=Reward::Item(RUNE_ARC);
     }
     if let Some(id)=crystal_offer_with_chance(run,node as u64,0xc715,8){result[2]=Reward::Item(id);}
@@ -688,7 +688,7 @@ mod tests {
             let crate::Phase::Reward{ref offers,..}=old.phase else {panic!()};
             assert!(!offers.contains(&Reward::UpgradeStone),"saves from before keep their offers");
         }
-        assert!((300..600).contains(&seen),"about {}% of {total}: {seen}",crate::STONE_CHANCE);
+        assert!((240..360).contains(&seen),"about {}% of {total}: {seen}",crate::STONE_CHANCE);
         for seed in 0..200 {
             let run=Run::new(seed,Class::Samurai);
             let boss=run.nodes.iter().position(|n|n.kind==crate::NodeKind::Boss).unwrap();
