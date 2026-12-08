@@ -2909,6 +2909,10 @@ fn tick_locked() {
                 // 魔法 / 祷告也记上（商店、宝箱拿到的也算），同一个法术拿到后不再以别的前缀出现
                 let class=run.class;
                 let spell=|id:u32|erdtree_tower::spell_affixes::supported(id)&&erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind.allowed(class));
+                // 武器 / 防具 / 护符同样记上：商店买的、宝箱开的、开局带的，之后都不再以别的前缀或品质出现
+                for id in super::loot::bag_equipment(player_data) {
+                    if erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind.allowed(class))&&!run.claimed_items.contains(&id){run.claimed_items.push(id);}
+                }
                 for item in super::loot::bag_items(player_data).into_iter().filter(|i|i.category()==eldenring::cs::ItemCategory::Goods&&(erdtree_tower::rewards::progression_good(0x40000000|i.param_id())||spell(0x40000000|i.param_id()))) {
                     let id=0x40000000|item.param_id();
                     if !run.claimed_items.contains(&id){run.claimed_items.push(id);}
@@ -4607,7 +4611,7 @@ fn tick_chest_award(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::r
     let data=unsafe {world.main_player.as_mut().ok_or("角色尚未加载")?.player_game_data.as_mut()};
     let receipt=if let Some(receipt)=Receipt::load(&path)? {receipt}else {
         let tools=loot::casting_tools(data);
-        let item=loot::chest_choice_for_run(run,room.node,|id|loot::count(data,id)>0||erdtree_tower::spell_affixes::owned(run,id)||!erdtree_tower::rewards::castable(id,tools))?;
+        let item=loot::chest_choice_for_run(run,room.node,|id|loot::count(data,id)>0||erdtree_tower::rewards::owned_family(run,id)||erdtree_tower::spell_affixes::owned(run,id)||!erdtree_tower::rewards::castable(id,tools))?;
         Receipt::begin(&path,item.id as u32,loot::count(data,item.id as u32))?
     };
     if receipt.needs_grant(loot::count(data,receipt.item)) {super::items::give_reward(data,receipt.item)?;}

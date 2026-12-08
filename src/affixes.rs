@@ -53,6 +53,8 @@ pub fn roll(run:&Run,id:u32,entropy:u64,repeat:bool)->Option<u32> {roll_min(run,
 /// 规则 3 起品质只看前缀，按来源决定保底；Boss 新规则仅第一张保底传说。
 /// 旧规则（affix_rules < 3）仍以原版稀有度为最低品质，忽略 min
 pub fn roll_min(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32> {
+    // 同一件装备 / 护符拿到过（不论前缀与品质）就换成同类里一件还没拿过的，Boss、宝箱、事件奖励也一样
+    let id=substitute_owned(run,id,entropy);
     if id>>28==2{return Some(crate::talismans::roll_min(run,id,entropy,repeat,min));}
     if !run.affix_equipment{return Some(id);}
     if run.spell_affixes&&crate::spell_affixes::supported(id){return crate::spell_affixes::roll(run,id,entropy,repeat,min);}
@@ -67,6 +69,21 @@ pub fn roll_min(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32> {
         if let Some(id)=(0..4).map(|offset|(selected+offset)%4).filter(|t|*t>=floor).map(|t|variants[t as usize]).find(|variant|*variant!=0&&!run.claimed_items.contains(variant)){return Some(id);}
     }
     repeat.then_some(groups[start][selected as usize])
+}
+/// 拿到过的武器 / 防具 / 护符（任一前缀或品质）换成同类型里一件本局还没拿过的；同类都拿过时保持原样
+pub fn substitute_owned(run:&Run,id:u32,entropy:u64)->u32 {
+    if !crate::rewards::owned_family(run,id) {return id;}
+    let Some(kind)=crate::rewards::lookup(crate::rewards::family(id)).map(|i|i.kind) else{return id};
+    let eligible=|i:&&Item|match kind {
+        ItemKind::Weapon=>i.random_eligible()&&i.kind.allowed(run.class)&&(BY_BASE.contains_key(&i.id)||ADVANCED.contains_key(&i.id)),
+        ItemKind::Armor=>crate::dlc::item_allowed(i.id)&&(BY_BASE.contains_key(&i.id)||ADVANCED.contains_key(&i.id)),
+        ItemKind::Talisman=>i.random_eligible(),
+        _=>false,
+    };
+    let pool:Vec<u32>=crate::rewards::CATALOG.iter().filter(|i|i.kind==kind).filter(eligible)
+        .filter(|i|!crate::rewards::owned_family(run,i.id)).map(|i|i.id).collect();
+    if pool.is_empty() {return id;}
+    pool[(crate::mix(run.reward_seed()^entropy^u64::from(id)^0xd00b_1e5) as usize)%pool.len()]
 }
 pub fn rewards(run:&Run,node:usize,mut offers:Vec<Reward>)->Vec<Reward> {
     if !run.affix_equipment{return offers;}
@@ -95,7 +112,7 @@ pub fn mystery_box(run:&Run,node:usize,premium:bool)->Option<u32> {
     let tier:u8=if premium {match value {0..=14=>1,15..=69=>2,_=>3}} else {match value {0..=64=>1,65..=94=>2,_=>3}};
     // 先定品质，再只从能以该品质出现的装备里抽，说明里写的概率就是实际概率
     let pool:Vec<_>=crate::rewards::CATALOG.iter().filter(|i|(i.kind==ItemKind::Weapon&&i.random_eligible()||i.kind==ItemKind::Armor&&crate::dlc::item_allowed(i.id))&&i.kind.allowed(run.class)
-        &&BY_BASE.contains_key(&i.id)&&(run.affix_rules>=3||BASE_RARITY.get(&i.id).copied().unwrap_or(0)<=tier)).collect();
+        &&BY_BASE.contains_key(&i.id)&&!crate::rewards::owned_family(run,i.id)&&(run.affix_rules>=3||BASE_RARITY.get(&i.id).copied().unwrap_or(0)<=tier)).collect();
     if pool.is_empty() {return None;}
     let start=(roll%pool.len() as u64) as usize;
     // 抽中的装备这局已经拿过时，顺延到下一件没拿过的
@@ -106,7 +123,7 @@ pub fn furnace(run:&Run,node:usize,current:u32,uses:u8)->Option<u32> {
     let (old_base,tier)=(base(current),tier(current)?);
     let roll=crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^0xf0_12ace^u64::from(current)^u64::from(uses).wrapping_mul(0x9e37_79b9));
     let pool:Vec<_>=crate::rewards::CATALOG.iter().filter(|i|i.kind==ItemKind::Weapon&&i.random_eligible()&&i.kind.allowed(run.class)
-        &&i.id!=old_base&&BY_BASE.contains_key(&i.id)).map(|i|i.id).collect();
+        &&i.id!=old_base&&BY_BASE.contains_key(&i.id)&&!crate::rewards::owned_family(run,i.id)).map(|i|i.id).collect();
     if pool.is_empty() {return None;}
     let start=(roll%pool.len() as u64) as usize;
     let candidates=(0..pool.len()).filter_map(|n|variant(run,pool[(start+n)%pool.len()],(roll>>32) as usize,tier));

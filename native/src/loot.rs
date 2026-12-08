@@ -34,6 +34,35 @@ pub fn bag_items(data:&eldenring::cs::PlayerGameData)->Vec<eldenring::cs::ItemId
     let bag=&data.equipment.equip_inventory_data.items_data;
     bag.normal_entries().iter().chain(bag.key_entries()).chain(bag.multiplay_key_entries()).non_empty().filter(|e|e.quantity>0).map(|e|e.item_id).collect()
 }
+/// 背包里的武器 / 防具 / 护符 / 骨灰，换成奖励目录里的编号（武器去掉强化等级与质变，骨灰取基础编号），目录里没有的跳过
+pub fn bag_equipment(data:&eldenring::cs::PlayerGameData)->Vec<u32> {
+    let mut ids:Vec<u32>=bag_items(data).into_iter().filter_map(|item|reward_id(item.category(),item.param_id())).collect();
+    ids.sort_unstable();ids.dedup();ids
+}
+fn reward_id(category:eldenring::cs::ItemCategory,param:u32)->Option<u32> {
+    use eldenring::cs::ItemCategory;
+    let known=|id:u32|erdtree_tower::rewards::lookup(id).is_some();
+    match category {
+        ItemCategory::Weapon=>[param-param%100,param-param%10000].into_iter().find(|id|known(*id)),
+        ItemCategory::Protector=>Some(0x10000000|param).filter(|id|known(*id)),
+        ItemCategory::Accessory=>Some(0x20000000|param).filter(|id|known(*id)),
+        ItemCategory::Goods=>{
+            let id=0x40000000|param;
+            erdtree_tower::rewards::spirit_level(id).map(|_|erdtree_tower::rewards::spirit_base(id)).filter(|id|known(*id))
+        }
+        _=>None,
+    }
+}
+#[test]
+fn bag_weapons_map_back_to_reward_ids_regardless_of_upgrade_and_infusion() {
+    use eldenring::cs::ItemCategory;
+    let weapon=CATALOG.iter().find(|i|i.kind==ItemKind::Weapon&&i.id%10000==0).unwrap().id;
+    assert_eq!(reward_id(ItemCategory::Weapon,weapon+7),Some(weapon),"upgrade level stripped");
+    assert_eq!(reward_id(ItemCategory::Weapon,weapon+300+7),Some(weapon),"infusion stripped");
+    let spirit=CATALOG.iter().find(|i|i.kind==ItemKind::Spirit).unwrap().id;
+    assert_eq!(reward_id(ItemCategory::Goods,(spirit&0x0fffffff)+3),Some(spirit),"spirit level folded into the base ash");
+    assert_eq!(reward_id(ItemCategory::Goods,900),None,"ordinary goods are not equipment");
+}
 /// 诊断：某个道具在背包普通列表、单机重要物品列表、联机重要物品列表里各有几个
 pub fn goods_lists(data:&eldenring::cs::PlayerGameData,id:u32)->[u64;3] {
     use fromsoftware_shared::NonEmptyIteratorExt;

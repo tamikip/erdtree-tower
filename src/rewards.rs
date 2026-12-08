@@ -218,9 +218,25 @@ static SPIRIT_LEVELS:LazyLock<Vec<Item>>=LazyLock::new(||CATALOG.iter().filter(|
     id:i.id+level,name:Box::leak(format!("{} +{level}",i.name).into_boxed_str()),kind:ItemKind::Spirit,
 })).collect());
 pub fn lookup(id:u32)->Option<&'static Item> {crate::spell_affixes::variant(id).map(|v|&v.item).or_else(||crate::affixes::lookup(id)).or_else(||crate::talismans::lookup(id)).or_else(||CATALOG.iter().find(|item|item.id==id)).or_else(||SPIRIT_LEVELS.iter().find(|item|item.id==id))}
+/// 去重用的「同一件东西」：武器 / 防具 / 护符的各品质与词条变体、法术的前缀变体、骨灰的各等级，都归到同一个基础编号
+pub fn family(id:u32)->u32 {
+    if spirit_level(id).is_some() {return spirit_base(id);}
+    crate::affixes::base(id)
+}
+/// 只对装备、护符、法术、骨灰去重（按奖励目录里的基础编号）；道具、箭矢、消耗品可以重复拿
+static DEDUP_BASES:LazyLock<std::collections::HashSet<u32>>=LazyLock::new(||CATALOG.iter()
+    .filter(|i|matches!(i.kind,ItemKind::Weapon|ItemKind::Armor|ItemKind::Talisman|ItemKind::Spirit|ItemKind::Sorcery|ItemKind::Incantation)).map(|i|i.id).collect());
+fn deduplicated(id:u32)->bool {DEDUP_BASES.contains(&family(id))}
+/// 这件东西（不论前缀、品质、骨灰等级）本局是否已经拿到过：拿到后奖励、宝箱、商店都不再出同一件
+pub fn owned_family(run:&Run,id:u32)->bool {
+    if !deduplicated(id) {return false;}
+    let f=family(id);
+    run.claimed_items.iter().any(|c|family(*c)==f)||(run.start_talisman!=0&&family(0x20000000|run.start_talisman)==f)
+}
+static SPIRIT_BASES:LazyLock<std::collections::HashSet<u32>>=LazyLock::new(||CATALOG.iter().filter(|i|i.kind==ItemKind::Spirit).map(|i|i.id).collect());
 pub fn spirit_base(id:u32)->u32 {
     let base=id-(id&0x0fffffff)%1000;
-    if id-base<=u32::from(SPIRIT_MAX)&&CATALOG.iter().any(|i|i.id==base&&i.kind==ItemKind::Spirit){base}else{id}
+    if id-base<=u32::from(SPIRIT_MAX)&&SPIRIT_BASES.contains(&base){base}else{id}
 }
 /// 刷出的骨灰最高等级：规则 1 为当前骨灰等级（持有过的骨灰最高等级与武器等价强化中较高的）；规则 0 为持有过的骨灰最高等级 +1，最多 +10。
 /// 旧存档没有骨灰记录时沿用旧规则：武器的等价强化等级（换算成 +0～+10）+1，也没有武器记录时不限
@@ -253,7 +269,7 @@ fn shared_upgrade_progress_converts_both_ways_without_rounding_growth() {
 /// 骨灰等级（+0～+39）；不是骨灰时为 None
 pub fn spirit_level(id:u32)->Option<u8> {
     let base=spirit_base(id);
-    (CATALOG.iter().any(|i|i.id==base&&i.kind==ItemKind::Spirit)).then(||(id-base) as u8)
+    SPIRIT_BASES.contains(&base).then(||(id-base) as u8)
 }
 /// 营地复活：取本局当前骨灰等级再加一，战死时的等级仅用于识别那份骨灰。
 pub fn camp_revival_target(run:&Run,source:u32)->Option<u32>{
@@ -303,7 +319,7 @@ pub(crate) fn ensure_summoner_spirit(run:&Run,node:usize,offers:&mut [Reward]) {
     if !run.summoner()||run.law.lone_wolf()||offers.is_empty()||offers.iter().any(|r|matches!(r,Reward::Item(id) if spirit_level(*id).is_some())) {return;}
     let cap=spirit_cap(run);
     let entropy=run.reward_seed()^(node as u64).wrapping_mul(7919);
-    let pool:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Spirit&&i.random_eligible()).filter_map(|i| {
+    let pool:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Spirit&&i.random_eligible()&&!owned_family(run,i.id)).filter_map(|i| {
         let id=reward_spirit_level(run,i.id,entropy,cap);
         if run.spirit_fixed_levels {return (!run.claimed_items.contains(&id)).then_some(id);}
         (0..=cap).map(|offset|i.id+(id-i.id+offset)%(cap+1)).find(|id|!run.claimed_items.contains(id))
@@ -333,13 +349,8 @@ fn casting_replaced(run:&Run,node:usize,spread:bool,memory_needs_catalyst:bool)-
     let mut result=offers_currency(run,node,1500,memory_needs_catalyst);let cap=spirit_cap(run);
     for reward in &mut result {if let Reward::Item(id)=reward {
         *id=reward_spirit_level(run,*id,run.reward_seed()^(node as u64).wrapping_mul(7919),cap);
-        if lookup(*id).is_some_and(|i|i.kind==ItemKind::Spirit)&&run.claimed_items.contains(id) {
-            if run.spirit_fixed_levels {*reward=Reward::Gold(1500);}else{
-                let base=spirit_base(*id);let level=*id-base;
-                *reward=(1..=cap).map(|offset|base+(level+offset)%(cap+1)).find(|id|!run.claimed_items.contains(id))
-                    .map_or(Reward::Gold(1500),Reward::Item);
-            }
-        }
+        // 同一只骨灰拿到过（不论等级）就不再出现
+        if lookup(*id).is_some_and(|i|i.kind==ItemKind::Spirit)&&owned_family(run,*id) {*reward=Reward::Gold(1500);}
     }}
     if let Some(tools)=run.casting_tools {
         for index in 0..result.len() {
@@ -461,7 +472,7 @@ fn ranked_pool(run:&Run,node:usize,spirits:bool,catalog:&[Item],base_only:bool)-
     for (index,kind) in [ItemKind::Weapon,ItemKind::Armor,ItemKind::Sorcery,ItemKind::Incantation,ItemKind::Spirit,ItemKind::Talisman,ItemKind::Tool].into_iter().enumerate() {
         if kind==ItemKind::Tool&&!base_only {continue;}
         if kind==ItemKind::Spirit&&!spirits {continue;}
-        let pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed(run.class)&&!crate::spell_affixes::owned(run,item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
+        let pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed(run.class)&&!owned_family(run,item.id)&&!crate::spell_affixes::owned(run,item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
         if !pool.is_empty() {
             let roll=crate::mix(run.reward_seed()^(node as u64*97+index as u64+1234));
             let choice=if kind==ItemKind::Weapon&&!run.preferences().is_empty() {Some(crate::weapon_training::pick_many(&pool.iter().map(|i|i.id).collect::<Vec<_>>(),roll,run.preferences(),None))}else{None};
@@ -487,6 +498,34 @@ fn favored_kind(class:Class)->Option<(ItemKind,bool)> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn owned_items_never_come_back_under_another_prefix_quality_or_level() {
+        use crate::{Class,Reward,Run};
+        let mut run=Run::new(77,Class::Samurai);
+        // 拿到一把武器的某个词条变体、一只骨灰的 +2、一个护符的某个品质
+        let weapon=CATALOG.iter().find(|i|i.kind==ItemKind::Weapon&&i.random_eligible()&&crate::affixes::roll(&run,i.id,1,true).is_some_and(|v|v!=i.id)).unwrap().id;
+        let variant=crate::affixes::roll(&run,weapon,1,true).unwrap();
+        run.claimed_items.push(variant);
+        assert!(owned_family(&run,weapon)&&owned_family(&run,variant),"base and every variant count as owned");
+        let spirit=CATALOG.iter().find(|i|i.kind==ItemKind::Spirit&&i.random_eligible()).unwrap().id;
+        run.claimed_items.push(spirit+2);
+        assert!(owned_family(&run,spirit)&&owned_family(&run,spirit+5),"any level of an owned ash counts");
+        // 再掷同一把武器：换成另一把没拿过的武器
+        for entropy in 0..50 {
+            let next=crate::affixes::roll_min(&run,weapon,entropy,true,3).unwrap();
+            assert_ne!(family(next),weapon,"owned weapon rerolled into a fresh one");
+            assert!(lookup(family(next)).is_some_and(|i|i.kind==ItemKind::Weapon));
+        }
+        // 普通奖励页里不出现已拿到的武器或骨灰
+        for node in 0..run.nodes.len() {
+            for reward in crate::affixes::rewards(&run,node,offers_for_spell_test(&run,node)) {
+                if let Reward::Item(id)=reward {assert!(!(family(id)==weapon||family(id)==spirit),"node {node}: {id}");}
+            }
+        }
+        // 道具、消耗品可以重复
+        assert!(!owned_family(&run,RUNE_ARC));
+    }
+
+    #[test]
     fn summoner_final_cards_keep_a_spirit() {
         use super::*;
         use crate::NodeKind;
@@ -507,13 +546,13 @@ mod tests {
         use super::*;
         let mut run=Run::new(0,Class::Confessor);run.spirit_peak=Some(3);
         let node=run.available()[0];
-        run.claimed_items.extend(CATALOG.iter().filter(|i|i.kind==ItemKind::Spirit).flat_map(|i|(0..=2).map(move|level|i.id+level)));
+        // 没拿过任何骨灰：保底给一只骨灰，等级不超过当前上限
         let mut cards=vec![Reward::Gold(1500);3];ensure_summoner_spirit(&run,node,&mut cards);
-        assert!(cards.iter().any(|r|matches!(r,Reward::Item(id) if spirit_level(*id)==Some(3)&&!run.claimed_items.contains(id))));
-        run.claimed_items.extend(CATALOG.iter().filter(|i|i.kind==ItemKind::Spirit).map(|i|i.id+3));
-        cards=vec![Reward::Gold(1500);3];ensure_summoner_spirit(&run,node,&mut cards);assert!(cards.iter().all(|r|*r==Reward::Gold(1500)));
-        run.claimed_items.retain(|id|spirit_level(*id)==Some(3));
-        cards=vec![Reward::Gold(1500);3];ensure_summoner_spirit(&run,node,&mut cards);assert!(cards.iter().all(|r|*r==Reward::Gold(1500)),"do not substitute lower levels when the cap is owned");
+        assert!(cards.iter().any(|r|matches!(r,Reward::Item(id) if spirit_level(*id).is_some_and(|l|l<=3))));
+        // 同一只骨灰拿到过任一等级就不再出现：每只都拿过（哪怕只是 +0）时不再保底
+        run.claimed_items.extend(CATALOG.iter().filter(|i|i.kind==ItemKind::Spirit).map(|i|i.id));
+        cards=vec![Reward::Gold(1500);3];ensure_summoner_spirit(&run,node,&mut cards);
+        assert!(cards.iter().all(|r|*r==Reward::Gold(1500)),"an owned ash never returns at another level");
         run.claimed_items.clear();run.law=crate::law::Law(1<<14);
         ensure_summoner_spirit(&run,node,&mut cards);assert!(cards.iter().all(|r|*r==Reward::Gold(1500)));
         run.law=Default::default();run.class=Class::Hero;

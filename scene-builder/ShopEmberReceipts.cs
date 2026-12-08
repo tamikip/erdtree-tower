@@ -25,8 +25,9 @@ static class ShopEmberReceipts {
         var file=reg.Files.Single(f=>Path.GetFileNameWithoutExtension(f.Name)=="EquipParamGoods");
         var goods=PARAM.Read(file.Bytes);
         goods.ApplyParamdef(PARAMDEF.XmlDeserialize(Path.Combine(Environment.GetEnvironmentVariable("TOWER_PARAMDEFS")??"work/SoulsRandomizers/diste/Defs","EquipParamGoods.xml")));
-        var displays=goods.Rows.Where(r=>r.ID>=9900000 && r.ID<=9900045 && r.Name?.StartsWith("Tower ember display ")==true).ToArray();
-        if(!Enumerable.Range(9900042,4).All(id=>displays.Any(r=>r.ID==id))||displays.Length<45)throw new Exception("Incomplete ember display rows");
+        // 余烬显示物品 9900000～9900050（9900036 是已移除的余烬）；新余烬的显示物品由 ember-pickup-patch 生成，先跑它再跑这一步
+        var displays=goods.Rows.Where(r=>r.ID>=9900000 && r.ID<=9900050 && r.Name?.StartsWith("Tower ember display ")==true).ToArray();
+        if(!Enumerable.Range(9900042,4).Concat(Enumerable.Range(9900046,5)).All(id=>displays.Any(r=>r.ID==id))||displays.Length<50)throw new Exception("Incomplete ember display rows; run ember-pickup-patch first");
         var ids=displays.Select(r=>r.ID).ToHashSet();
         foreach(var display in displays){
             int id=display.ID&0x7fffff;
