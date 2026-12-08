@@ -646,7 +646,7 @@ namespace Tower.Launcher
 
         static string PackageLabel(int build, string display, bool beta)
         {
-            if (beta && build == 141) return "2.6.0 Beta 3";
+            if (beta && (build == 141 || build == 142)) return "2.6.0 Beta 3";
             if (beta && (build == 138 || build == 139)) return "2.6.0 Beta 2";
             return Versions.PlayerLabel(display) + (beta ? " 抢先测试版" : "");
         }

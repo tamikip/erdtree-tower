@@ -56,6 +56,32 @@ namespace Tower.Update
 
         public async Task<ReleaseManifest> LatestAsync(CancellationToken cancel)
         {
+            if (!Beta) return await StableAsync(cancel).ConfigureAwait(false);
+            using var stableProbe = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            var stableTask = StableAsync(stableProbe.Token);
+            ReleaseManifest? beta;
+            try { beta = await BetaAsync(cancel).ConfigureAwait(false); }
+            catch (OperationCanceledException)
+            {
+                stableProbe.Cancel();
+                try { await stableTask.ConfigureAwait(false); } catch (Exception) { }
+                throw;
+            }
+            if (beta?.Beta == true) stableProbe.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                var stable = await stableTask.ConfigureAwait(false);
+                cancel.ThrowIfCancellationRequested();
+                return Channels.Pick(stable, beta);
+            }
+            catch (Exception) when (!cancel.IsCancellationRequested && beta?.Beta == true)
+            {
+                return beta!;
+            }
+        }
+
+        async Task<ReleaseManifest> StableAsync(CancellationToken cancel)
+        {
             ReleaseManifest stable;
             if (latestReleaseApi != null)
             {
@@ -75,7 +101,7 @@ namespace Tower.Update
                 EnsureSuccess(response, "发布页上的更新清单");
                 stable = ReleaseManifest.Parse(await ReadBodyAsync(response, c => c.ReadAsStringAsync(), cancel).ConfigureAwait(false));
             }
-            return Beta ? Channels.Pick(stable, await BetaAsync(cancel).ConfigureAwait(false)) : stable;
+            return stable;
         }
 
         /// <summary>测试版指针：没有发布（404）或读取失败时当作没有，跟正式版走</summary>
