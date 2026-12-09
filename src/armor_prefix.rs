@@ -20,19 +20,19 @@ pub enum ArmorPrefix {
     Opening,
     /// 怒意：双手持握时造成的伤害提高，受到的伤害也提高
     Rage,
-    /// 转念：切换握法后的下一次攻击动作加快
+    /// 转念：切换握法后的下一次攻击提高物理攻击力
     Turn,
     /// 反扑：受伤后攻击敌人可夺回失去的血量
     Rally,
     /// 残躯：血量低于 40% 时，每失去 10% 血量，受到的伤害减少
     Tattered,
-    /// 处刑：致命一击后自身动作加快
+    /// 处刑：致命一击后减伤
     Execute,
     /// 饮血：击倒敌人时回复血量
     BloodDrink,
     /// 搏命：血量低于 20% 时削韧提高，低于 10% 时翻倍
     Desperado,
-    /// 巧手：弓拉弦与弩装填加快
+    /// 巧手：弓弩动作降低耗精
     Deft,
     /// 残心：见切后的下一次攻击攻击力与削韧提高
     Zanshin,
@@ -44,11 +44,11 @@ pub enum ArmorPrefix {
     LastLight,
     /// 飞鸿：起跳后短时间无敌
     Leap,
-    /// 寸劲：缩短重击蓄力时间
+    /// 寸劲：重击蓄力时减少架势损失
     Steady,
     /// 见切：翻滚无敌期间擦过敌人攻击时，周围敌人动作大幅减慢
     Mikiri,
-    /// 疾风（四个部位都能出，多件叠加）：移动速度提高
+    /// 疾风（四个部位都能出，多件叠加）：移动中提高精力恢复
     Gale,
     /// 鸡尾酒（四个部位都能出）：每 10 秒随机获得一种增益
     Cocktail,
@@ -180,7 +180,7 @@ impl ArmorPrefix {
             Self::Leap => [0.2, 0.3, 0.4, 0.5],
             Self::Steady => [8.0, 12.0, 16.0, 20.0],
             Self::Mikiri => [1.0, 2.0, 3.0, 4.0],
-            Self::Gale => [4.0, 6.0, 9.0, 12.0],
+            Self::Gale => [1.0, 2.0, 3.0, 4.0],
             Self::Cocktail => [1.0, 2.0, 3.0, 4.0],
             Self::Bulwark => [3.0, 4.0, 5.0, 6.0],
             Self::Recoil => [10.0, 14.0, 18.0, 25.0],
@@ -247,21 +247,21 @@ impl ArmorPrefix {
             Self::Bubble => "泡盾：持续 15 秒没受到伤害时生成泡状护盾，下一次受到的伤害 -90%".into(),
             Self::Opening => format!("破绽：被你打崩架势的敌人，5 秒内受到的伤害 +{v}%"),
             Self::Rage => format!("怒意：双手持握武器时，造成的伤害 +{v}%，受到的伤害 +{w}%"),
-            Self::Turn => format!("转念：切换握法后的下一次攻击，动作加快 {v}%"),
+            Self::Turn => format!("转念：切换握法后 3 秒内，下一次攻击的物理攻击力 +{v}%"),
             Self::Rally => format!("反扑：受到伤害后的短时间内，攻击敌人能夺回失去的血量（{v}%）"),
             Self::Tattered => format!("残躯：血量低于 40% 时，每失去 10% 血量，受到的伤害 -{v}%"),
-            Self::Execute => format!("处刑：致命一击后的 10 秒内，自身动作加快 {v}%"),
+            Self::Execute => format!("处刑：致命一击后 10 秒内，受到的伤害 -{v}%"),
             Self::BloodDrink => format!("饮血：打倒敌人时回复 {v}% 最大血量 +{w} 点"),
             Self::Desperado => format!("搏命：血量低于 20% 时削韧 +{v}%，低于 10% 时 +{}%", fmt(self.value(tier) * 2.0)),
-            Self::Deft => format!("巧手：弓的拉弦与弩的装填加快 {v}%"),
+            Self::Deft => format!("巧手：弓弩动作期间，精力消耗 -{v}%"),
             Self::Zanshin => format!("残心：见切后 3 秒内，下一次攻击的攻击力与削韧 +{v}%"),
             Self::Crack => format!("碎骨：满蓄力重击的削韧 +{v}%"),
             Self::Composure => format!("余裕：致命一击后回复 {v} 精力、{w} 专注与 {}% 血量", fmt(Self::composure_hp(tier))),
             Self::LastLight => format!("回光：血量低于 10% 时，近战每次命中回复 {v}% 最大血量"),
             Self::Leap => format!("飞鸿：起跳后的 {v} 秒内无敌"),
-            Self::Steady => format!("寸劲：重击蓄力所需的时间缩短 {v}%"),
+            Self::Steady => format!("寸劲：重击蓄力时，受到攻击造成的架势损失 -{v}%"),
             Self::Mikiri => format!("见切：翻滚无敌时擦过敌人的攻击，周围 8 米内的敌人动作减慢 90%，持续 {v} 秒（之后 5 秒不再触发）"),
-            Self::Gale => format!("疾风：移动速度 +{v}%（多件叠加）"),
+            Self::Gale => format!("疾风：移动且未攻击时，精力恢复 +{v}（多件叠加）"),
             Self::Cocktail => {
                 let c = Self::cocktail(tier);
                 format!("鸡尾酒：每 10 秒随机获得一种增益，持续 10 秒（攻击力 +{}% / 受到的伤害 -{}% / 精力恢复 +{} / 每秒回复 {}% 血量 / 每秒回复 {} 专注 / 削韧 +{}%）",
@@ -293,21 +293,21 @@ impl ArmorPrefix {
             Self::Bubble => format!("{n}: After 15 s without taking damage, a bubble reduces the next hit by 90%"),
             Self::Opening => format!("{n}: Enemies whose stance you break take {v}% more damage for 5 s"),
             Self::Rage => format!("{n}: While two-handing, damage dealt +{v}% and damage taken +{w}%"),
-            Self::Turn => format!("{n}: After switching grip, the next attack is {v}% faster"),
+            Self::Turn => format!("{n}: Switching grip grants +{v}% physical attack power to the next attack within 3 s"),
             Self::Rally => format!("{n}: Shortly after taking damage, attacks recover lost HP ({v}%)"),
             Self::Tattered => format!("{n}: Below 40% HP, damage taken -{v}% for every 10% HP lost"),
-            Self::Execute => format!("{n}: For 10 s after a critical hit, all actions are {v}% faster"),
+            Self::Execute => format!("{n}: For 10 s after a critical hit, damage taken -{v}%"),
             Self::BloodDrink => format!("{n}: Defeating an enemy restores {v}% of max HP plus {w}"),
             Self::Desperado => format!("{n}: Poise damage +{v}% below 20% HP, +{}% below 10%", fmt(self.value(tier) * 2.0)),
-            Self::Deft => format!("{n}: Bow draw and crossbow reload {v}% faster"),
+            Self::Deft => format!("{n}: Stamina cost -{v}% during bow and crossbow actions"),
             Self::Zanshin => format!("{n}: Within 3 s of a Mikiri, the next attack gains +{v}% attack and poise damage"),
             Self::Crack => format!("{n}: Fully charged heavy attacks deal +{v}% poise damage"),
             Self::Composure => format!("{n}: A critical hit restores {v} stamina, {w} FP and {}% HP", fmt(Self::composure_hp(tier))),
             Self::LastLight => format!("{n}: Below 10% HP, each melee hit restores {v}% of max HP"),
             Self::Leap => format!("{n}: Invincible for {v} s after jumping"),
-            Self::Steady => format!("{n}: Heavy attack charge time -{v}%"),
+            Self::Steady => format!("{n}: Poise lost to hits -{v}% while charging a heavy attack"),
             Self::Mikiri => format!("{n}: Dodging through an attack during i-frames slows enemies within 8 m by 90% for {v} s (5 s cooldown)"),
-            Self::Gale => format!("{n}: Movement speed +{v}% (stacks across pieces)"),
+            Self::Gale => format!("{n}: Stamina recovery +{v} while moving without attacking (stacks across pieces)"),
             Self::Cocktail => {
                 let c = Self::cocktail(tier);
                 format!("{n}: Every 10 s, gain a random boon for 10 s (attack +{}% / damage taken -{}% / stamina recovery +{} / {}% HP per s / {} FP per s / poise damage +{}%)",

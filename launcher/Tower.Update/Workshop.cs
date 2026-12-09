@@ -44,6 +44,7 @@ namespace Tower.Update
             public string Scope { get; set; } = "gameplay";
             public int ApiVersion { get; set; } = 1;
             public string HtmlUrl { get; set; } = "";
+            public string IconUrl { get; set; } = "";
             public string DownloadUrl { get; set; } = "";
             public string AssetName { get; set; } = "";
             public bool HasManifest { get; set; }
@@ -63,6 +64,7 @@ namespace Tower.Update
             public string Scope { get; set; } = "gameplay";
             public int ApiVersion { get; set; } = 1;
             public string Asset { get; set; } = "";
+            public string Icon { get; set; } = "";
         }
 
         public sealed class InstalledRecord
@@ -143,6 +145,7 @@ namespace Tower.Update
                     Scope = scope == "client_only" ? "client" : scope,
                     ApiVersion = r.TryGetProperty("api_version", out var av) && av.TryGetInt32(out var v) ? v : 1,
                     Asset = Str(r, "asset"),
+                    Icon = Str(r, "icon"),
                 };
             }
             catch (JsonException) { return null; }
@@ -236,6 +239,8 @@ namespace Tower.Update
                 if (m != null)
                 {
                     mod.HasManifest = true;
+                    if (System.Text.RegularExpressions.Regex.IsMatch(m.Icon, @"\A(?:[\w-]+/)*[\w-]+\.(?:png|webp|jpe?g)\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                        mod.IconUrl = manifestUrl.Substring(0, manifestUrl.LastIndexOf('/') + 1) + m.Icon;
                     if (!string.IsNullOrWhiteSpace(m.Id)) mod.ModId = m.Id;
                     if (!string.IsNullOrWhiteSpace(m.Name)) mod.Name = m.Name;
                     if (!string.IsNullOrWhiteSpace(m.Description)) mod.Description = m.Description;

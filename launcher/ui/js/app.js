@@ -25,7 +25,7 @@
     box.className = 'launch-status' + (p.phase === 'failed' ? ' failed' : '') + (!known && p.active ? ' indeterminate' : '');
     box.innerHTML = '<div class="launch-status-head"><strong>' + esc(p.text || '正在启动') + '</strong><span>' +
       Math.floor(seconds / 60) + ':' + ('0' + seconds % 60).slice(-2) + '</span></div>' +
-      '<div class="launch-status-detail">' + esc(p.detail || '请稍候，无需重复启动') + '</div>' +
+      (p.detail ? '<div class="launch-status-detail">' + esc(p.detail) + '</div>' : '') +
       (p.active ? '<div class="launch-status-detail" role="note">' + esc(steamReminder) + '</div>' : '') +
       '<div class="launch-status-track" role="progressbar" aria-label="当前启动阶段" aria-valuemin="0" aria-valuemax="100"' +
       (known ? ' aria-valuenow="' + Math.round(percent) + '"' : '') + '><span style="width:' +
@@ -935,17 +935,27 @@
   var workshopState = { loading: false, error: '', mods: [], query: '', busyRepo: '', topic: 'erdtree-tower-mod' };
 
   function openWorkshop() {
-    workshopState = { loading: true, error: '', mods: [], query: '', busyRepo: '', topic: 'erdtree-tower-mod' };
+    if (document.getElementById('workshopDialog')) return;
+    workshopState = { loading: true, error: '', mods: [], query: '', scope: 'all', busyRepo: '', topic: 'erdtree-tower-mod' };
     closeModal();
-    var backdrop = el('div', 'modal-backdrop');
-    var dlg = el('div', 'set-dialog lobby-dialog');
+    var dlg = el('section', 'ws-page');
     dlg.id = 'workshopDialog';
-    dlg.setAttribute('role', 'dialog');
-    dlg.setAttribute('aria-modal', 'true');
-    dlg.setAttribute('aria-label', '创意工坊');
-    backdrop.appendChild(dlg);
-    document.body.appendChild(backdrop);
-    backdrop.addEventListener('click', function (e) { if (e.target === backdrop) closeModal(); });
+    dlg.setAttribute('aria-labelledby', 'wsTitle');
+    dlg.innerHTML = '<header class="ws-hero"><button class="ws-back" data-ws="close">' + lobbyIcon('back') + '返回主页</button>' +
+      '<h2 id="wsTitle">创意工坊</h2><button class="ws-button ws-local" data-ws="plugins">' + lobbyIcon('package') + '本地插件</button></header>' +
+      '<div class="ws-tools"><div class="ws-filters" role="group" aria-label="扩展分类">' +
+      ['全部扩展','玩法扩展','纯客户端'].map(function (name,i) {
+        return '<button data-ws="filter" data-scope="' + ['all','gameplay','client'][i] + '">' + lobbyIcon(['grid','sword','screen'][i]) + name + '</button>';
+      }).join('') + '</div><label class="ws-search">' + lobbyIcon('search') +
+      '<input id="wsSearch" aria-label="搜索扩展" placeholder="搜索名称、作者或简介…"></label>' +
+      '<button class="ws-button ws-refresh" data-ws="refresh" title="刷新工坊" aria-label="刷新工坊">' + lobbyIcon('refresh') + '</button></div>' +
+      '<div class="ws-results"></div>';
+    document.getElementById('app').appendChild(dlg);
+    dlg.querySelector('.ws-back').focus();
+    dlg.querySelector('#wsSearch').addEventListener('input', function () {
+      workshopState.query = this.value;
+      renderWorkshop();
+    });
     renderWorkshop();
     bridge.workshop.list('');
   }
@@ -954,90 +964,64 @@
     var dlg = document.getElementById('workshopDialog');
     if (!dlg) return;
     var W = workshopState;
+    dlg.querySelector('[data-ws="refresh"]').disabled = W.loading;
     var q = (W.query || '').trim().toLowerCase();
-    var shown = (W.mods || []).filter(function (m) {
-      if (!q) return true;
-      var hay = ((m.name || '') + ' ' + (m.repo || '') + ' ' + (m.author || '') + ' ' + (m.description || '')).toLowerCase();
-      return hay.indexOf(q) >= 0;
+    var shown = W.mods.filter(function (m) {
+      return (W.scope === 'all' || W.scope === (m.scope === 'client' ? 'client' : 'gameplay')) &&
+        [m.name, m.repo, m.author, m.description].join(' ').toLowerCase().indexOf(q) >= 0;
     });
-    var html = '<button class="set-close" data-ws="close" aria-label="关闭">' +
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg></button>' +
-      '<div class="lobby-body" data-view="list">' +
-      '<header class="lobby-head"><div class="lobby-title"><h2>创意工坊</h2>' +
-      '<span class="lobby-en">WORKSHOP / TOPIC: ' + esc(W.topic || 'erdtree-tower-mod') + '</span><span class="lobby-rule"></span></div>' +
-      '<div class="lobby-sub" role="note">自动检索带专属标识 <strong>erdtree-tower-mod</strong> 的 GitHub 爬塔扩展仓库；玩法扩展联机时要求全队版本一致。</div></header>' +
-      '<div style="display:flex;gap:8px;align-items:center;margin:8px 0 12px">' +
-      '<input id="wsSearch" class="lobby-input" style="flex:1" placeholder="搜索扩展名称、作者或简介…" value="' + esc(W.query || '') + '">' +
-      '<button class="btn-ghost" data-ws="refresh"' + (W.loading ? ' disabled' : '') + '>' + (W.loading ? '拉取中…' : '刷新工坊') + '</button>' +
-      '<button class="btn-ghost" data-ws="plugins">本地插件管理</button>' +
-      '</div>';
-
-    if (W.error) {
-      html += '<div class="lobby-error" style="margin-bottom:10px">' + esc(W.error) + '</div>';
+    dlg.querySelectorAll('[data-scope]').forEach(function (btn) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.scope === W.scope));
+    });
+    var html = W.error ? '<p class="ws-error" role="alert">' + esc(W.error) + '</p>' : '';
+    if (!shown.length && !W.error) {
+      html += '<p class="ws-empty">' + (W.loading ? '正在加载扩展…' : W.mods.length ? '没有匹配的扩展' : '暂无公开扩展') + '</p>';
     }
-    if (W.loading && !W.mods.length) {
-      html += '<div class="lobby-empty" style="padding:48px 0;text-align:center;opacity:.8">正在从 GitHub 创意工坊拉取爬塔扩展仓库…</div>';
-    } else if (!shown.length) {
-      html += '<div class="lobby-empty" style="padding:48px 0;text-align:center;opacity:.8">' +
-        (W.mods.length ? '没有匹配的工坊扩展' : '暂未发现带有 erdtree-tower-mod 标识的公开仓库。开发者给仓库打上该 Topic 并发布 Release (.dll / .zip) 即可自动出现在这里。') +
-        '</div>';
-    } else {
-      html += '<div class="lobby-list" style="max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:8px">';
-      shown.forEach(function (m) {
+    shown.forEach(function (m) {
         var busy = W.busyRepo && W.busyRepo.toLowerCase() === (m.repo || '').toLowerCase();
         var scopeTag = m.scope === 'client' ? '纯客户端' : '玩法扩展';
         var ver = m.version ? 'v' + m.version : '未发布版本';
         var canDownload = !!m.downloadUrl;
         var actionBtn = '';
         if (busy) {
-          actionBtn = '<button class="btn-ghost" disabled>安装中…</button>';
+          actionBtn = '<button class="ws-button" disabled>安装中…</button>';
         } else if (m.installed && m.updateAvailable && canDownload) {
-          actionBtn = '<button class="btn-ghost primary" data-ws="install" data-repo="' + esc(m.repo) + '">更新至 ' + esc(ver) + '</button>' +
-            '<button class="btn-ghost" data-ws="uninstall" data-repo="' + esc(m.repo) + '">卸载</button>';
+          actionBtn = '<button class="ws-button ws-primary" data-ws="install" data-repo="' + esc(m.repo) + '">更新至 ' + esc(ver) + '</button>' +
+            '<button class="ws-button" data-ws="uninstall" data-repo="' + esc(m.repo) + '">卸载</button>';
         } else if (m.installed) {
-          actionBtn = '<span style="color:#d8a848;font-size:12px;margin-right:6px">已安装</span>' +
-            '<button class="btn-ghost" data-ws="uninstall" data-repo="' + esc(m.repo) + '">卸载</button>';
+          actionBtn = '<span class="ws-installed">已安装</span>' +
+            '<button class="ws-button" data-ws="uninstall" data-repo="' + esc(m.repo) + '">卸载</button>';
         } else if (canDownload) {
-          actionBtn = '<button class="btn-ghost primary" data-ws="install" data-repo="' + esc(m.repo) + '">一键安装</button>';
+          actionBtn = '<button class="ws-button ws-primary" data-ws="install" data-repo="' + esc(m.repo) + '">安装</button>';
         } else {
-          actionBtn = '<button class="btn-ghost" disabled title="该仓库尚未发布包含 .dll 或 .zip 的 Release">暂无发布包</button>';
+          actionBtn = '<button class="ws-button" disabled title="该仓库尚未发布包含 .dll 或 .zip 的 Release">暂无发布包</button>';
         }
-        html += '<div class="lobby-room" style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;border:1px solid rgba(216,168,72,.22);border-radius:8px;background:rgba(20,17,13,.75)">' +
-          '<div style="min-width:0;flex:1">' +
-            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-              '<strong style="font-size:15px;color:#f5ebd6">' + esc(m.name || m.repo) + '</strong>' +
-              '<span style="font-size:11px;padding:1px 6px;border-radius:4px;background:rgba(216,168,72,.18);color:#e6c478">' + esc(scopeTag) + '</span>' +
-              '<span style="font-size:12px;opacity:.75">' + esc(ver) + '</span>' +
-              '<span style="font-size:12px;opacity:.7">★ ' + esc(String(m.stars || 0)) + '</span>' +
-              '<span style="font-size:12px;opacity:.65">by ' + esc(m.author || '') + '</span>' +
-            '</div>' +
-            '<div style="font-size:12px;opacity:.78;margin-top:4px;word-break:break-word">' + esc(m.description || m.repo) + '</div>' +
-          '</div>' +
-          '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0">' +
-            (m.htmlUrl ? '<button class="btn-ghost" data-ws="open" data-url="' + esc(m.htmlUrl) + '">主页</button>' : '') +
-            actionBtn +
-          '</div></div>';
-      });
-      html += '</div>';
-    }
-    html += '</div>';
-    dlg.innerHTML = html;
-    var input = dlg.querySelector('#wsSearch');
-    if (input) {
-      input.addEventListener('input', function () {
-        workshopState.query = input.value;
-        renderWorkshop();
-        var again = document.getElementById('wsSearch');
-        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
-      });
-    }
+        html += '<article class="ws-card"><div class="ws-cover' + (m.scope === 'client' ? ' ws-client' : '') + '"><span class="ws-scope" title="' +
+          (m.scope === 'client' ? '只在本机生效' : '联机时全队需使用相同版本') + '">' + scopeTag + '</span><span class="ws-emblem">' +
+          lobbyIcon(m.scope === 'client' ? 'screen' : 'sword') + (m.iconUrl ? '<img alt="" src="' + esc(m.iconUrl) + '">' : '') +
+          '</span></div><div class="ws-copy"><div class="ws-name"><strong>' + esc(m.name || m.repo) + '</strong></div>' +
+          (m.description ? '<p>' + esc(m.description) + '</p>' : '') +
+          '<small>' + [m.author, ver, m.stars ? '★ ' + m.stars : ''].filter(Boolean).map(esc).join(' · ') + '</small></div>' +
+          '<div class="ws-actions">' + actionBtn + (m.htmlUrl ? '<button class="ws-link" data-ws="open" data-url="' + esc(m.htmlUrl) + '">主页 ↗</button>' : '') + '</div></article>';
+    });
+    dlg.querySelector('.ws-results').innerHTML = html;
+    dlg.querySelectorAll('.ws-emblem img').forEach(function (img) {
+      img.onerror = function () { img.remove(); };
+      if (img.complete && !img.naturalWidth) img.remove();
+    });
   }
 
   document.addEventListener('click', function (e) {
     var btn = e.target.closest('[data-ws]');
     if (!btn) return;
     var act = btn.getAttribute('data-ws');
-    if (act === 'close') { closeModal(); return; }
+    if (act === 'close') {
+      document.getElementById('workshopDialog').remove();
+      var trigger = document.querySelector('#social .social-workshop, #social [aria-label="创意工坊"]');
+      if (trigger) trigger.focus();
+      return;
+    }
+    if (act === 'filter') { workshopState.scope = btn.dataset.scope; renderWorkshop(); return; }
     if (act === 'refresh') { workshopState.loading = true; workshopState.error = ''; renderWorkshop(); bridge.workshop.list(workshopState.query || ''); return; }
     if (act === 'plugins') { openSettings('plugins'); return; }
     if (act === 'install') { bridge.workshop.install(btn.getAttribute('data-repo')); return; }
@@ -1050,6 +1034,10 @@
      lobbyState.view：'list' 房间列表 | 'host' 开房表单 */
   var lobbyState = { view: 'list', loading: false, error: '', rooms: [], version: '', joining: null, mine: null, query: '' };
   var LOBBY_ICONS = {
+    package: SOCIAL_ICONS['social-workshop'],
+    grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+    sword: '<path d="m7 15 11-11 3-1-1 4L9 18M5 13l6 6M8 16l-5 5"/>',
+    screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-5 0h10"/>',
     party: '<circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6M21 21v-3a6 6 0 0 0-4-5.65"/>',
     bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
@@ -1318,7 +1306,10 @@
   });
 
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') closeModal();
+    if (e.key === 'Escape') {
+      if (document.getElementById('modalMask')) closeModal();
+      else { var back = document.querySelector('.ws-back'); if (back) back.click(); }
+    }
   });
 
   /* ---------------- 初始化 ---------------- */

@@ -104,8 +104,8 @@ static POOLS:LazyLock<Vec<Enemy>>=LazyLock::new(||include_str!("../../scene-asse
     let flag=p.get(5).copied().unwrap_or("");let extra=p.get(6).copied().unwrap_or("");
     assert!(matches!(flag,""|"retired"|"dlc"|"solo"|"party")&&matches!(extra,"")||(matches!(flag,"dlc"|"party")&&matches!(extra,"retired"|"ext")),"Invalid enemy pool flag");
     let model:i32=p[2].parse().unwrap();
-    // c5410 实际是原版野生鹿/羊模型（无攻击能力），保留槽位但停用抽取
-    let mut spec=Enemy{retired:flag=="retired"||extra=="retired"||model==5410,dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],model,p[0].parse().unwrap(),kind)};
+    // 粪金龟、巨型骷髅与无攻击能力的野生动物保留联机槽位，但退出抽取池。
+    let mut spec=Enemy{retired:flag=="retired"||extra=="retired"||matches!(model,4191|4960|5410),dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],model,p[0].parse().unwrap(),kind)};
     // 扩充怪池的变体：第 8、9 列是原版参数行与 AI 行（同一模型的不同武器 / 打法），塔内参数行是 900000000 + 原版行；
     // 没有这两列时与原有怪池相同，用模型号×10000（两种写法对基础行算出的编号一样）
     if let (Some(source),Some(think))=(p.get(7),p.get(8)) {
@@ -526,10 +526,12 @@ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
         }
     }
     assert!(extended.iter().all(|e|map_entities(&vec![*e;if e.kind==NodeKind::Monster {4}else{3}]).is_ok()));
-    // 单人与联机都抽得到每一只扩充敌人（DLC 开启时）
+    // 单人与联机都能抽到现役扩充敌人；退役实体只保留槽位。
     for party in [false,true] {
         let seen:std::collections::HashSet<_>=(1..=3).flat_map(|act|(0..2000u64).flat_map(move|seed|[NodeKind::Monster,NodeKind::Elite].into_iter().flat_map(move|kind|roster_in(kind,seed,seed as usize%24,seed as usize%12,act,party)))).filter(|e|e.extended).map(|e|e.npc).collect();
-        let reachable:std::collections::HashSet<_>=extended.iter().filter(|e|!(e.kind==NodeKind::Elite&&ordinary_strong(e))).map(|e|e.npc).collect();
+        assert!(!seen.contains(&949600050),"giant skeleton rolled in party={party}");
+        assert!(extended.iter().filter(|e|e.model==4191).all(|e|!seen.contains(&e.npc)),"scarab rolled in party={party}");
+        let reachable:std::collections::HashSet<_>=extended.iter().filter(|e|!e.retired&&!(e.kind==NodeKind::Elite&&ordinary_strong(e))).map(|e|e.npc).collect();
         assert!(reachable.is_subset(&seen),"party={party}: {:?}",reachable.difference(&seen).collect::<Vec<_>>());
     }
     for party in [false,true] {for act in 1..=3 {for layer in 0..12 {for seed in 0..200 {
@@ -539,10 +541,12 @@ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
 }
 const SECOND_ACT_ELITES:[i32;3]=[950000056,950000064,950000074];
 fn map_source_act(enemy:&Enemy)->u8 {
+    // 盖乌斯在第三幕抽取，沿用原先烘焙到地图里的第二幕实体。
+    if enemy.kind==NodeKind::Boss&&enemy.npc==950000332 {return 2;}
     if enemy.kind==NodeKind::Elite&&(enemy.act==2&&SECOND_ACT_ELITES.contains(&(enemy.npc-1))||enemy.act==3&&enemy.npc==950000109) {1}else{enemy.act}
 }
 fn encounter_act(e:&Enemy)->u8 {
-    match (e.npc-950000000)/2 {93|94|103=>1,28|32|37|111|114=>2,54|98|144=>3,_=>e.act}
+    match (e.npc-950000000)/2 {93|94|103=>1,28|32|37|111|114=>2,54|98|144|166=>3,_=>e.act}
 }
 fn elite_only(e:&Enemy)->bool {
     static INDICES:LazyLock<std::collections::HashSet<i32>>=LazyLock::new(||include_str!("../../scene-assets/elite-only-bosses.txt").lines().map(|s|s.parse().expect("Invalid elite index")).collect());
@@ -1327,6 +1331,15 @@ mod tests {
         }
     }
     #[test]
+    fn gaius_only_rolls_as_a_third_act_dlc_boss_with_a_valid_map_slot() {
+        for party in [false,true] {for dlc in [false,true] {for act in 1..=3 {
+            let found=(0..BOSSES.len()).find_map(|ordinal|
+                boss_roster_with_dlc(NodeKind::Boss,17,ordinal,act,party,dlc).into_iter().find(|e|e.npc==950000332));
+            assert_eq!(found.is_some(),act==3&&dlc);
+            if let Some(enemy)=found {assert_eq!(map_entities(&[enemy]).unwrap().len(),1);}
+        }}}
+    }
+    #[test]
     fn eligible_encounters_are_reachable_as_boss_and_elite() {
         assert_eq!(BOSSES.len(),172);
         assert_eq!(BOSSES.iter().map(|(id,_)|*id).collect::<std::collections::HashSet<_>>().len(),137);
@@ -1435,8 +1448,8 @@ mod tests {
     #[test]
     fn curated_boss_indices_match_every_draw_with_and_without_dlc() {
         let lists:[&[i32];3]=[&[16,34,39,47,51,55,56,94,103,140,141,167,168],
-            &[96,100,111,114,143,153,154,158,164,165,166,171],
-            &[144,145,146,147,148,149,150,151,152,155,156,157]];
+            &[96,100,111,114,143,153,154,158,164,165,171],
+            &[144,145,146,147,148,149,150,151,152,155,156,157,166]];
         for (i,list) in lists.iter().enumerate(){for dlc in [false,true]{for party in [false,true]{
             let expected:std::collections::BTreeSet<_>=list.iter().copied().filter(|&n|dlc||!BOSSES[n as usize].1.dlc).collect();
             let found=(0..expected.len()).map(|n|{

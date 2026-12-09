@@ -462,6 +462,7 @@ struct Runtime {
     drawing:erdtree_tower::map_drawing::Sync,
     drawing_owner:Option<(u32,i32)>,
     rest_end:super::rest_end::RestEnd,
+    arc_room:Option<((u32,i32),u64,u8,usize)>,
     diagnostics:super::diagnostics::Changes,
     diagnostic_probe:Option<Instant>,
     host_death:HostDeath,
@@ -559,6 +560,7 @@ fn fresh_runtime()->Runtime {
         radahn_probe:None,
         drawing:Default::default(),drawing_owner:None,
         rest_end:Default::default(),
+        arc_room:None,
         diagnostics:Default::default(),
         diagnostic_probe:None,
         host_death:Default::default(),
@@ -1913,12 +1915,17 @@ pub fn tick() {
             let in_active_run=state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Won|Phase::Dead))
                 && !state.hub.as_ref().is_some_and(|h|h.active);
             super::spirit_affixes::set_run_seed(if in_active_run {state.view.run.as_ref().map_or(0,|r|r.spirit_affix_seed())}else{0});
-            super::armor_mechanics::sync(world,in_active_run);
-            super::dark_mechanics::sync_player(world,&active_embers,in_active_run);
+            let mut modifiers=super::inscriptions::current();
+            super::armor_mechanics::sync(world,in_active_run,&mut modifiers);
+            super::dark_mechanics::sync_player(world,&active_embers,in_active_run,&mut modifiers);
+            if let Some(player)=world.main_player.as_mut(){
+                super::inscriptions::sync(&mut player.chr_ins,in_active_run,modifiers);
+            }
             super::dark_mechanics::ensure_neutral_armor();
             super::weapon_mechanics::ensure_weapon_extras();
             super::weapon_mechanics::sync(world,in_active_run);
             super::weapon_bg::ensure_patched();
+            super::random_ashes::disable_rain_gem();
             super::starsurge::debug_tick(world);
             let clear_fx=state.view.travelling||state.view.run.is_none();
             super::frost_shackle::finish_frame(world,clear_fx);
@@ -2021,6 +2028,31 @@ fn tick_locked() {
             && world.main_player.as_ref().is_some_and(|p|runtime.identity==Some((unsafe {p.player_game_data.as_ref()}.character_id,game.save_slot))));
         runtime.archery.sync(world.main_player.as_mut().map(|p|&mut **p),run);
         super::tears::tick(world,runtime.view.run.as_ref().map(|r|r.seed));
+        if !game.warp_requested && game.save_slot >= 0 && let Some(player)=world.main_player.as_mut() {
+            let data=unsafe {player.player_game_data.as_mut()};
+            let owner=(data.character_id,game.save_slot);
+            if runtime.arc_room.is_some_and(|(old,..)|old!=owner) {runtime.arc_room=None;}
+            if runtime.identity==Some(owner) && (runtime.view.run.is_some() || runtime.arc_room.is_some()) {
+                let scope=runtime.view.run.as_ref().and_then(|run|{
+                    let node=match &run.phase {
+                        Phase::Combat{id}|Phase::Node{id}=>Some(*id),
+                        Phase::Map=>run.preparing_combat.or_else(||runtime.travel.as_ref().map(|t|t.0.node))
+                            .or_else(||runtime.room.as_ref().map(|r|r.node)).filter(|id|!run.visited.contains(id)),
+                        Phase::Reward{..}|Phase::Dead|Phase::Won=>None,
+                    };
+                    node.map(|id|(owner,run.seed,run.act,id))
+                });
+                if data.rune_arc_active && (scope.is_none() || runtime.arc_room.is_some() && runtime.arc_room!=scope) {
+                    data.rune_arc_active=false;
+                    data.frontend_flags.set_rune_arc_active(false);
+                    let effects:Vec<_>=player.chr_ins.special_effect.entries().map(|e|e.param_id)
+                        .filter(|id|matches!(id,600|602|603|610|612|613|620|630|640|649|650|651|790)).collect();
+                    for id in effects {player.chr_ins.remove_speffect(id);}
+                    super::log("RUNE_ARC expired at room boundary");
+                }
+                runtime.arc_room=if data.rune_arc_active {scope} else {None};
+            }
+        }
     }
     PLAYER_READY.store(world.main_player.is_some()&&game.save_slot>=0,std::sync::atomic::Ordering::Relaxed);
     // HansFix：调试台发物品不必等开战（营地、准备区、测伤人偶房也能领）。
@@ -2456,7 +2488,7 @@ fn tick_locked() {
     let ember_state=if practice {&state.ember_practice}else{&state.ember_fight};
     // HansFix 固有战技测试：把选中的战技写进测试战灰行（ashes.rs）
     if let Some(player)=world.main_player.as_mut() {super::ashes::borrow_tick(player);super::ashes::tick(player);}
-    if let Some(player)=world.main_player.as_mut(){let greatshield_guard=super::embers::bulwark_guard(player);let light=super::contracts::light_load(unsafe {player.player_game_data.as_ref()});super::contracts::sync(&mut player.chr_ins,contract_run,light);super::elite::sync(&mut player.chr_ins,contract_run);super::passives::sync(&mut player.chr_ins,contract_run);super::law::sync(&mut player.chr_ins,contract_run,state.law_fight.overtime());super::inscriptions::sync(&mut player.chr_ins,contract_run);super::embers::sync(&mut player.chr_ins,contract_run,ember_state,spirit_alive,spirit_link,greatshield_guard);let data=player.player_game_data.as_ptr();if !game.warp_requested&&i32::from(player.current_block_id)!=-1&&state.hub.as_ref().is_none_or(|h|!h.active){super::card_affixes::observe(unsafe {&*data},super::native_talk::shop_menu_open(),super::native_talk::sell_menu_open());}super::starsurge::sync(&mut player.chr_ins,contract_run);super::weapon_glow::sync(&mut player.chr_ins,unsafe {&*data},super::weapon_glow::clock());super::affix_stack::sync(&mut player.chr_ins,unsafe {&*data});}
+    if let Some(player)=world.main_player.as_mut(){let greatshield_guard=super::embers::bulwark_guard(player);let light=super::contracts::light_load(unsafe {player.player_game_data.as_ref()});super::contracts::sync(&mut player.chr_ins,contract_run,light);super::elite::sync(&mut player.chr_ins,contract_run);super::passives::sync(&mut player.chr_ins,contract_run);super::law::sync(&mut player.chr_ins,contract_run,state.law_fight.overtime());super::embers::sync(&mut player.chr_ins,contract_run,ember_state,spirit_alive,spirit_link,greatshield_guard);let data=player.player_game_data.as_ptr();if !game.warp_requested&&i32::from(player.current_block_id)!=-1&&state.hub.as_ref().is_none_or(|h|!h.active){super::card_affixes::observe(unsafe {&*data},super::native_talk::shop_menu_open(),super::native_talk::sell_menu_open());}super::starsurge::sync(&mut player.chr_ins,contract_run);super::weapon_glow::sync(&mut player.chr_ins,unsafe {&*data},super::weapon_glow::clock());super::affix_stack::sync(&mut player.chr_ins,unsafe {&*data});}
     // 处决期间敌人不再无敌，我方照旧无敌（旅程进行中）
     super::throw_guard::sync(world,contract_run.is_some_and(|run|!matches!(run.phase,Phase::Dead|Phase::Won)));
     if let Some(player)=world.main_player.as_mut(){super::legacy_effects::strip(&mut player.chr_ins);}
@@ -4079,7 +4111,9 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
         resource_result(vitals.hp, vitals.max_hp, vitals.fp, vitals.max_fp, &effect)?;
     super::blessings::Blessings::validate(&next.blessings)?;
     if next.elite_buffs!=old.elite_buffs {super::elite::validate()?;}
-    if let Some(id)=item_reward {super::items::check_reward(unsafe {player.player_game_data.as_ref()},id)?;}
+    let arc_claim=matches!(action,Action::Claim(_))&&item_reward==Some(erdtree_tower::rewards::RUNE_ARC);
+    if let Some(id)=item_reward && !(arc_claim&&material_ready) {super::items::check_reward(unsafe {player.player_game_data.as_ref()},id)?;}
+    if arc_claim {item_reward=None;}
     let reforge=if effect.reforge {
         let Phase::Node{id:node}=old.phase else {return Err("当前不在事件节点".into());};
         Some(super::weapons::reforge_target(unsafe {player.player_game_data.as_ref()},&old,node,effect.reforge_upgrade)?)
@@ -4087,8 +4121,8 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
         let Phase::Node{id:node}=old.phase else {return Err("当前不在事件节点".into());};
         Some(super::weapons::furnace_target(unsafe {player.player_game_data.as_ref()},&old,node,effect.furnace_uses)?)
     }else{None};
-    if (sacred_tear||upgrade_stone)&&!material_ready {
-        let item=if upgrade_stone{super::smith::VOUCHER}else{erdtree_tower::elite::TEAR};
+    if (sacred_tear||upgrade_stone||arc_claim)&&!material_ready {
+        let item=if arc_claim{erdtree_tower::rewards::RUNE_ARC&0x0fff_ffff}else if upgrade_stone{super::smith::VOUCHER}else{erdtree_tower::elite::TEAR};
         let data=unsafe {player.player_game_data.as_ref()};
         let path=award_path()?;
         let owner=state.identity.ok_or("角色存档尚未绑定")?;

@@ -444,10 +444,8 @@ pub fn body_line_translations() -> Vec<(String, String)> {
     out
 }
 
-/// 寸劲：重击蓄力时间缩短百分比对应的动画加速倍率（1 / (1 - pct)）
-pub fn quick_charge_rate(tier: u8) -> f32 {
-    let cut = [15.0f32, 22.0, 30.0, 40.0][usize::from(tier.min(3))];
-    1.0 / (1.0 - cut / 100.0)
+pub fn quick_charge_poise_cut(tier: u8) -> f32 {
+    [15.0, 22.0, 30.0, 40.0][usize::from(tier.min(3))]
 }
 /// 飞鸿：起跳后无敌窗口（毫秒）
 pub fn leap_iframe_ms(tier: u8) -> u64 {
@@ -457,13 +455,13 @@ pub fn leap_iframe_ms(tier: u8) -> u64 {
 pub fn giant_slayer_permille(tier: u8, boss: bool) -> u32 {
     if boss { [10, 15, 20, 25][usize::from(tier.min(3))] } else { [15, 22, 30, 40][usize::from(tier.min(3))] }
 }
-/// 转念：切单双持后下一次攻击的动画加速倍率
-pub fn stance_swift_rate(tier: u8) -> f32 {
+/// 转念：切换握法后下一次攻击的物理攻击倍率
+pub fn stance_attack_rate(tier: u8) -> f32 {
     1.0 + [0.15, 0.25, 0.35, 0.45][usize::from(tier.min(3))]
 }
-/// 巧手：弓拉弦与弩装填的动画加速倍率
-pub fn quick_draw_rate(tier: u8) -> f32 {
-    1.0 + [0.15, 0.22, 0.30, 0.40][usize::from(tier.min(3))]
+/// 巧手：弓弩动作期间的耗精降低百分比
+pub fn quick_draw_cost_cut(tier: u8) -> f32 {
+    [15.0, 22.0, 30.0, 40.0][usize::from(tier.min(3))]
 }
 
 fn weapon_pool(spec: WeaponSpec, charged_slash: bool) -> Vec<u32> {

@@ -53,10 +53,29 @@ namespace Tower.Update
                     await gate.WaitAsync(cancel).ConfigureAwait(false);
                     try
                     {
-                        var data = await source.RangeAsync(request.Tag, request.Asset, request.Offset, request.Length, cancel).ConfigureAwait(false);
+                        byte[] data;
+                        if (request.Length > Ranges.MaxRequest)
+                        {
+                            // Coalesce leaves an oversized individual blob in a request of its own.
+                            data = new byte[checked((int)request.Length)];
+                            for (int pos = 0; pos < data.Length;)
+                            {
+                                int length = Math.Min(2 * 1024 * 1024, data.Length - pos);
+                                var part = await source.RangeAsync(request.Tag, request.Asset, request.Offset + pos, length, cancel).ConfigureAwait(false);
+                                if (part.Length != length) throw new IOException("下载分段长度不匹配");
+                                Buffer.BlockCopy(part, 0, data, pos, length);
+                                pos += length;
+                                Interlocked.Add(ref done, length);
+                                report(UpdatePhase.Downloading);
+                            }
+                        }
+                        else
+                        {
+                            data = await source.RangeAsync(request.Tag, request.Asset, request.Offset, request.Length, cancel).ConfigureAwait(false);
+                            Interlocked.Add(ref done, request.Blobs.Sum(b => b.Value.Length));
+                            report(UpdatePhase.Downloading);
+                        }
                         foreach (var blob in request.Blobs) Stage(blob.Key, blob.Value, data, request.Offset);
-                        Interlocked.Add(ref done, request.Blobs.Sum(b => b.Value.Length));
-                        report(UpdatePhase.Downloading);
                     }
                     finally { gate.Release(); }
                 }).ToList();

@@ -73,7 +73,7 @@ pub fn sync(owner:(u32,i32)) {
     let Ok(params)=(unsafe{SoloParamRepository::instance()}) else{return;};
     CATALOG.get_or_init(||erdtree_tower::rewards::CATALOG.iter().filter(|i|i.kind==erdtree_tower::rewards::ItemKind::Armor).filter_map(|item|{
         let row=params.get::<EquipParamProtector>(item.id&0x0fffffff)?;let slot=row.protector_category() as usize;
-        (slot<4).then(||Armor{id:(item.id&0x0fffffff) as i32,slot,name:item.name.into(),icon:row.icon_id_m() as u32})
+        (slot<4).then(||Armor{id:(item.id&0x0fffffff) as i32,slot,name:item.name.into(),icon:super::weapon_bg::appearance_icon(row.icon_id_m()) as u32})
     }).collect());
     let Ok(mut state)=LOOK.lock() else{return;};
     if state.as_ref().is_none_or(|(old,_)|*old!=owner) {

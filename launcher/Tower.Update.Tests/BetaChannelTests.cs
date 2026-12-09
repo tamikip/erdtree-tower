@@ -27,6 +27,33 @@ public sealed class BetaChannelTests : IDisposable
         return m;
     }
 
+    sealed class GitCodeHandler(string latest, string pointer, string stable) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var uri = request.RequestUri!;
+            string body = uri.Host == "api.gitcode.com" ? latest :
+                uri.AbsolutePath.Contains("/download/beta/") ? pointer : stable;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body) });
+        }
+    }
+
+    [Theory]
+    [InlineData(true, true, 141)]
+    [InlineData(true, false, 0)]
+    [InlineData(false, true, 142)]
+    public async Task GitCodeUsesOnlyValidChannels(bool latestIsPreview, bool useBeta, int expected)
+    {
+        var beta = Publish(141, Channels.Beta, "preview");
+        var stable = Publish(142, "", "stable");
+        var latest = JsonSerializer.Serialize(new { tag_name = latestIsPreview ? "beta" : "v142", prerelease = latestIsPreview });
+        using var http = new HttpClient(new GitCodeHandler(latest, JsonSerializer.Serialize(beta), JsonSerializer.Serialize(stable)));
+        var source = HttpReleaseSource.GitCode(http, "tamikip", "erdtree-tower");
+        source.Beta = useBeta;
+        if (expected == 0) await Assert.ThrowsAsync<IOException>(() => source.LatestAsync(default));
+        else Assert.Equal(expected, (await source.LatestAsync(default)).Version);
+    }
+
     [Fact]
     public async Task StablePlayersNeverSeeTheBeta()
     {

@@ -176,7 +176,7 @@ pub struct Blessing {
 }
 
 /// 强化石出现在普通战、精英战奖励里的概率（百分比）
-pub const STONE_CHANCE:u64=15;
+pub const STONE_CHANCE:u64=10;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reward {
     Blessing(BlessingKind),

@@ -193,7 +193,7 @@ fn trait_icon(draw: &DrawListMut<'_>, center: [f32; 2], r: f32, t: &ClassTrait, 
         outline(draw, shape(t.kind, center, r + 5.0 * s), rgba(GOLD, 0.95), 1.6 * s);
     }
     match look {
-        Look::Locked => {
+        Look::Locked if r >= 24.0 * s => {
             // 小锁
             let (lx, ly) = (x + r * 0.52, y + r * 0.50);
             let w = 7.0 * s;
@@ -750,6 +750,8 @@ fn draw_overview(
         let draw = ui.get_window_draw_list();
         // 旗帜：插画 + 底部燕尾
         let (top, bottom) = (216.0, 410.0);
+        draw.add_rect(p(bx, bottom), p(bx + w, 800.0), ImColor32::from_rgba(17, 15, 12, 225)).filled(true).build();
+        draw.add_rect(p(bx, bottom), p(bx + w, 800.0), if selected { rgba(GOLD, 0.62) } else { rgba(MUTED, 0.24) }).thickness(s).build();
         draw.add_rect(p(bx, top), p(bx + w, bottom), rgb([ac[0] / 5, ac[1] / 5, ac[2] / 5], 245)).filled(true).build();
         if crate::oath_art::ready() {
             crate::oath_art::class_art(&draw, ci, p(bx + 4.0, top + 4.0), p(bx + w - 4.0, bottom - 4.0), if selected || hover { 235 } else { 150 }, 1.15);
@@ -770,17 +772,20 @@ fn draw_overview(
             .build();
         drop(draw);
         text(bx + w * 0.5, 452.0, crate::map_ui::class_name(class), if selected { GOLD } else { WHITE }, 0.98, 0.5);
-        text(bx + w * 0.5, 478.0, &format!("熟练度 Lv.{level}"), MUTED, 0.68, 0.5);
+        text(bx + w * 0.5, 478.0, &format!("熟练度 Lv.{level}"), MUTED, 0.78, 0.5);
         // 四层进度：每层三颗，已学点亮
         for tier in 1..=4u8 {
             let ty = 512.0 + f32::from(tier - 1) * 62.0;
             let reached = level >= TIER_LEVELS[usize::from(tier - 1)];
-            text(bx + 10.0, ty + 6.0, ["I", "II", "III", "IV"][usize::from(tier - 1)], if reached { MUTED } else { DIM }, 0.62, 0.0);
+            text(bx + 18.0, ty + 7.0, ["I", "II", "III", "IV"][usize::from(tier - 1)], if reached { GOLD } else { MUTED }, 0.74, 0.5);
             let draw = ui.get_window_draw_list();
+            if tier > 1 {
+                draw.add_line(p(bx + 12.0, ty - 15.0), p(bx + w - 12.0, ty - 15.0), rgba(MUTED, 0.16)).thickness(s).build();
+            }
             for col in 0..3 {
                 let Some(t) = trait_at(class, tier, col) else { continue };
-                let cx = bx + 66.0 + col as f32 * 42.0;
-                trait_icon(&draw, p(cx, ty + 16.0), 13.0 * s, t, look(snapshot, t), false, false, s);
+                let cx = bx + 51.0 + col as f32 * 47.0;
+                trait_icon(&draw, p(cx, ty + 16.0), 18.0 * s, t, look(snapshot, t), false, false, s);
             }
         }
         text(bx + w * 0.5, 764.0, &format!("已学 {learned} / {TRAITS_PER_CLASS}"), if learned > 0 { BOON } else { DIM }, 0.68, 0.5);
@@ -1323,7 +1328,7 @@ fn draw_cores_view(
         } else {
             format!("前 {CORE_SAFE_SLOTS} 格为核心安全槽（无副作用）；第 4、5 格为超载槽，每超载 1 格自身承伤 +{OVERLOAD_DAMAGE_PERCENT}%。")
         };
-        wrapped(ui, p(1138.0, 602.0), 364.0 * s, &ov_tip, if would_overload { OVERLOAD_RED } else { MUTED }, 0.74 * s);
+        wrapped(ui, p(1138.0, 602.0), ox + 1502.0 * s, &ov_tip, if would_overload { OVERLOAD_RED } else { MUTED }, 0.74 * s);
 
         // 按钮 1：锻造 / 升级
         let u_pos = p(1130.0, 666.0);

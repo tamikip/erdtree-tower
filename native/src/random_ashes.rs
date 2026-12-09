@@ -5,7 +5,18 @@ use fromsoftware_shared::FromStatic;
 pub const SHOP_FIRST:u32=9500000;
 /// 原版的“战灰：无技能”（战技 10，原版中文名是占位的“DLC dummy”）：装上后武器没有战技，不能当随机战灰发
 pub const NO_SKILL:i32=30900;
-fn rollable(gem:i32)->bool {gem!=NO_SKILL&&erdtree_tower::dlc::gem_allowed(gem as u32)}
+pub const RADAHN_RAIN_GEM:i32=91169;
+fn rollable(gem:i32)->bool {gem!=NO_SKILL&&gem!=RADAHN_RAIN_GEM&&erdtree_tower::dlc::gem_allowed(gem as u32)}
+
+pub fn disable_rain_gem() {
+    use std::sync::atomic::{AtomicBool,Ordering};
+    static DONE:AtomicBool=AtomicBool::new(false);
+    if DONE.load(Ordering::Relaxed){return;}
+    let Ok(params)=(unsafe{SoloParamRepository::instance_mut()}) else{return;};
+    let Some(gem)=params.get_mut::<EquipParamGem>(RADAHN_RAIN_GEM as u32) else{return;};
+    gem.set_sword_arts_param_id(10);
+    DONE.store(true,Ordering::Relaxed);
+}
 // 原版弓弩兼容池中的射击战灰保留给弓弩，普通武器不再从混合池抽到它们。
 static BOW_ASHES:LazyLock<HashSet<i32>>=LazyLock::new(||include_str!("../../scene-assets/protected-ash-pools.tsv").lines().flat_map(|line|{
     let p:Vec<_>=line.split('\t').collect();
@@ -88,6 +99,8 @@ mod tests {
     }
     #[test]
     fn somber_bow_skills_never_reach_ordinary_weapons() {
+        assert!(!rollable(RADAHN_RAIN_GEM));
+        assert!(PROTECTED.values().all(|gems|!gems.contains(&RADAHN_RAIN_GEM)));
         // 弓类固有战技只留给弓；弩的战技（连射弩的射击）和踢击可以被普通武器抽到，玩家可以在铁匠那换掉
         let bows:Vec<i32>=include_str!("../../scene-builder/somber-ashes.tsv").lines().skip(1).filter_map(|row|{
             let p:Vec<_>=row.split('\t').collect();matches!(p[4],"50"|"51"|"53").then(||p[0].parse().unwrap())

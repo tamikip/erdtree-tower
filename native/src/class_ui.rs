@@ -252,7 +252,7 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
                 drop(draw);
                 text(x0,y0+8.0,&question,fade(gold,k),24.0,0.0);
                 // 联机选召唤师：确认前在确认栏上方给出醒目警告（召唤物在联机里容易引发同步问题、闪退）
-                if ROLES[index].name=="召唤师"&&crate::runtime::in_party() {
+                if ROLES[base_index(index)].name=="召唤师"&&crate::runtime::in_party() {
                     let warning="联机警告：召唤师在联机中容易触发 bug 导致闪退，请慎重选择，并提前告诉队友。";
                     let ww=measure(warning,19.0);let wy=y0-50.0;
                     let draw=ui.get_window_draw_list();

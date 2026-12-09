@@ -403,6 +403,56 @@ public sealed class UpdateTests : IDisposable
 
     static KeyValuePair<string, IReleaseSource> Line(string name, IReleaseSource source) => new(name, source);
 
+    sealed class InlineProgress : IProgress<UpdateProgress>
+    {
+        public readonly List<long> Downloaded = new();
+        public void Report(UpdateProgress progress)
+        {
+            if (progress.Phase == UpdatePhase.Downloading) Downloaded.Add(progress.DoneBytes);
+        }
+    }
+
+    [Fact]
+    public async Task LargeBlobReportsIntermediateProgressAndInstallsVerifiedBytes()
+    {
+        var bytes = new byte[9 * 1024 * 1024];
+        new Random(47).NextBytes(bytes);
+        Release(1, new Dictionary<string, byte[]> { ["atlas.patch"] = bytes }, null);
+        var source = new DirectoryReleaseSource(Path.Combine(root, "releases"));
+        var install = Path.Combine(root, "install");
+        var plan = Planner.Plan(install, await source.LatestAsync(default), HashCache.Load(install));
+        var progress = new InlineProgress();
+        await new Updater(install, source).ApplyAsync(plan, progress, default);
+        Assert.Contains(progress.Downloaded, n => n > 0 && n < plan.DownloadBytes);
+        Assert.Equal(plan.DownloadBytes, progress.Downloaded.Last());
+        Assert.True(bytes.SequenceEqual(File.ReadAllBytes(Path.Combine(install, "atlas.patch"))));
+    }
+
+    sealed class SlowStream : MemoryStream
+    {
+        public SlowStream() : base(new byte[12]) { }
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+        {
+            await Task.Delay(40, token);
+            return Read(buffer, offset, Math.Min(1, count));
+        }
+    }
+
+    sealed class SlowHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new StreamContent(new SlowStream()) });
+    }
+
+    [Fact]
+    public async Task ContinuousHttpReadsCanOutlastTheRouteTimeout()
+    {
+        using var client = new HttpClient(new SlowHandler());
+        var lines = new MultiSource(new[] { Line("test", new HttpReleaseSource(client, "https://example.test")) })
+            { RangeTimeout = TimeSpan.FromMilliseconds(250) };
+        Assert.Equal(12, (await lines.RangeAsync("v1", "pack", 0, 12, default)).Length);
+    }
+
     [Fact]
     public async Task AutoRouteChoosesFasterSameVersionAndFallsBackOnRangeTimeout()
     {

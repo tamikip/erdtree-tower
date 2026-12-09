@@ -1,7 +1,7 @@
 //! 防具主词条的运行时效果（主词条与数值见 src/armor_prefix.rs，特效行见 scene-builder/ArmorPrefixAssets.cs）。
 //! 条件类（血量、握法、蓄力、静默时间、鸡尾酒、壁垒、优雅、乘势、法球）每帧挂上 / 摘下特效；
 //! 事件类（击杀、近战命中、打崩架势、致命一击、反震、坠星、碾压、狂乱共鸣、迸发）在战斗观察里触发；
-//! 动作加速、无敌、碾压去无敌、见切由 dark_mechanics 汇总。只作用于本机玩家。
+//! 无敌、碾压去无敌、见切由 dark_mechanics 汇总。只作用于本机玩家。
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -96,12 +96,9 @@ struct State {
     cocktail_next: Option<Instant>,
     regen_tick: Option<Instant>,
     last_pos: Option<([f32; 3], Instant)>,
-    moving: bool,
     /// 敌人上一帧的（架势值, 血量）：判断是否刚被打崩、刚掉血
     foes: HashMap<usize, (f32, i32)>,
     last_light_at: Option<Instant>,
-    /// 本帧的动作速度倍率（疾风、处刑），由 dark_mechanics 乘进去
-    speed: f32,
     /// 碾压：是否剥夺原版翻滚无敌
     strip_roll: bool,
     // 壁垒 & 反震
@@ -138,7 +135,7 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    f(guard.get_or_insert_with(|| State { speed: 1.0, ..Default::default() }))
+    f(guard.get_or_insert_with(State::default))
 }
 
 /// 身上四件防具的主词条：同一前缀取最高品质；疾风按件数叠加数值
@@ -253,7 +250,7 @@ fn active_ailment_count(repo: Option<&SoloParamRepository>, chr: &ChrIns) -> u8 
 }
 
 /// 每帧同步（游戏线程）：按条件挂上 / 摘下本模块的特效；不在局内时全部摘掉
-pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
+pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtree_tower::inscription::Modifiers) {
     let now = Instant::now();
     let Some(player) = world.main_player.as_mut() else {
         LOCAL_OWNER.store(0, Ordering::Relaxed);
@@ -261,7 +258,6 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
         with(|s| {
             s.applied.clear();
             s.owner = None;
-            s.speed = 1.0;
             s.strip_roll = false;
             s.pulses.clear();
         });
@@ -308,7 +304,6 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
         if s.owner != Some(handle) || !alive {
             *s = State {
                 owner: Some(handle),
-                speed: 1.0,
                 last_hp: hp,
                 last_fp: fp,
                 last_stamina: stamina,
@@ -361,7 +356,7 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
 
         // 致命一击：攻击方投技无敌标记的起落
         if s.crit && !crit_now {
-            if let Some(tr) = t(ArmorPrefix::Execute) { s.execute_until = Some(now + EXECUTE_WINDOW); logs.push(format!("execute haste tier {tr}")); }
+            if t(ArmorPrefix::Execute).is_some() { s.execute_until = Some(now + EXECUTE_WINDOW); }
             if let Some(tr) = t(ArmorPrefix::Composure) {
                 add_stamina += ArmorPrefix::Composure.value(tr) as i32;
                 add_fp += ArmorPrefix::Composure.value2(tr) as i32;
@@ -571,20 +566,21 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
             s.orb_until = None;
         }
 
-        // 疾风：移动中加快动作；处刑：致命一击后加快
+        // 疾风与处刑通过原生特效结算。
         let moved = s.last_pos.is_some_and(|(p, at)| {
             let dt = now.duration_since(at).as_secs_f32().max(1e-3);
             let d = ((pos[0] - p[0]).powi(2) + (pos[2] - p[2]).powi(2)).sqrt();
             d / dt > 0.8
         });
         s.last_pos = Some((pos, now));
-        s.moving = moved;
-        let mut speed = 1.0f32;
-        if gale > 0.0 && moved && !attacking { speed *= 1.0 + gale / 100.0; }
-        if let Some(tr) = t(ArmorPrefix::Execute) && s.execute_until.is_some_and(|u| now < u) {
-            speed *= 1.0 + ArmorPrefix::Execute.value(tr) / 100.0;
-        }
-        s.speed = speed;
+        if alive && in_active_run {
+            if moved && !attacking { modifiers.stamina_recover += gale as i32; }
+            if let Some(tr) = t(ArmorPrefix::Execute) && s.execute_until.is_some_and(|u| now < u) {
+                let rate = 1.0 - ArmorPrefix::Execute.value(tr) / 100.0;
+                modifiers.phys_taken_rate *= rate;
+                modifiers.elem_taken_rate *= rate;
+            } else { s.execute_until = None; }
+        } else { s.execute_until = None; }
         s.last_fp = fp;
         s.last_stamina = stamina;
         s.last_anim = anim_id;
@@ -625,11 +621,6 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
 fn current_anim(chr: &ChrIns) -> i32 {
     let t = &chr.modules.time_act;
     t.anim_queue.get(t.read_idx as usize).map_or(-1, |a| a.anim_id)
-}
-
-/// 疾风、处刑的动作速度倍率
-pub fn speed_mult() -> f32 {
-    with(|s| s.speed)
 }
 
 /// 碾压：是否剥夺原版翻滚无敌帧
