@@ -644,8 +644,16 @@ namespace Tower.Launcher
 
         bool IsInstalled(InstallState? state) => state != null || File.Exists(Path.Combine(paths.InstallDir, "Start-Tower.ps1"));
 
-        static string Label(ReleaseManifest release) => (release.UpdateKind == "launcher" && release.LauncherVersion.Length > 0
-            ? "启动器 " + release.LauncherVersion : Versions.PlayerLabel(release.DisplayVersion)) + (release.Beta ? " 抢先测试版" : "");
+        static string PackageLabel(int build, string display, bool beta)
+        {
+            if (beta && (build == 141 || build == 142)) return "2.6.0 Beta 3";
+            if (beta && (build == 138 || build == 139)) return "2.6.0 Beta 2";
+            return Versions.PlayerLabel(display) + (beta ? " 抢先测试版" : "");
+        }
+
+        static string Label(ReleaseManifest release) => release.UpdateKind == "launcher" && release.LauncherVersion.Length > 0
+            ? "启动器 " + release.LauncherVersion + (release.Beta ? " 抢先测试版" : "")
+            : PackageLabel(release.Version, release.DisplayVersion, release.Beta);
 
         static string LauncherVersionLabel(InstallState? state)
         {
@@ -653,7 +661,7 @@ namespace Tower.Launcher
             return !string.IsNullOrEmpty(state?.LauncherVersion) && state!.LauncherVersion != current
                 ? current + "（已安装 " + state.LauncherVersion + "，重启生效）" : current;
         }
-        static string Label(InstallState state) => Versions.PlayerLabel(state.DisplayVersion) + (state.Channel == Channels.Beta ? " 抢先测试版" : "");
+        static string Label(InstallState state) => PackageLabel(state.Version, state.DisplayVersion, state.Channel == Channels.Beta);
         string PackageVersion(InstallState? state) => state != null ? Label(state) : IsInstalled(state) ? "开发版（未发布）" : "未安装";
 
         // ---------------- 检查与安装更新 ----------------
