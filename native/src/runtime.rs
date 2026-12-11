@@ -486,6 +486,8 @@ struct Runtime {
     ashes_checked: Option<Instant>,
     /// 召唤师胜利后的一小段时间：召唤物离场后才变成“用掉”的骨灰也补回，而不是清理掉
     ash_guard: Option<Instant>,
+    /// 这一批骨灰返还第一次没确认的时间：超过 ASH_REFUND_STALL 仍没确认就放弃，不让一项坏单卡住之后整局的骨灰记账
+    ash_refund_stalled: Option<Instant>,
     ash_tracking:bool,
     ash_before:Vec<(u32,u32)>,
     ash_refunds:Vec<super::spirits::refund::Refund>,
@@ -579,6 +581,7 @@ fn fresh_runtime()->Runtime {
         hub_failed: None,
         ashes_checked: None,
         ash_guard: None,
+        ash_refund_stalled: None,
         ash_tracking:false,
         ember_notice:Default::default(),
         ash_before:vec![],
@@ -1698,7 +1701,7 @@ fn return_suspended_to_hub(state:&mut Runtime,world:&mut WorldChrMan,game:&mut G
     state.rest_end=Default::default();state.host_death=Default::default();state.party_death=Default::default();
     state.event_start=None;state.survival_engaged=None;state.descent=None;state.stormveil=None;state.chariot_clock=None;let _=clear_chariot();
     super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);
-    super::seamless_revival::cancel();super::spirits::refund::close();state.ash_tracking=false;state.ash_guard=None;state.ash_refunds.clear();state.ash_revival_refund=false;state.twin_refund=None;
+    super::seamless_revival::cancel();super::spirits::refund::close();state.ash_tracking=false;state.ash_guard=None;state.ash_refund_stalled=None;state.ash_refunds.clear();state.ash_revival_refund=false;state.twin_refund=None;
     super::spirits::prepare_warp(world,"suspend_to_hub");
     state.suspension.returning=true;state.suspension.committed=Some(Instant::now());state.suspension.requested=false;
     game.save_requested=true;
@@ -2635,12 +2638,18 @@ fn tick_locked() {
         state.ashes_checked=Some(Instant::now());
         if state.ash_guard.is_some() {
             match super::spirits::refund::pump(player_data,&mut state.ash_refunds) {
-                Ok(true)=>{super::log(format!("ASH_GROUP all refunds confirmed: {:?}",state.ash_refunds));state.ash_refunds.clear();state.ash_guard=None;state.ash_revival_refund=false;},
-                Ok(false)=>{},
+                Ok(true)=>{super::log(format!("ASH_GROUP all refunds confirmed: {:?}",state.ash_refunds));state.ash_refunds.clear();state.ash_guard=None;state.ash_revival_refund=false;state.ash_refund_stalled=None;},
+                Ok(false)=>{
+                    let since=*state.ash_refund_stalled.get_or_insert_with(Instant::now);
+                    if since.elapsed()>=ASH_REFUND_STALL {
+                        super::log(format!("ASH_GROUP refunds unconfirmed after {}s, giving up so later fights keep tracking: {:?}",ASH_REFUND_STALL.as_secs(),state.ash_refunds));
+                        state.ash_refunds.clear();state.ash_guard=None;state.ash_revival_refund=false;state.ash_refund_stalled=None;
+                    }
+                },
                 Err(error)=>super::log_repeating(format!("Spirit ash refund failed: {error}")),
             }
         } else {
-            state.ash_guard=None;
+            state.ash_guard=None;state.ash_refund_stalled=None;
             if let Err(error)=super::loadout::clear_spent_ashes(player_data){super::log_repeating(error);}
         }
     }
@@ -6155,6 +6164,8 @@ fn tick_stormveil(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Resu
     report(state,"挑战完成，请确认本次获得的护符赐福。");Ok(())
 }
 
+/// 骨灰返还发出后最多等这么久确认（正常 0.5 秒内就到）
+const ASH_REFUND_STALL:Duration=Duration::from_secs(30);
 fn start_descent(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan,mut run:Run)->Result<(),String> {
     let (hp,fp)={
         let player=world.main_player.as_ref().ok_or("角色尚未加载")?;

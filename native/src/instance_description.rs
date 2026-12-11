@@ -552,6 +552,10 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if raw.is_null() || query < 0 {
         return raw;
     }
+    // 余烬物品的名字与说明按当前余烬数据重写（文本包里是生成时的旧数值）
+    if let Some(text) = super::ember_notice::item_text_hook(query, raw) {
+        return text;
+    }
     let id = query as u32;
     if let Some(seed) = super::spirit_affixes::active_seed()
         && erdtree_tower::spirit_affixes::spirit_base_id(id).is_some()

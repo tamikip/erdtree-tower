@@ -19,9 +19,19 @@ fn take_pending(pending:&mut Vec<(u32,u32)>,goods:u32,mut quantity:u32)->u32 {
     pending.retain(|(_,left)|*left>0);
     quantity
 }
+/// 骨灰随身最多持有 1 个（EquipParamGoods.maxNum，骨灰类 8400 种全是 1）
+const ASH_CAP:u32=1;
 impl Refund {
-    fn grant(&self,current:u32)->Option<u32>{(!self.confirmed&&self.target.is_none()&&current<=self.post_spend_max).then_some(self.quantity)}
-    fn requested(&mut self,current:u32){self.target=Some(current.saturating_add(self.quantity));}
+    /// 消耗已经落到背包后才发；发放量不超过随身上限还能装下的数量。
+    /// 背包里已经有这只骨灰（例如战斗中捕灵又抓到同一种）时没有可发的，直接算完成——
+    /// 原来照样发一个、等背包变成 2 个，永远等不到，整批确认卡住，之后整局的骨灰都不再记账退还。
+    fn grant(&mut self,current:u32)->Option<u32>{
+        if self.confirmed||self.target.is_some()||current>self.post_spend_max {return None;}
+        let quantity=self.quantity.min(ASH_CAP.saturating_sub(current));
+        if quantity==0 {self.confirmed=true;return None;}
+        Some(quantity)
+    }
+    fn requested(&mut self,current:u32,quantity:u32){self.target=Some(current.saturating_add(quantity));}
     fn confirm(&mut self,current:u32){if self.target.is_some_and(|target|current>=target){self.confirmed=true;}}
 }
 impl Ledger {
@@ -214,7 +224,7 @@ pub(crate) fn pump(data:&mut eldenring::cs::PlayerGameData,plan:&mut [Refund])->
     for chunk in grants.chunks(2) {
         let items:Vec<_>=chunk.iter().map(|&(index,_,quantity)|((0x40000000|plan[index].goods) as i32,quantity as i32,-1)).collect();
         super::super::items::give(&items)?;
-        for &(index,current,quantity) in chunk {let refund=&mut plan[index];refund.requested(current);
+        for &(index,current,quantity) in chunk {let refund=&mut plan[index];refund.requested(current,quantity);
             super::super::log(format!("ASH_GROUP refund requested goods={} quantity={quantity} target={:?}",refund.goods,refund.target));}
     }
     Ok(plan.iter().all(|r|r.confirmed))
@@ -298,7 +308,7 @@ mod tests {
         let mut ledger=Ledger{inventory:vec![(212000,1)],..Default::default()};
         ledger.accept(usage(212000,&[],212000));
         ledger.observe(&[member(1,212000,true),member(2,212000,true)],false,Instant::now());
-        let refunds=ledger.settle();
+        let mut refunds=ledger.settle();
         assert_eq!(refunds.len(),1);
         assert_eq!((refunds[0].goods,refunds[0].quantity),(212000,1),"one ash, not two skeletons");
         assert_eq!(refunds[0].grant(0),Some(1));
@@ -351,7 +361,15 @@ mod tests {
     #[test]fn cleanup_grace_never_resurrects_an_observed_dead_group(){let start=Instant::now();let mut l=two();l.observe(&[member(1,10,true),member(3,20,true)],false,start);l.observe(&[member(1,10,false),member(3,20,true)],false,start+Duration::from_millis(10));l.observe(&[],true,start+Duration::from_millis(20));let p=l.settle();assert_eq!(p.len(),1);assert_eq!(p[0].goods,200);}
     #[test]fn vanished_group_without_cleanup_and_unrelated_members_are_not_refunded(){let mut l=two();let start=Instant::now();l.observe(&[member(1,10,true)],false,start);l.observe(&[member(99,99,true)],false,start+Duration::from_millis(10));assert!(l.settle().is_empty());}
     #[test]fn delayed_first_group_members_keep_their_buddy_param_identity(){let mut l=two();l.observe(&[member(1,10,false),member(2,10,false),member(3,20,false),member(4,10,true)],false,Instant::now());let p=l.settle();assert_eq!(p.len(),1);assert_eq!(p[0].goods,100);}
-    #[test]fn async_refund_waits_for_both_consumptions_and_never_grants_twice(){let mut r=Refund{goods:100,quantity:2,post_spend_max:0,target:None,confirmed:false};assert_eq!(r.grant(1),None);assert_eq!(r.grant(0),Some(2));r.requested(0);assert_eq!(r.grant(0),None);r.confirm(1);assert!(!r.confirmed);r.confirm(2);assert!(r.confirmed);assert_eq!(r.grant(0),None);}
+    #[test]fn async_refund_waits_for_consumption_and_never_grants_twice(){let mut r=Refund{goods:100,quantity:1,post_spend_max:0,target:None,confirmed:false};assert_eq!(r.grant(1),None,"consumption not landed yet");assert_eq!(r.grant(0),Some(1));r.requested(0,1);assert_eq!(r.grant(0),None);r.confirm(0);assert!(!r.confirmed);r.confirm(1);assert!(r.confirmed);assert_eq!(r.grant(0),None);}
+    #[test]fn refund_never_exceeds_the_one_ash_carry_limit(){
+        // 战斗中捕灵又拿到同一只骨灰：账本战前 2（1 + 捕获 1）、用掉 1，背包里已有 1 → 不再发，直接完成（玩家日志 target=Some(2) 卡死）
+        let mut r=Refund{goods:201014,quantity:1,post_spend_max:1,target:None,confirmed:false};
+        assert_eq!(r.grant(1),None);assert!(r.confirmed,"already holding the ash: nothing to give, settled");
+        // 两组同名骨灰都活着（quantity 2）也只发到上限
+        let mut r=Refund{goods:100,quantity:2,post_spend_max:0,target:None,confirmed:false};
+        assert_eq!(r.grant(0),Some(1));r.requested(0,1);r.confirm(1);assert!(r.confirmed);
+    }
     #[test]fn separate_inventory_entries_are_counted_and_unknown_goods_cannot_be_refunded(){let mut l=Ledger{inventory:vec![(100,1),(100,1)],..Default::default()};l.accept(usage(999,&[],10));assert!(l.uses.is_empty());l.accept(usage(100,&[],10));l.accept(usage(100,&[1],10));l.accept(usage(100,&[1,2],10));assert_eq!(l.uses.len(),2);l.observe(&[member(1,10,true),member(2,10,true)],false,Instant::now());assert_eq!(l.settle()[0].quantity,2);assert_eq!(count(&[(100,1),(100,1)],100),2);}
     #[test]
     fn rejected_summon_refunds_mid_fight_acquisitions_without_over_refunding_stacks() {

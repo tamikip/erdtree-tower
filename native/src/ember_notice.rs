@@ -21,6 +21,65 @@ impl Notice {
 }
 
 pub const GOODS_BASE:u32=9900000;
+/// 商店卖的余烬收据物品编号（显示物品编号 & 0x7FFFFF），文本复制自显示物品
+const RECEIPT_BASE:u32=GOODS_BASE&0x7fffff;
+
+/// 余烬物品（显示物品 9900000+序号，商店收据同序号）的名字与说明：文本包里是 ember-pickup-patch 生成时的文字，
+/// 余烬数值改了以后（如仿身泪滴的替身 30% → 50%）就对不上了。显示时按当前余烬数据重写，语言按原文判断
+/// （文本包跟游戏语言走，不一定和爬塔界面语言相同）。没变时返回 None。
+pub fn item_text(query:u32,original:&str)->Option<String> {
+    use erdtree_tower::localization::{to_traditional,translate_en};
+    let index=if (GOODS_BASE..GOODS_BASE+64).contains(&query) {query-GOODS_BASE}
+        else if (RECEIPT_BASE..RECEIPT_BASE+64).contains(&query) {query-RECEIPT_BASE} else {return None};
+    let ember=Ember::ALL.into_iter().find(|e|e.index() as u32==index)?;
+    if original.trim().is_empty() {return None;}
+    let text=if let Some(prefix)=["余烬：","餘燼：","Embers: "].iter().position(|p|original.starts_with(p)) {
+        let name=ember.name();
+        match prefix {0=>format!("余烬：{name}"),1=>format!("餘燼：{}",to_traditional(name)),_=>format!("Embers: {}",translate_en(name))}
+    } else {
+        let effect=ember.effect();
+        let cjk=original.chars().any(|c|('\u{3400}'..='\u{9fff}').contains(&c));
+        if !cjk {translate_en(&effect).into_owned()}
+        else if to_traditional(original)==original {to_traditional(&effect).into_owned()}
+        else {effect}
+    };
+    (text!=original).then_some(text)
+}
+
+/// `item_text` 的文本钩子版：读原生 UTF-16，结果按（编号，原文地址）缓存
+pub fn item_text_hook(query:i32,raw:*const u16)->Option<*const u16> {
+    let query=u32::try_from(query).ok()?;
+    if !(GOODS_BASE..GOODS_BASE+64).contains(&query)&&!(RECEIPT_BASE..RECEIPT_BASE+64).contains(&query) {return None;}
+    static CACHE:std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(u32,usize),Option<Box<[u16]>>>>>=std::sync::LazyLock::new(Default::default);
+    let mut cache=CACHE.lock().ok()?;
+    let entry=cache.entry((query,raw as usize)).or_insert_with(|| {
+        let len=(0..8192).position(|i|unsafe {*raw.add(i)==0})?;
+        let original=String::from_utf16_lossy(unsafe {std::slice::from_raw_parts(raw,len)});
+        item_text(query,&original).map(|t|t.encode_utf16().chain([0]).collect())
+    });
+    entry.as_ref().map(|t|t.as_ptr())
+}
+
+#[cfg(test)]
+mod item_text_tests {
+    use super::*;
+    #[test]
+    fn stale_ember_item_text_follows_current_values_in_each_language() {
+        use erdtree_tower::localization::{to_traditional,translate_en};
+        let id=GOODS_BASE+Ember::SpiritLink.index() as u32;
+        let stale="召唤物在场时\n你受到伤害的 30%\n改由召唤物承受";
+        assert_eq!(item_text(id,stale).as_deref(),Some(Ember::SpiritLink.effect().as_str()));
+        assert_eq!(item_text(id,&to_traditional(stale)).unwrap(),to_traditional(&Ember::SpiritLink.effect()));
+        assert_eq!(item_text(id,"While spirits are summoned\nThey take 30%\nof your incoming damage instead").unwrap(),translate_en(&Ember::SpiritLink.effect()));
+        // 商店收据同样处理；已经是最新文字时不改；名字条目按名字重写
+        assert!(item_text(RECEIPT_BASE+Ember::SpiritLink.index() as u32,stale).is_some());
+        assert_eq!(item_text(id,&Ember::SpiritLink.effect()),None);
+        assert_eq!(item_text(id,"余烬：旧名字").unwrap(),format!("余烬：{}",Ember::SpiritLink.name()));
+        // 范围外、空文字不处理
+        assert_eq!(item_text(GOODS_BASE-1,stale),None);
+        assert_eq!(item_text(id,""),None);
+    }
+}
 const ICON_BASE:u16=65000;
 
 #[repr(C)]
