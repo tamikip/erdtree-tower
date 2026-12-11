@@ -66,6 +66,7 @@ fn custom_buddy_item(param:i32)->Option<u32> {
 /// 每帧（游戏任务线程）：攻击立刻爆条开着时压低全部敌人的韧性；菜单打开时记下最近那个敌人的韧性。只看敌人，不动玩家、队友与召唤物
 pub fn tick_enemies(world:&mut eldenring::cs::WorldChrMan) {
     crate::gesture_trace::tick(world);
+    crate::deadeye_lab::poll_hits(world);
     if enabled(){trace_custom_spirits(world);}
     let (open,instant)=(OPEN.load(Ordering::Relaxed),INSTANT_BREAK.load(Ordering::Relaxed));
     if !enabled()||!open&&!instant {return;}
@@ -261,6 +262,7 @@ impl Menu {
                     }
                 }
                 if let Some(_tab)=ui.tab_item("场地") {arenas(ui,run);}
+                if let Some(_tab)=ui.tab_item("死瞳实验") {crate::deadeye_lab::draw(ui);}
             }
         });
         if !keep {OPEN.store(false,Ordering::Relaxed);}

@@ -28,6 +28,8 @@ fn buildup_target(row:&mut SP_EFFECT_PARAM_ST) {
     // ChrIns::apply_speffect uses the recipient as its own source, unlike a weapon hit.
     row.set_effect_target_self_target(true);
 }
+/// 百毒淬羽的异常积累（0 中毒、1 猩红腐败、2 出血、3 冻伤，各 BUILDUP 点）；死瞳的交错的箭羽也用
+pub(crate) fn venom_buildup(chr:&mut ChrIns,kind:u8) {if let Some(effect)=venom_effect(kind) {apply_buildup(chr,effect);}}
 fn apply_buildup(chr:&mut ChrIns,effect:i32) {
     if !matches!(effect,BLOOD|FROST|POISON|ROT) {return;}
     let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return;};

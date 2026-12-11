@@ -348,6 +348,15 @@ pub fn search_items(query:&str,limit:usize)->Vec<(u32,String)> {
         ||alternate_pinyin_matches(&d.name,&key,false)||alternate_pinyin_matches(&d.name,&key,true)
         ||alternate_pinyin_matches(&d.info,&key,false)||alternate_pinyin_matches(&d.info,&key,true)))
         .map(|(id,d)|(*id,format!("{}　{}",d.name,d.info.replace("\\n","　").replace('\n',"　")))).collect();
+    // HansFix：战灰（EquipParamGem，物品编号 0x80000000|行号）不在奖励表里，单独从随机战灰说明表补进搜索结果
+    for line in include_str!("../../scene-assets/random-ash-details.tsv").lines() {
+        let mut p=line.splitn(3,'\t');
+        let (Some(gem),Some(name),Some(info))=(p.next().and_then(|g|g.parse::<u32>().ok()),p.next(),p.next()) else{continue};
+        let full=format!("战灰：{name}");
+        if full.contains(query)||info.contains(query)||alternate_pinyin_matches(name,&key,false)||alternate_pinyin_matches(name,&key,true) {
+            hits.push((0x80000000|gem,format!("{full}　{}",info.replace("\\n","　"))));
+        }
+    }
     hits.sort_by_key(|(id,_)|*id);hits.truncate(limit);hits
 }
 #[test]
@@ -403,6 +412,7 @@ const EXTRA_ICONS:u32=990100;
 fn card_icon(run:&Run,reward:&Reward)->Option<u32> {
     if let Reward::Ember(ember)=reward {return ember_icon(*ember);}
     if let Reward::CustomEmber(id)=reward {return custom_ember_icon(id);}
+    if let Reward::Ammo(id)=reward {return erdtree_tower::rewards::ammo_icon(*id);}
     let extra=match reward {Reward::UpgradeWeapon=>Some(0),Reward::FlaskCapacity=>Some(1),Reward::MemorySlot=>Some(2),Reward::Gold(_)=>Some(3),Reward::UpgradeStone=>Some(4),_=>None};
     if let Some(index)=extra {return Some(EXTRA_ICONS+index);}
     let id=match reward {Reward::StarStream=>Some(0x40000000|4200),_=>item_id(run,reward)};
@@ -845,6 +855,7 @@ impl Panel {
                         ||("余烬",id.clone(),"插件扩展余烬".into()),
                         |e|("余烬",e.name,e.effect),
                     ),
+                    Reward::Ammo(id)=>{let (name,info)=erdtree_tower::rewards::ammo(*id).unwrap_or(("弹药",""));("弹药",format!("{name} ×{}",erdtree_tower::rewards::AMMO_QUANTITY),info.replace(" · ","\n"))},
                 };
                 let tier=quality(run,reward);
                 // 余烬：卡面与名字按余烬的品质着色，类别写成“余烬 · 品质”，外加一圈余火色的外框，和普通奖励区分开
@@ -897,7 +908,7 @@ impl Panel {
                 if let Some(texture)=card_icon(run,reward).and_then(|icon|self.icon(icon)) {
                     let side=175.0*scale;ui.get_window_draw_list().add_image(texture,[x+(width-side)*0.5,y+91.0*scale],[x+(width+side)*0.5,y+266.0*scale]).col(ImColor32::from_rgba(255,255,255,a8(1.0))).build();
                 } else {
-                    center(ui,x+width*0.5,y+145.0*scale,match reward {Reward::UpgradeWeapon=>"强化",Reward::FlaskCapacity=>"圣杯",Reward::MemorySlot=>"记忆",Reward::StarStream=>"星流",_=>"卢恩"},gold);
+                    center(ui,x+width*0.5,y+145.0*scale,match reward {Reward::UpgradeWeapon=>"强化",Reward::FlaskCapacity=>"圣杯",Reward::MemorySlot=>"记忆",Reward::StarStream=>"星流",Reward::Ammo(_)=>"弹药",_=>"卢恩"},gold);
                 }
                 // 物品名与余烬名用标题字体：传说整名金色流光，其他品质的前缀带特效；其他奖励保持原样
                 if !ember&&!matches!(reward,Reward::Item(_)) {

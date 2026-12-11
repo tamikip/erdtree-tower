@@ -211,5 +211,10 @@
   "战斗中也显示光环（可能挡住部分视野）": "Aura shown in combat (may block part of the view)",
   "战斗中自动隐藏光环": "Aura hidden automatically in combat",
   "开": "On",
-  "关": "Off"
+  "关": "Off",
+  "死瞳": "Deadeye",
+  "弓箭 · 标记引爆": "Archery · Mark & Detonate",
+  "射箭更快，射击不消耗弹药。手里有瞳时拉满弓蓄力：2 秒强化这一箭，3 秒再强化（射出消耗 1 枚瞳）。大弓也能使用连续射击与宿灵射击。": "Shoot faster; shots consume no ammunition. While holding Eyes, hold a full draw: after 2 seconds this arrow is empowered, after 3 seconds it is empowered further (firing it spends 1 Eye). Greatbows can also use Barrage and Enchanted Shot.",
+  "黑弓、死瞳匕首、箭与毒蛇箭、亡骨面具与黑夜骑兵铠甲": "Black Bow, Deadeye Dagger, Arrows and Serpent Arrows, Skeletal Mask and Night's Cavalry Armor",
+  "弓、长弓、大弓、匕首": "Light bows, bows, greatbows, daggers"
 }

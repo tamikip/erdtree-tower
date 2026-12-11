@@ -188,3 +188,6 @@ emblems-shatter.png prompt (transparent background):
 Production game UI icon on a truly transparent background. Square image with ONE single emblem centered with generous empty transparent padding, no frame, no backdrop. The emblem is a round medallion-like sigil, straight-on flat orthographic, no perspective. Style: premium restrained dark fantasy, Elden Ring inspired, antique gold fine line engraving with a single glowing ember accent color, carved on a small charcoal black weathered metal disc with a thin gold rim; subtle warm inner glow like a smoldering coal, never cartoonish, never glossy plastic. Absolutely NO text, letters, runes, numbers, labels or watermarks.
 Subject: shattering frost and blood: a block of jagged ice encasing a clawed wound, splitting apart with sharp cracks as a burst of crimson blood erupts from inside, frost shards and red droplets scattering outward, ember accent icy blue clashing with crimson.
 Identical style, rim, disc size and lighting to an existing set of ember emblems so it reads as part of the set. Transparent canvas outside the disc.
+
+emblems-deadeye.png（死瞳专属余烬 990051–990059：铁簇的重量、交错的箭羽、轻弦、鹰隼跃射、命定之瞳、静默之瞳、循迹箭羽、羽落之身、无尽箭筒）：
+Hans 提供的 9 张单图（ELDEN RING\余烬图标\死瞳余烬\<余烬名>.png，分辨率不一），各自裁去透明边、补成正方形、缩到 480×480，按上面的顺序排进 1536×1536 的 3 列 × 3 行图集（每格 512，留 16 像素边）；再运行 python scene-builder/ember_art.py scene-assets。

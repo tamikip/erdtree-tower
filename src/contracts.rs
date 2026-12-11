@@ -3,13 +3,13 @@ use crate::{Class,RuleResult};
 use crate::rewards::ItemKind;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
-pub enum Kind {Steel,Breaker,Combo,Guard,Mystic,Hunter,Execution,Feather,Blood,Ascetic}
+pub enum Kind {Steel,Breaker,Combo,Guard,Mystic,Hunter,Execution,Feather,Blood,Ascetic,Hawkeye}
 impl Kind {
-    pub const ALL:[Self;10]=[Self::Steel,Self::Breaker,Self::Combo,Self::Guard,Self::Mystic,Self::Hunter,Self::Execution,Self::Feather,Self::Blood,Self::Ascetic];
+    pub const ALL:[Self;11]=[Self::Steel,Self::Breaker,Self::Combo,Self::Guard,Self::Mystic,Self::Hunter,Self::Execution,Self::Feather,Self::Blood,Self::Ascetic,Self::Hawkeye];
     pub fn name(self)->&'static str {match self {
         Self::Steel=>"蓄力之誓",Self::Breaker=>"凌空之誓",Self::Combo=>"连击之誓",
         Self::Guard=>"坚盾之誓",Self::Mystic=>"秘法之誓",Self::Hunter=>"猎手之誓",
-        Self::Execution=>"处刑之誓",Self::Feather=>"轻羽之誓",Self::Blood=>"血契之誓",Self::Ascetic=>"苦修之誓",
+        Self::Execution=>"处刑之誓",Self::Feather=>"轻羽之誓",Self::Blood=>"血契之誓",Self::Ascetic=>"苦修之誓",Self::Hawkeye=>"鹰眼之誓",
     }}
     /// 选誓约卡片上显示的增益：就是 I 级的实际数值（原先是一套旧的固定文案，数值早就对不上）
     pub fn boon(self)->String {self.boon_at(1)}
@@ -25,6 +25,7 @@ impl Kind {
         Self::Feather=>"装备重量低于最大负重的 30% 时获得增益。",
         Self::Blood=>"以低血量换取更高伤害。",
         Self::Ascetic=>"胜利恢复按最大生命和专注计算，不超过上限。",
+        Self::Hawkeye=>"离敌人 10 米以上时出手；只有死瞳能立下。",
     }}
     pub fn index(self)->usize {Self::ALL.iter().position(|k|*k==self).unwrap()}
     /// 新规则下各等级的增益（1–3 级）
@@ -34,7 +35,7 @@ impl Kind {
         match self {
             Self::Steel=>format!("蓄力重攻击伤害 +{narrow}%"),Self::Breaker=>format!("跳跃攻击伤害 +{narrow}%"),
             Self::Combo=>format!("首次轻攻击伤害 +{narrow}%"),Self::Guard=>format!("防御反击伤害 +{narrow}%"),
-            Self::Hunter=>format!("弓弩伤害 +{narrow}%"),Self::Execution=>format!("致命一击伤害 +{narrow}%"),
+            Self::Hunter=>format!("弓弩伤害 +{narrow}%"),Self::Hawkeye=>format!("{HAWKEYE_METERS} 米外造成的伤害 +{narrow}%"),Self::Execution=>format!("致命一击伤害 +{narrow}%"),
             Self::Mystic=>format!("魔法／祷告伤害 +{}%",MYSTIC[l]),
             Self::Feather=>format!("轻负重时伤害 +{}%\n精力恢复 +{} 点/秒",FEATHER[l],FEATHER_STAMINA[l]),
             Self::Blood=>format!("生命低于 50%\n伤害 +{}%",BLOOD[l]),
@@ -54,6 +55,11 @@ pub const FEATHER_STAMINA:[u32;3]=[4,5,6];
 pub const BLOOD:[u32;3]=[20,25,30];
 /// 苦修之誓各等级的胜利恢复（最大生命 %、最大专注 %）
 pub const ASCETIC:[(u8,u8);3]=[(10,14),(12,16),(14,18)];
+/// 鹰眼之誓（死瞳专属）：离目标这么远（米）以上造成的伤害按 NARROW 提高
+pub const HAWKEYE_METERS:u32=10;
+/// 只有这个职业能立下的誓约
+pub fn class_only(kind:Kind)->Option<Class> {match kind {Kind::Hawkeye=>Some(Class::DeadEye),_=>None}}
+fn offered(kind:Kind,class:Class)->bool {kind!=Kind::Hunter&&class_only(kind).is_none_or(|c|c==class)}
 pub const MAX_LEVEL:u8=3;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct Oath {pub kind:Kind,pub level:u8}
@@ -85,6 +91,7 @@ fn preferred(class:Class,roll:u64)->Kind {
         Class::Astrologer=>&[Kind::Mystic],
         Class::Prophet=>&[Kind::Mystic,Kind::Guard],
         Class::Confessor=>&[Kind::Mystic],
+        Class::DeadEye=>&[Kind::Hawkeye,Kind::Feather],
     };
     kinds[roll as usize%kinds.len()]
 }
@@ -94,7 +101,7 @@ impl State {
         let preferred=if class.sorcerer()||class.cleric(){Kind::Mystic}else{
             [Kind::Steel,Kind::Breaker,Kind::Combo,Kind::Guard][roll as usize%4]
         };
-        let mut pool:Vec<_>=Kind::ALL.into_iter().filter(|k|*k!=Kind::Hunter&&Some(*k)!=previous).collect();
+        let mut pool:Vec<_>=Kind::ALL.into_iter().filter(|k|offered(*k,class)&&Some(*k)!=previous).collect();
         pool.sort_by_key(|k|crate::mix(roll^k.index() as u64));
         let first=if Some(preferred)!=previous{preferred}else{pool[0]};
         let second=*pool.iter().find(|k|**k!=first).unwrap();
@@ -104,7 +111,7 @@ impl State {
     pub fn start(seed:u64,class:Class,act:u8,held:Vec<Oath>,peak:u8)->Self {
         let roll=crate::mix(seed^0xc071ac7);
         let preferred=preferred(class,roll);
-        let mut pool:Vec<_>=Kind::ALL.into_iter().filter(|k|*k!=Kind::Hunter&&!held.iter().any(|o|o.kind==*k)).collect();
+        let mut pool:Vec<_>=Kind::ALL.into_iter().filter(|k|offered(*k,class)&&!held.iter().any(|o|o.kind==*k)).collect();
         pool.sort_by_key(|k|crate::mix(roll^k.index() as u64));
         let mut offers=Vec::new();
         if let Some(first)=if pool.contains(&preferred){Some(preferred)}else{pool.first().copied()} {
@@ -135,7 +142,7 @@ impl State {
         if !self.selection_pending(){return;}
         for slot in 0..self.offers.len() {
             if self.offers[slot]==Kind::Hunter {
-                if let Some(kind)=Kind::ALL.into_iter().find(|k|*k!=Kind::Hunter&&!self.offers.contains(k)&&!self.held.iter().any(|o|o.kind==*k)) {
+                if let Some(kind)=Kind::ALL.into_iter().find(|k|*k!=Kind::Hunter&&class_only(*k).is_none()&&!self.offers.contains(k)&&!self.held.iter().any(|o|o.kind==*k)) {
                     self.offers[slot]=kind;
                 }
             }
@@ -235,19 +242,21 @@ pub const MAX_PEAK:u8=SOMBER_MAX*6;
 /// cap 仅用于识别普通（25）或失色（10）武器，换算比例为 3:1。
 pub fn reinforcement_level(peak:u8,cap:u8)->u8 {match cap {25=>(peak.min(MAX_PEAK)/2).min(NORMAL_MAX),10=>(peak.min(MAX_PEAK)/6).min(SOMBER_MAX),_=>0}}
 pub fn reinforcement_peak(level:u8,cap:u8)->u8 {match cap {25=>level.min(NORMAL_MAX)*2,10=>level.min(SOMBER_MAX)*6,_=>0}}
-fn gear(kind:Kind,_class:Class,seed:u64,epic:bool)->[u32;3] {
+fn gear(kind:Kind,class:Class,seed:u64,epic:bool)->[u32;3] {
     let mut pool:Vec<u32>=include_str!("../scene-assets/reward-rarities.tsv").lines().filter_map(|line| {
         let (id,tier)=line.split_once('\t')?;let id:u32=id.parse().ok()?;
         let tier=tier.trim().parse::<u8>().ok()?;
         if (if epic{tier!=2}else{tier>1})||!crate::rewards::lookup(id).is_some_and(|i|i.kind==crate::rewards::ItemKind::Weapon){return None;}
         let family=id/1_000_000;
+        // 死瞳：不论立下哪种誓约，送的都是三把随机远程武器（小弓、弓、大弓、弩、弩炮）
+        if class==Class::DeadEye {return ((40..=44).contains(&family)&&crate::dlc::item_allowed(id)).then_some(id);}
         let matches=match kind {
             Kind::Steel=>(1..=23).contains(&family),
             Kind::Breaker=>matches!(family,3|4|8|12|15|17|18|19|23),
             Kind::Combo=>matches!(family,1|2|5|7|9|10|21|22),
             Kind::Guard=>matches!(family,2|3|11|16|18|31|32),
             Kind::Mystic=>matches!(family,33|34),
-            Kind::Hunter=>(40..=44).contains(&family),
+            Kind::Hunter|Kind::Hawkeye=>(40..=44).contains(&family),
             Kind::Execution=>matches!(family,1|5|30),
             Kind::Feather=>matches!(family,1|5|7|21|22),
             Kind::Blood=>(1..=23).contains(&family),
@@ -255,12 +264,14 @@ fn gear(kind:Kind,_class:Class,seed:u64,epic:bool)->[u32;3] {
         };matches.then_some(id)
     }).collect();
     pool.sort_by_key(|id|crate::mix(seed^u64::from(*id)^0x9ea7));
-    if kind==Kind::Guard {
+    if kind==Kind::Guard&&class!=Class::DeadEye {
         let shield=*pool.iter().find(|id|matches!(**id/1_000_000,31|32)).expect("Missing common/rare shields");
         pool.retain(|id|*id/1_000_000<30);return [shield,pool[0],pool[1]];
     }
     [pool[0],pool[1],pool[2]]
 }
+/// 死瞳誓约武器附带的弹药数量
+pub const DEADEYE_GIFT_AMMO:u32=20;
 pub fn hunter_ammo(weapon:u32)->Option<u32> {
     match crate::affixes::base(weapon)/1_000_000 {40|41=>Some(50000000),42=>Some(51000000),43=>Some(52000000),44=>Some(53000000),_=>None}
 }

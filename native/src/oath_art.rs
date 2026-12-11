@@ -1,9 +1,10 @@
 use std::sync::atomic::{AtomicUsize,Ordering};
 use hudhook::{RenderContext,imgui::{DrawListMut,ImColor32,TextureId}};
-static TEXTURES:[AtomicUsize;4]=[AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX)];
+static TEXTURES:[AtomicUsize;5]=[AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX)];
 fn texture(index:usize)->Option<TextureId> {Some(TEXTURES[index].load(Ordering::Relaxed)).filter(|&id|id!=usize::MAX).map(TextureId::new)}
 /// scene-assets 下的贴图（不含扩展名）与尺寸；职业插画放在 class-art，其余在 oath-art
-pub const ASSETS:[(&str,u32,u32);4]=[("oath-art/cards",1254,1254),("oath-art/background",1672,941),("oath-art/button",2172,724),("class-art/classes",1536,1024)];
+/// HansFix 死瞳：第 7 个职业的插画单独一张（class-art/deadeye，512 × 512，和图集里每格一样大）
+pub const ASSETS:[(&str,u32,u32);5]=[("oath-art/cards",1254,1254),("oath-art/background",1672,941),("oath-art/button",2172,724),("class-art/classes",1536,1024),("class-art/deadeye",512,512)];
 pub fn initialize(renderer:&mut dyn RenderContext) {
     for (index,(name,w,h)) in ASSETS.into_iter().enumerate() {
         TEXTURES[index].store(usize::MAX,Ordering::Relaxed);
@@ -17,7 +18,9 @@ pub fn initialize(renderer:&mut dyn RenderContext) {
         }
     }
 }
-pub fn ready()->bool {(0..TEXTURES.len()).all(|i|texture(i).is_some())}
+pub fn ready()->bool {(0..4).all(|i|texture(i).is_some())}
+/// 这个职业有没有插画：前六个在图集里，死瞳（6）要单独那张载入成功
+pub fn has_class_art(index:usize)->bool {ready()&&(index<6||index==6&&texture(4).is_some())}
 fn image(draw:&DrawListMut<'_>,index:usize,min:[f32;2],max:[f32;2],uv:([f32;2],[f32;2]),light:u8) {image_alpha(draw,index,min,max,uv,light,255);}
 fn image_alpha(draw:&DrawListMut<'_>,index:usize,min:[f32;2],max:[f32;2],uv:([f32;2],[f32;2]),light:u8,alpha:u8) {
     let Some(id)=texture(index) else{return;};
@@ -36,12 +39,13 @@ pub fn card_alpha(draw:&DrawListMut<'_>,kind:usize,min:[f32;2],max:[f32;2],light
 }
 /// 职业插画：3 列 × 2 行图集中的第 index 幅，按目标区域的宽高比从顶部裁切（人物在画面上部）；zoom 大于 1 时向中心推近
 pub fn class_art(draw:&DrawListMut<'_>,index:usize,min:[f32;2],max:[f32;2],light:u8,zoom:f32) {
-    let (col,row)=((index%3) as f32,((index/3)%2) as f32);
     let aspect=(max[0]-min[0])/(max[1]-min[1]).max(1.0);
     // 每格是正方形：宽于方形时裁掉上下，否则裁掉左右
     let (w,h)=if aspect>=1.0 {(1.0,1.0/aspect)}else{(aspect,1.0)};
     let (w,h)=(w/zoom.max(1.0),h/zoom.max(1.0));
     let (u,v)=((1.0-w)*0.5,(1.0-h)*0.3);
+    if index==6 {image(draw,4,min,max,([u,v],[u+w,v+h]),light);return;}
+    let (col,row)=((index%3) as f32,((index/3)%2) as f32);
     image(draw,3,min,max,([(col+u)/3.0,(row+v)/2.0],[(col+u+w)/3.0,(row+v+h)/2.0]),light);
 }
 pub fn button(draw:&DrawListMut<'_>,min:[f32;2],max:[f32;2],light:u8) {button_alpha(draw,min,max,light,255);}

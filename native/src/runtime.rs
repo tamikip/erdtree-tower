@@ -2053,11 +2053,40 @@ fn tick_locked() {
                 runtime.arc_room=if data.rune_arc_active {scope} else {None};
             }
         }
+        // HansFix 死瞳：射击动作替换、拉弓阶段、大弓战技行开关（旅程外也要跑一次，用来还原）
+        super::deadeye::tick(world,run);
+        // HansFix 死瞳的卢恩：一关 = 一个房间（加载完、站在房间的地块里）
+        let deadeye=run.is_some_and(|r|r.class==erdtree_tower::Class::DeadEye);
+        let room=run.filter(|_|deadeye).and_then(|r|runtime.room.as_ref().filter(|room|!room.view.loading).map(|room|(r.seed,r.act,room.node,room.block,room.entered)));
+        // 战斗房没有 Room：按节点算，从战斗前的准备（人已在场地、还没开打）到战斗、领奖都是同一关
+        let node=run.filter(|_|deadeye).and_then(|r|match r.phase {
+            erdtree_tower::Phase::Combat{id}|erdtree_tower::Phase::Node{id}|erdtree_tower::Phase::Reward{id,..}=>Some((r.seed,r.act,id)),
+            erdtree_tower::Phase::Map=>r.preparing_combat.map(|id|(r.seed,r.act,id)),_=>None});
+        super::deadeye_rune::tick(world,room,node,deadeye);
+    }
+    // HansFix 死瞳：引爆标记得到的瞳记进旅程（界面上的、战斗结算用的、等传送门暂存的都记）
+    let gained=super::deadeye_mark::take_eye_gains();
+    if gained>0 {
+        let runtime=&mut *state;
+        for run in runtime.view.run.iter_mut().chain(runtime.pending.iter_mut().map(|p|&mut p.next_run)).chain(runtime.reward_wait.iter_mut().map(|(_,run)|run)) {
+            if run.class==erdtree_tower::Class::DeadEye {run.deadeye_eyes=(run.deadeye_eyes+gained).min(super::deadeye_mark::MAX_EYES);}
+        }
+        super::log(format!("DEADEYE eyes +{gained} -> {:?}",runtime.view.run.as_ref().map(|r|r.deadeye_eyes)));
+    }
+    // HansFix 死瞳：第二阶段的箭、弩炮花掉的瞳
+    let spent=super::deadeye::take_eye_spends();
+    if spent>0 {
+        let runtime=&mut *state;
+        for run in runtime.view.run.iter_mut().chain(runtime.pending.iter_mut().map(|p|&mut p.next_run)).chain(runtime.reward_wait.iter_mut().map(|(_,run)|run)) {
+            if run.class==erdtree_tower::Class::DeadEye {run.deadeye_eyes=run.deadeye_eyes.saturating_sub(spent);}
+        }
+        super::log(format!("DEADEYE eyes -{spent} -> {:?}",runtime.view.run.as_ref().map(|r|r.deadeye_eyes)));
     }
     PLAYER_READY.store(world.main_player.is_some()&&game.save_slot>=0,std::sync::atomic::Ordering::Relaxed);
     // HansFix：调试台发物品不必等开战（营地、准备区、测伤人偶房也能领）。
     // 旅程中进房、开战前的准备区里 view.travelling 也为真（直到开战才清），所以这里只看角色是否已站在场景里、没有在传送
     let placed=!game.warp_requested&&game.save_slot>=0&&world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)>=0);
+    if placed&&let Some(player)=world.main_player.as_mut() {super::deadeye_lab::tick(player);}
     if !in_party&&placed&&state.view.run.is_some() {
         if let Some(command)=super::debug_menu::take_item() {
             let message=match debug_command(&mut state,world,command) {Ok(message)=>message,Err(error)=>format!("调试失败：{error}")};
@@ -2946,7 +2975,9 @@ fn tick_locked() {
                 for id in super::loot::bag_equipment(player_data) {
                     if erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind.allowed(class))&&!run.claimed_items.contains(&id){run.claimed_items.push(id);}
                 }
-                for item in super::loot::bag_items(player_data).into_iter().filter(|i|i.category()==eldenring::cs::ItemCategory::Goods&&(erdtree_tower::rewards::progression_good(0x40000000|i.param_id())||spell(0x40000000|i.param_id()))) {
+                for item in super::loot::bag_items(player_data).into_iter().filter(|i|i.category()==eldenring::cs::ItemCategory::Goods&&(erdtree_tower::rewards::progression_good(0x40000000|i.param_id())||spell(0x40000000|i.param_id())
+                    // HansFix 死瞳的卢恩：买过就记上，商店不再出
+                    ||i.param_id()==erdtree_tower::rewards::DEADEYE_RUNE)) {
                     let id=0x40000000|item.param_id();
                     if !run.claimed_items.contains(&id){run.claimed_items.push(id);}
                 }
@@ -3805,6 +3836,7 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     let embers=super::embers::held(Some(run));
     // 名单位置：联机时 Pending 的敌人按名单顺序排（单人时不用）
     let foes:Vec<_>=pending.foes.iter().enumerate().filter_map(|(slot,f)|Some((f.fight.handle()?,super::enemies::bar_rank(&f.spec),slot as u8))).collect();
+    super::deadeye_mark::set_ranks(&foes);
     let keeper=run.ember_stacks.level(erdtree_tower::embers::Ember::SpiritKeeper);
     let key=(run.seed,run.act,id);
     let thinks:Vec<u32>=pending.foes.iter().map(|f|f.spec.think).collect();
@@ -3939,6 +3971,7 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
             .find(|chr|ids.get(slot)==Some(&chr.event_entity_id)&&chr.npc_id==spec.model&&chr.npc_param_id==spec.npc&&enemy_loaded(unsafe {chr.chr_set_entry.as_ref()}.chr_load_status))?;
         Some((chr.field_ins_handle,super::enemies::bar_rank(spec),slot as u8))
     }).collect();
+    super::deadeye_mark::set_ranks(&foes);
     let key=(run.seed,run.act,id);
     if let Some(link)=state.party.as_ref(){super::frost_shackle::receive(world,key,&foes,&link.event.frost_shackles);}
     super::spirit_affixes::tick(world,&foes,false);
@@ -4089,6 +4122,7 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
     let mut reward_ash=-1;
     let mut sacred_tear=false;
     let mut upgrade_stone=false;
+    let mut ammo=None;
     let mut camp_refill=None;
     match action {
         Action::Camp(choice) => {
@@ -4101,6 +4135,7 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
                 if let Some(erdtree_tower::Reward::Item(id))=offers.get(index){item_reward=Some(*id);reward_ash=super::random_ashes::preview(&old,node,index,*id);}
                 sacred_tear=matches!(offers.get(index),Some(erdtree_tower::Reward::SacredTear));
                 upgrade_stone=matches!(offers.get(index),Some(erdtree_tower::Reward::UpgradeStone));
+                if let Some(erdtree_tower::Reward::Ammo(id))=offers.get(index) {ammo=Some(*id);}
             }
             next.claim_reward(index)?;
         },
@@ -4167,6 +4202,7 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
         };
         super::card_affixes::grant(unsafe {player.player_game_data.as_mut()},id,seed,|data|super::items::give_reward_with_ash(data,id,reward_ash))?;
     }
+    if let Some(id)=ammo {super::contracts::give_with_ash(unsafe {player.player_game_data.as_mut()},id,erdtree_tower::rewards::AMMO_QUANTITY,-1)?;}
     if next.flask_bonus!=old.flask_bonus {
         state.flasks.as_mut().ok_or("圣杯瓶未绑定")?.set_bonus(unsafe {player.player_game_data.as_mut()},next.class,next.flask_bonus,next.total_flask_cut())?;
     }
@@ -4202,7 +4238,7 @@ fn contract_action(state:&mut Runtime,world:&mut WorldChrMan,action:Action)->Res
         Action::SkipContract=>contract.skip()?,
         Action::Gear(index)=>{
             contract.begin_gift(index)?;
-            let entries=super::contracts::gift_entries(contract,index,unsafe {player.player_game_data.as_ref()})?;
+            let entries=super::contracts::gift_entries(contract,index,unsafe {player.player_game_data.as_ref()},run.class)?;
             record_checked(run)?;
             for (slot,(id,qty)) in entries.into_iter().enumerate() {
                 if run.contract.as_ref().unwrap().gift.as_ref().unwrap().delivered[slot]{continue;}

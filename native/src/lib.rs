@@ -1,4 +1,4 @@
-﻿use std::{
+use std::{
     ffi::c_void,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -135,6 +135,12 @@ mod seamless;
 mod steam_messages;
 mod passives;
 mod shadow_archery;
+mod deadeye_lab;
+mod deadeye;
+mod deadeye_mark;
+mod deadeye_embers;
+mod deadeye_ids;
+mod deadeye_rune;
 mod star_stream;
 mod bgm;
 mod ailments;
@@ -763,6 +769,7 @@ impl ImguiRenderLoop for TowerPreview {
             if let Some(dummy)=&view.dummy {dummy::draw_hud(ui,dummy);}
             // 事件房（shared_event）里 view.ready 是 false，但角色在场景里，叠层也要显示
             starsurge::draw_hud(ui,&mut |icon|rewards.icon(icon),(view.ready||view.shared_event)&&!view.travelling);
+            deadeye_mark::draw(ui,&mut |icon|rewards.icon(icon),(view.ready||view.shared_event)&&!view.travelling&&hud_visible);
             let travelling_notice=view.travelling||view.run.as_ref().is_some_and(|r|r.retry_node.is_some());
             let fatal_notice=view.status.contains("已停止")||view.status.contains("已断开")||view.status.contains("返回大赐福")||view.status.contains("回到大赐福")||view.status.contains("联机通道波动");
             let in_live_world=travelling_notice||fatal_notice||view.room.is_some()||view.shared_event
@@ -952,6 +959,9 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         );
         std::mem::forget(pre_physics_task);
         log("Character capture task registered");
+        // HansFix 死瞳：角色行为（c0000.hks）更新之前处理「左手弓 + 右手匕首按 L2」
+        std::mem::forget(task.run_recurring(deadeye::pre_behavior_early as fn(&FD4TaskData),CSTaskGroupIndex::ChrIns_PreBehavior));
+        std::mem::forget(task.run_recurring(deadeye::pre_behavior_safe as fn(&FD4TaskData),CSTaskGroupIndex::ChrIns_PreBehaviorSafe));
         let camera_task=task.run_recurring(dance_camera::tick as fn(&FD4TaskData),CSTaskGroupIndex::CameraStep);
         std::mem::forget(camera_task);
         let name_task=task.run_recurring(name_tags::late_tick as fn(&FD4TaskData),CSTaskGroupIndex::GameFlowStep_Post);
@@ -970,11 +980,11 @@ mod tests {
         assert_eq!(class_from_archetype(0), Some(Class::Vagabond));
         assert_eq!(class_from_archetype(4), Some(Class::Astrologer));
         assert_eq!(class_from_archetype(5), Some(Class::Prophet));
-        for (archetype,class) in [(2,Class::Hero),(6,Class::Confessor)] {
+        for (archetype,class) in [(2,Class::Hero),(6,Class::Confessor),(3,Class::DeadEye)] {
             assert_eq!(class_from_archetype(archetype),Some(class));
         }
-        // 职业重做前的剑士、盗贼、囚犯、一贫如洗已移除
-        for archetype in [1,3,8,9,10, 255] {
+        // 职业重做前的剑士、囚犯、一贫如洗已移除（盗贼出身 3 被死瞳沿用）
+        for archetype in [1,8,9,10, 255] {
             assert_eq!(class_from_archetype(archetype), None);
         }
     }

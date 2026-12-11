@@ -12,7 +12,8 @@ static POINT_TARGET:AtomicUsize=AtomicUsize::new(0);
 #[repr(C,align(16))]
 #[derive(Clone)]
 struct SpawnData([u8;0x110]);
-type Spawn=unsafe extern "C" fn(*mut c_void,*mut i32,*const SpawnData,*mut i32);
+/// 原版返回一个指针（调用方紧接着读 [rax]），挂钩必须原样把它返回
+type Spawn=unsafe extern "C" fn(*mut c_void,*mut i32,*const SpawnData,*mut i32)->usize;
 type PointTarget=unsafe extern "C" fn(*mut u8,*const [f32;4])->*mut u8;
 
 fn channeling(id:i32)->bool {matches!(id,407045010|407045012|407045110|407045112)}
@@ -42,7 +43,7 @@ fn redirect(data:&mut SpawnData,aim:Aim)->bool {
     }
     true
 }
-unsafe extern "C" fn spawn(manager:*mut c_void,out:*mut i32,data:*const SpawnData,error:*mut i32) {
+unsafe extern "C" fn spawn(manager:*mut c_void,out:*mut i32,data:*const SpawnData,error:*mut i32)->usize {
     let original:Spawn=unsafe {std::mem::transmute(ORIGINAL.load(Ordering::Acquire))};
     // 余烬「魔力辉剑」：记下本机玩家的每次施法（只读，不改这次生成）
     if !data.is_null() {
@@ -52,6 +53,13 @@ unsafe extern "C" fn spawn(manager:*mut c_void,out:*mut i32,data:*const SpawnDat
         super::armor_mechanics::observe_bullet_spawn(observed);
         // 星辉术士「星涌」：识别施法与弹体归属（只读）
         super::starsurge::observe_spawn(unsafe {&(*data).0});
+        // HansFix 死瞳调试页：记录本机弹体（只读）
+        super::deadeye_lab::observe_spawn(unsafe {&(*data).0});
+    }
+    // HansFix 死瞳：射击换成死瞳的变体（第二阶段、瞳箭、跳射，见 deadeye::rewrite_spawn）；改过就用副本生成
+    if !data.is_null() {
+        let mut local=unsafe {(*data).clone()};
+        if super::deadeye::rewrite_spawn(&mut local.0) {return unsafe {original(manager,out,&local,error)};}
     }
     let aim=AIM.try_lock().ok().and_then(|s|*s).filter(|a|a.updated.elapsed()<Duration::from_millis(100));
     if let Some(aim)=aim.filter(|_|!data.is_null()&&!super::input::CAPTURE.load(Ordering::Relaxed)) {
@@ -65,11 +73,11 @@ unsafe extern "C" fn spawn(manager:*mut c_void,out:*mut i32,data:*const SpawnDat
                 let target:PointTarget=unsafe {std::mem::transmute(POINT_TARGET.load(Ordering::Acquire))};
                 local.0[0xb0..0x100].fill(0);
                 unsafe {target(local.0.as_mut_ptr().add(0xb0),&point)};
-                if local.0[0xb0]==4 {unsafe {original(manager,out,&local,error)};return;}
+                if local.0[0xb0]==4 {return unsafe {original(manager,out,&local,error)};}
             }
         }
     }
-    unsafe {original(manager,out,data,error)};
+    unsafe {original(manager,out,data,error)}
 }
 pub fn ready()->bool {ORIGINAL.load(Ordering::Acquire)!=0}
 /// 原版的弹体生成函数（不经过挂钩）；挂钩没装上时 None

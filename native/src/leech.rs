@@ -53,7 +53,7 @@ mod tests {
     #[test]
     fn only_real_hits_on_local_player_by_registered_boss_count() {
         let mut state=State{owner:1,player:Some((handle(1),100)),foes:vec![(handle(2),200),(handle(3),300)],hits:Some(Hits{key:(1,1,1),counts:vec![(200,0),(300,0)]})};
-        let hit=Hit{attacker:Some(handle(2)),target:handle(1),target_address:100,hp_before:500,damage:20,power:[20.0,0.0,0.0,0.0,0.0],percent:[0.0;5]};
+        let hit=Hit{attacker:Some(handle(2)),target:handle(1),target_address:100,hp_before:500,damage:20,power:[20.0,0.0,0.0,0.0,0.0],percent:[0.0;5],behavior:0,atk:0};
         state.observe(&hit);
         for rejected in [Hit{attacker:None,..hit},Hit{attacker:Some(handle(9)),..hit},Hit{target:handle(8),..hit},Hit{target_address:999,..hit},Hit{damage:0,..hit},Hit{hp_before:0,..hit}] {state.observe(&rejected);}
         assert_eq!(state.hits.as_ref().unwrap().counts,vec![(200,1),(300,0)]);

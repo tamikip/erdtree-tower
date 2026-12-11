@@ -9,6 +9,18 @@ pub const STOCK_COUNT: u32 = erdtree_tower::merchant::BASE_STOCK as u32;
 fn base_stock(class:erdtree_tower::Class)->usize {STOCK_COUNT as usize-usize::from(class==erdtree_tower::Class::Confessor)}
 pub const MAX_STOCK:u32=erdtree_tower::merchant::MAX_STOCK as u32;
 #[test]
+fn deadeye_weapon_bells_are_mostly_ranged() {
+    let ranged=|s:&Stock|(40..=44).contains(&(erdtree_tower::affixes::base(s.id as u32)/1_000_000));
+    for seed in 0..20 {
+        let base=Run::new(seed,erdtree_tower::Class::DeadEye);let original=stock(&base);
+        let mut run=base;run.bells.counts[0]=3;run.bells.receipts=vec![(1,1),(1,2),(1,3)];
+        let items=stock(&run);assert_eq!(items.len(),original.len()+15);
+        let added=&items[original.len()..];
+        assert_eq!(added.iter().filter(|s|ranged(s)).count(),12,"seed {seed}");
+        assert!(added.iter().all(|s|s.kind==0&&s.quantity==1));
+    }
+}
+#[test]
 fn merchant_bells_append_five_matching_items_and_keep_base_stock() {
     let base=Run::new(77,erdtree_tower::Class::Samurai);let original=stock(&base);
     for kind in 0..3 {
@@ -28,6 +40,31 @@ fn merchant_bells_append_five_matching_items_and_keep_base_stock() {
         if matches!(flag/1000,45002|45003){assert!(flag%1000>=904);}else if flag/1000==45013 {assert!(flag%1000>=800);}else{assert!(flag%1000>=200);}
     }
 }
+/// HansFix 死瞳的卢恩：死瞳的旅程、还没有的时候，每家商店 30%
+const RUNE_PRICE:i32=10000;
+fn rune_offer(run:&Run,visit:usize)->bool {
+    run.class==erdtree_tower::Class::DeadEye&&!run.claimed_items.contains(&(0x40000000|erdtree_tower::rewards::DEADEYE_RUNE))
+        &&hash(run.seed^visit as u64^0x0dea_d2e7)%100<30
+}
+#[test]
+fn deadeye_rune_takes_the_key_slot_thirty_percent_until_owned() {
+    use erdtree_tower::Class;
+    let rune=|s:&Stock|s.kind==3&&s.id==erdtree_tower::rewards::DEADEYE_RUNE as i32;
+    let mut hits=0;
+    for seed in 0..1000 {
+        let run=Run::new(seed,Class::DeadEye);let items=stock(&run);
+        let offered=items.iter().filter(|s|rune(s)).count();assert!(offered<=1);
+        if offered==1 {
+            hits+=1;assert!(!items.iter().any(|s|s.kind==3&&s.id==8000),"rune replaces the key");
+            assert_eq!(items.iter().find(|s|rune(s)).unwrap().price,RUNE_PRICE);
+            assert_eq!(items.len(),stock(&Run::new(seed,Class::DeadEye)).len());
+            let mut owned=run.clone();owned.claimed_items.push(0x40000000|erdtree_tower::rewards::DEADEYE_RUNE);
+            let again=stock(&owned);assert!(!again.iter().any(|s|rune(s)));assert_eq!(again.len(),items.len());
+        }
+        assert!(!stock(&Run::new(seed,Class::Samurai)).iter().any(|s|rune(s)));
+    }
+    assert!((250..350).contains(&hits),"{hits}");
+}
 #[test]
 fn class_supplies_and_three_distinct_greases_are_guaranteed() {
     use erdtree_tower::Class;
@@ -40,6 +77,14 @@ fn class_supplies_and_three_distinct_greases_are_guaranteed() {
             let warming=rows.iter().find(|s|s.kind==3&&s.id==3310);
             if matches!(class,Class::Astrologer|Class::Prophet) {assert_eq!(starlight.map(|s|s.quantity),Some(5));assert!(warming.is_none());}
             else if class==Class::Confessor {assert!(starlight.is_none()&&warming.is_none());}
+            else if class==Class::DeadEye {
+                assert!(starlight.is_none()&&warming.is_none());
+                let ammo=|pool:&[(u32,&str,&str)]|rows.iter().filter(|s|s.kind==0&&s.quantity==-1&&pool.iter().any(|a|a.0 as i32==s.id)).count();
+                assert_eq!(ammo(&erdtree_tower::rewards::DEADEYE_STATUS_ARROWS),1);assert_eq!(ammo(&erdtree_tower::rewards::DEADEYE_GREAT_ARROWS[1..]),1);
+                let ranged=rows[..4].iter().filter(|s|(40..=44).contains(&(erdtree_tower::affixes::base(s.id as u32)/1_000_000))).count();
+                assert_eq!(ranged,3,"one melee weapon and three ranged weapons");
+                assert!(erdtree_tower::rewards::DEADEYE_STATUS_ARROWS.iter().any(|a|a.0 as i32==rows[4].id),"the fifth weapon slot sells a status arrow");
+            }
             else {assert_eq!(warming.map(|s|s.quantity),Some(3));assert!(starlight.is_none());}
             let greases:Vec<_>=rows.iter().filter(|s|extras("grease").iter().any(|g|g.kind==s.kind&&g.id==s.id)).collect();
             assert_eq!(greases.len(),3);assert_eq!(greases.iter().map(|s|s.id).collect::<std::collections::HashSet<_>>().len(),3);
@@ -395,7 +440,16 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     let mut result=Vec::new();
     let catalyst=match run.class {Class::Astrologer=>Some("staff"),Class::Prophet|Class::Confessor=>Some("seal"),_=>None};
     if let Some(group)=catalyst {result.extend(select(extras(group),2,run.seed,visit));}
-    result.extend(preferred_weapons(catalog.iter().filter(|s|s.kind==0).cloned().collect(),if catalyst.is_some(){3}else{5},run,visit));
+    if run.class==Class::DeadEye {
+        // 死瞳：五个武器栏位 = 近战 1 把 + 随机远程 3 把 + 一种异常状态箭
+        let ranged=|s:&Stock|(40..=44).contains(&(erdtree_tower::affixes::base(s.id as u32)/1_000_000));
+        result.extend(preferred_weapons(catalog.iter().filter(|s|s.kind==0&&!ranged(s)).cloned().collect(),1,run,visit));
+        result.extend(select(catalog.iter().filter(|s|s.kind==0&&ranged(s)).cloned().collect(),3,run.seed^0xde_ad_e7e,visit));
+        let status=&erdtree_tower::rewards::DEADEYE_STATUS_ARROWS;
+        result.push(Stock{kind:0,id:status[hash(run.reward_seed()^visit as u64^0x5747) as usize%status.len()].0 as i32,price:80,quantity:-1});
+    } else {
+        result.extend(preferred_weapons(catalog.iter().filter(|s|s.kind==0).cloned().collect(),if catalyst.is_some(){3}else{5},run,visit));
+    }
     for (kind,equip,price) in [(ItemKind::Sorcery,3,1800),(ItemKind::Incantation,3,1800),(ItemKind::Armor,1,1500)] {
         result.extend(select(CATALOG.iter().filter(|s|s.kind==kind&&erdtree_tower::dlc::item_allowed(s.id)).map(|s|Stock{kind:equip,id:(s.id&0x0fffffff) as i32,price,quantity:1}).collect(),3,run.seed,visit));
     }
@@ -426,8 +480,13 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     if let Some(id)=erdtree_tower::rewards::shop_crystal_offer(run,visit as u64) {
         result[21]=Stock{kind:3,id:(id&0x0fffffff) as i32,price:3000,quantity:1};
     }
-    let pool=extras("food").into_iter().filter(|s|!result.iter().any(|r|r.kind==s.kind&&r.id==s.id)).collect();
-    result.extend(select(pool,1,run.seed ^ 0x8000cafe,visit));
+    if rune_offer(run,visit) {
+        // HansFix 死瞳的卢恩：占食品格
+        result.push(Stock{kind:3,id:erdtree_tower::rewards::DEADEYE_RUNE as i32,price:RUNE_PRICE,quantity:1});
+    } else {
+        let pool=extras("food").into_iter().filter(|s|!result.iter().any(|r|r.kind==s.kind&&r.id==s.id)).collect();
+        result.extend(select(pool,1,run.seed ^ 0x8000cafe,visit));
+    }
     result.push(Stock{kind:0,id:50000000,price:20,quantity:-1});
     let arrows=[50010000,50090000,50100000,50200000];
     let arrow=arrows[hash(run.reward_seed() ^ visit as u64 ^ 0xa440) as usize%arrows.len()];
@@ -439,8 +498,12 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     result.push(Stock{kind:0,id:pick(&SPECIAL_BOLTS,0xb017),price:60,quantity:-1});
     result.push(Stock{kind:0,id:53000000,price:100,quantity:-1});
     result.push(Stock{kind:0,id:pick(&SPECIAL_GREATBOLTS,0x6b17),price:200,quantity:-1});
+    let pick_arrow=|pool:&[(u32,&str,&str)],salt:u64|{let pool:Vec<i32>=pool.iter().filter(|a|erdtree_tower::dlc::item_allowed(a.0)).map(|a|a.0 as i32).collect();pool[hash(run.reward_seed()^visit as u64^salt) as usize%pool.len()]};
     result.extend(select(extras("pot"),2,run.reward_seed()^0x706f7473,visit));
-    if matches!(run.class,Class::Astrologer|Class::Prophet) {
+    if run.class==Class::DeadEye {
+        // 死瞳：暖石栏位改卖一种特殊大箭（大箭要消耗）
+        result.push(Stock{kind:0,id:pick_arrow(&erdtree_tower::rewards::DEADEYE_GREAT_ARROWS[1..],0x6a77),price:200,quantity:-1});
+    } else if matches!(run.class,Class::Astrologer|Class::Prophet) {
         result.push(Stock{kind:3,id:1290,price:1000,quantity:5});
     }else if run.class!=Class::Confessor {
         result.push(Stock{kind:3,id:3310,price:500,quantity:3});
@@ -454,7 +517,13 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
             _=>CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:2000,quantity:1}).collect(),
         };
         for batch in 0..usize::from(*count) {
-            if kind==0&&!run.preferences().is_empty() {result.extend(preferred_weapons(pool.clone(),5,run,visit+batch+100));}
+            if kind==0&&run.class==Class::DeadEye {
+                // 死瞳：武器铃珠每批 5 把里 4 把远程、1 把近战
+                let ranged=|s:&Stock|(40..=44).contains(&(erdtree_tower::affixes::base(s.id as u32)/1_000_000));
+                result.extend(select(pool.iter().filter(|s|ranged(s)).cloned().collect(),4,run.seed^0xbe11^0xde_ad,visit+batch));
+                result.extend(select(pool.iter().filter(|s|!ranged(s)).cloned().collect(),1,run.seed^0xbe11,visit+batch));
+            }
+            else if kind==0&&!run.preferences().is_empty() {result.extend(preferred_weapons(pool.clone(),5,run,visit+batch+100));}
             else {result.extend(select(pool.clone(),5,run.seed^0xbe11^(kind as u64),visit+batch));}
         }
     }
@@ -1100,7 +1169,9 @@ mod tests {
             let run=Run::new_personal(seed,class,seed+1000);
             let rows=stock(&run);
             assert_eq!(rows,stock(&run));
-            let arrows:Vec<_>=rows.iter().filter(|s|s.kind==0&&(50000000..52000000).contains(&s.id)).collect();
+            // 死瞳额外的异常状态箭、特殊大箭另有测试
+            let deadeye_extra=|s:&Stock|class==erdtree_tower::Class::DeadEye&&erdtree_tower::rewards::DEADEYE_STATUS_ARROWS.iter().chain(erdtree_tower::rewards::DEADEYE_GREAT_ARROWS[1..].iter()).any(|a|a.0 as i32==s.id);
+            let arrows:Vec<_>=rows.iter().filter(|s|s.kind==0&&(50000000..52000000).contains(&s.id)&&!deadeye_extra(s)).collect();
             assert_eq!(arrows.len(),3);assert_eq!((arrows[2].id,arrows[2].quantity,arrows[2].price),(51000000,-1,100));
             assert_eq!((arrows[0].id,arrows[0].quantity,arrows[0].price),(50000000,-1,20));
             assert!([50010000,50090000,50100000,50200000].contains(&arrows[1].id));
@@ -1137,19 +1208,18 @@ mod tests {
                 for kind in [ItemKind::Sorcery,ItemKind::Incantation,ItemKind::Armor] {
                     assert_eq!(rows.iter().filter(|s|CATALOG.iter().any(|c|c.kind==kind&&c.id==erdtree_tower::affixes::base(if s.kind==1{0x10000000|s.id as u32}else{0x40000000|s.id as u32})&&s.kind==if kind==ItemKind::Armor {1}else{3})).count(),if kind==ItemKind::Armor{6}else{3});
                 }
-                assert_eq!(rows.iter().filter(|s|s.kind==0&&s.quantity==1).count(),5);
+                assert_eq!(rows.iter().filter(|s|s.kind==0&&s.quantity==1).count(),if class==Class::DeadEye{4}else{5});
                 let spirit=rows.iter().filter(|s|s.kind==3&&erdtree_tower::rewards::lookup(0x40000000|s.id as u32).is_some_and(|c|c.kind==ItemKind::Spirit)).count();
                 let crystal=rows.iter().any(|s|s.kind==3&&CATALOG.iter().any(|i|i.id==0x40000000|s.id as u32&&i.kind==ItemKind::Crystal));
                 assert_eq!(spirit,usize::from(!crystal&&(run.summoner()||hash(seed ^ 0xa549)%4==0)));
                 for (group,quantity) in [("food",5),("knife",-1)] {
                     let pool=extras(group);
                     let selected:Vec<_>=rows.iter().filter(|s|pool.iter().any(|p|p.kind==s.kind&&p.id==s.id)).collect();
-                    assert_eq!(selected.len(),if group=="knife"{2-usize::from(rows.iter().any(|s|s.kind==3&&(8970..=8974).contains(&s.id)))}else{usize::from(!rows.iter().any(|s|s.kind==3&&s.id==erdtree_tower::elite::TEAR as i32))+usize::from(spirit==0&&!crystal)+1});
+                    assert_eq!(selected.len(),if group=="knife"{2-usize::from(rows.iter().any(|s|s.kind==3&&(8970..=8974).contains(&s.id)))}else{usize::from(!rows.iter().any(|s|s.kind==3&&s.id==erdtree_tower::elite::TEAR as i32))+usize::from(spirit==0&&!crystal)+usize::from(!rows.iter().any(|s|s.kind==3&&s.id==erdtree_tower::rewards::DEADEYE_RUNE as i32))});
                     assert!(selected.iter().all(|s|s.quantity==quantity));
                 }
                 let pots:Vec<_>=rows.iter().filter(|s|extras("pot").iter().any(|p|p.kind==s.kind&&p.id==s.id)).collect();
-                assert_eq!(pots.len(),2);
-                assert_ne!(pots[0].id,pots[1].id);
+                assert_eq!(pots.len(),2);assert_ne!(pots[0].id,pots[1].id);
                 assert!(pots.iter().all(|s|s.quantity== -1&&matches!(s.price,350|500|700)));
                 let catalyst=match class {Class::Astrologer=>Some("staff"),Class::Prophet|Class::Confessor=>Some("seal"),_=>None};
                 if let Some(group)=catalyst {

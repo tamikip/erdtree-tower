@@ -98,6 +98,8 @@ pub struct Room {
     pub block: i32,
     pub entry: u32,
     started: Instant,
+    /// HansFix 死瞳的卢恩：建这个房间的时刻（started 会在重建 NPC 时重置，这个不会；同一个节点重打也算新的一关）
+    pub entered: Instant,
     pending_since: Option<Instant>,
     // [fix] When the player first stood still in this room; debug NPC spawns wait for it.
     settled: Option<Instant>,
@@ -246,6 +248,7 @@ impl Room {
             block,
             entry,
             started: Instant::now(),
+            entered: Instant::now(),
             pending_since: None,
             settled: None,
             handles: Vec::new(),

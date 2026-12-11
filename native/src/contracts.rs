@@ -5,16 +5,17 @@ use erdtree_tower::{contracts::{ASCETIC,Kind,State},Run,Phase};
 const FIRST:i32=9600000;
 fn effects(kind:Kind)->Vec<i32> {
     let base=FIRST+kind.index() as i32*10;
-    match kind {Kind::Mystic=>vec![base,base+1],Kind::Ascetic=>vec![],_=>vec![base]}
+    match kind {Kind::Mystic=>vec![base,base+1],Kind::Ascetic|Kind::Hawkeye=>vec![],_=>vec![base]}
 }
 /// 新规则只挂载分级增益；苦修的胜利恢复由 heal_victory 处理。
 fn oath_effects(kind:Kind,level:u8)->Vec<i32> {
     let base=FIRST+kind.index() as i32*10;let level=i32::from(level.clamp(1,3));
-    match kind {Kind::Mystic=>vec![base+2+level,base+5+level],Kind::Ascetic=>vec![],_=>vec![base+2+level]}
+    // 鹰眼之誓按距离结算，在 deadeye_embers 的伤害过滤里
+    match kind {Kind::Mystic=>vec![base+2+level,base+5+level],Kind::Ascetic|Kind::Hawkeye=>vec![],_=>vec![base+2+level]}
 }
 fn retired_effects(kind:Kind)->Vec<i32> {
     let base=FIRST+kind.index() as i32*10;
-    match kind {Kind::Combo|Kind::Guard=>vec![base+1,base+9],Kind::Mystic=>vec![base+2],Kind::Ascetic=>vec![base],_=>vec![base+1]}
+    match kind {Kind::Combo|Kind::Guard=>vec![base+1,base+9],Kind::Mystic=>vec![base+2],Kind::Ascetic=>vec![base],Kind::Hawkeye=>vec![],_=>vec![base+1]}
 }
 fn all_effects()->Vec<i32> {
     // 保留退役效果 ID，sync 才能清理旧旅程中已挂载的代价。
@@ -39,7 +40,12 @@ fn active_effects(run:Option<&Run>,hp:i32,max_hp:i32,light:bool)->Vec<i32> {
 }
 fn is_light(weight:f32,maximum:f32)->bool {weight.is_finite()&&weight>=0.0&&maximum.is_finite()&&maximum>0.0&&f64::from(weight)*10.0<f64::from(maximum)*3.0}
 pub fn light_load(data:&PlayerGameData)->bool {
-    let Ok(params)=(unsafe {SoloParamRepository::instance()})else{return false;};
+    // 羽落之身（死瞳余烬）会临时改负重倍率，这里按没改时的负重上限算
+    equip_weight(data).is_some_and(|weight|is_light(weight,super::deadeye_embers::base_max_equip_load(data)))
+}
+/// 身上装备的总重量（武器、防具、护符）；读不到参数行时 None
+pub(crate) fn equip_weight(data:&PlayerGameData)->Option<f32> {
+    let Ok(params)=(unsafe {SoloParamRepository::instance()})else{return None;};
     let mut weight=0.0;
     for (slot,&id) in data.equipment.chr_asm.equipment_param_ids.iter().enumerate() {
         if id<0 {continue;}
@@ -49,9 +55,9 @@ pub fn light_load(data:&PlayerGameData)->bool {
             17..=20=>params.get::<EquipParamAccessory>(id as u32).map(|p|p.weight()),
             _=>continue,
         };
-        let Some(value)=value else{return false;};weight+=value;
+        let Some(value)=value else{return None;};weight+=value;
     }
-    is_light(weight,data.max_equip_load)
+    Some(weight)
 }
 fn victory_resources(rates:Option<(u8,u8)>,hp:i32,max_hp:i32,fp:i32,max_fp:i32)->(i32,i32) {
     let Some((hp_rate,fp_rate))=rates.filter(|_|hp>0) else{return (hp,fp);};
@@ -96,12 +102,14 @@ pub fn observe_peak(data:&PlayerGameData,state:&mut State) {
     scan(&data.equipment.equip_inventory_data);if let Some(storage)=data.storage.as_ref(){scan(storage);}
     state.peak=state.peak.max(super::smith::effective_peak(data,params) as u8);
 }
-pub fn gift_entries(state:&State,index:usize,data:&PlayerGameData)->Result<[(u32,u32);2],String> {
+pub fn gift_entries(state:&State,index:usize,data:&PlayerGameData,class:erdtree_tower::Class)->Result<[(u32,u32);2],String> {
     let base=*state.gear.get(index).ok_or("装备选择不存在")?;
     let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"装备参数尚未就绪")?;
     let id=super::smith::reward_id(data,base)?;
     let base=erdtree_tower::affixes::base(base);
     let extra=match state.chosen {
+        // 死瞳的远程武器附带 20 支对应弹药（大箭要消耗，弩箭、箭不消耗但身上得有）
+        _ if class==erdtree_tower::Class::DeadEye=>(erdtree_tower::contracts::hunter_ammo(base).ok_or("死瞳誓约武器弹药类型无效")?,erdtree_tower::contracts::DEADEYE_GIFT_AMMO),
         Some(Kind::Mystic|Kind::Ascetic) if base/1_000_000==34=>(0x40000000|6000,1),
         Some(Kind::Mystic|Kind::Ascetic) if base/1_000_000==33=>(0x40000000|4000,1),
         Some(Kind::Hunter)=>(erdtree_tower::contracts::hunter_ammo(base).ok_or("猎手装备弹药类型无效")?,30),

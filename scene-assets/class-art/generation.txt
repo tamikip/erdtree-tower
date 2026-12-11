@@ -11,3 +11,6 @@ BOTTOM LEFT glintstone sorcerer: robed astrologer with a tall crystal staff cast
 BOTTOM MIDDLE oath cleric: hooded priest raising a sacred seal, soft golden healing light and drifting golden motes around the hands, warm pale gold accent.
 BOTTOM RIGHT summoner: cloaked figure ringing a small spirit calling bell, two translucent spectral wolves and a skeletal militiaman spirit rising in glowing teal mist behind, teal spectral accent.
 All six share identical rendering style, lighting direction and framing so they read as one set.
+
+deadeye.png / deadeye.rgba（HansFix 死瞳，第 7 个职业）：Hans 提供的封面（ELDEN RING\余烬图标\职业封面\7-死瞳.png，1254 × 1254），
+LANCZOS 缩到 512 × 512（与 classes 图集每格一样大），单独一张贴图，native/src/oath_art.rs 的 ASSETS 第 5 项。

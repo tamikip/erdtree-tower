@@ -63,7 +63,7 @@ pub mod plugin_api;
 pub type RuleResult<T> = Result<T, String>;
 
 /// 六个职业，沿用原版出身的名字与编号（存档里按名字记录）：
-/// 流浪骑士→守誓骑士、勇者→狂战士、武士→影刃、观星者→星辉术士、预言家→祷誓者、密使→召唤师。
+/// 流浪骑士→守誓骑士、勇者→狂战士、武士→影刃、观星者→星辉术士、预言家→祷誓者、密使→召唤师、强盗→死瞳（HansFix）。
 /// 职业重做前的剑士、盗贼、囚犯、一贫如洗已经移除，它们的旧存档不再继续（见 Run::retired_save）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Class {
@@ -73,18 +73,26 @@ pub enum Class {
     Prophet,
     Hero,
     Confessor,
+    /// HansFix 死瞳：弓箭手，出身沿用强盗（3）。存档里记作 DeadEye；职业重做前的旧「Bandit」存档仍按旧职业退役
+    DeadEye,
 }
 
 impl Class {
     /// 选职业界面的顺序
-    pub const PLAYABLE:[Self;6]=[Self::Vagabond,Self::Hero,Self::Samurai,Self::Astrologer,Self::Prophet,Self::Confessor];
+    pub const PLAYABLE:[Self;7]=[Self::Vagabond,Self::Hero,Self::Samurai,Self::Astrologer,Self::Prophet,Self::Confessor,Self::DeadEye];
     pub fn sorcerer(self)->bool {self==Self::Astrologer}
     pub fn cleric(self)->bool {matches!(self,Self::Prophet|Self::Confessor)}
     /// 原版出身编号（CharaInitParam 3000+编号）
     pub fn archetype(self)->u8 {match self {
-        Self::Vagabond=>0,Self::Hero=>2,Self::Astrologer=>4,Self::Prophet=>5,Self::Confessor=>6,Self::Samurai=>7,
+        Self::Vagabond=>0,Self::Hero=>2,Self::DeadEye=>3,Self::Astrologer=>4,Self::Prophet=>5,Self::Confessor=>6,Self::Samurai=>7,
     }}
     pub fn from_archetype(archetype:u8)->Option<Self> {Self::PLAYABLE.into_iter().find(|c|c.archetype()==archetype)}
+    /// HansFix 死瞳的开局装备（参数编号）：死瞳匕首由 scene-builder 的 deadeye-patch 从单刃小刀 1090000 复制；
+    /// 黑弓、箭 ×20、毒蛇箭 ×20、亡骨面具、黑夜骑兵铠甲、旅行手套、随从长裤
+    pub const DEADEYE_DAGGER:u32=1_095_000;
+    pub const DEADEYE_BOW:u32=41_070_000;
+    pub const DEADEYE_ARROWS:[(u32,i32);2]=[(50_000_000,20),(50_020_000,20)];
+    pub const DEADEYE_ARMOR:[u32;4]=[930_000,230_100,100_200,220_300];
     /// 职业擅长的武器类型（武器编号 ÷ 1000000）：武器奖励约七成从这些类型里出
     pub fn weapon_types(self)->&'static [u32] {match self {
         Self::Vagabond=>&[2,3,18,31,32],          // 直剑、大剑、斧枪、中盾、大盾
@@ -93,6 +101,7 @@ impl Class {
         Self::Astrologer=>&[33,1,5],              // 法杖、匕首、刺剑
         Self::Prophet=>&[34,16,17],               // 圣印记、矛、大矛
         Self::Confessor=>&[1,2,30,31],            // 匕首、直剑、小盾、中盾
+        Self::DeadEye=>&[40,41,42,1],              // 小弓、长弓、大弓、匕首
     }}
 }
 
@@ -193,6 +202,8 @@ pub enum Reward {
     CustomEmber(String),
     /// 强化石（营地强化凭证 7500100）：在营地铁匠或商店强化一次武器（也可升阶护符、调灵骨灰）
     UpgradeStone,
+    /// 死瞳的弹药：大箭类或异常状态箭，每次 rewards::AMMO_QUANTITY 支
+    Ammo(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,10 +240,14 @@ struct CombatCheckpoint {
 pub const SHOP_PRICE_END:u32=150;
 /// 每局开局的徘徊赐福数量（单人）
 pub const RETRIES:u8=2;
+fn zero_u8(v:&u8)->bool {*v==0}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
     schema: u32,
+    /// HansFix 死瞳：手里的瞳（0～4），跨房间、读档保留；没有瞳的存档不写这一项
+    #[serde(default,skip_serializing_if="zero_u8")]
+    pub deadeye_eyes: u8,
     #[serde(default)]
     pub affix_equipment: bool,
     #[serde(default)]
@@ -767,6 +782,7 @@ impl Run {
     pub fn new(seed: u64, class: Class) -> Self {
         Self {
             schema: 7,
+            deadeye_eyes: 0,
             affix_equipment: true,
             spell_affixes: true,
             affix_rules: 5,
@@ -1124,6 +1140,12 @@ impl Run {
             &&mix(self.reward_seed()^(id as u64).wrapping_mul(7919)^0x5701_e5a1)%100<STONE_CHANCE {
             let middle=offers.len()/2;if let Some(slot)=offers.get_mut(middle) {*slot=Reward::UpgradeStone;}
         }
+        // 死瞳的弹药卡：放在中间；中间已经是强化石就放第一张
+        if let Some(ammo)=rewards::deadeye_ammo(self,id) {
+            let middle=offers.len()/2;
+            let slot=if offers.get(middle)==Some(&Reward::UpgradeStone) {0} else {middle};
+            if let Some(s)=offers.get_mut(slot) {*s=Reward::Ammo(ammo);}
+        }
         if let Some(ember)=embers::reward(self,id) {if let Some(last)=offers.last_mut() {*last=Reward::Ember(ember);}}
         offers
     }
@@ -1189,6 +1211,7 @@ impl Run {
                 self.star_stream=true;
             },
             Reward::SacredTear|Reward::UpgradeStone=>{},
+            Reward::Ammo(id)=>{if rewards::ammo(id).is_none(){return Err("弹药奖励无效".into());}},
             Reward::Ember(ember)=>{
                 if !self.ember_rewards||self.embers.contains(&ember){return Err("余烬已获得或无效".into());}
                 self.embers.push(ember);

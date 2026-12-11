@@ -185,3 +185,16 @@ fn act_changes_replace_contract_and_selection_blocks_travel() {
     legacy.as_object_mut().unwrap().remove("contract");
     assert!(Run::decode(&legacy.to_string()).unwrap().contract.is_none());
 }
+
+#[test]
+fn deadeye_oaths_always_give_three_ranged_weapons() {
+    for rules in [0u8,1] {for seed in 0..40 {for kind in Kind::ALL {
+        let mut s=State::new(seed,Class::DeadEye,1,None,0);s.rules=rules;s.offers[0]=kind;
+        s.choose(0,seed,Class::DeadEye).unwrap();
+        for id in s.gear {
+            let family=erdtree_tower::affixes::base(id)/1_000_000;
+            assert!((40..=44).contains(&family),"seed={seed} kind={kind:?} rules={rules}: {id}");
+            assert!(erdtree_tower::contracts::hunter_ammo(id).is_some());
+        }
+    }}}
+}

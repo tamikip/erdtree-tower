@@ -126,6 +126,15 @@ if(args.Length==4&&args[3]=="mind-patch") {MindAssets.Patch(args[2],args[1],args
 if(args.Length==4&&args[3]=="phalanx-patch") {PhalanxAssets.Patch(args[2],args[1],args[0]);return;}
 if(args.Length==4&&args[3]=="heavycast-patch") {HeavyCastAssets.Patch(args[2],args[1],args[0]);return;}
 if(args.Length==4&&args[3]=="bow-ember-patch") {BowEmberAssets.Patch(args[2],args[1],args[0]);return;}
+// HansFix 死瞳：SceneBuilder <game> <output> <input> deadeye-patch
+if(args.Length==4&&args[3]=="deadeye-patch") {DeadEyeAssets.Patch(args[2],args[1],args[0]);return;}
+// HansFix 死瞳：SceneBuilder <game> <output> <scene-assets> deadeye-atlas（死瞳余烬的原生图标图集）
+if(args.Length==4&&args[3]=="deadeye-atlas") {Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));DeadEyeAssets.BuildAtlas(args[2],args[1]);return;}
+// HansFix 死瞳：SceneBuilder <game> <output> <scene-assets> deadeye-icons 17100,17101,...（导出菜单图标给奖励卡用）
+if(args.Length==5&&args[3]=="deadeye-icons") {
+    Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
+    DeadEyeAssets.ExportIcons(args[2],args[1],args[4].Split(',').Select(int.Parse).ToArray());return;
+}
 if(args.Length==4&&args[3]=="talisman-passive-build") {TalismanPassiveAssets.Build(args[2],args[1],args[0]);return;}
 if(args.Length==4&&args[3]=="patches-event-patch") {PatchesEventAssets.Patch(args[2],args[1],args[0]);return;}
 if(args.Length==4&&args[3]=="patches-event-inspect") {Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));PatchesEventAssets.Inspect(args[2]);return;}

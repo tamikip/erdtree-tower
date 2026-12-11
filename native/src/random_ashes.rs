@@ -1,4 +1,4 @@
-use std::{collections::HashSet,sync::LazyLock};
+use std::{collections::HashSet,sync::{LazyLock,atomic::{AtomicBool,Ordering}}};
 use eldenring::cs::{EquipParamCustomWeapon,EquipParamGem,SoloParamRepository};
 use fromsoftware_shared::FromStatic;
 
@@ -28,16 +28,51 @@ static WEAPONS:LazyLock<HashSet<u32>>=LazyLock::new(||include_str!("../../scene-
 static PROTECTED:LazyLock<std::collections::HashMap<u32,Vec<i32>>>=LazyLock::new(||include_str!("../../scene-assets/protected-ash-pools.tsv").lines().map(|line|{
     let p:Vec<_>=line.split('\t').collect();(p[0].parse().unwrap(),p[2].split(',').filter(|s|!s.is_empty()).map(|s|s.parse().unwrap()).filter(|gem:&i32|rollable(*gem)).collect())
 }).collect());
-pub fn eligible(id:u32)->bool {id>>28==0&&WEAPONS.contains(&(id/100*100))&&PROTECTED.get(&(id/100*100)).is_none_or(|pool|!pool.is_empty())}
+/// HansFix 死瞳：在死瞳的旅程里（deadeye::tick 每帧设），拿到时本来不随机战灰的远程武器（专用弓、弩、弩炮）也随机一个远程战技
+static DEADEYE:AtomicBool=AtomicBool::new(false);
+pub fn set_deadeye(on:bool) {DEADEYE.store(on,Ordering::Relaxed);}
+/// 远程武器行（含词条变体）→ 武器类型（50 小弓、51 弓、53 大弓、55 弩、56 弩炮）
+static RANGED:LazyLock<std::collections::HashMap<u32,u32>>=LazyLock::new(||include_str!("../../scene-assets/protected-ash-pools.tsv").lines().filter_map(|line|{
+    let p:Vec<_>=line.split('\t').collect();let kind:u32=p[1].parse().ok()?;
+    if matches!(kind,50|51|53|55|56) {Some((p[0].parse().ok()?,kind))} else {None}
+}).collect());
+/// 死瞳给专用弓、弩、弩炮随机的远程战技：小弓、弓、大弓用作者给同类普通弓的战灰池（射击战灰与三种弓类专用战技）；
+/// 弩、弩炮原版不能装战灰，用全部射击战灰加连射弩的射击
+fn deadeye_pool(kind:u32)->Vec<i32> {
+    static SHARED:LazyLock<std::collections::HashMap<u32,Vec<i32>>>=LazyLock::new(||{
+        let mut m=std::collections::HashMap::new();
+        // 同类弓的池子都一样；按行号顺序取第一行，结果与哈希顺序无关（联机双方、奖励预览与发放必须一致）
+        let mut rows:Vec<_>=PROTECTED.iter().collect();rows.sort_by_key(|(row,_)|**row);
+        for (row,pool) in rows {if let Some(kind)=RANGED.get(row) && !pool.is_empty() {m.entry(*kind).or_insert_with(||pool.clone());}}
+        m
+    });
+    match kind {
+        50|51|53=>SHARED.get(&kind).cloned().unwrap_or_default(),
+        _=>[40000,40100,40200,40400,40500,40600,548000,905340].into_iter().filter(|gem|rollable(*gem)).collect(),
+    }
+}
+/// 死瞳的起手黑弓（基础编号本身，奖励与商店里的黑弓都是词条变体）保留原本的连续射击
+fn deadeye_extra(id:u32,deadeye:bool)->Option<Vec<i32>> {
+    let row=id/100*100;
+    if !deadeye||row==erdtree_tower::Class::DEADEYE_BOW||!PROTECTED.get(&row).is_some_and(|pool|pool.is_empty()) {return None;}
+    RANGED.get(&row).map(|kind|deadeye_pool(*kind)).filter(|pool|!pool.is_empty())
+}
+pub fn eligible(id:u32)->bool {eligible_with(id,DEADEYE.load(Ordering::Relaxed))}
+fn eligible_with(id:u32,deadeye:bool)->bool {
+    id>>28==0&&WEAPONS.contains(&(id/100*100))&&(PROTECTED.get(&(id/100*100)).is_none_or(|pool|!pool.is_empty())||deadeye_extra(id,deadeye).is_some())
+}
 fn choose(entropy:u64)->i32 {POOL[(entropy%POOL.len() as u64) as usize]}
-fn choose_for(weapon:u32,entropy:u64)->i32 {
-    if !eligible(weapon){return -1;}
+fn choose_for(weapon:u32,entropy:u64)->i32 {choose_with(weapon,entropy,DEADEYE.load(Ordering::Relaxed))}
+fn choose_with(weapon:u32,entropy:u64,deadeye:bool)->i32 {
+    if !eligible_with(weapon,deadeye){return -1;}
+    if let Some(pool)=deadeye_extra(weapon,deadeye) {return pool[(entropy%pool.len() as u64) as usize];}
     PROTECTED.get(&(weapon/100*100)).map_or_else(||choose(entropy),|pool|pool[(entropy%pool.len() as u64) as usize])
 }
 pub fn preview(run:&erdtree_tower::Run,node:usize,slot:usize,weapon:u32)->i32 {
-    if !eligible(weapon){return -1;}
+    let deadeye=run.class==erdtree_tower::Class::DeadEye;
+    if !eligible_with(weapon,deadeye){return -1;}
     let mut n=run.reward_seed()^u64::from(run.act).wrapping_mul(0x9e3779b97f4a7c15)^(node as u64).wrapping_mul(0xbf58476d1ce4e5b9)^(slot as u64).wrapping_mul(0x94d049bb133111eb)^u64::from(weapon/100*100)^0x4153485052455631;
-    n=(n^(n>>30)).wrapping_mul(0xbf58476d1ce4e5b9);n=(n^(n>>27)).wrapping_mul(0x94d049bb133111eb);choose_for(weapon,n^(n>>31))
+    n=(n^(n>>30)).wrapping_mul(0xbf58476d1ce4e5b9);n=(n^(n>>27)).wrapping_mul(0x94d049bb133111eb);choose_with(weapon,n^(n>>31),deadeye)
 }
 pub fn description(gem:i32)->Option<(&'static str,&'static str)> {
     static TEXT:LazyLock<std::collections::HashMap<i32,(&str,&str)>>=LazyLock::new(||include_str!("../../scene-assets/random-ash-details.tsv").lines().map(|line|{let mut p=line.splitn(3,'\t');(p.next().unwrap().parse().unwrap(),(p.next().unwrap(),p.next().unwrap()))}).collect());
@@ -114,6 +149,24 @@ mod tests {
         let some_somber=POOL.iter().filter(|gem|(90000..100000).contains(*gem)||(900000..910000).contains(*gem)).count();
         assert!(some_somber>=130,"somber ashes join the general pool");
         for gem in POOL.iter() {assert!(description(*gem).is_some_and(|(n,d)|!n.is_empty()&&!d.is_empty()),"no text for {gem}");}
+    }
+    #[test]
+    fn deadeye_rolls_ranged_skills_for_fixed_skill_bows_and_crossbows() {
+        let deadeye=erdtree_tower::Run::new(42,erdtree_tower::Class::DeadEye);
+        let other=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
+        let shots=[40000,40100,40200,40400,40500,40600,548000,91169,905360,905600,905340];
+        // 黄金树大弓（词条变体）、骸骨弓、弩、弩炮：别的职业保留原战技，死瞳随机射击战灰
+        for (weapon,kind) in [(189160000,53),(196010000,50),(43000000,55),(44000000,56),(188940000,51)] {
+            assert!(!eligible_with(weapon,false));assert!(eligible_with(weapon,true),"{weapon}");
+            for node in 0..30 {
+                assert_eq!(preview(&other,node,0,weapon),-1);
+                let gem=preview(&deadeye,node,0,weapon);
+                assert!(shots.contains(&gem),"{weapon} {gem}");assert!(deadeye_pool(kind).contains(&gem));
+            }
+        }
+        // 起手黑弓保留连续射击；近战武器与原本就随机的弓不受影响
+        assert!(!eligible_with(erdtree_tower::Class::DEADEYE_BOW,true));
+        for node in 0..30 {assert_eq!(preview(&deadeye,node,0,1000000),preview(&other,node,0,1000000));assert_eq!(preview(&deadeye,node,0,188000000),preview(&other,node,0,188000000));}
     }
     #[test]
     fn the_no_skill_ash_is_never_rolled_or_shown_as_a_placeholder() {

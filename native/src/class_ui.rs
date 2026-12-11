@@ -1,4 +1,4 @@
-// 选择职业：大赐福“开始新旅程”后先选职业，再进入苦难律法。六张职业卡并排，方向键或鼠标选择，点击或 Enter / A 选定后再确认一次，Esc / B 取消选定或返回。
+// 选择职业：大赐福“开始新旅程”后先选职业，再进入苦难律法。七张职业卡并排（HansFix：加了死瞳），方向键或鼠标选择，点击或 Enter / A 选定后再确认一次，Esc / B 取消选定或返回。
 use hudhook::imgui::{Condition,DrawListMut,ImColor32,Key,Ui,WindowFlags};
 use crate::law_ui::ornament;
 use crate::run_screen::wrapped;
@@ -7,17 +7,18 @@ pub enum ClassAction {Pick(usize),Back}
 /// 一个职业的卡面：名字、定位、机制名与说明、起手、擅长
 pub struct Role {pub name:&'static str,pub role:&'static str,pub mechanic:(&'static str,&'static str),pub kit:&'static str,pub bias:&'static str,pub accent:(u8,u8,u8)}
 /// 顺序与 erdtree_tower::Class::PLAYABLE 一致
-pub const ROLES:[Role;6]=[
+pub const ROLES:[Role;7]=[
     Role{name:"守誓骑士",role:"坦克 · 举盾防守",mechanic:("誓守","举盾时受到的伤害降低 25%，格挡消耗的精力降低 30%。"),kit:"长剑、斧枪、鸢形盾",bias:"直剑、大剑、斧枪、中盾与大盾",accent:(196,160,96)},
     Role{name:"狂战士",role:"重武器 · 硬抗",mechanic:("狂血","受击削韧量 -30%。生命低于 50% 时，受到的伤害降低 15%。"),kit:"巨斧、战斧、大皮盾",bias:"斧、大斧、槌、大槌、特大武器",accent:(200,84,64)},
     Role{name:"影刃",role:"敏捷 · 致命一击",mechanic:("影步","精力恢复加快。致命一击后，伤害提高 20%。弓的射速翻倍，射击不再消耗箭。"),kit:"慈悲短剑、长弓、红棘木盾",bias:"刀、匕首、曲剑、弓",accent:(150,172,190)},
     Role{name:"星辉术士",role:"远程法术",mechanic:("星涌","每秒回复最大专注的 1%。魔法命中可叠层增伤。交替使用不同魔法叠满时，该次施法每次命中都会引发爆炸。"),kit:"辉石杖、短剑、辉石魔砾、辉石彗星",bias:"法杖与魔法",accent:(110,140,220)},
     Role{name:"祷誓者",role:"祷告 · 治疗 · 辅助",mechanic:("圣誓","祷告消耗的专注降低 15%。每秒回复最大专注的 1%，战斗胜利时回复最大生命的 10%。"),kit:"短矛、指头圣印记、治疗、燃火",bias:"圣印记、祷告",accent:(226,196,120)},
     Role{name:"召唤师",role:"召唤物为核心",mechanic:("群灵","召唤物阵亡后可再次召唤其余召唤物。胜利时，每组只要还有成员存活，返还该组骨灰。"),kit:"短剑、熨斗形盾、圣印记、离群野狼与骸骨民兵的骨灰",bias:"骨灰、轻武器",accent:(140,196,170)},
+    Role{name:"死瞳",role:"弓箭 · 标记引爆",mechanic:("死瞳","射箭更快，射击不消耗弹药。手里有瞳时拉满弓蓄力：2 秒强化这一箭，3 秒再强化（射出消耗 1 枚瞳）。大弓也能使用连续射击与宿灵射击。"),kit:"黑弓、死瞳匕首、箭与毒蛇箭、亡骨面具与黑夜骑兵铠甲",bias:"弓、长弓、大弓、匕首",accent:(196,52,60)},
 ];
 /// 选中一张卡后要再确认一次才开始；confirm 之后播一段离场（选中的卡闪一下、其余变暗）再交给下一页
-pub struct ClassScreen {pub focus:usize,opened:Option<f64>,chosen:Option<(usize,f64)>,leaving:Option<f64>,lift:[f32;6],dim:[f32;6]}
-impl ClassScreen {pub fn new(focus:usize)->Self {Self{focus:focus.min(ROLES.len()-1),opened:None,chosen:None,leaving:None,lift:[0.0;6],dim:[0.0;6]}}}
+pub struct ClassScreen {pub focus:usize,opened:Option<f64>,chosen:Option<(usize,f64)>,leaving:Option<f64>,lift:[f32;7],dim:[f32;7]}
+impl ClassScreen {pub fn new(focus:usize)->Self {Self{focus:focus.min(ROLES.len()-1),opened:None,chosen:None,leaving:None,lift:[0.0;7],dim:[0.0;7]}}}
 /// 0→1 的缓出（三次方）
 fn ease(elapsed:f64,start:f64,len:f64)->f32 {let t=((elapsed-start)/len).clamp(0.0,1.0) as f32;1.0-(1.0-t).powi(3)}
 /// 离场动画的长度（秒），播完才返回 Pick
@@ -198,7 +199,7 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
                     // 扩展职业设了立绘（set_class_art）就画插件的，没设或还没上传完照旧用基础职业的插画
                     let plugin_art=custom.and_then(|c|crate::plugin_host::custom_class_art(&c.id));
                     if plugin_art.is_some_and(|index|crate::plugin_art::cover(&draw,index,art_min,art_max,light as u8,zoom)) {}
-                    else if crate::oath_art::ready() {crate::oath_art::class_art(&draw,base,art_min,art_max,light as u8,zoom);}
+                    else if crate::oath_art::has_class_art(base) {crate::oath_art::class_art(&draw,base,art_min,art_max,light as u8,zoom);}
                     else {
                         let c=p(x+w*0.5,y+110.0);let hr=40.0*s;
                         let diamond=vec![[c[0],c[1]-hr],[c[0]+hr,c[1]],[c[0],c[1]+hr],[c[0]-hr,c[1]]];
