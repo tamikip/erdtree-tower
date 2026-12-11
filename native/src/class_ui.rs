@@ -195,7 +195,10 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
                 draw.with_clip_rect_intersect(art_min,[art_max[0],front],|| {
                     let zoom=1.0+0.035*lift*(0.5-0.5*(time*0.6).cos());
                     let light=(185.0+70.0*lift-90.0*dim).clamp(0.0,255.0)*rise;
-                    if crate::oath_art::ready() {crate::oath_art::class_art(&draw,base,art_min,art_max,light as u8,zoom);}
+                    // 扩展职业设了立绘（set_class_art）就画插件的，没设或还没上传完照旧用基础职业的插画
+                    let plugin_art=custom.and_then(|c|crate::plugin_host::custom_class_art(&c.id));
+                    if plugin_art.is_some_and(|index|crate::plugin_art::cover(&draw,index,art_min,art_max,light as u8,zoom)) {}
+                    else if crate::oath_art::ready() {crate::oath_art::class_art(&draw,base,art_min,art_max,light as u8,zoom);}
                     else {
                         let c=p(x+w*0.5,y+110.0);let hr=40.0*s;
                         let diamond=vec![[c[0],c[1]-hr],[c[0]+hr,c[1]],[c[0],c[1]+hr],[c[0]-hr,c[1]]];

@@ -168,7 +168,10 @@ fn card_light(tier:usize,selected:bool,hover:bool,time:f64)->u8 {
 static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
     let mut result:HashMap<u32,Detail>=include_str!("../../scene-assets/reward-details.tsv").lines().chain(include_str!("../../scene-assets/affix-details.tsv").lines()).chain(include_str!("../../scene-assets/affix-v2-details.tsv").lines()).chain(include_str!("../../scene-assets/talisman-details.tsv").lines()).map(|line| {
         let p:Vec<_>=line.split('\t').collect();
-        (p[0].parse().unwrap(),Detail{icon:p[1].parse().unwrap(),name:p[2].into(),info:p[3].replace("\\n","\n"),caption:p[4].replace("\\n","\n"),stats:p[5].replace("\\n","\n"),skill:p[6].replace("\\n","\n")})
+        let id:u32=p[0].parse().unwrap();
+        // 武器名去掉已废弃的补正组合段，与奖励目录一致；有实例时再插入机制主词条
+        let name=if id>>28==0 {erdtree_tower::weapon_rolls::strip_name_scaling(p[2]).unwrap_or_else(||p[2].into())} else {p[2].into()};
+        (id,Detail{icon:p[1].parse().unwrap(),name,info:p[3].replace("\\n","\n"),caption:p[4].replace("\\n","\n"),stats:p[5].replace("\\n","\n"),skill:p[6].replace("\\n","\n")})
     }).collect();
     for line in include_str!("../../scene-assets/spell-affix-details.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-details.tsv").lines()) {
         let p:Vec<_>=line.split('\t').collect();
@@ -390,12 +393,16 @@ pub fn ember_icon(ember:erdtree_tower::embers::Ember)->Option<u32> {
     if *EMBLEMS_READY {return Some(EMBER_EMBLEMS+ember.emblem_index() as u32);}
     DETAILS.get(&(0x20000000|erdtree_tower::embers::icon_talisman(ember))).map(|detail|detail.icon)
 }
+/// 插件余烬的图标：插件用 set_ember_icon 设了就用插件的，否则借「见切·时隙」的徽记
+pub fn custom_ember_icon(id:&str)->Option<u32> {
+    crate::plugin_host::custom_ember_icon(id).or_else(||ember_icon(erdtree_tower::embers::Ember::Mikiri))
+}
 /// 特殊奖励的卡片图标（scene-builder/extra_reward_icons.py 生成的 990100 起 5 张）：武器强化、圣杯扩容、记忆扩容、卢恩、强化石；
 /// 文件缺失时照旧显示两个字
 const EXTRA_ICONS:u32=990100;
 fn card_icon(run:&Run,reward:&Reward)->Option<u32> {
     if let Reward::Ember(ember)=reward {return ember_icon(*ember);}
-    if matches!(reward,Reward::CustomEmber(_)) {return ember_icon(erdtree_tower::embers::Ember::Mikiri);}
+    if let Reward::CustomEmber(id)=reward {return custom_ember_icon(id);}
     let extra=match reward {Reward::UpgradeWeapon=>Some(0),Reward::FlaskCapacity=>Some(1),Reward::MemorySlot=>Some(2),Reward::Gold(_)=>Some(3),Reward::UpgradeStone=>Some(4),_=>None};
     if let Some(index)=extra {return Some(EXTRA_ICONS+index);}
     let id=match reward {Reward::StarStream=>Some(0x40000000|4200),_=>item_id(run,reward)};
@@ -497,6 +504,8 @@ impl Selection {
 pub struct Panel {selection:Selection,textures:HashMap<u32,Option<TextureId>>,wanted:Vec<u32>,card:Option<TextureId>,rarity_cards:Option<TextureId>,rare_blue:Option<TextureId>}
 impl Panel {
     pub fn icon(&mut self,icon:u32)->Option<TextureId> {
+        // 插件图片（plugin_art::BASE 起）由 plugin_art 上传，不走 reward-icons 文件
+        if icon>=crate::plugin_art::BASE {return crate::plugin_art::icon(icon);}
         let texture=self.textures.get(&icon).copied();if texture.is_none()&&!self.wanted.contains(&icon){self.wanted.push(icon);}texture.flatten()
     }
     pub fn load_icons(&mut self,renderer:&mut dyn RenderContext) {

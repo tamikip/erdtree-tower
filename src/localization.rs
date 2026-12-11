@@ -67,6 +67,8 @@ impl Pattern {
             let end=if index+1==self.names.len() {rest.len().checked_sub(next.len()).filter(|_|rest.ends_with(next))?}
                 else {if next.is_empty(){return None;}rest.find(next)?};
             if rest[..end].contains('\n')&&!self.parts.iter().any(|part|part.contains('\n')){return None;}
+            // 「A · B」这种并列句交给按分隔符逐段翻译：占位值跨过「 · 」时不算匹配（否则第一段的模板会把后面几段整个吞掉）
+            if rest[..end].contains(" · ")&&!self.parts.iter().any(|part|part.contains('·')){return None;}
             values.push(&rest[..end]);rest=&rest[end+next.len()..];
         }
         if !rest.is_empty(){return None;}
@@ -84,6 +86,7 @@ static CATALOG:LazyLock<Catalog>=LazyLock::new(||{
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/embers-en.json")).expect("Invalid ember English catalog"));
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/rules-en.json")).expect("Invalid rule English catalog"));
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/ui-en.json")).expect("Invalid UI English catalog"));
+    exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/inscriptions-en.json")).expect("Invalid inscription English catalog"));
     for line in include_str!("../scene-assets/weapon-trait-text.tsv").lines() {
         let mut fields=line.split('\t');
         if let (Some(zh),Some(en))=(fields.next(),fields.nth(1)) { exact.insert(zh.into(),en.into()); }
@@ -280,6 +283,26 @@ mod tests {
         }
         assert_eq!(translate_en("胜利恢复最大生命 15%\n最大专注 20%"),"On victory, recover 15% max HP\nand 20% max FP");
     }
+    #[test]
+    fn every_inscription_text_is_translated() {
+        use crate::inscription::{TRAITS,CORES,TraitKind};
+        let check=|text:&str|{let en=translate_en(text);assert!(!cjk(&en),"untranslated: {text} -> {en}");};
+        for t in TRAITS {check(t.name);check(t.flavor);check(&t.summary());}
+        for k in TraitKind::ALL {check(k.label());}
+        for c in CORES {check(c.name);check(c.category);for lv in 1..=3 {check(&c.effect_at(lv));check(&format!("Lv.1：{}",c.effect_at(lv)));}}
+        // 界面上拼出来的句子（与 native/src/inscription_ui.rs 的 format! 一致）
+        for text in ["已将「狂血沸腾」装进升华槽","已学会「一闪」并装进进攻槽","已学会「残影」（防御槽已满，可在槽位卸下后再装配）",
+            "需要「影刃」熟练度 Lv.6（当前 Lv.2）","学习花费 120 传承点（余额 300）","传承点不足：需要 260，当前 40","已装配到通用槽，下一局起生效",
+            "进攻槽 1 / 2：碎甲猛击","通用槽 0 / 1（空）","空防御槽","装配到升华槽","从进攻槽卸下","学习（60 传承点）","升级至 Lv.2（260 传承点）",
+            "锻造解锁（120 传承点）","黄金树核心  3 / 3 安全","黄金树核心  超载 ×2（承伤 +24%）","黄金树核心  ·  生命","当前等级 Lv.2 / 3",
+            "已超载装配「红琥珀核心」（当前超载 ×1，承伤 +12%）","已锻造「蓝琥珀核心」Lv.1","已将「绿琥珀核心」升至 Lv.3","已卸下「龙徽守护核心」",
+            "熟练度 Lv.9  已达成","需要熟练度 Lv.3","熟练度 Lv.4","已学 3 / 12","传承点  580","60 传承点","承伤 +12%","影刃 · 第三层 · 进攻",
+            "物攻 +6%  ·  生命 +12%  ·  回精 +3  ·  商店 -8%  ·  开局 +250 卢恩  ·  记忆 +1  ·  弯弧 ×2  ·  异常抗性 +40",
+            "前 3 格为核心安全槽（无副作用）；第 4、5 格为超载槽，每超载 1 格自身承伤 +12%。",
+            "安全槽位已满（3/3）：继续装配将进入超载槽，本局自身受到的伤害额外 +12%。",
+            "职业总览","特质树","黄金树核心","第 一 层","当 前 配 装","铭刻","总览 / 特质树 / 核心","学习 / 装配 / 卸下","锻造升级"] {check(text);}
+    }
+
     #[test]
     fn english_catalog_has_no_untranslated_chinese() {
         assert!(CATALOG.exact.iter().all(|(_,value)|!cjk(value)));

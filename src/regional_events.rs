@@ -296,6 +296,25 @@ mod tests {
         loaded.leave_regional_event().unwrap();assert_eq!(loaded.gold,800);
     }
     #[test]
+    fn repeated_legendary_trials_still_pay_a_legendary_weapon() {
+        // 跳跳乐 / 泥头车宝箱：抽中的传说武器本局已经拿过时，换成另一把没拿过的传说武器，而不是普通武器（原来会整份奖励发不出来）
+        let weapons:Vec<u32>=crate::elite::LEGENDARY.iter().copied().filter(|id|*id>>28==0&&crate::dlc::item_allowed(*id)).collect();
+        for seed in 0..200u64 {
+            let mut run=Run::new(seed,crate::Class::Samurai);
+            let item=descent_reward(run.seed,7);
+            run.claimed_items.push(item);
+            let paid=crate::affixes::roll_min(&run,item,7,true,3).unwrap();
+            let base=crate::affixes::base(paid);
+            assert!(crate::elite::LEGENDARY.contains(&base),"seed {seed}: {item} -> {paid} is not legendary");
+            assert_ne!(crate::rewards::family(paid),crate::rewards::family(item),"seed {seed}: duplicate paid although others are left");
+            // 全部传说武器都拿过：保持原样，仍然是传说
+            run.claimed_items.extend(weapons.iter().copied());
+            let paid=crate::affixes::roll_min(&run,item,7,true,3).unwrap();
+            assert!(crate::elite::LEGENDARY.contains(&crate::affixes::base(paid)));
+        }
+    }
+
+    #[test]
     fn descent_reward_is_persisted_once_and_exit_requires_claim() {
         let mut run=Run::new(42,crate::Class::Samurai);
         let id=run.nodes.iter().position(|n|n.kind==NodeKind::Event).unwrap();

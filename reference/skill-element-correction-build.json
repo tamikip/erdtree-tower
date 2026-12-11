@@ -1,0 +1,270 @@
+{
+  "rows": [
+    {
+      "id": 300214906,
+      "correction": 162
+    },
+    {
+      "id": 300214907,
+      "correction": 162
+    },
+    {
+      "id": 300214908,
+      "correction": 194
+    },
+    {
+      "id": 300214909,
+      "correction": 108
+    },
+    {
+      "id": 300214925,
+      "correction": 800
+    },
+    {
+      "id": 300214926,
+      "correction": 800
+    },
+    {
+      "id": 300314902,
+      "correction": 510
+    },
+    {
+      "id": 300314903,
+      "correction": 510
+    },
+    {
+      "id": 300314904,
+      "correction": 510
+    },
+    {
+      "id": 300317900,
+      "correction": 200
+    },
+    {
+      "id": 300317906,
+      "correction": 300
+    },
+    {
+      "id": 300317910,
+      "correction": 300
+    },
+    {
+      "id": 300317911,
+      "correction": 300
+    },
+    {
+      "id": 301100800,
+      "correction": 30
+    },
+    {
+      "id": 301100801,
+      "correction": 10
+    },
+    {
+      "id": 301202900,
+      "correction": 200
+    },
+    {
+      "id": 301302900,
+      "correction": 200
+    },
+    {
+      "id": 301302901,
+      "correction": 200
+    },
+    {
+      "id": 301302902,
+      "correction": 135
+    },
+    {
+      "id": 301302903,
+      "correction": 135
+    },
+    {
+      "id": 301302904,
+      "correction": 145
+    },
+    {
+      "id": 301302905,
+      "correction": 145
+    },
+    {
+      "id": 301604902,
+      "correction": 500
+    },
+    {
+      "id": 301612910,
+      "correction": 168
+    },
+    {
+      "id": 301612911,
+      "correction": 168
+    },
+    {
+      "id": 302106900,
+      "correction": 155
+    },
+    {
+      "id": 302106901,
+      "correction": 85
+    },
+    {
+      "id": 302106902,
+      "correction": 610
+    },
+    {
+      "id": 302106903,
+      "correction": 130
+    },
+    {
+      "id": 302106904,
+      "correction": 130
+    },
+    {
+      "id": 302106905,
+      "correction": 130
+    },
+    {
+      "id": 302106906,
+      "correction": 100
+    },
+    {
+      "id": 303400000,
+      "correction": 250
+    },
+    {
+      "id": 303400001,
+      "correction": 300
+    },
+    {
+      "id": 303400002,
+      "correction": 100
+    },
+    {
+      "id": 303401600,
+      "correction": 100
+    },
+    {
+      "id": 303401601,
+      "correction": 100
+    },
+    {
+      "id": 305000100,
+      "correction": 452
+    },
+    {
+      "id": 305000110,
+      "correction": 315
+    },
+    {
+      "id": 305000120,
+      "correction": 208
+    },
+    {
+      "id": 700000065,
+      "correction": 50
+    },
+    {
+      "id": 700000150,
+      "correction": 200
+    },
+    {
+      "id": 700000151,
+      "correction": 200
+    },
+    {
+      "id": 700000152,
+      "correction": 200
+    },
+    {
+      "id": 700000153,
+      "correction": 200
+    },
+    {
+      "id": 700000154,
+      "correction": 300
+    },
+    {
+      "id": 700000155,
+      "correction": 50
+    },
+    {
+      "id": 700000156,
+      "correction": 51
+    },
+    {
+      "id": 700000157,
+      "correction": 52
+    },
+    {
+      "id": 700000158,
+      "correction": 53
+    },
+    {
+      "id": 700000159,
+      "correction": 55
+    },
+    {
+      "id": 700000160,
+      "correction": 100
+    },
+    {
+      "id": 700000161,
+      "correction": 101
+    },
+    {
+      "id": 700000162,
+      "correction": 102
+    },
+    {
+      "id": 700000163,
+      "correction": 103
+    },
+    {
+      "id": 700000164,
+      "correction": 110
+    },
+    {
+      "id": 700000170,
+      "correction": 220
+    },
+    {
+      "id": 700000171,
+      "correction": 226
+    },
+    {
+      "id": 700000172,
+      "correction": 250
+    },
+    {
+      "id": 700000173,
+      "correction": 120
+    },
+    {
+      "id": 700000175,
+      "correction": 25
+    },
+    {
+      "id": 700000176,
+      "correction": 25
+    },
+    {
+      "id": 700000177,
+      "correction": 25
+    },
+    {
+      "id": 700000180,
+      "correction": 55
+    },
+    {
+      "id": 700000181,
+      "correction": 55
+    },
+    {
+      "id": 700000182,
+      "correction": 55
+    }
+  ],
+  "sourceRegulationSha256": "AC27267629EB2F845DC6F3593BC0F78FAD80F48F6216E7360ED64E6A5293535F",
+  "regulationSha256": "854FC5458CBE85AC574F0EFF02624ED7ED3B28F4B62057599E75762038350195"
+}

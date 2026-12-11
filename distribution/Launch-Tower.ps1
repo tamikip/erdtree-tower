@@ -195,6 +195,7 @@ $profilePath = Join-Path $runtime ([IO.Path]::GetFileNameWithoutExtension($edita
 $profile = [regex]::Replace($profile,"(?m)^(\s*path\s*=\s*)['""][^'""\r\n]*[\\/]erdtree_tower_\w+\.dll['""]",('${1}'''+$native.Replace('\','/').Replace('$','$$')+''''))
 $profile = [regex]::Replace($profile,"(?m)^(\s*path\s*=\s*)['""][^'""\r\n]*[\\/]scene-assets['""]",('${1}'''+$assets.Replace('\','/').Replace('$','$$')+''''))
 $profile=Add-TowerLanguagePackage $profile $stage $GameDirectory
+$profile=Add-TowerRegulationPackage $profile $stage
 [IO.File]::WriteAllText($profilePath,$profile,[Text.UTF8Encoding]::new($false))
 $environment = @{ERDTREE_TOWER_PARTY=$null;ERDTREE_TOWER_SEAMLESS_ENTRY='1';ERDTREE_TOWER_PREVIEW='1';ERDTREE_TOWER_SEAMLESS_PROBE='0';ERDTREE_TOWER_LOG_DIR=$runtime}
 $previous = @{}

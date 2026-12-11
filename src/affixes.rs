@@ -4,7 +4,9 @@ use crate::{Run,Reward,rewards::{Item,ItemKind}};
 struct Variant {item:Item,base:u32,tier:u8,profile:Option<u8>}
 static VARIANTS:LazyLock<Vec<Variant>>=LazyLock::new(||include_str!("../scene-assets/affix-catalog.txt").lines().chain(include_str!("../scene-assets/affix-v2-catalog.txt").lines()).map(|line| {
     let p:Vec<_>=line.split('|').collect();let tag=if p[0]=="weapon"{0}else{0x10000000};
-    Variant{item:Item{id:tag|p[1].parse::<u32>().unwrap(),kind:if tag==0{ItemKind::Weapon}else{ItemKind::Armor},name:p[4]},base:tag|p[2].parse::<u32>().unwrap(),tier:p[3].parse().unwrap(),profile:p.get(5).map(|v|v.parse().unwrap())}
+    // 武器名里的旧版补正组合段已废弃（改为机制主词条，按实例另行插入），目录里只留「品质·武器名」
+    let name:&'static str=if tag==0 {crate::weapon_rolls::strip_name_scaling(p[4]).map_or(p[4],|n|Box::leak(n.into_boxed_str()))} else {p[4]};
+    Variant{item:Item{id:tag|p[1].parse::<u32>().unwrap(),kind:if tag==0{ItemKind::Weapon}else{ItemKind::Armor},name},base:tag|p[2].parse::<u32>().unwrap(),tier:p[3].parse().unwrap(),profile:p.get(5).map(|v|v.parse().unwrap())}
 }).collect());
 pub static CATALOG:LazyLock<Vec<Item>>=LazyLock::new(||VARIANTS.iter().map(|v|Item{id:v.item.id,kind:v.item.kind,name:v.item.name}).collect());
 static BY_ID:LazyLock<HashMap<u32,usize>>=LazyLock::new(||VARIANTS.iter().enumerate().map(|(i,v)|(v.item.id,i)).collect());
@@ -74,6 +76,18 @@ pub fn roll_min(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32> {
 pub fn substitute_owned(run:&Run,id:u32,entropy:u64)->u32 {
     if !crate::rewards::owned_family(run,id) {return id;}
     let Some(kind)=crate::rewards::lookup(crate::rewards::family(id)).map(|i|i.kind) else{return id};
+    // 传说 / 史诗武器只在同一档里换：跳跳乐、泥头车宝箱等要求「必须是传说武器」，换成普通武器会整份奖励发不出来。
+    // 同档都拿过了就保持原样（宁可重复，也不能不给）
+    let family=crate::rewards::family(id);
+    let tier_pool:Option<&[u32]>=if crate::elite::LEGENDARY.contains(&family) {Some(crate::elite::LEGENDARY)}
+        else if crate::elite::EPIC.contains(&family) {Some(&crate::elite::EPIC)} else {None};
+    if let Some(list)=tier_pool {
+        let pool:Vec<u32>=list.iter().copied()
+            .filter(|c|crate::rewards::lookup(*c).is_some_and(|i|i.kind==kind)&&crate::dlc::item_allowed(*c)&&!crate::rewards::owned_family(run,*c))
+            .collect();
+        if pool.is_empty() {return id;}
+        return pool[(crate::mix(run.reward_seed()^entropy^u64::from(id)^0xd00b_1e5) as usize)%pool.len()];
+    }
     let eligible=|i:&&Item|match kind {
         ItemKind::Weapon=>i.random_eligible()&&i.kind.allowed(run.class)&&(BY_BASE.contains_key(&i.id)||ADVANCED.contains_key(&i.id)),
         ItemKind::Armor=>crate::dlc::item_allowed(i.id)&&(BY_BASE.contains_key(&i.id)||ADVANCED.contains_key(&i.id)),

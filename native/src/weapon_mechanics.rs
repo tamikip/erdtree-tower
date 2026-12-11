@@ -291,39 +291,47 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
                 heal += (player_max as f32 * weapon_rolls::thirst_percent(t) / 100.0).max(1.0) as i32;
             }
 
-            let ailments: Vec<(i32, Ailment)> = chr
+            let ailments: Vec<(i32, Ailment, f32)> = chr
                 .special_effect
                 .entries()
-                .filter_map(|e| ailment(repo, e.param_id).map(|a| (e.param_id, a)))
+                .filter_map(|e| ailment(repo, e.param_id).map(|a| (e.param_id, a, e.removal_timer)))
                 .collect();
             let mut buildups: Vec<u32> = Vec::new();
 
-            // 瘟疫爆发：引爆中毒 / 腐败
+            // 瘟疫爆发：引爆中毒 / 腐败——剩余的持续伤害一次结清，再追加最大血量百分比（追加部分首领减半）
             if let Some(t) = plague {
                 let (poison, rot) = weapon_rolls::plague_burst_percent(t);
-                let percent = ailments.iter().map(|(_, a)| match a {
+                let percent = ailments.iter().map(|(_, a, _)| match a {
                     Ailment::Poison => poison,
                     Ailment::Rot => rot,
                     Ailment::Sleep => 0.0,
                 }).fold(0.0f32, f32::max);
                 if percent > 0.0 {
-                    for (id, a) in &ailments {
-                        if *a != Ailment::Sleep {
-                            chr.remove_speffect(*id);
+                    let mut remaining = 0i32;
+                    for (id, a, timer) in &ailments {
+                        if *a == Ailment::Sleep {
+                            continue;
                         }
+                        if let Some(row) = repo.and_then(|p| p.get::<SpEffectParam>(*id as u32)) {
+                            // removal_timer 是剩余秒数；读不到（非有限值）时按整段持续时间算
+                            let left = if timer.is_finite() && *timer >= 0.0 { *timer } else { row.effect_endurance() };
+                            remaining = remaining.saturating_add(weapon_rolls::ailment_remaining_damage(
+                                max_hp, left, row.motion_interval(), row.change_hp_rate(), row.change_hp_point()));
+                        }
+                        chr.remove_speffect(*id);
                     }
+                    let bonus_percent = if boss { percent / 2.0 } else { percent };
+                    let damage = remaining.saturating_add(((max_hp as f32 * bonus_percent / 100.0) as i32).max(1));
                     if authority {
-                        let percent = if boss { percent / 2.0 } else { percent };
-                        let damage = ((max_hp as f32 * percent / 100.0) as i32).max(1);
                         chr.modules.data.hp = (chr.modules.data.hp - damage).max(0);
                         foe.hp = chr.modules.data.hp;
                     }
-                    super::log(format!("WEAPON_MECHANIC plague burst {percent}% boss={boss}"));
+                    super::log(format!("WEAPON_MECHANIC plague burst damage={damage} remaining_dot={remaining} bonus={bonus_percent}% max_hp={max_hp} boss={boss}"));
                 }
             }
             // 惊醒：叫醒睡着的敌人并附加随机异常
-            if awaken.is_some() && ailments.iter().any(|(_, a)| *a == Ailment::Sleep) {
-                for (id, a) in &ailments {
+            if awaken.is_some() && ailments.iter().any(|(_, a, _)| *a == Ailment::Sleep) {
+                for (id, a, _) in &ailments {
                     if *a == Ailment::Sleep {
                         chr.remove_speffect(*id);
                     }

@@ -598,7 +598,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
             .or_else(|| is_name.then(|| equipped_weapon_fallback(base, id)).flatten())
     });
     let Some((character, item, sort)) = selected else {
-        return raw;
+        return if is_weapon { without_scaling(raw) } else { raw };
     };
     let Ok(mut cache) = TEXT.lock() else {
         return raw;
@@ -613,7 +613,8 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     };
     let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
     let Some(value) = replace_note(&text, character, item, sort) else {
-        return raw;
+        drop(cache);
+        return if is_weapon { without_scaling(raw) } else { raw };
     };
     if cache.len() >= 8192 {
         return raw;
@@ -625,6 +626,41 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
         .entry(key)
         .or_insert_with(|| value.encode_utf16().chain([0]).collect())
         .as_ptr()
+}
+
+/// 认不出是哪一把武器（同款多件、未覆盖的界面、获取弹窗超时等）时不再显示已废弃的补正组合：
+/// 名字去掉补正组合段，说明去掉「补正组合」行；其他文本原样返回
+fn without_scaling(raw: *const u16) -> *const u16 {
+    const KEY: u32 = u32::MAX;
+    let Ok(mut cache) = TEXT.lock() else {
+        return raw;
+    };
+    let key = (raw as usize, KEY, KEY, KEY);
+    if let Some(text) = cache.get(&key) {
+        return text.as_ptr();
+    }
+    let Some(len) = (0..8192).position(|i| unsafe { *raw.add(i) == 0 }) else {
+        return raw;
+    };
+    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
+    let Some(value) = strip_scaling_text(&text) else {
+        return raw;
+    };
+    if cache.len() >= 8192 {
+        return raw;
+    }
+    cache
+        .entry(key)
+        .or_insert_with(|| value.encode_utf16().chain([0]).collect())
+        .as_ptr()
+}
+
+fn strip_scaling_text(text: &str) -> Option<String> {
+    if is_weapon_name_text(text) {
+        erdtree_tower::weapon_rolls::strip_name_scaling(text)
+    } else {
+        erdtree_tower::weapon_rolls::strip_scaling_line(text)
+    }
 }
 
 pub fn install() -> Result<(), String> {

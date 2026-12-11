@@ -127,6 +127,12 @@ for name in ['LICENSE-MIT', 'LICENSE-APACHE']:
 for name in ['Start-Tower.ps1', 'Launch-Logged.ps1', 'Tower-Loader.ps1', 'Tower-Network.ps1', 'Tower-SessionGate.ps1', 'Check-TowerNetwork.ps1', 'Diagnose-Startup.ps1', '启动崩溃诊断.cmd']:
     copy_file(Path(__file__).parent / name, name)
 copy_file(Path(__file__).parent / '安装教程.md', 'docs/安装教程.md')
+# 合并其他 MOD 的 regulation：自带运行时的单文件工具（合并逻辑与 scene-builder regulation-merge 同源）和两个拖放脚本
+merge_build = Path(tempfile.mkdtemp(prefix='tower-regulation-merge-'))
+subprocess.run(['dotnet', 'publish', str(project / 'distribution' / 'RegulationMerge'), '-c', 'Release', '-r', 'win-x64', '-o', str(merge_build)], check=True)
+copy_file(merge_build / 'Tower.RegulationMerge.exe', 'tools/regulation-merge/Tower.RegulationMerge.exe')
+for name in ['合并其他MOD的regulation.cmd', '停用regulation合并.cmd']:
+    copy_file(Path(__file__).parent / name, name)
 for name in ['ErdtreeTowerLauncher.exe', 'ErdtreeTowerLauncher.exe.config']:
     copy_file(launcher_build / name, name)
 for library in sorted(launcher_build.glob('*.dll')):

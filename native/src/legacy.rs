@@ -40,6 +40,24 @@ pub fn clear_great_rune(data:&mut PlayerGameData) {
     PENDING_GREAT_RUNE.store(0,Ordering::Relaxed);
     data.equipment.equip_item_data.great_rune=EquipDataItem{gaitem_handle:unsafe {std::mem::transmute::<u32,GaitemHandle>(u32::MAX)},index:-1};
 }
+/// 诊断：大卢恩槽位（指向的物品）与卢恩弯弧激活状态一变就记一行，附带当时血量（排查「过层后大卢恩没了」：
+/// 原版只有死亡会清激活状态；爬塔只在回大赐福重置角色、或开局选「不携带」时清槽位）
+static TRACE:Mutex<Option<(i32,u32,bool)>>=Mutex::new(None);
+pub fn trace_great_rune(data:&PlayerGameData,hp:i32) {
+    let slot=&data.equipment.equip_item_data.great_rune;
+    let item=u32::try_from(slot.index).ok()
+        .and_then(|index|data.equipment.equip_inventory_data.items_data.entry_at_slot(index))
+        .and_then(|entry|entry.as_option())
+        .map_or(0,|entry|entry.item_id.into_inner()&0x0fffffff);
+    let now=(slot.index,item,data.rune_arc_active);
+    let Ok(mut last)=TRACE.lock() else{return;};
+    if *last==Some(now) {return;}
+    match *last {
+        Some(prev)=>super::log(format!("GREAT_RUNE slot index {}->{} item {}->{} rune_arc_active {}->{} hp={hp}",prev.0,now.0,prev.1,now.1,prev.2,now.2)),
+        None=>super::log(format!("GREAT_RUNE slot index={} item={} rune_arc_active={} hp={hp}",now.0,now.1,now.2)),
+    }
+    *last=Some(now);
+}
 pub fn poll_equip_great_rune(data:&mut PlayerGameData) {
     let rune=PENDING_GREAT_RUNE.load(Ordering::Relaxed);
     if rune==0 {return;}

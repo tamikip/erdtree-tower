@@ -304,9 +304,55 @@ impl RunExtensions {
     }
 }
 
+/// 插件图片（`register_image`）：RGBA8、行优先、无行间填充。只用于爬塔自己画的界面（奖励卡、构筑面板、职业卡）。
+pub const IMAGE_MAX_SIDE: u32 = 2048;
+/// 所有插件合计最多注册的图片张数
+pub const IMAGE_MAX_COUNT: usize = 256;
+/// 所有插件合计的像素数据上限（64 MiB，足够几十张 1024² 的立绘）
+pub const IMAGE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+
+/// `id` 是否属于插件 `owner`（`owner:xxx`）：插件只能注册、引用自己命名空间下的图片，只能给自己的余烬、职业设美术
+pub fn owned_by(owner: &str, id: &str) -> bool {
+    id.split_once(':').is_some_and(|(prefix, rest)| prefix == owner && !rest.is_empty())
+}
+
+/// 校验一张插件图片；`used_count` / `used_bytes` 是已注册图片的合计
+pub fn validate_image(owner: &str, name: &str, width: u32, height: u32, used_count: usize, used_bytes: usize) -> RuleResult<usize> {
+    if !valid_id(name) || !owned_by(owner, name) {
+        return Err(format!("插件图片名必须为 {owner}:name 格式：{name}"));
+    }
+    if width == 0 || height == 0 || width > IMAGE_MAX_SIDE || height > IMAGE_MAX_SIDE {
+        return Err(format!("插件图片尺寸必须在 1～{IMAGE_MAX_SIDE} 之间：{width}×{height}"));
+    }
+    let bytes = width as usize * height as usize * 4;
+    if used_count >= IMAGE_MAX_COUNT {
+        return Err(format!("插件图片已达上限 {IMAGE_MAX_COUNT} 张"));
+    }
+    if used_bytes + bytes > IMAGE_BUDGET_BYTES {
+        return Err("插件图片总大小超过 64 MiB".into());
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_images_stay_in_their_namespace_and_budget() {
+        assert!(owned_by("demo.mod", "demo.mod:icon"));
+        assert!(!owned_by("demo.mod", "demo.mod:"));
+        assert!(!owned_by("demo.mod", "other.mod:icon"));
+        assert!(!owned_by("demo.mod", "demo.mod2:icon"));
+        assert_eq!(validate_image("demo.mod", "demo.mod:icon", 160, 160, 0, 0), Ok(160 * 160 * 4));
+        assert!(validate_image("demo.mod", "other.mod:icon", 160, 160, 0, 0).is_err());
+        assert!(validate_image("demo.mod", "demo.mod:Icon", 160, 160, 0, 0).is_err());
+        assert!(validate_image("demo.mod", "demo.mod:icon", 0, 160, 0, 0).is_err());
+        assert!(validate_image("demo.mod", "demo.mod:icon", IMAGE_MAX_SIDE + 1, 1, 0, 0).is_err());
+        assert!(validate_image("demo.mod", "demo.mod:icon", 1, 1, IMAGE_MAX_COUNT, 0).is_err());
+        assert!(validate_image("demo.mod", "demo.mod:art", 2048, 2048, 1, IMAGE_BUDGET_BYTES - 2048 * 2048 * 4 + 1).is_err());
+        assert!(validate_image("demo.mod", "demo.mod:art", 2048, 2048, 1, IMAGE_BUDGET_BYTES - 2048 * 2048 * 4).is_ok());
+    }
 
     #[test]
     fn descriptors_and_definitions_validate_strictly() {

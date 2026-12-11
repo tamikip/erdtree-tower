@@ -112,6 +112,14 @@ impl ArmorPrefix {
         matches!(self, Self::Bubble)
     }
 
+    /// 已移除的主词条：不再分配给任何防具。枚举与 `ALL` 的顺序保留不动，
+    /// 因为 `index()` 决定 SpEffectParam 行号（armor_mechanics / ArmorPrefixAssets），删掉会让后面的编号整体错位。
+    pub fn retired(self) -> bool {
+        // 转念 / 巧手 / 飞鸿 / 寸劲 与武器主词条同名，只保留武器上的
+        matches!(self, Self::LastStand | Self::Elegance | Self::Execute | Self::Bulwark | Self::Zanshin | Self::Mikiri | Self::Gale
+            | Self::Turn | Self::Deft | Self::Leap | Self::Steady)
+    }
+
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|p| *p == self).unwrap()
     }
@@ -385,7 +393,7 @@ pub fn for_item(id: u32) -> Option<(ArmorPrefix, u8)> {
     let &(base, tier, _) = ARMOR.get(&raw)?;
     let slot = slot_of(base)?;
     let pool: Vec<ArmorPrefix> = ArmorPrefix::ALL.into_iter()
-        .filter(|p| p.slots() & slot != 0 && (!p.legendary_only() || tier >= 3))
+        .filter(|p| !p.retired() && p.slots() & slot != 0 && (!p.legendary_only() || tier >= 3))
         .collect();
     let pick = crate::mix(u64::from(raw) ^ 0xa7_30_0f_1e_5e_ed_u64) as usize % pool.len();
     Some((pool[pick], tier))
@@ -468,6 +476,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn armor_prefixes_never_share_a_name_with_weapon_prefixes() {
+        for p in ArmorPrefix::ALL.into_iter().filter(|p| !p.retired()) {
+            for w in crate::weapon_rolls::WeaponPrefix::ALL {
+                assert_ne!(p.zh(), w.name(0), "{p:?} duplicates weapon prefix {w:?}");
+            }
+        }
+    }
+
+    #[test]
     fn every_armor_variant_gets_a_prefix_for_its_slot() {
         let mut seen = std::collections::HashSet::new();
         for (&id, &(base, tier, kind)) in ARMOR.iter() {
@@ -476,11 +493,16 @@ mod tests {
             assert_eq!(t, tier);
             assert_ne!(prefix.slots() & slot_of(base).unwrap(), 0, "{id} {prefix:?}");
             assert!(!prefix.legendary_only() || tier >= 3);
+            assert!(!prefix.retired(), "{id} got retired prefix {prefix:?}");
             seen.insert(prefix);
             assert_eq!(for_item(id), Some((prefix, t)), "stable");
             assert_eq!(for_item(id | 0x1000_0000), Some((prefix, t)), "category tag ignored");
         }
-        assert_eq!(seen.len(), ArmorPrefix::ALL.len(), "every prefix appears somewhere");
+        assert_eq!(seen.len(), ArmorPrefix::ALL.iter().filter(|p| !p.retired()).count(), "every active prefix appears somewhere");
+        // 每个部位移除后仍有可分配的主词条（含非传说档）
+        for slot in [HEAD, BODY, ARM, LEG] {
+            assert!(ArmorPrefix::ALL.iter().filter(|p| !p.retired() && !p.legendary_only() && p.slots() & slot != 0).count() >= 3, "slot {slot}");
+        }
     }
 
     #[test]

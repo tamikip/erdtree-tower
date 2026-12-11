@@ -167,28 +167,53 @@ pub fn weapon_spec(variant: u32) -> Option<WeaponSpec> {
     SPECS.get(&(variant / 10_000 * 10_000)).copied()
 }
 
-/// 将武器名中的随机补正组合段替换为机制主词条前缀（例如「传说·力气/灵巧/感应·风暴鹰斧」→「传说·巨人杀手·风暴鹰斧」）
-pub fn replace_name_prefix(name: &str, prefix: &str) -> Option<String> {
-    const TIERS: [&str; 16] = [
-        "普通 · ", "稀有 · ", "史诗 · ", "传说 · ",
-        "史詩 · ", "傳說 · ",
-        "Common · ", "Rare · ", "Epic · ", "Legendary · ",
-        "普通·", "稀有·", "史诗·", "传说·",
-        "史詩·", "傳說·",
-    ];
-    // 商店、拾取横幅等处的名字可能带行首 `<font ...>` 颜色标签
+const NAME_TIERS: [&str; 16] = [
+    "普通 · ", "稀有 · ", "史诗 · ", "传说 · ",
+    "史詩 · ", "傳說 · ",
+    "Common · ", "Rare · ", "Epic · ", "Legendary · ",
+    "普通·", "稀有·", "史诗·", "传说·",
+    "史詩·", "傳說·",
+];
+
+/// 旧版随机补正组合里出现的属性名（简繁英，含缩写）
+const SCALING_WORDS: [&str; 26] = [
+    "力气", "灵巧", "智力", "信仰", "感应", "全属性",
+    "力氣", "靈巧", "感應", "全屬性",
+    "Strength", "Dexterity", "Intelligence", "Faith", "Arcane", "All Attributes",
+    "STR", "DEX", "INT", "FAI", "ARC", "Str", "Dex", "Int", "Fai", "Arc",
+];
+
+fn is_scaling_combo(segment: &str) -> bool {
+    !segment.trim().is_empty() && segment.split('/').all(|t| SCALING_WORDS.contains(&t.trim()))
+}
+
+/// 拆出「品质 · 中段 · 名字」：返回（行首标签，品质，分隔符，品质之后的部分）
+fn split_tier(name: &str) -> Option<(&str, &'static str, &'static str, &str)> {
     let (tags, body) = split_leading_tags(name);
-    let tier = TIERS.into_iter().find(|p| body.starts_with(p))?;
+    let tier = NAME_TIERS.into_iter().find(|p| body.starts_with(p))?;
     let sep = if tier.ends_with(" · ") { " · " } else { "·" };
-    let rest = &body[tier.len()..];
+    Some((tags, tier, sep, &body[tier.len()..]))
+}
+
+/// 将武器名中的随机补正组合段替换为机制主词条前缀（例如「传说·力气/灵巧/感应·风暴鹰斧」→「传说·巨人杀手·风暴鹰斧」）；
+/// 已经去掉补正组合的名字（「传说·风暴鹰斧」）直接在品质后插入前缀
+pub fn replace_name_prefix(name: &str, prefix: &str) -> Option<String> {
+    // 商店、拾取横幅等处的名字可能带行首 `<font ...>` 颜色标签
+    let (tags, tier, sep, rest) = split_tier(name)?;
     if let Some((mid, tail)) = rest.split_once(sep) {
         if mid == prefix {
             return Some(name.to_owned());
         }
-        Some(format!("{tags}{tier}{prefix}{sep}{tail}"))
-    } else {
-        Some(format!("{tags}{tier}{prefix}{sep}{rest}"))
+        return Some(format!("{tags}{tier}{prefix}{sep}{tail}"));
     }
+    Some(format!("{tags}{tier}{prefix}{sep}{rest}"))
+}
+
+/// 认不出是哪一把武器时：去掉名字里已废弃的补正组合段（「传说·力气/灵巧·风暴鹰斧」→「传说·风暴鹰斧」），不是这种名字返回 None
+pub fn strip_name_scaling(name: &str) -> Option<String> {
+    let (tags, tier, sep, rest) = split_tier(name)?;
+    let (mid, tail) = rest.split_once(sep)?;
+    is_scaling_combo(mid).then(|| format!("{tags}{tier}{tail}"))
 }
 
 /// 拆出文本开头连续的 `<...>` 标签（如 `<font color="#...">`），返回（标签，正文）
@@ -235,6 +260,30 @@ pub fn replace_scaling_line(text: &str, replacement: &str) -> Option<String> {
         }
     }
     changed.then_some(out)
+}
+
+/// 认不出是哪一把武器时：删掉说明/详情里的「补正组合：xxx」行（行首、行尾的颜色标签并到下一行，保持配对）
+pub fn strip_scaling_line(text: &str) -> Option<String> {
+    let mut changed = false;
+    let mut lines: Vec<String> = Vec::new();
+    let mut carry = String::new();
+    for line in text.split('\n') {
+        if let Some(pos) = SCALING_MARKERS.iter().filter_map(|m| line.find(m)).min() {
+            let tail = &line[pos..];
+            carry.push_str(&line[..pos]);
+            carry.push_str(tail.find('<').map_or("", |end| &tail[end..]));
+            changed = true;
+            continue;
+        }
+        lines.push(format!("{}{line}", std::mem::take(&mut carry)));
+    }
+    if !carry.is_empty() {
+        match lines.last_mut() {
+            Some(last) => last.push_str(&carry),
+            None => lines.push(carry),
+        }
+    }
+    changed.then(|| lines.join("\n"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,10 +389,21 @@ pub const BLOOD_RAGE_MAX: u8 = 10;
 pub fn thirst_percent(tier: u8) -> f32 {
     [1.5, 2.0, 2.5, 3.0][usize::from(tier.min(3))]
 }
-/// 瘟疫爆发：(中毒, 腐败) 引爆伤害占敌人最大血量的百分比（首领减半）
+/// 瘟疫爆发：引爆时**额外**追加的伤害，(中毒, 腐败) 占敌人最大血量的百分比（首领减半）；剩余的持续伤害另见 `ailment_remaining_damage`
 pub fn plague_burst_percent(tier: u8) -> (f32, f32) {
     let t = usize::from(tier.min(3));
     ([3.0, 4.0, 5.0, 6.0][t], [5.0, 6.0, 7.0, 9.0][t])
+}
+/// 瘟疫爆发引爆时把中毒 / 腐败还没扣完的持续伤害一次结清：按剩余秒数算还会跳几次，
+/// 每次扣「最大血量 × changeHpRate% + changeHpPoint」（与游戏 SpEffect 的持续扣血一致，负值视为 0）。
+/// 原来引爆只给固定百分比、同时把异常删掉，总伤害反而比让毒自己跑完还少。
+pub fn ailment_remaining_damage(max_hp: i32, remaining_s: f32, interval_s: f32, rate_percent: f32, point: i32) -> i32 {
+    if !(remaining_s > 0.0) || max_hp <= 0 {
+        return 0;
+    }
+    let ticks = (remaining_s / interval_s.max(0.1)).floor();
+    let per_tick = max_hp as f32 * rate_percent.max(0.0) / 100.0 + point.max(0) as f32;
+    (ticks * per_tick).min(i32::MAX as f32 / 2.0) as i32
 }
 /// 积蓄：下一击附加的异常累积
 pub fn accrue_buildup(tier: u8) -> u32 {
@@ -603,6 +663,49 @@ mod tests {
     }
 
     #[test]
+    fn unknown_instances_drop_the_retired_scaling_combo() {
+        for (name, stripped) in [
+            ("传说·力气/灵巧/感应·风暴鹰斧", "传说·风暴鹰斧"),
+            ("传说 · 全属性 · 风暴鹰斧 ★", "传说 · 风暴鹰斧 ★"),
+            ("傳說 · 力氣/感應 · 風暴鷹斧", "傳說 · 風暴鷹斧"),
+            ("Legendary · Strength/Dexterity · Stormhawk Axe", "Legendary · Stormhawk Axe"),
+            ("Epic · All Attributes · Dagger", "Epic · Dagger"),
+            ("<font color=\"#e1cc8f\">稀有·智力·匕首</font>", "<font color=\"#e1cc8f\">稀有·匕首</font>"),
+        ] {
+            assert_eq!(strip_name_scaling(name).as_deref(), Some(stripped), "{name}");
+            // 去掉补正组合后仍能在品质后插入机制主词条
+            assert!(replace_name_prefix(stripped, "巨人杀手").unwrap().contains("巨人杀手"));
+        }
+        for untouched in ["稀有·厚重匕首", "史诗·物理·恶兆之子铠甲", "传说·巨人杀手·风暴鹰斧", "风暴鹰斧"] {
+            assert_eq!(strip_name_scaling(untouched), None, "{untouched}");
+        }
+        assert_eq!(replace_name_prefix("传说·风暴鹰斧 ★", "血狂").as_deref(), Some("传说·血狂·风暴鹰斧 ★"));
+        assert_eq!(
+            strip_scaling_line("属性要求：无\n补正组合：力气/灵巧\n重量：5").as_deref(),
+            Some("属性要求：无\n重量：5")
+        );
+        // 行首颜色标签并到下一行，标签仍然配对
+        assert_eq!(
+            strip_scaling_line("<font color=\"#d4af37\">补正组合：力气/灵巧/感应\n随机附加词条 ×3，装备后查看。</font>").as_deref(),
+            Some("<font color=\"#d4af37\">随机附加词条 ×3，装备后查看。</font>")
+        );
+        assert_eq!(
+            strip_scaling_line("背景故事\n<font color=\"#d4af37\">Scaling combination: Strength</font>").as_deref(),
+            Some("背景故事<font color=\"#d4af37\"></font>")
+        );
+        assert_eq!(strip_scaling_line("耐力恢复速度 +4"), None);
+    }
+
+    #[test]
+    fn catalog_weapon_names_no_longer_carry_scaling_combos() {
+        let weapons: Vec<_> = crate::affixes::CATALOG.iter().filter(|i| i.id >> 28 == 0).collect();
+        assert!(weapons.len() > 5000);
+        for item in weapons {
+            assert!(strip_name_scaling(item.name).is_none(), "{} {}", item.id, item.name);
+        }
+    }
+
+    #[test]
     fn weapon_extras_cover_a_share_of_melee_and_skip_casters() {
         let (mut melee, mut status, mut strong) = (0, 0, 0);
         let mut kinds = std::collections::HashSet::new();
@@ -626,6 +729,28 @@ mod tests {
         assert!(strong > 0 && strong * 4 < SPECS.len(), "{strong}");
         assert_eq!(buildup_row(HitStatus::Sleep, AWAKEN_BUILDUP), Some(9_899_500 + 4 * 20 + 12));
         assert_eq!(blood_rage_row(3, 10), 9_899_739);
+    }
+
+    #[test]
+    fn plague_burst_pays_out_more_than_letting_the_ailment_run() {
+        // 武器中毒（106000）：90 秒、每秒 0.07% + 7；腐败（3311）：90 秒、每秒 0.18% + 15
+        let hp = 10_000;
+        let poison_full = ailment_remaining_damage(hp, 90.0, 1.0, 0.07, 7);
+        assert_eq!(poison_full, 90 * (7 + 7));
+        assert_eq!(ailment_remaining_damage(hp, 30.5, 1.0, 0.07, 7), 30 * 14);
+        assert_eq!(ailment_remaining_damage(hp, 0.0, 1.0, 0.07, 7), 0);
+        assert_eq!(ailment_remaining_damage(hp, f32::NAN, 1.0, 0.07, 7), 0);
+        assert_eq!(ailment_remaining_damage(hp, 10.0, 0.0, 0.0, -5), 0);
+        for tier in 0..4 {
+            let (poison, rot) = plague_burst_percent(tier);
+            // 任何时刻引爆：剩余持续伤害 + 额外百分比 ≥ 让异常自己跑完
+            for remaining in [1.0, 45.0, 90.0] {
+                let left = ailment_remaining_damage(hp, remaining, 1.0, 0.07, 7);
+                assert!(left + (hp as f32 * poison / 100.0) as i32 > left);
+                let left = ailment_remaining_damage(hp, remaining, 1.0, 0.18, 15);
+                assert!(left + (hp as f32 * rot / 100.0) as i32 > left);
+            }
+        }
     }
 
     #[test]

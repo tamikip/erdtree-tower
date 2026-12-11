@@ -211,7 +211,7 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
                     |e| (e.name, e.effect, e.quality),
                 );
                 let lines = [(erdtree_tower::localization::inline(&effect), BOON), ("扩展余烬".to_owned(), MUTED)];
-                entry(ui, s, Badge::Icon(crate::reward_ui::ember_icon(erdtree_tower::embers::Ember::Mikiri).and_then(&mut *icon), None), &name, crate::reward_ui::rarity_color(usize::from(quality)), &lines);
+                entry(ui, s, Badge::Icon(crate::reward_ui::custom_ember_icon(id).and_then(&mut *icon), None), &name, crate::reward_ui::rarity_color(usize::from(quality)), &lines);
             }
             if !run.elite_buffs.is_empty() {
                 heading(ui, s, "护符赐福", Some(run.elite_buffs.len()));

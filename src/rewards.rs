@@ -381,7 +381,8 @@ fn offers_currency(run:&Run,node:usize,currency:u32,memory_needs_catalyst:bool)-
         match roll%100 {
             0..=9 if run.flask_bonus<4=>result[1]=Reward::FlaskCapacity,
             10..=19 if run.memory_bonus<6&&has_catalyst=>result[1]=Reward::MemorySlot,
-            20..=29 if run.class.sorcerer()&&!run.star_stream=>result[1]=Reward::StarStream,
+            // 星流引导只强化彗星亚兹勒：拿到过亚兹勒（任意前缀，奖励 / 宝箱 / 商店都算）才会出现
+            20..=29 if run.class.sorcerer()&&!run.star_stream&&crate::spell_affixes::owned(run,COMET_AZUR)=>result[1]=Reward::StarStream,
             30..=35 if !result.contains(&Reward::Item(RUNE_ARC))=>result[1]=Reward::Item(RUNE_ARC),
             _=>{},
         }
@@ -389,6 +390,8 @@ fn offers_currency(run:&Run,node:usize,currency:u32,memory_needs_catalyst:bool)-
     for reward in &mut result {if *reward==Reward::Gold(75){*reward=Reward::Gold(currency);}}
     result
 }
+/// 彗星亚兹勒（星流引导的前提）
+pub const COMET_AZUR:u32=0x40000000|4200;
 fn chest_offers(run:&Run,node:usize)->Vec<Reward> {
     let mut result=weighted(run,node,true);
     let roll=crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^0xc4e57);
@@ -1046,4 +1049,24 @@ mod boss_spirit_tests {
         assert!(!lookup(boss&0x4fffffff).unwrap().random_eligible());
         assert!(!capture_only(0x40000000|282000),"pool monster ashes still drop as rewards");
     }
+}
+#[test]
+fn star_stream_needs_comet_azur() {
+    let count=|run:&Run|run.nodes.iter().enumerate().filter(|(_,n)|n.kind==crate::NodeKind::Monster)
+        .filter(|(i,_)|offers_currency(run,*i,1500,false).contains(&Reward::StarStream)).count();
+    let (mut without,mut with)=(0,0);
+    for seed in 0..60 {
+        let mut run=Run::new(seed,crate::Class::Astrologer);
+        without+=count(&run);
+        run.claimed_items.push(COMET_AZUR);
+        with+=count(&run);
+        run.star_stream=true;
+        assert_eq!(count(&run),0,"already taken");
+    }
+    assert_eq!(without,0,"no Comet Azur, no Star Stream");
+    assert!(with>0,"offered once Comet Azur is owned");
+    // 带前缀的亚兹勒也算
+    let variant=crate::spell_affixes::roll(&Run::new(1,crate::Class::Astrologer),COMET_AZUR,7,true,3).unwrap();
+    let mut run=Run::new(3,crate::Class::Astrologer);run.claimed_items.push(variant);
+    assert!(crate::spell_affixes::owned(&run,COMET_AZUR));
 }

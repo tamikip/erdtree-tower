@@ -166,6 +166,18 @@ pub struct TowerPluginApiV1 {
     pub set_custom_state: extern "C" fn(*const c_char, *const c_char) -> i32,
     pub query_run_snapshot: extern "C" fn(*mut TowerRunSnapshot) -> i32,
     pub register_fmg_text: extern "C" fn(i32, *const c_char) -> i32,
+    // ---- v1 追加（插件先看 struct_size 再用）：自定义美术 ----
+    pub register_image: extern "C" fn(i32, *const c_char, *const u8, u32, u32) -> i32,
+    pub set_ember_icon: extern "C" fn(i32, *const c_char, *const c_char) -> i32,
+    pub set_class_art: extern "C" fn(i32, *const c_char, *const c_char) -> i32,
+}
+
+/// 插件注册的一张图片（RGBA8）
+pub struct PluginImage {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: std::sync::Arc<[u8]>,
 }
 
 enum PendingAction {
@@ -189,6 +201,10 @@ struct Registry {
     shop_items: Vec<CustomShopItemDef>,
     hooks: Vec<(i32, TowerHooksV1)>,
     fmg_texts: HashMap<i32, Box<[u16]>>,
+    images: Vec<PluginImage>,
+    image_bytes: usize,
+    ember_icons: HashMap<String, usize>,
+    class_art: HashMap<String, usize>,
     pending: Vec<PendingAction>,
     pending_hits: Vec<TowerHitContext>,
     snapshot: TowerRunSnapshot,
@@ -524,6 +540,57 @@ extern "C" fn api_register_fmg_text(fmg_id: i32, text: *const c_char) -> i32 {
     OK
 }
 
+/// 注册一张 RGBA8 图片（宽×高×4 字节，行优先、无填充），名字为 `mod_id:name`；像素会被复制，调用后插件可以释放自己的缓冲
+extern "C" fn api_register_image(mod_handle: i32, name: *const c_char, rgba: *const u8, width: u32, height: u32) -> i32 {
+    let Some(name) = read_cstr(name) else { return ERR_INVALID_ARG };
+    if rgba.is_null() {
+        return ERR_INVALID_ARG;
+    }
+    let Ok(mut reg) = REGISTRY.lock() else { return ERR_LOCK };
+    let Some(owner) = reg.mods.get(&mod_handle).map(|m| m.id.clone()) else { return ERR_UNKNOWN_MOD };
+    if reg.images.iter().any(|i| i.name == name) {
+        return ERR_DUPLICATE;
+    }
+    let bytes = match erdtree_tower::plugin_api::validate_image(&owner, &name, width, height, reg.images.len(), reg.image_bytes) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            super::log(format!("PLUGIN_API register_image rejected {name}: {e}"));
+            return ERR_VALIDATION;
+        }
+    };
+    let pixels: std::sync::Arc<[u8]> = unsafe { std::slice::from_raw_parts(rgba, bytes) }.into();
+    super::log(format!("PLUGIN_API register_image name={name} size={width}x{height}"));
+    reg.image_bytes += bytes;
+    reg.images.push(PluginImage { name, width, height, rgba: pixels });
+    OK
+}
+
+/// 把插件自己的图片绑到插件自己的余烬（`ember`）或职业上，图片和目标都要先注册
+fn bind_art(mod_handle: i32, target: *const c_char, image: *const c_char, ember: bool) -> i32 {
+    let (Some(target), Some(image)) = (read_cstr(target), read_cstr(image)) else { return ERR_INVALID_ARG };
+    let Ok(mut reg) = REGISTRY.lock() else { return ERR_LOCK };
+    let Some(owner) = reg.mods.get(&mod_handle).map(|m| m.id.clone()) else { return ERR_UNKNOWN_MOD };
+    if !erdtree_tower::plugin_api::owned_by(&owner, &target) || !erdtree_tower::plugin_api::owned_by(&owner, &image) {
+        return ERR_VALIDATION;
+    }
+    let exists = if ember { reg.embers.iter().any(|e| e.id == target) } else { reg.classes.iter().any(|c| c.id == target) };
+    let Some(index) = reg.images.iter().position(|i| i.name == image) else { return ERR_NOT_FOUND };
+    if !exists {
+        return ERR_NOT_FOUND;
+    }
+    super::log(format!("PLUGIN_API set_{} {target} -> {image}", if ember { "ember_icon" } else { "class_art" }));
+    if ember { reg.ember_icons.insert(target, index) } else { reg.class_art.insert(target, index) };
+    OK
+}
+
+extern "C" fn api_set_ember_icon(mod_handle: i32, ember_id: *const c_char, image: *const c_char) -> i32 {
+    bind_art(mod_handle, ember_id, image, true)
+}
+
+extern "C" fn api_set_class_art(mod_handle: i32, class_id: *const c_char, image: *const c_char) -> i32 {
+    bind_art(mod_handle, class_id, image, false)
+}
+
 static API_V1: TowerPluginApiV1 = TowerPluginApiV1 {
     api_version: API_VERSION,
     struct_size: std::mem::size_of::<TowerPluginApiV1>() as u32,
@@ -545,6 +612,9 @@ static API_V1: TowerPluginApiV1 = TowerPluginApiV1 {
     set_custom_state: api_set_custom_state,
     query_run_snapshot: api_query_run_snapshot,
     register_fmg_text: api_register_fmg_text,
+    register_image: api_register_image,
+    set_ember_icon: api_set_ember_icon,
+    set_class_art: api_set_class_art,
 };
 
 #[unsafe(no_mangle)]
@@ -574,6 +644,27 @@ pub fn gameplay_mod_fingerprints() -> Vec<String> {
 /// 查询插件注册的自定义余烬定义（供奖励卡与构筑面板渲染）
 pub fn custom_ember(id: &str) -> Option<CustomEmberDef> {
     REGISTRY.lock().ok()?.embers.iter().find(|e| e.id == id).cloned()
+}
+
+/// 已注册的插件图片张数（贴图按序号上传，序号就是注册顺序）
+pub fn image_count() -> usize {
+    REGISTRY.lock().map_or(0, |r| r.images.len())
+}
+
+/// 第 `index` 张插件图片的尺寸与像素
+pub fn image(index: usize) -> Option<(u32, u32, std::sync::Arc<[u8]>)> {
+    REGISTRY.lock().ok()?.images.get(index).map(|i| (i.width, i.height, i.rgba.clone()))
+}
+
+/// 自定义余烬的图标编号（`plugin_art::BASE` 起，可以直接交给奖励卡 / 构筑面板的图标加载）；没设图标返回 None
+pub fn custom_ember_icon(id: &str) -> Option<u32> {
+    let index = *REGISTRY.lock().ok()?.ember_icons.get(id)?;
+    Some(super::plugin_art::BASE + index as u32)
+}
+
+/// 自定义职业的立绘（插件图片序号）；没设返回 None，界面照旧用基础职业的插画
+pub fn custom_class_art(id: &str) -> Option<usize> {
+    REGISTRY.lock().ok()?.class_art.get(id).copied()
 }
 
 /// 列出全部已注册的自定义职业（供选职业界面渲染）

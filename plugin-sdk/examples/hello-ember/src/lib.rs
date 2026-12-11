@@ -1,5 +1,5 @@
 //! 示例插件：演示如何通过 `erdtree_tower_plugin_init` 注册玩法扩展 Mod、
-//! 自定义余烬、自定义职业、Boss 词条、商店货位以及战斗生命周期回调。
+//! 自定义余烬（带自己的徽记）、自定义职业（带自己的立绘）、Boss 词条、商店货位以及战斗生命周期回调。
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
@@ -142,6 +142,57 @@ pub struct TowerPluginApiV1 {
     pub set_custom_state: extern "C" fn(*const c_char, *const c_char) -> i32,
     pub query_run_snapshot: extern "C" fn(*mut TowerRunSnapshot) -> i32,
     pub register_fmg_text: extern "C" fn(i32, *const c_char) -> i32,
+    // v1 追加的自定义美术接口：旧版宿主没有这几项，用前先看 struct_size（见 `has_art_api`）
+    pub register_image: extern "C" fn(i32, *const c_char, *const u8, u32, u32) -> i32,
+    pub set_ember_icon: extern "C" fn(i32, *const c_char, *const c_char) -> i32,
+    pub set_class_art: extern "C" fn(i32, *const c_char, *const c_char) -> i32,
+}
+
+/// 宿主的接口表是否已经带上自定义美术接口（这三项排在表尾）
+fn has_art_api(api: &TowerPluginApiV1) -> bool {
+    api.struct_size as usize >= std::mem::offset_of!(TowerPluginApiV1, set_class_art) + std::mem::size_of::<usize>()
+}
+
+/// 示例徽记：160×160、透明底的金色火花（真实插件一般是把自己的 PNG 解码成 RGBA 再交给宿主）
+fn spark_emblem() -> Vec<u8> {
+    const SIZE: usize = 160;
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (dx, dy) = (x as f32 - 79.5, y as f32 - 79.5);
+            let r = (dx * dx + dy * dy).sqrt() / 80.0;
+            let angle = dy.atan2(dx);
+            // 八角星：半径随角度起伏，中心最亮
+            let star = 0.55 + 0.35 * (angle * 4.0).cos().abs().powf(6.0);
+            let alpha = ((star - r) * 6.0).clamp(0.0, 1.0);
+            let glow = (1.0 - r).clamp(0.0, 1.0);
+            let i = (y * SIZE + x) * 4;
+            rgba[i] = 255;
+            rgba[i + 1] = (170.0 + 85.0 * glow) as u8;
+            rgba[i + 2] = (60.0 + 160.0 * glow * glow) as u8;
+            rgba[i + 3] = (alpha * 255.0) as u8;
+        }
+    }
+    rgba
+}
+
+/// 示例立绘：512×512 的暮色渐变加一轮金日（会按职业卡的比例裁切，主体放在上半部）
+fn rune_seeker_art() -> Vec<u8> {
+    const SIZE: usize = 512;
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let t = y as f32 / SIZE as f32;
+            let (dx, dy) = (x as f32 - 256.0, y as f32 - 170.0);
+            let sun = (1.0 - (dx * dx + dy * dy).sqrt() / 110.0).clamp(0.0, 1.0);
+            let i = (y * SIZE + x) * 4;
+            rgba[i] = (40.0 + 120.0 * (1.0 - t) + 215.0 * sun).min(255.0) as u8;
+            rgba[i + 1] = (30.0 + 70.0 * (1.0 - t) + 180.0 * sun).min(255.0) as u8;
+            rgba[i + 2] = (60.0 + 40.0 * t + 60.0 * sun).min(255.0) as u8;
+            rgba[i + 3] = 255;
+        }
+    }
+    rgba
 }
 
 static API_PTR: AtomicUsize = AtomicUsize::new(0);
@@ -215,6 +266,18 @@ pub extern "C" fn erdtree_tower_plugin_init(api: *const TowerPluginApiV1) -> i32
         starting_item_count: 1,
     };
     (host.register_class)(handle, &custom_class);
+
+    // 自定义美术：图片名必须在自己的命名空间下（mod_id:xxx），宿主会复制像素，之后可以释放
+    if has_art_api(host) {
+        let emblem = spark_emblem();
+        if (host.register_image)(handle, c"example.hello_ember:golden_spark_icon".as_ptr(), emblem.as_ptr(), 160, 160) == 0 {
+            (host.set_ember_icon)(handle, c"example.hello_ember:golden_spark".as_ptr(), c"example.hello_ember:golden_spark_icon".as_ptr());
+        }
+        let art = rune_seeker_art();
+        if (host.register_image)(handle, c"example.hello_ember:rune_seeker_art".as_ptr(), art.as_ptr(), 512, 512) == 0 {
+            (host.set_class_art)(handle, c"example.hello_ember:rune_seeker".as_ptr(), c"example.hello_ember:rune_seeker_art".as_ptr());
+        }
+    }
 
     let boss_affix = TowerBossAffixDef {
         id: c"example.hello_ember:gilded".as_ptr(),

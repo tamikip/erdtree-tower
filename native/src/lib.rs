@@ -120,6 +120,7 @@ mod event_hosts;
 mod spirits;
 mod bloodstain;
 mod plugin_host;
+mod plugin_art;
 mod run_screen;
 mod runtime;
 mod party;
@@ -522,6 +523,7 @@ impl TowerPreview {
 impl ImguiRenderLoop for TowerPreview {
     fn before_render(&mut self, ctx: &mut Context, renderer: &mut dyn RenderContext) {
         self.rewards.load_icons(renderer);
+        plugin_art::upload(renderer);
         let player_present = SNAPSHOT.lock().is_ok_and(|snapshot| snapshot.is_some());
         let capture = runtime::with_view(|view| input::capture_route(self.visible, player_present, view)
             || self.map_preview&&player_present&&map_preview_available(view)).unwrap_or(false);
@@ -590,6 +592,7 @@ impl ImguiRenderLoop for TowerPreview {
         oath_art::initialize(renderer);
         law_art::initialize(renderer);
         dance_art::initialize(renderer);
+        plugin_art::reset();
         log("DX12 renderer initialized");
         // 正文与标题字体都只加载界面字表里的字（缺字表时退回原来的范围），字体贴图不会因为多一套字体而翻倍
         let ranges=|fallback:FontGlyphRanges|fancy_text::ui_glyph_ranges().map_or(fallback,FontGlyphRanges::from_slice);

@@ -23,6 +23,7 @@ The launcher (`ErdtreeTowerLauncher.exe`, `launcher/`) uses the hyp-launcher-ui 
 
 The scene-assets folder contains modified base-game regulation, map placement, event, talk-binder and localized text data. Models, textures, animations, game executables and player save files are not bundled; those resources are resolved from the user's installed game.
 The development-only scene builder uses SoulsFormats and UXM source checkouts; those tools and their extracted source-map cache are not included in the playable ZIP.
+The regulation merge tool (`tools/regulation-merge/Tower.RegulationMerge.exe`) is a self-contained .NET build that bundles SoulsFormats (GPL-3.0, same license as this project), BouncyCastle.Cryptography (MIT), ZstdNet (BSD) and Zstandard's libzstd (BSD); notices in `licenses/regulation-merge-third-party.txt`. It ships no paramdefs and does not bundle SoulsFormats' texture dependency.
 ESD command IDs and bytecode format were checked against the esdlang documentation/source and the user's installed merchant ESD. The preview does not link or bundle esdlang.
 Reference: https://github.com/thefifthmatt/ESDLang
 

@@ -310,6 +310,7 @@ foreach ($section in @(Get-TowerPluginSections $root)) {
 $config = [regex]::Replace($config,"(?m)^(\s*path\s*=\s*)['""][^'""\r\n]*[\\/]erdtree_tower_\w+\.dll['""]",('${1}'''+$native.Replace('\','/').Replace('$','$$')+''''))
 $config = [regex]::Replace($config,"(?m)^(\s*path\s*=\s*)['""][^'""\r\n]*[\\/]scene-assets['""]",('${1}'''+$assets.Replace('\','/').Replace('$','$$')+''''))
 $config=Add-TowerLanguagePackage $config $root $GameDir
+$config=Add-TowerRegulationPackage $config $root
 $config=Add-TowerSessionGate $config
 Write-TowerTextIfChanged $configPath $config
 $private = Join-Path $runtime 'SeamlessCoop'

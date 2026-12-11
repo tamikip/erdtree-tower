@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 发给玩家的「合并其他 MOD 的 regulation」工具：合并逻辑和 scene-builder 的 regulation-merge 共用一份源码，
+       不带 paramdef（按 4 字节一格合并），发布为自带运行时的单文件：
+       dotnet publish distribution/RegulationMerge -c Release -r win-x64 -o <输出> -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>disable</Nullable>
+    <AssemblyName>Tower.RegulationMerge</AssemblyName>
+    <SelfContained>true</SelfContained><PublishSingleFile>true</PublishSingleFile><IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <InvariantGlobalization>true</InvariantGlobalization><DebugType>embedded</DebugType>
+    <!-- ZstdNet 按程序集所在目录的 x64\libzstd.dll 加载原生库：单文件要整包解压才有真实目录 -->
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract><EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <NoWarn>CS8632;CS8600;CS8602;CS8603;CS8604;CS8625</NoWarn>
+  </PropertyGroup>
+  <PropertyGroup><TowerDependencies Condition="'$(TowerDependencies)' == ''">$(MSBuildThisFileDirectory)../../../../work/</TowerDependencies></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(TowerDependencies)SoulsFormats/SoulsFormats/SoulsFormats.csproj" />
+    <Compile Include="../../scene-builder/RegulationMerge.cs" Link="RegulationMerge.cs" />
+    <!-- regulation.bin 是 ZSTD 压缩：ZstdNet 自带的原生库不会从被引用的 SoulsFormats 项目传过来，这里显式带上 -->
+    <None Include="$(NuGetPackageRoot)zstdnet/1.4.5/build/x64/libzstd.dll" Link="x64/libzstd.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- SoulsFormats 依赖的贴图库 DrSwizzler 没有声明许可证，合并 regulation 也用不到贴图：不打进发布包 -->
+  <Target Name="DropDrSwizzler" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems)" Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'DrSwizzler'" />
+    </ItemGroup>
+  </Target>
+</Project>

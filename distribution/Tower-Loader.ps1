@@ -41,6 +41,25 @@ function Add-TowerLanguagePackage([string]$Text,[string]$Root,[string]$GameDirec
     if($overlay.Contains("'")){throw 'Unsupported quote in language asset path.'}
     return $Text+"`r`n[[packages]]`r`nid = 'tower-language'`r`npath = '$($overlay.Replace('\','/'))'`r`n"
 }
+# 合并过其他 MOD 的 regulation（Tower.RegulationMerge.exe 生成在 <安装目录>/regulation-merge）：
+# 只有它确实由当前这份爬塔 regulation 合并而来、文件也完整时，才作为最后一个资源包盖在爬塔资源上；爬塔更新后自动停用，需要重新合并
+function Add-TowerRegulationPackage([string]$Text,[string]$Root) {
+    $sections='(?ms)^\s*\[\[packages\]\][^\r\n]*\r?\n.*?(?=^\s*\[\[|\z)'
+    $Text=[regex]::Replace($Text,$sections,{param($match)
+        if($match.Value -match '(?m)^\s*id\s*=\s*[''"]tower-regulation-merge[''"]\s*$'){return ''}
+        return $match.Value
+    }).TrimEnd()
+    $folder=[IO.Path]::GetFullPath((Join-Path $Root 'regulation-merge'))
+    $merged=Join-Path $folder 'regulation.bin';$meta=Join-Path $folder 'regulation-merge.json'
+    if(!(Test-Path -LiteralPath $merged -PathType Leaf) -or !(Test-Path -LiteralPath $meta -PathType Leaf)){return $Text}
+    try{$info=[IO.File]::ReadAllText($meta) | ConvertFrom-Json}catch{Write-Warning 'regulation-merge.json is unreadable; merged regulation ignored.';return $Text}
+    $tower=Join-Path $Root 'scene-assets/regulation.bin'
+    if(!(Test-Path -LiteralPath $tower -PathType Leaf)){return $Text}
+    if((Get-FileHash -LiteralPath $tower).Hash -ne $info.towerRegulationSha256){Write-Warning 'Merged regulation was built from an older tower regulation; merge again after updating. Using the tower regulation.';return $Text}
+    if((Get-FileHash -LiteralPath $merged).Hash -ne $info.regulationSha256){Write-Warning 'Merged regulation.bin does not match its record; merge again. Using the tower regulation.';return $Text}
+    if($folder.Contains("'")){throw 'Unsupported quote in merged regulation path.'}
+    return $Text+"`r`n[[packages]]`r`nid = 'tower-regulation-merge'`r`npath = '$($folder.Replace('\','/'))'`r`n"
+}
 function Read-TowerProfileString([string]$Value) {
     if($Value -match "^'([^'\r\n]*)'\s*(?:#.*)?$"){return $Matches[1]}
     if($Value -match '^("(?:[^"\\]|\\.)*")\s*(?:#.*)?$'){return ($Matches[1] | ConvertFrom-Json)}

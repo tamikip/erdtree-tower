@@ -23,12 +23,28 @@ __declspec(dllexport) int32_t erdtree_tower_plugin_init(const TowerPluginApiV1 *
 
 - **内容注册**：`register_ember`、`register_class`、`register_boss_affix`、`register_event`、`register_shop_item`
 - **文本注入**：`register_fmg_text`（通过叶级 FMG Hook 注入，无需修改 `msgbnd.dcx`）
+- **自定义美术**：`register_image`、`set_ember_icon`、`set_class_art`（v1 追加，见下文）
 - **生命周期回调**：`on_tick`、`on_run_start`、`on_room_enter`、`on_room_clear`、`on_damage_hit`、`on_player_dodge`
 - **线程安全游戏动作**：`give_item`、`apply_player_speffect`、`remove_player_speffect`、`show_notice`、`grant_custom_ember`、`has_custom_ember`、`get_custom_state`、`set_custom_state`、`query_run_snapshot`
 
+### 自定义美术（v1 追加）
+
+这三项排在接口表末尾，旧版宿主没有。使用前先检查表大小：C/C++ 用 `TOWER_API_HAS(api, register_image)`，Rust 比较 `api.struct_size` 与字段偏移（示例里的 `has_art_api`）。
+
+| 函数 | 作用 |
+|---|---|
+| `register_image(mod, "mod_id:name", rgba, w, h)` | 注册一张 RGBA8 图片（`w*h*4` 字节，行优先、无填充、非预乘 alpha）。宿主会复制像素，调用后可以释放。每边 1～2048 像素；所有插件合计最多 256 张、64 MiB。PNG 请自己解码。 |
+| `set_ember_icon(mod, ember_id, image)` | 自定义余烬的徽记：奖励卡、构筑面板（C 键）里显示。建议 160×160 透明底，和自带徽记一致。没设时借用「见切·时隙」的徽记。 |
+| `set_class_art(mod, class_id, image)` | 自定义职业卡的立绘：按卡片比例裁切铺满（约 220×210，竖向偏上保留，人物脸放在上三分之一）。建议 512×512 以上。没设时用基础职业的插画。 |
+
+- 图片名、余烬、职业都必须属于你自己的插件（`mod_id:` 开头），余烬 / 职业要先注册。
+- 返回 `TOWER_OK`；`TOWER_ERR_NOT_FOUND`（余烬、职业或图片不存在）；`TOWER_ERR_DUPLICATE`（图片名已用）；`TOWER_ERR_VALIDATION`（不在自己的命名空间、尺寸或总量超限）。
+- 图片只用于爬塔自己画的界面。背包、商店等游戏原生菜单里的图标来自游戏的菜单图集，插件改不了。
+- 贴图在渲染线程上按需上传（每帧最多 2 张），刚启动的头几帧可能先显示默认图。
+
 ## 4. 示例插件
 
-完整 Rust `cdylib` 模板见 `examples/hello-ember/`：
+完整 Rust `cdylib` 模板见 `examples/hello-ember/`（含程序生成的余烬徽记与职业立绘）：
 
 ```bash
 cd plugin-sdk/examples/hello-ember

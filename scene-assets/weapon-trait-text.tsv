@@ -62,10 +62,10 @@
 渴血：附近触发出血后 30 秒内，命中回复 2% 血量	渴血：附近觸發出血後 30 秒內，命中回復 2% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 2% HP
 渴血：附近触发出血后 30 秒内，命中回复 2.5% 血量	渴血：附近觸發出血後 30 秒內，命中回復 2.5% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 2.5% HP
 渴血：附近触发出血后 30 秒内，命中回复 3% 血量	渴血：附近觸發出血後 30 秒內，命中回復 3% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 3% HP
-瘟疫爆发：命中中毒 / 腐败的敌人时引爆，造成其最大血量 3% / 5% 的伤害（首领减半）	瘟疫爆發：命中中毒 / 腐敗的敵人時引爆，造成其最大血量 3% / 5% 的傷害（首領減半）	Plague Burst: hitting a poisoned / rotting foe detonates it for 3% / 5% of its max HP (halved on bosses)
-瘟疫爆发：命中中毒 / 腐败的敌人时引爆，造成其最大血量 4% / 6% 的伤害（首领减半）	瘟疫爆發：命中中毒 / 腐敗的敵人時引爆，造成其最大血量 4% / 6% 的傷害（首領減半）	Plague Burst: hitting a poisoned / rotting foe detonates it for 4% / 6% of its max HP (halved on bosses)
-瘟疫爆发：命中中毒 / 腐败的敌人时引爆，造成其最大血量 5% / 7% 的伤害（首领减半）	瘟疫爆發：命中中毒 / 腐敗的敵人時引爆，造成其最大血量 5% / 7% 的傷害（首領減半）	Plague Burst: hitting a poisoned / rotting foe detonates it for 5% / 7% of its max HP (halved on bosses)
-瘟疫爆发：命中中毒 / 腐败的敌人时引爆，造成其最大血量 6% / 9% 的伤害（首领减半）	瘟疫爆發：命中中毒 / 腐敗的敵人時引爆，造成其最大血量 6% / 9% 的傷害（首領減半）	Plague Burst: hitting a poisoned / rotting foe detonates it for 6% / 9% of its max HP (halved on bosses)
+瘟疫爆发：命中时引爆中毒 / 腐败，剩余伤害一次结清，另加最大血量 3% / 5%（首领减半）	瘟疫爆發：命中時引爆中毒 / 腐敗，剩餘傷害一次結清，另加最大血量 3% / 5%（首領減半）	Plague Burst: hits detonate poison / rot, dealing its remaining damage at once plus 3% / 5% max HP (halved on bosses)
+瘟疫爆发：命中时引爆中毒 / 腐败，剩余伤害一次结清，另加最大血量 4% / 6%（首领减半）	瘟疫爆發：命中時引爆中毒 / 腐敗，剩餘傷害一次結清，另加最大血量 4% / 6%（首領減半）	Plague Burst: hits detonate poison / rot, dealing its remaining damage at once plus 4% / 6% max HP (halved on bosses)
+瘟疫爆发：命中时引爆中毒 / 腐败，剩余伤害一次结清，另加最大血量 5% / 7%（首领减半）	瘟疫爆發：命中時引爆中毒 / 腐敗，剩餘傷害一次結清，另加最大血量 5% / 7%（首領減半）	Plague Burst: hits detonate poison / rot, dealing its remaining damage at once plus 5% / 7% max HP (halved on bosses)
+瘟疫爆发：命中时引爆中毒 / 腐败，剩余伤害一次结清，另加最大血量 6% / 9%（首领减半）	瘟疫爆發：命中時引爆中毒 / 腐敗，剩餘傷害一次結清，另加最大血量 6% / 9%（首領減半）	Plague Burst: hits detonate poison / rot, dealing its remaining damage at once plus 6% / 9% max HP (halved on bosses)
 惊醒：命中睡眠中的敌人时叫醒它，并附加 750 点随机异常累积	驚醒：命中睡眠中的敵人時叫醒它，並附加 750 點隨機異常累積	Rude Awakening: hitting a sleeping foe wakes it and inflicts 750 random status buildup
 惊醒：命中睡眠中的敌人时叫醒它，并附加 750 点随机异常累积	驚醒：命中睡眠中的敵人時叫醒它，並附加 750 點隨機異常累積	Rude Awakening: hitting a sleeping foe wakes it and inflicts 750 random status buildup
 惊醒：命中睡眠中的敌人时叫醒它，并附加 750 点随机异常累积	驚醒：命中睡眠中的敵人時叫醒它，並附加 750 點隨機異常累積	Rude Awakening: hitting a sleeping foe wakes it and inflicts 750 random status buildup
