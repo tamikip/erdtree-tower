@@ -15,6 +15,7 @@ pub fn default_talisman(class:Class)->u32 {
         Class::Astrologer=>1010, // 星辉术士：蓝琥珀链坠（专注上限）
         Class::Prophet=>5020,    // 祷誓者：恩惠露滴护符（缓慢回复生命）
         Class::Confessor=>DEFAULT_TALISMAN, // 召唤师：祖灵角
+        Class::DeadEye=>2100,     // 死瞳：远箭护符（弓的射程）
     }
 }
 /// 新开局护符的解锁等级（与 talismans() 的第 2～5 项对应）
@@ -30,6 +31,7 @@ pub fn talismans(class:Class)->[u32;5] {
         Class::Astrologer=>[5060,3000,6020,2110], // 星辉术士：染蓝凶刀、魔法师球护符、卡利亚徽章、蓝色舞娘
         Class::Prophet=>[6020,3060,3040,4090],    // 祷誓者：卡利亚徽章、古王护符、信徒的立誓布、献斗盾护符
         Class::Confessor=>[6010,3040,4000,1150],  // 召唤师：隐身面纱、信徒的立誓布、龙徽盾护符、绿龟护符
+        Class::DeadEye=>[1020,2060,2150,1250],     // 死瞳：绿琥珀链坠、矛护符、硬箭护符、米莉森的义手
     };
     [default_talisman(class),unlocks[0],unlocks[1],unlocks[2],unlocks[3]]
 }

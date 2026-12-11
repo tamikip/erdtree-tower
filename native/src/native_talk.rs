@@ -346,6 +346,8 @@ impl NativeTalk {
                     self.event(19,&[99,9500003,-1])?;
                 } else if self.service==5 {
                     for (i,message) in [9500040,9500042,9500043,9500045,9500046,9500071,9500100,9500101,9500108].into_iter().enumerate() {self.event(19,&[i as i32+1,message,-1])?;}
+                    // HansFix：储物箱（选项 10，原版赐福的 OpenRepository）
+                    self.event(19,&[STORAGE_CHOICE,STORAGE_OPTION,-1])?;
                     self.event(19,&[99,9500003,-1])?;
                 } else if self.service==2 {
                     // 商店：查看货物、出售武器、强化武器（消耗一块强化石，与营地铁匠相同）
@@ -663,8 +665,13 @@ fn smith_menu(choice:i32)->Option<(i32,Vec<i32>,i32)> {
         _=>None,
     }
 }
+/// HansFix：梅琳娜菜单的储物箱选项（文本在 menu_dlc02 第 33 张表，scene-builder/DeadEyeAssets.cs EventTexts）
+const STORAGE_CHOICE:i32=10;
+const STORAGE_OPTION:i32=9500122;
 fn attendant_menu(choice:i32)->Option<(i32,Vec<i32>,i32)> {
-    match choice {2=>Some((48,vec![],7)),3=>Some((28,vec![-1,-1],11)),6=>Some((130,vec![],21)),_=>None}
+    match choice {2=>Some((48,vec![],7)),3=>Some((28,vec![-1,-1],11)),6=>Some((130,vec![],21)),
+        // HansFix 储物箱：原版赐福用 c1_30 OpenRepository()，菜单类别 3（CheckSpecificPersonMenuIsOpen(3,0)）
+        STORAGE_CHOICE=>Some((30,vec![],3)),_=>None}
 }
 pub fn flag(id: u32) -> Result<bool, String> {
     Ok(unsafe { CSEventFlagMan::instance() }.map_err(|_| "原生事件系统未加载")?.virtual_memory_flag.get_flag(id))
@@ -800,6 +807,7 @@ mod tests {
         assert_eq!(super::attendant_menu(2),Some((48,vec![],7)));
         assert_eq!(super::attendant_menu(3),Some((28,vec![-1,-1],11)));
         assert_eq!(super::attendant_menu(6),Some((130,vec![],21)));
+        assert_eq!(super::attendant_menu(super::STORAGE_CHOICE),Some((30,vec![],3)));
         assert!(super::smith_uses_allowance(1));assert!(super::smith_uses_allowance(2));
         assert!(!super::smith_uses_allowance(3));assert!(!super::smith_uses_allowance(4));
     }

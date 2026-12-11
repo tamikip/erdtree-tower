@@ -76,6 +76,7 @@ fn class_accent(class: Class) -> [u8; 3] {
         Class::Astrologer => [110, 152, 236],
         Class::Prophet => [240, 206, 112],
         Class::Confessor => [138, 212, 224],
+        Class::DeadEye => [196, 52, 60],
     }
 }
 

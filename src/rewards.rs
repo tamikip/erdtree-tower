@@ -470,12 +470,49 @@ pub(crate) fn offers_for_spell_test(run:&Run,node:usize)->Vec<Reward> {ranked_po
 fn ranked(run:&Run,node:usize,spirits:bool,catalog:&[Item])->Vec<Reward> {
     ranked_pool(run,node,spirits,catalog,false)
 }
+/// 死瞳的弹药奖励：每张卡 20 支
+pub const AMMO_QUANTITY:u32=20;
+/// 死瞳：普通战、精英战的奖励页有这么大的概率（百分比）出一张弹药卡，大箭类与异常状态箭各占一半
+pub const AMMO_CHANCE:u64=30;
+/// (编号, 名称, 说明)：大箭类（大弓用，要消耗）与带异常状态的箭（小弓、弓用）
+/// HansFix 死瞳的卢恩（道具编号，scene-builder/DeadEyeAssets.cs Rune）：死瞳的旅程里商店 30% 在钥匙 / 食品格出售，拥有后不再出现
+pub const DEADEYE_RUNE:u32=7500120;
+pub const DEADEYE_GREAT_ARROWS:[(u32,&str,&str);7]=[(51000000,"大箭","大弓弹药"),(51010000,"魔像大箭","大弓弹药"),(51020000,"黄金大箭","大弓弹药 · 附加神圣"),
+    (51030000,"魔像魔力箭","大弓弹药 · 附加魔力"),(51040000,"拉塔恩的矛","大弓弹药"),(51050000,"兽骨大箭（附箭羽）","大弓弹药"),
+    // DLC：没开 DLC 时奖励、商店都不出（deadeye_ammo、native_shop 按 dlc::item_allowed 过滤）
+    (51500000,"埃贡的鱼叉","大弓弹药 · 对龙特效")];
+pub const DEADEYE_STATUS_ARROWS:[(u32,&str,&str);6]=[(50020000,"飞蛇毒箭","弓弹药 · 中毒"),(50150000,"兽骨毒箭（附箭羽）","弓弹药 · 中毒"),(50170000,"兽骨催眠箭（附箭羽）","弓弹药 · 催眠"),
+    (50300000,"兽骨出血箭（附箭羽）","弓弹药 · 出血"),(50320000,"兽骨结冰箭（附箭羽）","弓弹药 · 冻伤"),(50340000,"兽骨腐败箭（附箭羽）","弓弹药 · 腐败")];
+/// 弹药奖励的 (名称, 说明)；不是死瞳弹药奖励返回 None
+pub fn ammo(id:u32)->Option<(&'static str,&'static str)> {
+    DEADEYE_GREAT_ARROWS.iter().chain(DEADEYE_STATUS_ARROWS.iter()).find(|a|a.0==id).map(|a|(a.1,a.2))
+}
+/// 弹药卡的图标（EquipParamWeapon 的 iconId；图标图片由 scene-builder deadeye-icons 从菜单贴图导出到 reward-icons）
+pub fn ammo_icon(id:u32)->Option<u32> {
+    Some(match id {
+        51000000=>17100,51010000=>17101,51020000=>17102,51030000=>17103,51040000=>17105,51050000=>17104,51500000=>17107,
+        50020000=>17002,50150000=>17014,50170000=>17016,50300000=>17029,50320000=>17031,50340000=>17033,
+        _=>return None,
+    })
+}
+/// 这一页奖励要不要出死瞳弹药卡，出哪一种
+pub fn deadeye_ammo(run:&Run,node:usize)->Option<u32> {
+    if run.class!=Class::DeadEye||!run.nodes.get(node).is_some_and(|n|matches!(n.kind,crate::NodeKind::Monster|crate::NodeKind::Elite)) {return None;}
+    let roll=crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^0xa770_d0e5);
+    if roll%100>=AMMO_CHANCE {return None;}
+    let pool:Vec<u32>=(if (roll/100)%2==0 {&DEADEYE_GREAT_ARROWS[..]} else {&DEADEYE_STATUS_ARROWS[..]}).iter().map(|a|a.0).filter(|id|crate::dlc::item_allowed(*id)).collect();
+    Some(pool[(roll/200) as usize%pool.len()])
+}
+fn ranged(id:u32)->bool {(40..=44).contains(&(crate::affixes::base(id)/1_000_000))}
 fn ranked_pool(run:&Run,node:usize,spirits:bool,catalog:&[Item],base_only:bool)->Vec<Reward> {
+    // 死瞳：一半的奖励页，武器卡换成远程武器并排在第一张（学星辉术士的魔法）
+    let deadeye_ranged=run.class==Class::DeadEye&&crate::mix(run.reward_seed()^(node as u64*173)^0xfa70)%2==0;
     let mut categories=if catalog.iter().any(|i|i.kind==ItemKind::Talisman) {vec![]}else{vec![run.legacy_offers(node)[0].clone()]};
     for (index,kind) in [ItemKind::Weapon,ItemKind::Armor,ItemKind::Sorcery,ItemKind::Incantation,ItemKind::Spirit,ItemKind::Talisman,ItemKind::Tool].into_iter().enumerate() {
         if kind==ItemKind::Tool&&!base_only {continue;}
         if kind==ItemKind::Spirit&&!spirits {continue;}
-        let pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed(run.class)&&!owned_family(run,item.id)&&!crate::spell_affixes::owned(run,item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
+        let mut pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed(run.class)&&!owned_family(run,item.id)&&!crate::spell_affixes::owned(run,item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
+        if kind==ItemKind::Weapon&&deadeye_ranged&&pool.iter().any(|i|ranged(i.id)) {pool.retain(|i|ranged(i.id));}
         if !pool.is_empty() {
             let roll=crate::mix(run.reward_seed()^(node as u64*97+index as u64+1234));
             let choice=if kind==ItemKind::Weapon&&!run.preferences().is_empty() {Some(crate::weapon_training::pick_many(&pool.iter().map(|i|i.id).collect::<Vec<_>>(),roll,run.preferences(),None))}else{None};
@@ -490,6 +527,9 @@ fn ranked_pool(run:&Run,node:usize,spirits:bool,catalog:&[Item],base_only:bool)-
         if always||crate::mix(run.reward_seed()^(node as u64*173)^0xfa70)%2==0 {
             if let Some(index)=result.iter().position(|r|matches!(r,Reward::Item(id) if lookup(*id).is_some_and(|i|i.kind==kind))) {let reward=result.remove(index);result.insert(0,reward);}
         }
+    }
+    if deadeye_ranged {
+        if let Some(index)=result.iter().position(|r|matches!(r,Reward::Item(id) if ranged(*id)&&lookup(*id).is_some_and(|i|i.kind==ItemKind::Weapon))) {let reward=result.remove(index);result.insert(0,reward);}
     }
     result
 }
@@ -528,6 +568,26 @@ mod tests {
         assert!(!owned_family(&run,RUNE_ARC));
     }
 
+    fn deadeye_pages_favor_ranged_weapons_and_sometimes_carry_ammo() {
+        use super::*;
+        use crate::NodeKind;
+        let (mut pages,mut ranged_first,mut ammo,mut great)=(0,0,0,0);
+        for seed in 0..300 {
+            let run=Run::new(seed,Class::DeadEye);
+            let node=run.nodes.iter().position(|n|n.kind==NodeKind::Monster).unwrap();
+            let cards=run.offers_for_test(node);pages+=1;
+            if matches!(cards.first(),Some(Reward::Item(id)) if ranged(*id)) {ranged_first+=1;}
+            for card in &cards {if let Reward::Ammo(id)=card {ammo+=1;assert!(super::ammo(*id).is_some());if *id/1_000_000==51 {great+=1;}}}
+            assert!(cards.iter().filter(|c|matches!(c,Reward::Ammo(_))).count()<=1);
+        }
+        assert!(ranged_first*100/pages>=35,"ranged weapon first on {ranged_first}/{pages}");
+        assert!((15..=45).contains(&(ammo*100/pages)),"ammo on {ammo}/{pages}");
+        assert!(great>0&&great<ammo);
+        for a in DEADEYE_GREAT_ARROWS.iter().chain(DEADEYE_STATUS_ARROWS.iter()) {assert!(ammo_icon(a.0).is_some(),"{}",a.0);}
+        // 其他职业不出弹药卡
+        for seed in 0..100 {let run=Run::new(seed,Class::Hero);let node=run.nodes.iter().position(|n|n.kind==NodeKind::Monster).unwrap();
+            assert!(!run.offers_for_test(node).iter().any(|c|matches!(c,Reward::Ammo(_))));}
+    }
     #[test]
     fn summoner_final_cards_keep_a_spirit() {
         use super::*;

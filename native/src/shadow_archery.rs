@@ -71,16 +71,22 @@ pub struct State { owner: Option<(usize, FieldInsHandle)>, speed: Speed, owns_fr
 impl State {
     pub fn sync(&mut self, player: Option<&mut PlayerIns>, run: Option<&Run>) {
         let shadow = run.is_some_and(|r| r.class == Class::Samurai && !matches!(r.phase,Phase::Won|Phase::Dead));
+        // HansFix 死瞳：所有弹药（含弩炮的大弩箭）都不消耗；射速不在这里改（死瞳换射击动作，见 deadeye.rs）
+        let deadeye = run.is_some_and(|r| r.class == Class::DeadEye && !matches!(r.phase,Phase::Won|Phase::Dead));
         let mut free = false;
         if let Some(p) = player {
             let owner = (std::ptr::from_ref(&*p) as usize, p.chr_ins.field_ins_handle);
             if self.owner != Some(owner) { self.speed = Speed::default(); self.owner = Some(owner); }
             let asm = &p.chr_asm;
             let hand = |h| family(asm.equipment_param_ids[asm.equipment.active_weapon_slot(h) as usize]);
-            let alive = shadow && p.chr_ins.modules.data.hp > 0 && !p.chr_ins.chr_flags1c5.death_flag()
+            let living = p.chr_ins.modules.data.hp > 0 && !p.chr_ins.chr_flags1c5.death_flag()
                 && asm.equipment.arm_style != ChrAsmArmStyle::EmptyHanded;
+            let alive = shadow && living;
             let hands = [hand(ChrAsmHand::Left), hand(ChrAsmHand::Right)];
-            free = alive && ammo_enabled(hands,hand(p.attack_reference_hand));
+            // 死瞳：大箭要消耗（在商店和奖励里获取），其余弹药不消耗
+            // 无尽箭筒（死瞳专属余烬）：大箭也不消耗
+            let quiver = run.is_some_and(|r| r.embers.contains(&erdtree_tower::embers::Ember::Quiver));
+            free = alive && ammo_enabled(hands,hand(p.attack_reference_hand)) || deadeye && living && (quiver || hand(p.attack_reference_hand)!=42);
             let t = &p.chr_ins.modules.time_act;
             let firing = alive && hands.iter().any(|v| matches!(v,40..=42))
                 && t.anim_queue.get(t.read_idx as usize).is_some_and(|a|shooting(a.anim_id));

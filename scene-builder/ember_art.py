@@ -39,7 +39,9 @@ ATLASES = [("emblems.png", 4, 3, ["无声处刑", "鲜血君王的赐福", "永�
            ("emblems-plague.png", 1, 1, ["万疫之源"], 990047),
            ("emblems-fataldance.png", 1, 1, ["致命舞步"], 990048),
            ("emblems-mikiri.png", 1, 1, ["见切·时隙"], 990049),
-           ("emblems-shatter.png", 1, 1, ["碎冰裂血"], 990050)]
+           ("emblems-shatter.png", 1, 1, ["碎冰裂血"], 990050),
+           # HansFix 死瞳专属余烬 990051–990059：Hans 提供的图标（余烬图标\死瞳余烬，各自裁去透明边后等大排成 3 列 × 3 行），
+           ("emblems-deadeye.png", 3, 3, ["铁簇的重量", "交错的箭羽", "轻弦", "鹰隼跃射", "命定之瞳", "静默之瞳", "循迹箭羽", "羽落之身", "无尽箭筒"], 990051)]
 
 assets = Path(sys.argv[1])
 destination = assets / "reward-icons"

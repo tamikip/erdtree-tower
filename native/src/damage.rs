@@ -6,7 +6,11 @@ const SIGNATURE:&[u8]=&[0x41,0x8b,0x96,0x28,0x02,0x00,0x00,0x45,0x0f,0xb6,0xcc];
 static ORIGINAL:AtomicUsize=AtomicUsize::new(0);
 static AFTER_ORIGINAL:AtomicUsize=AtomicUsize::new(0);
 static FILTER:AtomicUsize=AtomicUsize::new(0);
+/// HansFix 死瞳专属余烬：在上面的过滤之后再改一次伤害，可以加，也可以减到 0（静默之瞳）
+static DEADEYE_FILTER:AtomicUsize=AtomicUsize::new(0);
 static OBSERVER:AtomicUsize=AtomicUsize::new(0);
+/// HansFix 死瞳的标记血量：和上面的观察者各占一格，互不覆盖
+static DEADEYE_OBSERVER:AtomicUsize=AtomicUsize::new(0);
 static LINES:AtomicUsize=AtomicUsize::new(0);
 static TRACE:std::sync::LazyLock<bool>=std::sync::LazyLock::new(||std::env::var("ERDTREE_TOWER_DAMAGE_TRACE").as_deref()==Ok("1"));
 
@@ -21,6 +25,9 @@ pub struct Hit {
     pub percent:[f32;5],
     /// Native final HP damage, after defense and other native modifiers.
     pub damage:i32,
+    /// HansFix 死瞳：这一下的行为编号（数据包 +0x38；射击是 105VVVVJJJ 这类，见 deadeye_ids）与攻击编号（+0x40）
+    pub behavior:i32,
+    pub atk:i32,
 }
 impl Hit {
     pub fn pure_type(&self)->Option<usize> {pure_type(self.power,self.percent)}
@@ -28,8 +35,12 @@ impl Hit {
 /// The callback must not access or mutate engine objects. None leaves damage unchanged.
 pub type Filter=fn(&Hit)->Option<i32>;
 pub fn set_filter(filter:Option<Filter>) {FILTER.store(filter.map_or(0,|f|f as usize),Ordering::Release);}
+/// 死瞳专属余烬的过滤：返回新的伤害（0 到原来的 20 倍），None 不改
+pub fn set_deadeye_filter(filter:Option<Filter>) {DEADEYE_FILTER.store(filter.map_or(0,|f|f as usize),Ordering::Release);}
+fn ids(packet:usize)->(i32,i32) {unsafe {(((packet+0x38) as *const i32).read_unaligned(),((packet+0x40) as *const i32).read_unaligned())}}
 pub type Observer=fn(&Hit);
 pub fn set_observer(observer:Option<Observer>) {OBSERVER.store(observer.map_or(0,|f|f as usize),Ordering::Release);}
+pub fn set_deadeye_observer(observer:Option<Observer>) {DEADEYE_OBSERVER.store(observer.map_or(0,|f|f as usize),Ordering::Release);}
 fn pure_type(power:[f32;5],percent:[f32;5])->Option<usize> {
     if power.iter().chain(&percent).any(|v|!v.is_finite()||*v<0.0){return None;}
     let mut present=(0..5).filter(|&i|power[i]>0.0||percent[i]>0.0);
@@ -52,7 +63,8 @@ unsafe extern "C" fn before_hp(module:usize,packet:usize,hp:i32,attacker:usize) 
 }
 unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     let filter=FILTER.load(Ordering::Acquire);
-    if module==0||packet==0||hp<=0||filter==0&&!*TRACE {return;}
+    let deadeye=DEADEYE_FILTER.load(Ordering::Acquire);
+    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!*TRACE {return;}
     let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
     let Some(chr)=(unsafe {target.as_ref()}) else{return;};
     let value=unsafe {((packet+0x228) as *const i32).read_unaligned()};
@@ -60,12 +72,17 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     let hit=Hit{attacker:if attacker==0 {None}else{Some(unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()})},
         target:chr.field_ins_handle,target_address:target as usize,hp_before:hp,
         power:unsafe {(packet as *const [f32;5]).read_unaligned()},
-        percent:unsafe {((packet+0x1e8) as *const [f32;5]).read_unaligned()},damage:value};
+        percent:unsafe {((packet+0x1e8) as *const [f32;5]).read_unaligned()},damage:value,behavior:ids(packet).0,atk:ids(packet).1};
     let request=if filter==0 {None}else{
         let callback:Filter=unsafe {std::mem::transmute(filter)};
         std::panic::catch_unwind(||callback(&hit)).ok().flatten()
     };
-    let damage=reduced(value,request);
+    let mut damage=reduced(value,request);
+    if deadeye!=0 {
+        let callback:Filter=unsafe {std::mem::transmute(deadeye)};
+        let hit=Hit{damage,..hit};
+        if let Some(v)=std::panic::catch_unwind(||callback(&hit)).ok().flatten() {damage=v.clamp(0,damage.saturating_mul(20));}
+    }
     if damage!=value {unsafe {((packet+0x228) as *mut i32).write_unaligned(damage)};}
     if *TRACE&&LINES.fetch_add(1,Ordering::Relaxed)<256 {
         super::log(format!("DAMAGE_HIT target={} model={} hp={} power={:?} percent={:?} pure={:?} final={} applied={damage}",
@@ -83,8 +100,8 @@ unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
             let _=std::panic::catch_unwind(||super::stance_floor::on_hit(by,handle,stance));
         }
     }
-    let observer=OBSERVER.load(Ordering::Acquire);
-    if module==0||packet==0||hp<=0 {return;}
+    let (observer,deadeye)=(OBSERVER.load(Ordering::Acquire),DEADEYE_OBSERVER.load(Ordering::Acquire));
+    if observer==0&&deadeye==0||module==0||packet==0||hp<=0||attacker==0 {return;}
     let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
     let Some(chr)=(unsafe {target.as_ref()}) else{return};
     let damage=hp.saturating_sub(chr.modules.data.hp);
@@ -95,9 +112,12 @@ unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
     let hit=Hit{attacker:attacker_handle,
         target:chr.field_ins_handle,target_address:target as usize,hp_before:hp,damage,
         power:unsafe {(packet as *const [f32;5]).read_unaligned()},
-        percent:unsafe {((packet+0x1e8) as *const [f32;5]).read_unaligned()}};
-    let callback:Observer=unsafe {std::mem::transmute(observer)};
-    let _=std::panic::catch_unwind(||callback(&hit));
+        percent:unsafe {((packet+0x1e8) as *const [f32;5]).read_unaligned()},behavior:ids(packet).0,atk:ids(packet).1};
+    for f in [observer,deadeye] {
+        if f==0 {continue;}
+        let callback:Observer=unsafe {std::mem::transmute(f)};
+        let _=std::panic::catch_unwind(||callback(&hit));
+    }
 }
 
 macro_rules! entry_point {($name:ident,$callback:ident,$original:ident)=>{
@@ -120,6 +140,37 @@ unsafe extern "C" fn $name() {
 };}
 entry_point!(entry,before_hp,ORIGINAL);
 entry_point!(after_entry,after_hp,AFTER_ORIGINAL);
+const AFTER_SITE:usize=0x448b80;
+const AFTER_SIGNATURE:&[u8]=&[0x41,0x8b,0x96,0x28,0x02,0x00,0x00,0x49,0x8b,0xcf];
+/// 挂钩点：原样的指令，或已经被别的模组（无缝联机 2.0.3 晚于本模组启动时）先挂上一个 5 字节 jmp、后面的字节原样——
+/// 这种就叠在它前面挂（MinHook 的跳板会接着跳进它的钩子，见 spirits::seamless_hook 的测试）。
+/// 以前一律当「偏移不匹配」放弃：那次启动里伤害过滤、伤害观察全没装上（死瞳标记被打中不积累、余烬的伤害加成不生效、接触伤害不换算）
+fn hook_site(func:usize,rva:usize,signature:&[u8])->Result<usize,String> {
+    let delta=rva as isize-0x4489f0isize;
+    let address=func.checked_add_signed(delta).ok_or("游戏接口偏移溢出")?;
+    let entry=unsafe {std::slice::from_raw_parts(address as *const u8,signature.len())};
+    if entry==signature {return Ok(address);}
+    if entry[0]==0xe9&&entry[5..]==signature[5..] {
+        let target=address.wrapping_add(5).wrapping_add_signed(i32::from_le_bytes(entry[1..5].try_into().unwrap_or_default()) as isize);
+        super::log(format!("DAMAGE_HIT hook site {rva:x} already jumps to {target:x}{}; chaining in front of it",module_of(target)));
+        return Ok(address);
+    }
+    Err(format!("游戏接口内部偏移不匹配（target 0x{rva:x}，bytes={entry:02x?}），未修改游戏状态"))
+}
+fn module_of(address:usize)->String {
+    #[link(name="kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleExW(flags:u32,name:*const u16,module:*mut usize)->i32;
+        fn GetModuleFileNameW(module:usize,name:*mut u16,size:u32)->u32;
+    }
+    let mut module=0usize;
+    // FROM_ADDRESS | UNCHANGED_REFCOUNT
+    if unsafe {GetModuleHandleExW(0x4|0x2,address as *const u16,&mut module)}==0 {return " (not in a module)".into();}
+    let mut name=[0u16;260];
+    let n=unsafe {GetModuleFileNameW(module,name.as_mut_ptr(),260)} as usize;
+    let path=String::from_utf16_lossy(&name[..n.min(260)]);
+    format!(" ({}+{:x})",path.rsplit('\\').next().unwrap_or(&path),address-module)
+}
 pub unsafe fn install()->Result<(),String> {
     use hudhook::mh::{MhHook,MH_EnableHook};
     // Validate the containing function, owner accessor and HP-deduction call as well as the hook site.
@@ -127,8 +178,8 @@ pub unsafe fn install()->Result<(),String> {
     super::items::checked_relative(0x4489f0,func,0x448a3c,&[0x83,0xf8,0x01,0x75,0x24,0x48,0x8b,0xcb,0x48,0x8b,0xf3])?;
     super::items::checked_relative(0x4489f0,func,0x448a65,&[0x33,0xf6])?;
     super::items::checked_relative(0x4489f0,func,0x448b6c,&[0xf7,0xda,0xf3,0x0f,0x11,0x4c,0x24,0x28,0x88,0x4c,0x24,0x20,0x49,0x8b,0xcd,0xe8])?;
-    let address=super::items::checked_relative(0x4489f0,func,SITE,SIGNATURE)? as *mut std::ffi::c_void;
-    let after=super::items::checked_relative(0x4489f0,func,0x448b80,&[0x41,0x8b,0x96,0x28,0x02,0x00,0x00,0x49,0x8b,0xcf])? as *mut std::ffi::c_void;
+    let address=hook_site(func,SITE,SIGNATURE)? as *mut std::ffi::c_void;
+    let after=hook_site(func,AFTER_SITE,AFTER_SIGNATURE)? as *mut std::ffi::c_void;
     let hook=unsafe {MhHook::new(address,entry as *mut std::ffi::c_void)}.map_err(|e|format!("Damage hook: {e:?}"))?;
     ORIGINAL.store(hook.trampoline() as usize,Ordering::Release);
     let after_hook=unsafe {MhHook::new(after,after_entry as *mut std::ffi::c_void)}.map_err(|e|format!("Damage observer hook: {e:?}"))?;

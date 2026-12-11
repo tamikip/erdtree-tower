@@ -61,7 +61,7 @@ mod tests {
     fn handle()->FieldInsHandle {FieldInsHandle{selector:FieldInsSelector(0x17200000),block_id:BlockId::from(-1)}}
     fn hit(address:usize,kind:usize)->Hit {
         let mut power=[0.0;5];power[kind]=100.0;
-        Hit{attacker:None,target:handle(),target_address:address,hp_before:1000,power,percent:[0.0;5],damage:100}
+        Hit{attacker:None,target:handle(),target_address:address,hp_before:1000,power,percent:[0.0;5],damage:100,behavior:0,atk:0}
     }
     fn identity(address:usize)->Identity {Identity{handle:handle(),address}}
     #[test]

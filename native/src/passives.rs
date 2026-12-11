@@ -66,6 +66,8 @@ fn desired(run:Option<&Run>,low:bool)->Vec<i32> {
         Class::Astrologer=>vec![CLASS+30],
         Class::Prophet=>vec![CLASS+40],
         Class::Confessor=>vec![],
+        // 死瞳：职业机制在 deadeye.rs 里按帧处理，不挂常驻效果
+        Class::DeadEye=>vec![],
     }
 }
 pub fn sync(chr:&mut ChrIns,run:Option<&Run>) {

@@ -2,7 +2,9 @@ use serde::{Deserialize,Serialize};
 
 /// 余烬：誓约三选一里的机制增益，没有代价，不能深化；选过的整局生效
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,Serialize,Deserialize)]
-pub enum Ember {Execution,Bloodlord,Frost,Deathflame,Miquella,Rise,DragonHeart,Revenge,Frenzy,Echo,Feast,Thorns,SpiritLink,SpiritBurst,SpiritFeast,SpiritCommand,SpiritTwin,SoulEater,Chain,Godslayer,SpiritKeeper,Barrier,Meditation,Glintstone,FullMoon,Footwork,SpiritResonance,Pouch,Arts,Bulwark,Breaker,Harvest,LastStand,Martyr,Mercy,Battlemage,Stride,FrostShackle,Tent,Capture,Glintblade,Mind,Phalanx,HeavyCast,HunterMark,VenomFletch,Unseen,Plague,FatalDance,Mikiri,Shatter}
+pub enum Ember {Execution,Bloodlord,Frost,Deathflame,Miquella,Rise,DragonHeart,Revenge,Frenzy,Echo,Feast,Thorns,SpiritLink,SpiritBurst,SpiritFeast,SpiritCommand,SpiritTwin,SoulEater,Chain,Godslayer,SpiritKeeper,Barrier,Meditation,Glintstone,FullMoon,Footwork,SpiritResonance,Pouch,Arts,Bulwark,Breaker,Harvest,LastStand,Martyr,Mercy,Battlemage,Stride,FrostShackle,Tent,Capture,Glintblade,Mind,Phalanx,HeavyCast,HunterMark,VenomFletch,Unseen,Plague,FatalDance,Mikiri,Shatter,
+    // HansFix 死瞳专属
+    PhysicalArrow,CrossFletch,LightString,HawkLeap,DestinedEye,SilentEye,Seeker,Featherfall,Quiver}
 
 // 运行时数值（参数类的数值见 scene-builder/EmberAssets.cs，说明文字同步引用这些常量）
 pub const EXECUTION_SECONDS:u32=10;
@@ -127,6 +129,22 @@ pub const VENOM_COOLDOWN_MS:u64=800;
 pub const VENOM_STEP_PERCENT:u32=15;
 pub const VENOM_MAX_AILMENTS:u32=4;
 pub const VENOM_BURST_SECONDS:u64=10;
+// HansFix 死瞳专属余烬（运行时在 native/src/deadeye_embers.rs）
+/// 铁簇的重量：只带物理攻击的箭矢 / 弩箭命中，伤害 +PHYSICAL_ARROW_PERCENT%
+pub const PHYSICAL_ARROW_PERCENT:u32=100;
+/// 交错的箭羽：带属性攻击的箭命中时随机积累一种异常（内置冷却），带异常效果的箭命中时追加这一下伤害的百分比
+pub const CROSS_BUILDUP:u32=BUILDUP;
+pub const CROSS_COOLDOWN_MS:u64=800;
+pub const CROSS_ELEMENT_PERCENT:u32=30;
+/// 轻弦：跳跃中、拿着弓弩时精力消耗降低的百分比
+pub const LIGHT_STRING_CUT_PERCENT:u32=50;
+/// 鹰隼跃射：跳射的箭伤害 +HAWK_LEAP_PERCENT%
+pub const HAWK_LEAP_PERCENT:u32=100;
+/// 命定之瞳：标记所需点数 ×1.5（千分比）；引爆时炸开黑剑「命定之死」的斩击球（原版效果：最大生命 ×0.9，45 秒）
+pub const DESTINED_MARK_PERMILLE:u32=1500;
+/// 静默之瞳：标记期间存下的伤害在引爆时 ×1.3、到期时 ×0.75 结算
+pub const SILENT_DETONATE_PERCENT:u32=130;
+pub const SILENT_EXPIRE_PERCENT:u32=75;
 pub fn venom_fletch_rate(ailments:u32)->f32 {
     1.0+(ailments.min(VENOM_MAX_AILMENTS)*VENOM_STEP_PERCENT) as f32/100.0
 }
@@ -180,15 +198,20 @@ pub fn shatter_damage(max_hp:i32,boss:bool)->i32 {
 }
 
 impl Ember {
-    pub const ALL:[Self;50]=[Self::Execution,Self::Bloodlord,Self::Frost,Self::Deathflame,Self::Miquella,Self::Rise,Self::DragonHeart,Self::Revenge,Self::Frenzy,Self::Echo,Self::Feast,Self::Thorns,
+    pub const ALL:[Self;59]=[Self::Execution,Self::Bloodlord,Self::Frost,Self::Deathflame,Self::Miquella,Self::Rise,Self::DragonHeart,Self::Revenge,Self::Frenzy,Self::Echo,Self::Feast,Self::Thorns,
         Self::SpiritLink,Self::SpiritBurst,Self::SpiritFeast,Self::SpiritCommand,Self::SpiritTwin,Self::SoulEater,Self::Chain,Self::Godslayer,Self::SpiritKeeper,
-        Self::Barrier,Self::Meditation,Self::Glintstone,Self::FullMoon,Self::Footwork,Self::SpiritResonance,Self::Pouch,Self::Arts,Self::Bulwark,Self::Breaker,Self::Harvest,Self::LastStand,Self::Martyr,Self::Mercy,Self::Battlemage,Self::FrostShackle,Self::Tent,Self::Capture,Self::Glintblade,Self::Mind,Self::Phalanx,Self::HeavyCast,Self::HunterMark,Self::VenomFletch,Self::Unseen,Self::Plague,Self::FatalDance,Self::Mikiri,Self::Shatter];
+        Self::Barrier,Self::Meditation,Self::Glintstone,Self::FullMoon,Self::Footwork,Self::SpiritResonance,Self::Pouch,Self::Arts,Self::Bulwark,Self::Breaker,Self::Harvest,Self::LastStand,Self::Martyr,Self::Mercy,Self::Battlemage,Self::FrostShackle,Self::Tent,Self::Capture,Self::Glintblade,Self::Mind,Self::Phalanx,Self::HeavyCast,Self::HunterMark,Self::VenomFletch,Self::Unseen,Self::Plague,Self::FatalDance,Self::Mikiri,Self::Shatter,
+        Self::PhysicalArrow,Self::CrossFletch,Self::LightString,Self::HawkLeap,Self::DestinedEye,Self::SilentEye,Self::Seeker,Self::Featherfall,Self::Quiver];
     // Retained only for old saves and archived runs.
     pub fn retired(self)->bool {matches!(self,Self::Stride)}
-    pub fn index(self)->usize {match self {Self::Stride=>36,Self::FrostShackle=>37,Self::Tent=>38,Self::Capture=>39,Self::Glintblade=>40,Self::Mind=>41,Self::Phalanx=>42,Self::HeavyCast=>43,Self::HunterMark=>44,Self::VenomFletch=>45,Self::Unseen=>46,Self::Plague=>47,Self::FatalDance=>48,Self::Mikiri=>49,Self::Shatter=>50,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
+    pub fn index(self)->usize {match self {Self::Stride=>36,Self::FrostShackle=>37,Self::Tent=>38,Self::Capture=>39,Self::Glintblade=>40,Self::Mind=>41,Self::Phalanx=>42,Self::HeavyCast=>43,Self::HunterMark=>44,Self::VenomFletch=>45,Self::Unseen=>46,Self::Plague=>47,Self::FatalDance=>48,Self::Mikiri=>49,Self::Shatter=>50,
+        Self::PhysicalArrow=>51,Self::CrossFletch=>52,Self::LightString=>53,Self::HawkLeap=>54,Self::DestinedEye=>55,Self::SilentEye=>56,Self::Seeker=>57,Self::Featherfall=>58,Self::Quiver=>59,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
     /// 每枚余烬都有自己的徽记（奖励卡 990000+序号）与原生物品图标（65000+序号，由 ember-pickup-patch 打进菜单图集）。
     pub fn emblem_index(self)->usize {self.index()}
-    pub fn icon_index(self)->usize {self.index()}
+    pub fn icon_index(self)->usize {match self {
+        // 死瞳专属余烬的原生拾取图标借用相近的已有图标（自己的图标要改菜单贴图：装进去后游戏开不了，见 r60 记录）
+        Self::CrossFletch=>1,Self::PhysicalArrow|Self::LightString|Self::HawkLeap|Self::DestinedEye|Self::SilentEye|Self::Seeker|Self::Featherfall|Self::Quiver=>25,
+        _=>self.index()}}
     pub fn name(self)->&'static str {match self {
         Self::Unseen=>"无形之幕",
         Self::Plague=>"万疫之源",
@@ -204,6 +227,8 @@ impl Ember {
         Self::HeavyCast=>"重咏之威",
         Self::HunterMark=>"狩猎印记",
         Self::VenomFletch=>"百毒淬羽",
+        Self::PhysicalArrow=>"铁簇的重量",Self::CrossFletch=>"交错的箭羽",Self::LightString=>"轻弦",Self::HawkLeap=>"鹰隼跃射",
+        Self::DestinedEye=>"命定之瞳",Self::SilentEye=>"静默之瞳",Self::Seeker=>"循迹箭羽",Self::Featherfall=>"羽落之身",Self::Quiver=>"无尽箭筒",
         Self::Execution=>"无声处刑",Self::Bloodlord=>"鲜血君王的赐福",Self::Frost=>"永冻吐息",Self::Deathflame=>"死诞之焰",
         Self::Miquella=>"米凯拉之刃",Self::Rise=>"荷莱·露的再起",Self::DragonHeart=>"古龙之心",Self::Revenge=>"以血还血",
         Self::Frenzy=>"癫火狂热",Self::Echo=>"圣杯余响",Self::Feast=>"噬神之蛇的饱食",Self::Thorns=>"荆棘之躯",
@@ -218,6 +243,15 @@ impl Ember {
         Self::FatalDance=>format!("装备负重越轻，物理攻击力越高\n空载时物理攻击力最高 +{FATAL_DANCE_MAX_PERCENT}%"),
         Self::Mikiri=>format!("翻滚无敌帧擦过敌人攻击时\n8 米内敌人减速 {MIKIRI_SLOW_PERCENT}%（2 秒）\n冷却 10 秒"),
         Self::Shatter=>format!("冻伤中的敌人触发出血时\n追加 {SHATTER_PERCENT}% 生命伤害（Boss {SHATTER_BOSS_PERCENT}%）\n并解除冻伤以便再次叠满"),
+        Self::PhysicalArrow=>"物理箭矢与弩箭\n造成的伤害翻倍".into(),
+        Self::CrossFletch=>format!("属性箭矢命中时随机附加 {CROSS_BUILDUP} 点异常\n异常箭矢命中时追加 {CROSS_ELEMENT_PERCENT}% 随机属性伤害"),
+        Self::LightString=>format!("跳跃与射箭消耗的精力\n降低 {LIGHT_STRING_CUT_PERCENT}%"),
+        Self::HawkLeap=>"跳跃中射出的箭矢与弩箭\n造成的伤害翻倍".into(),
+        Self::DestinedEye=>format!("死瞳标记更难引爆（所需点数 ×{}）\n引爆时炸开命定之死斩击球\n范围伤害并附加命定之死\n最大生命降低 10%，持续 45 秒",DESTINED_MARK_PERMILLE as f32/1000.0),
+        Self::SilentEye=>format!("死瞳标记存在期间敌人不受伤害\n伤害累积到引爆时 ×{} 结算\n到期未引爆则 ×{} 结算",SILENT_DETONATE_PERCENT as f32/100.0,SILENT_EXPIRE_PERCENT as f32/100.0),
+        Self::Seeker=>"射出的箭矢与弩箭\n追踪锁定的目标".into(),
+        Self::Featherfall=>"翻滚动作永远轻一档\n（中→轻、重→中、过重→重）".into(),
+        Self::Quiver=>"大箭不再消耗".into(),
         Self::VenomFletch=>format!("弓弩命中随机附加 {VENOM_BUILDUP} 点异常\n目标每存在 1 种异常状态\n弓弩伤害 +{VENOM_STEP_PERCENT}%"),
         Self::HunterMark=>format!("弓弩命中同一目标 {HUNTER_MARK_HITS} 次标记猎物\n持续 {HUNTER_MARK_SECONDS} 秒，猎物受伤 +{HUNTER_MARK_DAMAGE_PERCENT}%\n击杀被标记目标回复 {HUNTER_MARK_HEAL_PERCENT}% 生命\n与 {HUNTER_MARK_FP_PERCENT}% 专注"),
         Self::HeavyCast=>format!("施放魔法或祷告时\n基础消耗每有 1 点专注\n伤害提高 {}%",HEAVY_CAST_PERMILLE as f32/10.0),
@@ -267,7 +301,7 @@ impl Ember {
     }}
     /// 品质：余烬只有史诗（2）与传说（3），按强度定，决定抽到的概率与奖励卡的颜色
     pub fn quality(self)->u8 {match self {
-        Self::Rise|Self::SpiritTwin|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind|Self::Unseen|Self::Plague|Self::Mikiri=>3,
+        Self::PhysicalArrow|Self::DestinedEye|Self::SilentEye|Self::Rise|Self::SpiritTwin|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind|Self::Unseen|Self::Plague|Self::Mikiri=>3,
         _=>2,
     }}
     /// 只影响敌人的余烬：联机客机上不生效（敌人由房主计算）
@@ -304,7 +338,10 @@ impl Ember {
             Self::Chain=>Some(&[Vagabond,Hero,Samurai]),
             Self::Mercy=>Some(&[Prophet,Confessor]),
             Self::Stride=>Some(&[Astrologer,Prophet,Confessor]),
-            Self::Bloodlord|Self::Frost|Self::Footwork|Self::Breaker|Self::HunterMark|Self::VenomFletch=>Some(&[Samurai]),
+            Self::Frost|Self::Breaker=>Some(&[Samurai]),
+            // HansFix 死瞳：出血、步法与两枚弓箭余烬和影刃共用
+            Self::Bloodlord|Self::Footwork|Self::HunterMark|Self::VenomFletch=>Some(&[Samurai,DeadEye]),
+            Self::PhysicalArrow|Self::CrossFletch|Self::LightString|Self::HawkLeap|Self::DestinedEye|Self::SilentEye|Self::Seeker|Self::Featherfall|Self::Quiver=>Some(&[DeadEye]),
             Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::Battlemage|Self::HeavyCast=>Some(&[Astrologer,Prophet]),
             Self::Glintblade|Self::Phalanx=>Some(&[Astrologer]),
             Self::SpiritLink|Self::SpiritBurst|Self::SpiritFeast|Self::SpiritCommand|Self::SpiritTwin|Self::SpiritKeeper|Self::SpiritResonance|Self::Capture=>Some(&[Confessor]),
@@ -538,6 +575,7 @@ pub fn icon_talisman(ember:Ember)->u32 {match ember {
     Ember::HeavyCast=>1010,
     Ember::HunterMark=>2130,
     Ember::VenomFletch=>2160,
+    Ember::PhysicalArrow|Ember::HawkLeap|Ember::Seeker|Ember::Quiver=>2130,Ember::CrossFletch=>2160,Ember::LightString|Ember::Featherfall=>5050,Ember::DestinedEye|Ember::SilentEye=>1190,
     Ember::Execution=>5050,Ember::Bloodlord=>2160,Ember::Frost=>1140,Ember::Deathflame=>1190,Ember::Miquella=>1250,Ember::Rise=>3090,
     Ember::DragonHeart=>4020,Ember::Revenge=>2060,Ember::Frenzy=>2080,Ember::Echo=>5000,Ember::Feast=>5030,Ember::Thorns=>1210,
     Ember::SpiritLink=>6090,Ember::SpiritBurst=>6020,Ember::SpiritFeast=>2210,Ember::SpiritCommand=>3060,Ember::SpiritTwin=>6090,
@@ -621,7 +659,7 @@ mod tests {
         assert_eq!(Ember::HunterMark.emblem_index(),44);
         assert_eq!(Ember::HunterMark.icon_index(),44);
         assert_eq!(Ember::HunterMark.quality(),2);
-        assert_eq!(Ember::HunterMark.classes(),Some(&[crate::Class::Samurai][..]));
+        assert_eq!(Ember::HunterMark.classes(),Some(&[crate::Class::Samurai,crate::Class::DeadEye][..]));
         assert!(Ember::HunterMark.affects_enemies()&&!Ember::HunterMark.needs_casting()&&!Ember::HunterMark.needs_spirit());
         assert_eq!(hunter_mark_restore(1000,HUNTER_MARK_HEAL_PERCENT),150);
         assert_eq!(hunter_mark_restore(200,HUNTER_MARK_FP_PERCENT),40);
@@ -630,7 +668,7 @@ mod tests {
         assert_eq!(Ember::VenomFletch.emblem_index(),45);
         assert_eq!(Ember::VenomFletch.icon_index(),45);
         assert_eq!(Ember::VenomFletch.quality(),2);
-        assert_eq!(Ember::VenomFletch.classes(),Some(&[crate::Class::Samurai][..]));
+        assert_eq!(Ember::VenomFletch.classes(),Some(&[crate::Class::Samurai,crate::Class::DeadEye][..]));
         assert!(Ember::VenomFletch.affects_enemies()&&!Ember::VenomFletch.needs_casting()&&!Ember::VenomFletch.needs_spirit());
         assert!((venom_fletch_rate(0)-1.0).abs()<1e-5);
         assert!((venom_fletch_rate(1)-1.15).abs()<1e-5);
@@ -696,7 +734,8 @@ mod tests {
     #[test]
     fn every_quality_has_embers_and_rolls_follow_the_odds() {
         assert!(Ember::ALL.iter().all(|e|matches!(e.quality(),2|3)),"embers are only epic or legendary");
-        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),18);
+        // 作者的 18 枚加死瞳的 3 枚（铁簇的重量、命定之瞳、静默之瞳）
+        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),21);
         assert_eq!(odds(crate::affixes::QUALITY_START),[0,0,85,15]);assert_eq!(odds(crate::affixes::QUALITY_END),[0,0,72,28]);
         let mut counts=[0u32;4];
         for seed in 0..20000u64 {counts[usize::from(offer_by_quality(seed,&[],true,true,None,[0,0,50,50]).unwrap().quality())]+=1;}
@@ -801,10 +840,10 @@ mod tests {
         for _ in 0..Ember::ALL.iter().filter(|e|!e.retired()).count() {let e=offer(held.len() as u64*31,&held,true,true,None).unwrap();assert!(!held.contains(&e));held.push(e);}
         assert_eq!(offer(1,&held,true,true,None),None);
         assert_eq!(offer(5,&[],true,true,None),offer(5,&[],true,true,None));
-        // 没有骨灰、也没有法杖圣印记时只出 38 枚（不分职业时），抽完就没有了
+        // 没有骨灰、也没有法杖圣印记时只出 47 枚（不分职业时，含 9 枚死瞳专属），抽完就没有了
         let mut plain=vec![];
         while let Some(e)=offer(plain.len() as u64*17,&plain,false,false,None) {assert!(!e.needs_spirit()&&!e.needs_casting());plain.push(e);}
-        assert_eq!(plain.len(),38);
+        assert_eq!(plain.len(),47);
     }
     #[test]
     fn enemy_damage_is_capped_for_bosses() {
