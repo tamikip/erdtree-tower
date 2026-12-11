@@ -568,6 +568,7 @@ mod tests {
         assert!(!owned_family(&run,RUNE_ARC));
     }
 
+    #[test]
     fn deadeye_pages_favor_ranged_weapons_and_sometimes_carry_ammo() {
         use super::*;
         use crate::NodeKind;

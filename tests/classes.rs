@@ -76,3 +76,13 @@ fn heritage_keeps_current_classes_and_drops_removed_ones() {
     assert_eq!((legacy.get(Class::Samurai).xp,legacy.get(Class::Samurai).talisman),(300,2090));
     assert_eq!(Legacy::decode(&legacy.encode()),legacy);
 }
+
+#[test]
+fn deadeye_rune_ownership_survives_old_and_new_saves() {
+    let mut run=Run::new(7,Class::DeadEye);
+    assert!(!Run::decode(&run.encode().unwrap()).unwrap().deadeye_rune_owned);
+    run.claimed_items.push(0x40000000|rewards::DEADEYE_RUNE);
+    let migrated=Run::decode(&run.encode().unwrap()).unwrap();
+    assert!(migrated.deadeye_rune_owned&&migrated.claimed_items.is_empty());
+    assert!(Run::decode(&migrated.encode().unwrap()).unwrap().deadeye_rune_owned);
+}

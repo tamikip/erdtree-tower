@@ -17,8 +17,9 @@ pub const ROLES:[Role;7]=[
     Role{name:"死瞳",role:"弓箭 · 标记引爆",mechanic:("死瞳","射箭更快，射击不消耗弹药。手里有瞳时拉满弓蓄力：2 秒强化这一箭，3 秒再强化（射出消耗 1 枚瞳）。大弓也能使用连续射击与宿灵射击。"),kit:"黑弓、死瞳匕首、箭与毒蛇箭、亡骨面具与黑夜骑兵铠甲",bias:"弓、长弓、大弓、匕首",accent:(196,52,60)},
 ];
 /// 选中一张卡后要再确认一次才开始；confirm 之后播一段离场（选中的卡闪一下、其余变暗）再交给下一页
-pub struct ClassScreen {pub focus:usize,opened:Option<f64>,chosen:Option<(usize,f64)>,leaving:Option<f64>,lift:[f32;7],dim:[f32;7]}
-impl ClassScreen {pub fn new(focus:usize)->Self {Self{focus:focus.min(ROLES.len()-1),opened:None,chosen:None,leaving:None,lift:[0.0;7],dim:[0.0;7]}}}
+const CARDS_PER_PAGE:usize=6;
+pub struct ClassScreen {pub focus:usize,opened:Option<f64>,chosen:Option<(usize,f64)>,leaving:Option<f64>,lift:[f32;CARDS_PER_PAGE],dim:[f32;CARDS_PER_PAGE]}
+impl ClassScreen {pub fn new(focus:usize)->Self {Self{focus:focus.min(ROLES.len()-1),opened:None,chosen:None,leaving:None,lift:[0.0;CARDS_PER_PAGE],dim:[0.0;CARDS_PER_PAGE]}}}
 /// 0→1 的缓出（三次方）
 fn ease(elapsed:f64,start:f64,len:f64)->f32 {let t=((elapsed-start)/len).clamp(0.0,1.0) as f32;1.0-(1.0-t).powi(3)}
 /// 离场动画的长度（秒），播完才返回 Pick
@@ -41,10 +42,10 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
     let custom_classes=crate::plugin_host::custom_classes();
     let total_cards=ROLES.len()+custom_classes.len();
     if screen.focus>=total_cards {screen.focus=0;}
-    let page=screen.focus/ROLES.len();
-    let pages=total_cards.div_ceil(ROLES.len());
-    let page_start=page*ROLES.len();
-    let page_count=(total_cards-page_start).min(ROLES.len());
+    let page=screen.focus/CARDS_PER_PAGE;
+    let pages=total_cards.div_ceil(CARDS_PER_PAGE);
+    let page_start=page*CARDS_PER_PAGE;
+    let page_count=(total_cards-page_start).min(CARDS_PER_PAGE);
     let base_index=|card:usize|->usize {
         if card<ROLES.len() {card}
         else {custom_classes.get(card-ROLES.len()).and_then(|c|erdtree_tower::Class::PLAYABLE.iter().position(|x|*x==c.base_class)).unwrap_or(0)}
@@ -82,11 +83,11 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
     if pressed(&[Key::RightArrow,Key::D,Key::GamepadDpadRight]) {step(screen,1);}
     if pages>1&&pressed(&[Key::Q,Key::GamepadL1]) {
         if screen.chosen.take().is_some() {crate::sfx::play("close");}
-        screen.focus=((page+pages-1)%pages)*ROLES.len();crate::sfx::play("hover");
+        screen.focus=((page+pages-1)%pages)*CARDS_PER_PAGE;crate::sfx::play("hover");
     }
     if pages>1&&pressed(&[Key::E,Key::Tab,Key::GamepadR1]) {
         if screen.chosen.take().is_some() {crate::sfx::play("close");}
-        screen.focus=((page+1)%pages)*ROLES.len();crate::sfx::play("hover");
+        screen.focus=((page+1)%pages)*CARDS_PER_PAGE;crate::sfx::play("hover");
     }
     // 确认键不吃按住连发：按住 Enter 不会在选定后自动确认
     if ready&&[Key::Enter,Key::GamepadFaceDown].iter().any(|k|ui.is_key_pressed_no_repeat(*k)) {choose(screen,screen.focus);}
@@ -96,7 +97,7 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
     let moved=ui.io().mouse_delta!=[0.0,0.0];let time=now as f32;
     // 焦点与“其余变暗”的平滑过渡
     let follow=1.0-(-dt*14.0).exp();
-    for slot in 0..ROLES.len() {
+    for slot in 0..CARDS_PER_PAGE {
         let card=page_start+slot;
         let lift=if slot<page_count&&screen.focus==card {1.0}else{0.0};screen.lift[slot]+=(lift-screen.lift[slot])*follow;
         let dim=match screen.chosen {Some((c,_)) if c!=card=>1.0,_=>0.0};screen.dim[slot]+=(dim-screen.dim[slot])*follow;
@@ -127,11 +128,11 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
             let prev_tone=crate::archive_style::Tone::Normal;
             if crate::archive_style::button_pad(ui,"class-prev","‹ 上一页",None,p(1280.0,68.0),p(1396.0,104.0),prev_tone,s)&&ready {
                 if screen.chosen.take().is_some() {crate::sfx::play("close");}
-                screen.focus=((page+pages-1)%pages)*ROLES.len();crate::sfx::play("hover");
+                screen.focus=((page+pages-1)%pages)*CARDS_PER_PAGE;crate::sfx::play("hover");
             }
             if crate::archive_style::button_pad(ui,"class-next","下一页 ›",None,p(1412.0,68.0),p(1528.0,104.0),prev_tone,s)&&ready {
                 if screen.chosen.take().is_some() {crate::sfx::play("close");}
-                screen.focus=((page+1)%pages)*ROLES.len();crate::sfx::play("hover");
+                screen.focus=((page+1)%pages)*CARDS_PER_PAGE;crate::sfx::play("hover");
             }
             text(1264.0,78.0,&format!("第 {} / {} 页（含 {} 个扩展职业）",page+1,pages,custom_classes.len()),fade(gold,ease(t,0.2,0.4)),15.0,1.0);
         }

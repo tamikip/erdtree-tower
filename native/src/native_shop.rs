@@ -43,7 +43,7 @@ fn merchant_bells_append_five_matching_items_and_keep_base_stock() {
 /// HansFix 死瞳的卢恩：死瞳的旅程、还没有的时候，每家商店 30%
 const RUNE_PRICE:i32=10000;
 fn rune_offer(run:&Run,visit:usize)->bool {
-    run.class==erdtree_tower::Class::DeadEye&&!run.claimed_items.contains(&(0x40000000|erdtree_tower::rewards::DEADEYE_RUNE))
+    run.class==erdtree_tower::Class::DeadEye&&!run.deadeye_rune_owned
         &&hash(run.seed^visit as u64^0x0dea_d2e7)%100<30
 }
 #[test]
@@ -58,7 +58,7 @@ fn deadeye_rune_takes_the_key_slot_thirty_percent_until_owned() {
             hits+=1;assert!(!items.iter().any(|s|s.kind==3&&s.id==8000),"rune replaces the key");
             assert_eq!(items.iter().find(|s|rune(s)).unwrap().price,RUNE_PRICE);
             assert_eq!(items.len(),stock(&Run::new(seed,Class::DeadEye)).len());
-            let mut owned=run.clone();owned.claimed_items.push(0x40000000|erdtree_tower::rewards::DEADEYE_RUNE);
+            let mut owned=run.clone();owned.deadeye_rune_owned=true;
             let again=stock(&owned);assert!(!again.iter().any(|s|rune(s)));assert_eq!(again.len(),items.len());
         }
         assert!(!stock(&Run::new(seed,Class::Samurai)).iter().any(|s|rune(s)));

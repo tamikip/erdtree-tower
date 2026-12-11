@@ -57,16 +57,16 @@ static class DeadEyeAssets {
     public const int Rune=7500120,RuneMark=9810075,RuneTemplate=2140,RuneIconSource=8183;
     /// 余烬显示物品用死瞳自己的图标（63051–63059，菜单图集要装 deadeye-atlas 生成的 01_common）；环境变量 DEADEYE_OWN_ICONS=1 时开（试验）
     static bool OwnIcons=>Environment.GetEnvironmentVariable("DEADEYE_OWN_ICONS")=="1";
-    static (int index,int icon,string zh,string en,string zhInfo,string enInfo)[] EmberTexts=>[
-        (51,25,"铁簇的重量","Weight of the Iron Head","物理箭矢与弩箭\n造成的伤害翻倍","Physical arrows and bolts\ndeal double damage"),
-        (52,1,"交错的箭羽","Crossed Fletching","属性箭矢命中时随机附加 40 点异常\n异常箭矢命中时追加 30% 随机属性伤害","Elemental arrows inflict 40 random ailment buildup on hit;\nailment arrows add 30% random elemental damage"),
-        (53,25,"轻弦","Light String","跳跃与射箭消耗的精力\n降低 50%","Stamina spent jumping and shooting\nis reduced by 50%"),
-        (54,25,"鹰隼跃射","Hawk's Leaping Shot","跳跃中射出的箭矢与弩箭\n造成的伤害翻倍","Arrows and bolts shot while jumping\ndeal double damage"),
-        (55,25,"命定之瞳","Eye of Destined Death","死瞳标记更难引爆（所需点数 ×1.5）\n引爆时炸开命定之死斩击球\n范围伤害并附加命定之死\n最大生命降低 10%，持续 45 秒","Death Marks are harder to detonate (points needed ×1.5);\ndetonating bursts the Black Blade's Destined Death slash sphere (area damage),\ninflicting Destined Death: max HP −10% for 45 seconds"),
-        (56,25,"静默之瞳","Silent Eye","死瞳标记存在期间敌人不受伤害\n伤害累积到引爆时 ×1.3 结算\n到期未引爆则 ×0.75 结算","While Death Marked, enemies take no damage;\nthe damage is stored and dealt ×1.3 on detonation,\nor ×0.75 if the mark expires"),
-        (57,25,"循迹箭羽","Seeking Fletching","射出的箭矢与弩箭\n追踪锁定的目标","Your arrows and bolts\nhome in on the locked-on target"),
-        (58,25,"羽落之身","Featherfall","翻滚动作永远轻一档\n（中→轻、重→中、过重→重）","Your rolls are always one weight class lighter\n(medium→light, heavy→medium, overloaded→heavy)"),
-        (59,25,"无尽箭筒","Endless Quiver","大箭不再消耗","Great arrows are no longer consumed"),
+    static (int index,int icon,string zh,string tw,string en,string zhInfo,string twInfo,string enInfo)[] EmberTexts=>[
+        (51,25,"铁簇的重量","鐵簇的重量","Weight of the Iron Head","物理箭矢与弩箭\n造成的伤害翻倍","物理箭矢與弩箭\n造成的傷害翻倍","Physical arrows and bolts\ndeal double damage"),
+        (52,1,"交错的箭羽","交錯的箭羽","Crossed Fletching","属性箭矢命中时随机附加 40 点异常\n异常箭矢命中时追加 30% 随机属性伤害","屬性箭矢命中時隨機附加 40 點異常\n異常箭矢命中時追加 30% 隨機屬性傷害","Elemental arrows inflict 40 random ailment buildup on hit;\nailment arrows add 30% random elemental damage"),
+        (53,25,"轻弦","輕弦","Light String","跳跃与射箭消耗的精力\n降低 50%","跳躍與射箭消耗的精力\n降低 50%","Stamina spent jumping and shooting\nis reduced by 50%"),
+        (54,25,"鹰隼跃射","鷹隼躍射","Hawk's Leaping Shot","跳跃中射出的箭矢与弩箭\n造成的伤害翻倍","跳躍中射出的箭矢與弩箭\n造成的傷害翻倍","Arrows and bolts shot while jumping\ndeal double damage"),
+        (55,25,"命定之瞳","命定之瞳","Eye of Destined Death","死瞳标记更难引爆（所需点数 ×1.5）\n引爆时炸开命定之死斩击球\n范围伤害并附加命定之死\n最大生命降低 10%，持续 45 秒","死瞳標記更難引爆（所需點數 ×1.5）\n引爆時炸開命定之死斬擊球\n範圍傷害並附加命定之死\n最大生命降低 10%，持續 45 秒","Death Marks are harder to detonate (points needed ×1.5);\ndetonating bursts the Black Blade's Destined Death slash sphere (area damage),\ninflicting Destined Death: max HP −10% for 45 seconds"),
+        (56,25,"静默之瞳","靜默之瞳","Silent Eye","死瞳标记存在期间敌人不受伤害\n伤害累积到引爆时 ×1.3 结算\n到期未引爆则 ×0.75 结算","死瞳標記存在期間敵人不受傷害\n傷害累積到引爆時 ×1.3 結算\n到期未引爆則 ×0.75 結算","While Death Marked, enemies take no damage;\nthe damage is stored and dealt ×1.3 on detonation,\nor ×0.75 if the mark expires"),
+        (57,25,"循迹箭羽","循跡箭羽","Seeking Fletching","射出的箭矢与弩箭\n追踪锁定的目标","射出的箭矢與弩箭\n追蹤鎖定的目標","Your arrows and bolts\nhome in on the locked-on target"),
+        (58,25,"羽落之身","羽落之身","Featherfall","翻滚动作永远轻一档\n（中→轻、重→中、过重→重）","翻滾動作永遠輕一檔\n（中→輕、重→中、過重→重）","Your rolls are always one weight class lighter\n(medium→light, heavy→medium, overloaded→heavy)"),
+        (59,25,"无尽箭筒","無盡箭筒","Endless Quiver","大箭不再消耗","大箭不再消耗","Great arrows are no longer consumed"),
     ];
     /// 余烬熔炉等事件房的对话菜单（menu_dlc02 第 33 张表）：死瞳余烬的名字与「换取这一枚？」三种确认句（30000100/200/300/400 + 序号）
     /// 由 cargo run --example event_dialog_text 生成后摘出死瞳的 9 枚（简体、繁体、英文）；余烬说明改了要重新生成
@@ -121,20 +121,20 @@ static class DeadEyeAssets {
     static int I(PARAM.Row r,string key)=>Convert.ToInt32(Get(r,key));
     /// AtkParam 的硬直等级 → SpEffect repAtkDmgLv 的取值（从弱到强排序，0 = 不替换）
     static int ImpactOfAtk(int level)=>level switch {0=>1,8=>2,1=>3,2=>4,3=>5,7=>6,4=>7,6=>8,9=>9,5=>10,10=>11,11=>12,_=>0};
-    static (int id,string fmg,string zh,string en)[] Text=>[
-        (Dagger,"WeaponName","死瞳匕首","Deadeye Dagger"),
-        (Dagger,"WeaponInfo","死瞳专用的匕首","A dagger made for the Deadeye"),
-        (Dagger,"WeaponCaption","死瞳的专属武器。\n由单刃小刀改造而成，保留了出血效果。\n\n不能安装战灰，也不能改变质变，也不能强化。","The Deadeye's own weapon.\nReworked from a great knife; it still causes blood loss.\n\nAshes of War cannot be applied, its affinity cannot be changed, and it cannot be reinforced."),
-        (MarkArts,"ArtsName","死瞳标记","Death Mark"),
+    static (int id,string fmg,string zh,string tw,string en)[] Text=>[
+        (Dagger,"WeaponName","死瞳匕首","死瞳匕首","Deadeye Dagger"),
+        (Dagger,"WeaponInfo","死瞳专用的匕首","死瞳專用的匕首","A dagger made for the Deadeye"),
+        (Dagger,"WeaponCaption","死瞳的专属武器。\n由单刃小刀改造而成，保留了出血效果。\n\n不能安装战灰，也不能改变质变，也不能强化。","死瞳的專屬武器。\n由單刃小刀改造而成，保留了出血效果。\n\n不能安裝戰灰，也不能改變質變，也不能強化。","The Deadeye's own weapon.\nReworked from a great knife; it still causes blood loss.\n\nAshes of War cannot be applied, its affinity cannot be changed, and it cannot be reinforced."),
+        (MarkArts,"ArtsName","死瞳标记","死瞳標記","Death Mark"),
         (MarkArts,"ArtsCaption",
-            "死瞳匕首的专属战技\n\n向前疾冲，冲刺途中无敌并可穿过敌人。\n对碰到的敌人造成伤害，并挂上死瞳标记\n\n被标记的敌人受到的伤害提高。攻击被标记的敌人会积累引爆进度，冲击力越大积累越多；进度满时标记引爆，并获得一枚瞳；弩炮打中被标记的敌人一发即引爆\n\n冷却时间随持有的瞳增加：0～4 枚瞳依次为 0.5、1、3、3.5、4 秒",
+            "死瞳匕首的专属战技\n\n向前疾冲，冲刺途中无敌并可穿过敌人。\n对碰到的敌人造成伤害，并挂上死瞳标记\n\n被标记的敌人受到的伤害提高。攻击被标记的敌人会积累引爆进度，冲击力越大积累越多；进度满时标记引爆，並获得一枚瞳；弩炮打中被标记的敌人一发即引爆\n\n冷却时间随持有的瞳增加：0～4 枚瞳依次为 0.5、1、3、3.5、4 秒","死瞳匕首的專屬戰技\n\n向前疾沖，沖刺途中無敵並可穿過敵人。\n對碰到的敵人造成傷害，並掛上死瞳標記\n\n被標記的敵人受到的傷害提高。攻擊被標記的敵人會積累引爆進度，沖擊力越大積累越多；進度滿時標記引爆，並獲得一枚瞳；弩炮打中被標記的敵人一發即引爆\n\n冷卻時間隨持有的瞳增加：0～4 枚瞳依次為 0.5、1、3、3.5、4 秒",
             "Skill unique to the Deadeye Dagger\n\nDash forward, invulnerable and passing through enemies.\nDamages the enemies it touches and leaves a Death Mark\n\nMarked enemies take more damage. Hitting them builds the mark toward detonation, faster with heavier impact. A detonated mark grants one Eye; a ballista bolt detonates it in one hit\n\nCooldown grows with Eyes held: 0.5 / 1 / 3 / 3.5 / 4 seconds for 0–4 Eyes"),
-        (Rune,"GoodsName","死瞳的卢恩","Deadeye's Rune"),
-        (Rune,"GoodsInfo","记下当前位置，再次使用时回到那里","Marks where you stand; use again to return there"),
+        (Rune,"GoodsName","死瞳的卢恩","死瞳的盧恩","Deadeye's Rune"),
+        (Rune,"GoodsInfo","记下当前位置，再次使用时回到那里","記下當前位置，再次使用時回到那里","Marks where you stand; use again to return there"),
         (Rune,"GoodsCaption",
-            "死瞳在旅途中留下的卢恩。\n\n本关第一次使用时消耗 4 枚瞳，记下当前的位置；\n在同一关内再次使用，回到记下的位置。\n回归之后本关不能再使用，直到下一关。\n记下位置后没有回归就离开本关，记录作废。\n\n使用后不会消失。",
+            "死瞳在旅途中留下的卢恩。\n\n本关第一次使用时消耗 4 枚瞳，记下当前的位置；\n在同一关内再次使用，回到记下的位置。\n回归之后本关不能再使用，直到下一关。\n记下位置后没有回归就离开本关，记录作废。\n\n使用后不会消失。","死瞳在旅途中留下的盧恩。\n\n本關第一次使用時消耗 4 枚瞳，記下當前的位置；\n在同一關內再次使用，回到記下的位置。\n回歸之后本關不能再使用，直到下一關。\n記下位置后沒有回歸就離開本關，紀錄作廢。\n\n使用后不會消失。",
             "A rune left behind by the Deadeye on the road.\n\nThe first use in a stage spends 4 eyes and marks where you stand;\nuse it again in the same stage to return there.\nAfter returning it cannot be used again until the next stage.\nA mark left unused is lost when you leave the stage.\n\nNot consumed on use."),
-        ..EmberTexts.SelectMany(e=>new[]{EmberGoods+e.index,(EmberGoods+e.index)&0x7fffff}.SelectMany(id=>new (int,string,string,string)[]{(id,"GoodsName","余烬："+e.zh,"Ember: "+e.en),(id,"GoodsInfo",e.zhInfo,e.enInfo),(id,"GoodsCaption",e.zhInfo,e.enInfo)})),
+        ..EmberTexts.SelectMany(e=>new[]{EmberGoods+e.index,(EmberGoods+e.index)&0x7fffff}.SelectMany(id=>new (int,string,string,string,string)[]{(id,"GoodsName","余烬："+e.zh,"餘燼："+e.tw,"Ember: "+e.en),(id,"GoodsInfo",e.zhInfo,e.twInfo,e.enInfo),(id,"GoodsCaption",e.zhInfo,e.twInfo,e.enInfo)})),
     ];
 
     static PARAM Read(BND4 reg,string table,string def,out BinderFile file,out byte[] before) {
@@ -375,7 +375,7 @@ static class DeadEyeAssets {
         var feather=EmberAssets.Player(P["SpEffectParam"],Featherfall,Tag+" featherfall",1f,-1f);Set(feather,"equipWeightChangeRate",FeatherfallLoad);
         Put(P["SpEffectParam"],"SpEffectParam",feather,A["SpEffectParam"]);
         // 余烬拾取的原生显示物品（ember_notice）：复制百毒淬羽的那一行，图标借用已有的
-        foreach(var (index,icon,_,_,_,_) in EmberTexts) {
+        foreach(var (index,icon,_,_,_,_,_,_) in EmberTexts) {
             var g=new PARAM.Row(Row("EquipParamGoods",EmberGoods+45)){ID=EmberGoods+index,Name=$"{Tag} ember display {index}"};
             Set(g,"iconId",OwnIcons?DeadEyeIconBase+index:EmberIcon+icon);
             Put(P["EquipParamGoods"],"EquipParamGoods",g,A["EquipParamGoods"]);
@@ -444,14 +444,14 @@ static class DeadEyeAssets {
         if(!File.Exists(oodle)){Console.WriteLine("DeadEyeAssets: oo2core_6_win64.dll not found; text skipped (run on Windows with the game directory).");return;}
         Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(oodle);
         const string Blue="85BFFF";
-        foreach(var lang in new[]{"zhocn","engus"}) {
+        foreach(var lang in new[]{"zhocn","zhotw","engus"}) {
             var relative=$"msg/{lang}/item_dlc02.msgbnd.dcx";var source=Path.Combine(input,relative);
             if(!File.Exists(source)){Console.WriteLine($"DeadEyeAssets: {relative} missing; skipped");continue;}
             var msg=BND4.Read(source);
-            foreach(var (id,table,zh,en) in Text) {
+            foreach(var (id,table,zh,tw,en) in Text) {
                 var files=msg.Files.Where(f=>Path.GetFileNameWithoutExtension(f.Name.Replace('\\','/')).Split("_dlc")[0]==table).ToArray();
                 if(files.Length==0)throw new Exception($"{lang}: {table} missing");
-                var text=lang=="zhocn"?zh:en;
+                var text=lang switch {"zhocn"=>zh,"zhotw"=>tw,_=>en};
                 if(table=="WeaponName")text=$"<font color=\"#{Blue}\">{text}</font>";
                 foreach(var file in files){var fmg=FMG.Read(file.Bytes);fmg.Entries.RemoveAll(e=>e.ID==id);fmg.Entries.Add(new FMG.Entry(id,text));file.Bytes=fmg.Write();}
             }

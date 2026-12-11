@@ -2984,11 +2984,10 @@ fn tick_locked() {
                 for id in super::loot::bag_equipment(player_data) {
                     if erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind.allowed(class))&&!run.claimed_items.contains(&id){run.claimed_items.push(id);}
                 }
-                for item in super::loot::bag_items(player_data).into_iter().filter(|i|i.category()==eldenring::cs::ItemCategory::Goods&&(erdtree_tower::rewards::progression_good(0x40000000|i.param_id())||spell(0x40000000|i.param_id())
-                    // HansFix 死瞳的卢恩：买过就记上，商店不再出
-                    ||i.param_id()==erdtree_tower::rewards::DEADEYE_RUNE)) {
+                for item in super::loot::bag_items(player_data).into_iter().filter(|i|i.category()==eldenring::cs::ItemCategory::Goods) {
                     let id=0x40000000|item.param_id();
-                    if !run.claimed_items.contains(&id){run.claimed_items.push(id);}
+                    if item.param_id()==erdtree_tower::rewards::DEADEYE_RUNE {run.deadeye_rune_owned=true;}
+                    else if (erdtree_tower::rewards::progression_good(id)||spell(id))&&!run.claimed_items.contains(&id){run.claimed_items.push(id);}
                 }
             }
         }

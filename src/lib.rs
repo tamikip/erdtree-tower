@@ -248,6 +248,8 @@ pub struct Run {
     /// HansFix 死瞳：手里的瞳（0～4），跨房间、读档保留；没有瞳的存档不写这一项
     #[serde(default,skip_serializing_if="zero_u8")]
     pub deadeye_eyes: u8,
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub deadeye_rune_owned:bool,
     #[serde(default)]
     pub affix_equipment: bool,
     #[serde(default)]
@@ -783,6 +785,7 @@ impl Run {
         Self {
             schema: 7,
             deadeye_eyes: 0,
+            deadeye_rune_owned:false,
             affix_equipment: true,
             spell_affixes: true,
             affix_rules: 5,
@@ -1393,6 +1396,11 @@ impl Run {
         });
         if offer {value["regional_event"]["trial"]=serde_json::Value::Bool(true);}
         let mut run: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        let rune_id=0x40000000|rewards::DEADEYE_RUNE;
+        if run.claimed_items.contains(&rune_id) {
+            run.claimed_items.retain(|&id|id!=rune_id);
+            run.deadeye_rune_owned=true;
+        }
         let old_rewards=if let Phase::Reward{id,offers}=&run.phase {
             let mut previous=run.offers(*id);
             if let Some(ember)=embers::before_stride_removal(&run,*id) {if let Some(last)=previous.last_mut(){*last=Reward::Ember(ember);}}
