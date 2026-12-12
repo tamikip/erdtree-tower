@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-12-12 删除处决取消无敌的诊断开关；补骨灰词条联机测试
+
+- 处决期间取消敌人投技无敌的尝试副作用太多，已经放弃。删掉留下的诊断开关与追踪（`native/src/throw_guard.rs`，环境变量 `ERDTREE_TOWER_THROW_PRESERVE` / `ERDTREE_TOWER_THROW_TRACE` 不再有作用），处决照原版：投技双方都不吃其他伤害（issue #37）。
+- issue #35（v137 联机换幕后骨灰稀有度与词条整体重抽）已在 `6e084a4` 修复；补测试：联机每幕开头按队伍种子重新对齐后，骨灰词条种子与掷出结果不变。
+
 ## 2026-12-11 修复：一次骨灰返还卡住后，整局之后的骨灰都不再返还
 
 - 玩家日志（tower-preview (23)）：精英战胜利后三个骨灰的返还请求发出，`all refunds confirmed` 一直没出现，之后同一次游戏里每场战斗的召唤都被忽略（`ASH_GROUP ignored request … encounter closed`），这些场次用掉的骨灰都没退，直到重启游戏。

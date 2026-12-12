@@ -324,6 +324,16 @@ mod tests {
         run.seed = 99999;
         assert_ne!(run.reward_seed(), act1_reward, "reward_seed changes per act");
         assert_eq!(run.spirit_affix_seed(), act1_seed, "spirit_affix_seed must stay constant across acts");
+        // 联机每幕开头按队伍种子重新对齐（runtime 里 act_seed + align_party_start，会换掉 seed 与 initial_seed）：
+        // 骨灰词条仍不变（issue #35：v137 联机换幕后骨灰稀有度与词条整体重抽）
+        let mut party = crate::Run::new_personal(42, crate::Class::Confessor, 987654);
+        let party_act1 = party.spirit_affix_seed();
+        let party_roll = roll(party_act1, 0x4000_0000 | 232000);
+        for act in [1u8, 2, 3] {
+            party.align_party_start(crate::party_game::act_seed(1234, act).unwrap()).unwrap();
+            assert_eq!(party.spirit_affix_seed(), party_act1, "party realignment for act {act} must not reroll spirit affixes");
+            assert_eq!(roll(party.spirit_affix_seed(), 0x4000_0000 | 232000), party_roll);
+        }
         let mut fixed = crate::Run::new(42, crate::Class::Confessor);
         let fixed_act1 = fixed.spirit_affix_seed();
         fixed.act = 3;

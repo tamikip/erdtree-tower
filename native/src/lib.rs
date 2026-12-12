@@ -158,7 +158,6 @@ mod dummy;
 mod name_tags;
 mod legacy_effects;
 mod keep_runes;
-mod throw_guard;
 mod damage;
 mod lobby;
 mod material_award;
