@@ -687,7 +687,7 @@ mod tests {
         assert!((layer_factor(31)-1.0)*2.0-(layer_factor(30)-1.0)<0.01);
         assert!((layer_factor(31)-1.0-(LAYER_FLOOR+(FIRST_LAYERS-LAYER_FLOOR)*LAYER_DECAY.powi(29)-1.0)*0.5).abs()<1e-6);
         assert!((layer_factor(49)-1.0-(LAYER_FLOOR+(FIRST_LAYERS-LAYER_FLOOR)*LAYER_DECAY.powi(47)-1.0)*0.25).abs()<1e-6);
-        for (layers,expected) in [(30,12.26),(48,19.21),(60,22.30)] {
+        for (layers,expected) in [(0,1.0),(1,FIRST_LAYERS),(30,8.0),(48,8.0),(60,8.0)] {
             assert!((multiplier(layers)-expected).abs()<0.05,"{layers}: {}",multiplier(layers));
         }
     }

@@ -50,7 +50,11 @@ fn spell_affix_cards_keep_quality_name_and_original_description_and_icon() {
 fn affixed_equipment_details_and_icons_cover_every_variant() {
     for item in erdtree_tower::affixes::CATALOG.iter() {
         let detail=&DETAILS[&item.id];
-        assert_eq!(detail.name,item.name);assert!(!detail.info.is_empty());
+        let expected=if item.id>>28==1 {
+            erdtree_tower::armor_prefix::for_item(item.id)
+                .and_then(|(prefix,_)|erdtree_tower::armor_prefix::replace_name(&item.name,prefix,0))
+        }else{None};
+        assert_eq!(detail.name,expected.as_deref().unwrap_or(&item.name));assert!(!detail.info.is_empty());
         assert_eq!(item_quality(item.id),erdtree_tower::affixes::tier(item.id).unwrap());
         let base=erdtree_tower::affixes::base(item.id);
         assert_eq!(detail.icon,DETAILS[&base].icon);
