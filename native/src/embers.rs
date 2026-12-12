@@ -111,6 +111,8 @@ fn breaker_boss(rank:u8)->bool {rank<=1}
 #[derive(Default)]
 struct Break {key:u64,bursts:Vec<(i32,f32)>,effects:Vec<i32>,hp:i32}
 const FLASH:i32=FIRST+40;
+// 日蚀钩剑「死亡闪焰」Bullet 2146 的一次性视觉效果。
+const DEATHFLAME_SFX:i32=450622;
 /// 捕灵壶：捕捉成功时挂在敌人身上的一次性扣血（一下扣满最大生命，走游戏自己的死亡流程；scene-builder capture-patch）
 pub const CAPTURE:i32=FIRST+29;
 /// 卡利亚剑阵：挂在玩家身上触发 BehaviorParam_PC 9670044 召唤原版卡利亚圆阵（Bullet 10430100）
@@ -504,9 +506,22 @@ fn bulwark_guard_weapon(equipment:&eldenring::cs::ChrAsmEquipment,ids:&[i32],han
 pub fn bulwark_guard(player:&eldenring::cs::PlayerIns)->bool {
     bulwark_guard_weapon(&player.chr_asm.equipment,&player.chr_asm.equipment_param_ids,player.guard_reference_hand)
 }
+static DEATHFLAME:std::sync::Mutex<(Option<FieldInsHandle>,Vec<FieldInsHandle>)>=std::sync::Mutex::new((None,Vec::new()));
+pub fn deathflame_hit(hit:&super::damage::Hit,max:i32,damage:i32)->i32 {
+    let boosted=embers::deathflame_damage(hit.hp_before,max,damage);
+    if boosted!=damage&&hit.attacker.is_some()&&DEATHFLAME.try_lock().is_ok_and(|s|s.0==hit.attacker&&s.1.contains(&hit.target)) {boosted}else{damage}
+}
+
 pub fn sync(chr:&mut ChrIns,run:Option<&Run>,fight:&Fight,spirit_alive:bool,spirit_link:bool,greatshield_guard:bool) {
     let mut want=Vec::new();
     let embers=held(run);
+    let active=embers.contains(&Ember::Deathflame)&&chr.modules.data.hp>0&&!fight.foes.is_empty();
+    if let Ok(mut state)=DEATHFLAME.lock() {
+        state.0=active.then_some(chr.field_ins_handle);
+        state.1.clear();
+        if active {state.1.extend(fight.foes.iter().filter(|f|f.alive).map(|f|f.handle));}
+    }
+    super::damage::DEATHFLAME_ACTIVE.store(active,Ordering::Release);
     sync_pouch(embers.contains(&Ember::Pouch));
     super::capture::sync(embers.contains(&Ember::Capture));
     if chr.modules.data.hp<=0||!run.is_some_and(|r|matches!(r.phase,Phase::Combat{..}|Phase::Node{..})) {super::capture::deactivate();}
@@ -640,8 +655,6 @@ pub struct Fight {
     full_moon:bool,
     /// 黑刀刺客的身法：退还翻滚与致命一击扣掉的精力
     footwork:Footwork,arts_stamina:ArtsStamina,feasts:u8,missing:bool,
-    /// 上一帧在场的召唤物位置（灵骸迸裂在它消失时引爆）
-    spirit:Option<[f32;3]>,
     /// 上一帧玩家身上有处刑之链的致命一击标记
     critical_edge:CriticalEdge,
     /// 处刑者的血宴：最近一次致命一击的时间（之后 HARVEST_WINDOW 内自己打死的敌人算处决击杀，算过就清掉）
@@ -938,9 +951,6 @@ impl Fight {
         }
         // 召唤物：只看本机玩家的骨灰
         let local_spirits=super::spirits::local_living_handles(world);
-        let spirit=local_spirits.iter().filter_map(|h|world.chr_ins_by_handle(h)).max_by_key(|c|c.modules.data.hp)
-            .map(|c|{let q=c.modules.physics.position;(c.field_ins_handle,c.modules.data.hp,c.modules.data.max_hp,[q.0,q.1,q.2])});
-        let vanished=self.spirit.filter(|_|spirit.is_none());self.spirit=spirit.map(|(_,_,_,pos)|pos);
         for &(dead,by_spirit) in &deaths {events.gains.push(Gain::Kill{rank:kill_rank(self.foes[dead].rank),spirit:by_spirit});}
         // 处刑者的血宴：致命一击之后不久自己打死的那一只（只算第一只，范围伤害顺带打死的不算）
         if let Some(&(dead,_))=deaths.first()&&self.critical_at.is_some_and(|at|now.duration_since(at)<HARVEST_WINDOW) {
@@ -1032,7 +1042,7 @@ impl Fight {
         // 众灵的盛宴、孤王的契约、替身的分担：都作用在本机召唤物上
         let lone_king=has(Ember::SpiritCommand)&&super::spirits::local_living_group_count(world)==1;
         let lone_king_heal=spirit_regen_due(&mut self.lone_king_regen,lone_king,now);
-        if spirit.is_some()&&(spirit_loss>0||has(Ember::SpiritCommand)||has(Ember::SpiritFeast)&&!deaths.is_empty()) {
+        if !local_spirits.is_empty()&&(spirit_loss>0||has(Ember::SpiritCommand)||has(Ember::SpiritFeast)&&!deaths.is_empty()) {
             let feast_heal=if has(Ember::SpiritFeast) {deaths.len() as i64}else{0};
             let mut order:Vec<_>=local_spirits.iter().copied().collect();
             if spirit_loss>0 {
@@ -1073,10 +1083,17 @@ impl Fight {
         let mut wound=|origin:[f32;3],radius:f32,ember:Ember,foes:&[Foe]| {
             for (index,foe) in foes.iter().enumerate() {if foe.alive&&distance(foe.pos,origin)<=radius {strikes.push((index,Strike::Wound{slot:foe.slot,ember}));}}
         };
-        if has(Ember::Deathflame) {for &(dead,_) in &deaths {wound(self.foes[dead].pos,embers::DEATHFLAME_RADIUS,Ember::Deathflame,&self.foes);}}
+        if has(Ember::Deathflame) {
+            for &(dead,_) in &deaths {
+                let foe=&self.foes[dead];
+                if let Some(chr)=world.chr_ins_by_handle_mut(&foe.handle) {
+                    super::transmog::play_chr_sfx(chr,DEATHFLAME_SFX);
+                }
+                wound(foe.pos,embers::DEATHFLAME_RADIUS,Ember::Deathflame,&self.foes);
+            }
+        }
         // 圣杯余响：喝圣杯瓶后一段时间内的增益（挂在玩家身上，由 sync 按 echo_until 挂上 / 摘掉；再喝一口重新计时）
         if has(Ember::Echo)&&drank {self.echo_until=Some(Instant::now()+Duration::from_secs(embers::ECHO_SECONDS));}
-        if has(Ember::SpiritBurst) && let Some(origin)=vanished {wound(origin,embers::SPIRIT_BURST_RADIUS,Ember::SpiritBurst,&self.foes);super::log("TOWER_EMBER spirit burst");}
         if has(Ember::Thorns)&&taken>0 {
             let nearest=self.foes.iter().enumerate().filter(|(_,f)|f.alive).min_by(|(_,a),(_,b)|distance(a.pos,here).total_cmp(&distance(b.pos,here)));
             if let Some((index,foe))=nearest {strikes.push((index,Strike::Thorns{slot:foe.slot,taken:taken.min(embers::THORNS_TAKEN_LIMIT)}));}
@@ -1258,6 +1275,18 @@ fn critical_listener_rejects_other_players_and_noncritical_effects() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deathflame_only_boosts_owners_hits_on_current_enemies() {
+        use eldenring::cs::{FieldInsSelector,BlockId};
+        let h=|n:u32|FieldInsHandle{selector:FieldInsSelector(0x17200000+n),block_id:BlockId::from(-1)};
+        let hit=crate::damage::Hit{attacker:Some(h(1)),target:h(2),target_address:0,hp_before:300,power:[0.;5],percent:[0.;5],damage:100,behavior:0,atk:0};
+        *DEATHFLAME.lock().unwrap()=(Some(h(1)),vec![h(2)]);
+        assert_eq!(deathflame_hit(&hit,1000,100),125);
+        assert_eq!(deathflame_hit(&crate::damage::Hit{attacker:Some(h(3)),..hit},1000,100),100);
+        assert_eq!(deathflame_hit(&crate::damage::Hit{target:h(3),..hit},1000,100),100);
+        *DEATHFLAME.lock().unwrap()=Default::default();
+        assert_eq!(deathflame_hit(&hit,1000,100),100);
+    }
     #[test]
     fn stack_updates_preserve_spell_coverage_and_critical_restrictions() {
         for ember in [Ember::SoulEater,Ember::Godslayer] {

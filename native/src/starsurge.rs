@@ -315,7 +315,7 @@ pub fn observe_spawn(data:&[u8;0x110]) {
 }
 
 fn active(run:Option<&Run>,chr:&ChrIns)->bool {
-    run.is_some_and(|r|r.class==Class::Astrologer&&!matches!(r.phase,Phase::Dead|Phase::Won))&&!chr.chr_flags1c5.death_flag()&&chr.modules.data.hp>0
+    run.is_some_and(|r|r.has_class_passive(Class::Astrologer)&&!matches!(r.phase,Phase::Dead|Phase::Won))&&!chr.chr_flags1c5.death_flag()&&chr.modules.data.hp>0
 }
 
 /// 去掉原来的魔力伤害 +15%
@@ -330,7 +330,7 @@ pub fn sync(chr:&mut ChrIns,run:Option<&Run>) {
 
     let Ok(mut guard)=RUN_SEED.lock() else{return};
     // 旅程结束、换了职业：清掉一切；过场、切换房间时 run 暂时为空，只暂停，记录保留
-    if run.is_some_and(|r|r.class!=Class::Astrologer||matches!(r.phase,Phase::Dead|Phase::Won)) {
+    if run.is_some_and(|r|!r.has_class_passive(Class::Astrologer)||matches!(r.phase,Phase::Dead|Phase::Won)) {
         if OWNER.swap(0,Ordering::Relaxed)!=0||guard.is_some() {end_combat(chr);clear_stacks();}
         *guard=None;return;
     }

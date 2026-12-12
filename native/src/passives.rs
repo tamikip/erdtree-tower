@@ -21,7 +21,8 @@ pub fn give_starting(data:&mut PlayerGameData,class:Class)->Result<(),String> {
 }
 /// 打赢一场战斗：祷誓者回复 10% 生命（狂战士的胜利回血已移除）
 fn victory_hp(run:&Run,hp:i32,max_hp:i32)->i32 {
-    let percent=match run.class {Class::Prophet=>10,_=>return hp};
+    if !run.has_class_passive(Class::Prophet) {return hp;}
+    let percent=10;
     if hp<=0||max_hp<=0 {return hp;}
     (i64::from(hp)+i64::from(max_hp)*percent/100).min(i64::from(max_hp)) as i32
 }
@@ -37,7 +38,7 @@ fn caster_regen(fp:i32,max_fp:i32)->i32 {
 }
 static REGEN:std::sync::Mutex<Option<std::time::Instant>>=std::sync::Mutex::new(None);
 fn regenerates_fp(run:&Run)->bool {
-    matches!(run.class,Class::Astrologer|Class::Prophet)&&!matches!(run.phase,Phase::Dead|Phase::Won)
+    !run.extensions.disable_base_passive&&matches!(run.class,Class::Astrologer|Class::Prophet)&&!matches!(run.phase,Phase::Dead|Phase::Won)
 }
 fn regen(chr:&mut ChrIns,run:Option<&Run>) {
     let active=run.is_some_and(regenerates_fp)&&!chr.chr_flags1c5.death_flag()&&chr.modules.data.hp>0;
@@ -57,7 +58,7 @@ const CLASS:i32=9810000;
 fn all()->impl Iterator<Item=i32> {(FIRST..=FIRST+4).filter(|id|!super::starsurge::BUFF_ROWS.contains(id)).chain([CLASS,CLASS+3,CLASS+10,CLASS+11,CLASS+20,CLASS+23,CLASS+30,CLASS+40])}
 /// 当前应挂的效果；low 为生命低于一半（狂战士的狂血）
 fn desired(run:Option<&Run>,low:bool)->Vec<i32> {
-    let Some(run)=run.filter(|r|!matches!(r.phase,Phase::Dead|Phase::Won)) else{return vec![]};
+    let Some(run)=run.filter(|r|!r.extensions.disable_base_passive&&!matches!(r.phase,Phase::Dead|Phase::Won)) else{return vec![]};
     match run.class {
         // 守誓骑士：举盾时减伤（常驻判定）与防御耗精；狂战士：削韧减免，低血时减伤；影刃：致命一击后增伤（常驻监视）与精力恢复
         Class::Vagabond=>vec![CLASS,CLASS+3],
@@ -86,6 +87,18 @@ pub fn sync(chr:&mut ChrIns,run:Option<&Run>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn independent_classes_do_not_inherit_combat_effects() {
+        for class in Class::PLAYABLE {
+            let mut r=Run::new(42,class);
+            r.extensions.custom_class=Some("demo:custom".into());
+            r.extensions.disable_base_passive=true;
+            assert!(desired(Some(&r),true).is_empty());
+            assert!(!regenerates_fp(&r));
+            assert_eq!(victory_hp(&r,50,100),50);
+            assert!(!r.has_class_passive(class));
+        }
+    }
     #[test]
     fn class_gifts_are_exact() {
         assert_eq!(starting_gift(Class::Vagabond),&[(0x40000000|10020,1)]);

@@ -128,7 +128,7 @@ struct State {
 }
 static STATE:Mutex<Option<State>>=Mutex::new(None);
 
-fn in_run(run:Option<&Run>)->bool {run.is_some_and(|r|r.class==Class::DeadEye&&!matches!(r.phase,Phase::Dead|Phase::Won))}
+fn in_run(run:Option<&Run>)->bool {run.is_some_and(|r|r.has_class_passive(Class::DeadEye)&&!matches!(r.phase,Phase::Dead|Phase::Won))}
 /// 远程武器补上的灵巧补正（D）
 const DEX_FLOOR:f32=30.0;
 /// 远程武器的类型：小弓、弓、大弓、弩、弩炮

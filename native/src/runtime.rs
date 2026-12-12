@@ -1935,7 +1935,18 @@ pub fn tick() {
             super::spirit_affixes::finish_frame(world,clear_fx);
             super::dark_mechanics::finish_frame(world,clear_fx);
             let in_combat=state.view.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Combat{..}));
-            super::plugin_host::tick(world,state.view.run.as_mut(),in_combat);
+            super::spirits::revival::sync(world,in_active_run&&!clear_fx&&active_embers.contains(&erdtree_tower::embers::Ember::SpiritBurst));
+            super::plugin_host::tick(world,state.view.run.as_mut(),in_combat,in_active_run);
+            // 战斗结束时用 next_run 结算，保留插件在战斗中写入的职业进度。
+            let runtime=&mut *state;
+            if let Some(run)=runtime.view.run.as_ref().filter(|r|r.extensions.custom_class.is_some()) {
+                for copy in runtime.pending.iter_mut().map(|p|&mut p.next_run).chain(runtime.reward_wait.iter_mut().map(|(_,r)|r)) {
+                    if copy.seed==run.seed&&copy.extensions.custom_class==run.extensions.custom_class
+                        &&copy.extensions.custom_state!=run.extensions.custom_state {
+                        copy.extensions.custom_state.clone_from(&run.extensions.custom_state);
+                    }
+                }
+            }
         }
         sync_map(&mut state);
         super::mausoleum::sync_visibility(state.view.run.as_ref());
@@ -2076,7 +2087,7 @@ fn tick_locked() {
             }
         }
         // HansFix 死瞳的卢恩：一关 = 一个房间（加载完、站在房间的地块里）
-        let deadeye=run.is_some_and(|r|r.class==erdtree_tower::Class::DeadEye);
+        let deadeye=run.is_some_and(|r|r.has_class_passive(erdtree_tower::Class::DeadEye));
         let room=run.filter(|_|deadeye).and_then(|r|runtime.room.as_ref().filter(|room|!room.view.loading).map(|room|(r.seed,r.act,room.node,room.block,room.entered)));
         // 战斗房没有 Room：按节点算，从战斗前的准备（人已在场地、还没开打）到战斗、领奖都是同一关
         let node=run.filter(|_|deadeye).and_then(|r|match r.phase {
@@ -2089,7 +2100,7 @@ fn tick_locked() {
     if gained>0 {
         let runtime=&mut *state;
         for run in runtime.view.run.iter_mut().chain(runtime.pending.iter_mut().map(|p|&mut p.next_run)).chain(runtime.reward_wait.iter_mut().map(|(_,run)|run)) {
-            if run.class==erdtree_tower::Class::DeadEye {run.deadeye_eyes=(run.deadeye_eyes+gained).min(super::deadeye_mark::MAX_EYES);}
+            if run.has_class_passive(erdtree_tower::Class::DeadEye) {run.deadeye_eyes=(run.deadeye_eyes+gained).min(super::deadeye_mark::MAX_EYES);}
         }
         super::log(format!("DEADEYE eyes +{gained} -> {:?}",runtime.view.run.as_ref().map(|r|r.deadeye_eyes)));
     }
@@ -2098,7 +2109,7 @@ fn tick_locked() {
     if spent>0 {
         let runtime=&mut *state;
         for run in runtime.view.run.iter_mut().chain(runtime.pending.iter_mut().map(|p|&mut p.next_run)).chain(runtime.reward_wait.iter_mut().map(|(_,run)|run)) {
-            if run.class==erdtree_tower::Class::DeadEye {run.deadeye_eyes=run.deadeye_eyes.saturating_sub(spent);}
+            if run.has_class_passive(erdtree_tower::Class::DeadEye) {run.deadeye_eyes=run.deadeye_eyes.saturating_sub(spent);}
         }
         super::log(format!("DEADEYE eyes -{spent} -> {:?}",runtime.view.run.as_ref().map(|r|r.deadeye_eyes)));
     }
@@ -2127,6 +2138,7 @@ fn tick_locked() {
     }
     // 内置死亡不掉卢恩（祭品树枝的效果常驻）、清理南瓜头遗留旗帜摆件参数、修正山妖骨灰 AI 参数，并兜底抑制龙王平台原版 c4520 游离苏醒
     super::enemies::disable_lingering_props();
+    super::scaling::apply_pool_balance();
     super::spirits::repair_custom_spirit_ai();
     super::spirits::mimic::install();
     super::enemies::suppress_stray_dragonlord(world);
@@ -2398,7 +2410,7 @@ fn tick_locked() {
     let lone_wolf=super::law::lone_wolf(run);
     super::spirits::set_active((local_combat||preparing_twin)&&!lone_wolf);
     // 召唤师「群灵」：召唤物全部阵亡后可以再召唤
-    super::spirits::set_resummon(local_combat&&state.pending.as_ref().map(|p|&p.next_run).or(state.view.run.as_ref()).is_some_and(|r|r.summoner()&&r.class_rules>0));
+    super::spirits::set_resummon(local_combat&&state.pending.as_ref().map(|p|&p.next_run).or(state.view.run.as_ref()).is_some_and(|r|r.has_class_passive(erdtree_tower::Class::Confessor)&&r.class_rules>0));
     super::spirits::set_twin((local_combat||preparing_twin)&&twin&&!lone_wolf);
     super::spirits::set_party(state.party.is_some());
     super::enemies::set_party(state.party.is_some());
@@ -2628,7 +2640,7 @@ fn tick_locked() {
     let ash_owner_alive=player.chr_ins.modules.data.hp>0&&!player.chr_ins.chr_flags1c5.death_flag();
     let ash_journey=state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Dead|Phase::Won));
     if ash_owner_alive&&ash_journey&&state.ash_guard.is_none() {
-        let plan=super::spirits::refund::recover(state.view.run.as_ref().is_some_and(|r|r.summoner()));
+        let plan=super::spirits::refund::recover(state.view.run.as_ref().is_some_and(|r|r.has_class_passive(erdtree_tower::Class::Confessor)));
         if !plan.is_empty(){state.ash_refunds=plan;state.ash_guard=Some(Instant::now());state.ash_revival_refund=true;}
     }
     if ash_tracking_start(ash_context&&ash_owner_alive,state.ash_tracking&&super::spirits::refund::tracking(),
@@ -3417,7 +3429,8 @@ fn tick_locked() {
                 runtime.boss_guard.tick(world,(run.seed,run.act,id),&bosses,authority);
             }
             // 第三幕双王共命（含无尽模式抽到的第三幕双王）：超时复生（屏幕上不显示提示）
-            if pending.foes.len()==2&&pending.foes.iter().all(|f|super::enemies::dual(f.spec.kind,f.spec.act)&&f.spec.bar>0) {
+            if pending.foes.len()==2&&pending.foes.iter().all(|f|super::enemies::dual(f.spec.kind,f.spec.act)&&f.spec.bar>0)
+                &&super::enemies::party_only_group(&[pending.foes[0].spec,pending.foes[1].spec]) {
                 // 联机用预置实体，死了不能重新生成：只有单人复生
                 let revive=!pending.networked;
                 let foes=[0,1].map(|i|(pending.foes[i].spec.name,pending.foes[i].fight.handle()));
@@ -5964,7 +5977,7 @@ fn spirit_peak(run:&Run,inventory:u8)->u8 {
 }
 /// 每次召唤独立判断存活，冻结本场返还清单；离场后发放并等待背包确认。
 fn keep_summoned_ash(world:&WorldChrMan,run:&erdtree_tower::Run)->Option<Vec<super::spirits::refund::Refund>> {
-    let plan=super::spirits::refund::settle(world,run.summoner());
+    let plan=super::spirits::refund::settle(world,run.has_class_passive(erdtree_tower::Class::Confessor));
     (!plan.is_empty()).then_some(plan)
 }
 fn retire_group(pending:&Pending,world:&mut WorldChrMan){

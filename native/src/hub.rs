@@ -192,6 +192,7 @@ pub struct Hub {
     reset: bool,
     start: bool,
     chosen: u8,
+    custom:Option<erdtree_tower::plugin_api::CustomClassDef>,
     resume: Option<Run>,
     seed:Option<u64>,
     /// 刚开局的旅程用的固定种子（见 take_fixed_seed）
@@ -266,7 +267,7 @@ impl Hub {
         let reset=resume.as_ref().is_none_or(|r| matches!(r.phase,Phase::Dead|Phase::Won)) || path(owner,"reset").exists();
         let paused=!reset&&(path(owner,"paused").exists()||used_auto||used_tmp);
         let settled=resume.as_ref().is_some_and(|r|matches!(r.phase,Phase::Dead|Phase::Won));
-        Ok(Self {active:true,paused,owner,room:None,clock:Instant::now(),warp:WarpGate::default(),reset,start:false,chosen,resume,seed:None,fixed_seed:None,law:Default::default(),endless:false,settled,recovery_return:false})
+        Ok(Self {active:true,paused,owner,room:None,clock:Instant::now(),warp:WarpGate::default(),reset,start:false,chosen,custom:None,resume,seed:None,fixed_seed:None,law:Default::default(),endless:false,settled,recovery_return:false})
     }
     pub fn finish(&mut self) { self.active=true;self.paused=false;self.settled=true;self.reset=true;self.start=false;self.resume=None;self.seed=None;self.law=Default::default();self.endless=false;self.warp=WarpGate::default();self.recovery_return=false; }
     pub fn suspended_run(&self)->Option<&Run> {self.resume.as_ref().filter(|_|self.paused)}
@@ -282,6 +283,7 @@ impl Hub {
     fn current_class(&self)->Class {super::class_from_archetype(self.chosen).unwrap_or(Class::PLAYABLE[0])}
     /// 选定职业后开局：重置为该职业的出身再开始旅程
     fn begin(&mut self,class:Class,seed:Option<u64>,law:erdtree_tower::law::Law,endless:bool) {
+        self.custom=super::plugin_host::selected_custom_class().filter(|c|c.base_class==class);
         self.chosen=class.archetype();self.seed=seed;self.law=law;self.endless=endless;self.reset=true;self.start=true;
         super::log(format!("Hub start: class={class:?} seeded={} law={} endless={endless}",seed.is_some(),law.code()));
     }
@@ -319,11 +321,17 @@ impl Hub {
         }
         if self.reset && (!player.chr_ins.modules.physics.standing_on_solid_ground || player.chr_ins.chr_flags1c5.is_invincible()) {return Ok(None);}
         if self.reset {
+            if !self.start {self.custom=None;}
+            if let Some(c)=&self.custom && let Err(err)=super::loadout::validate_custom(c) {
+                self.reset=false;self.start=false;self.custom=None;
+                super::suspension::notice(err.clone());
+                return Err(err);
+            }
             super::suspension::clear(self.owner)?;self.paused=false;
             std::fs::write(path(self.owner,"reset"),self.chosen.to_string()).map_err(|e|e.to_string())?;
             let player=world.main_player.as_mut().unwrap();
             super::blessings::Blessings::clear_run(&mut player.chr_ins);
-            super::loadout::reset(unsafe {player.player_game_data.as_mut()},self.chosen)?;
+            super::loadout::reset(unsafe {player.player_game_data.as_mut()},self.chosen,self.custom.as_ref())?;
             super::card_affixes::reset(self.owner)?;
             // 背包（含砥石刀）已清空：上一局留下的质变解锁一起关掉，不能不拿砥石刀就质变
             if let Err(error)=super::whetblades::sync_owned(){super::log(format!("Whetblade sync after reset: {error}"));}
@@ -368,13 +376,18 @@ impl Hub {
         if self.start && party_ready {
             // 开局护符：若选用了插件自定义职业且配置了开局护符，优先使用；否则取职业传承选用的护符
             let base_class=super::class_from_archetype(self.chosen).unwrap_or(Class::Vagabond);
-            let custom_class=super::plugin_host::selected_custom_class().filter(|c|c.base_class==base_class);
-            let talisman=custom_class.as_ref().and_then(|c|(c.starting_talisman!=0).then_some(c.starting_talisman))
+            let custom_class=self.custom.as_ref();
+            let rules=custom_class.map(|c|c.rules).unwrap_or_default();
+            use erdtree_tower::plugin_api::ClassRules;
+            let talisman=custom_class.and_then(|c|(c.starting_talisman!=0).then_some(c.starting_talisman))
                 .unwrap_or_else(||super::legacy::talisman(self.owner,base_class));
             let great_rune=super::legacy::great_rune(self.owner);
-            super::items::give(&[((0x20000000|talisman) as i32,1,-1)])?;
-            if let Some(cls)=&custom_class && !cls.starting_items.is_empty() {
-                super::items::give(&cls.starting_items)?;
+            let skip_talisman=rules.flags&ClassRules::NO_TALISMAN!=0;
+            if !skip_talisman&&!(rules.replaces_kit()&&custom_class.is_some_and(|c|c.starting_talisman!=0)) {
+                super::items::give(&[((0x20000000|talisman) as i32,1,-1)])?;
+            }
+            if let Some(cls)=custom_class && !cls.starting_items.is_empty() {
+                for batch in cls.starting_items.chunks(2) {super::items::give(batch)?;}
                 super::log(format!("PLUGIN_API start custom_class={} items={}",cls.id,cls.starting_items.len()));
             }
             if great_rune!=0 {
@@ -402,8 +415,11 @@ impl Hub {
             run.set_law(std::mem::take(&mut self.law))?;
             run.set_endless(std::mem::take(&mut self.endless))?;
             if !run.law.is_empty()||run.endless {super::log(format!("TOWER_LAW start code={} score={} endless={}",run.law.code(),run.law.score(),run.endless));}
-            if let Some(cls)=custom_class {run.extensions.custom_class=Some(cls.id);}
-            if erdtree_tower::legacy::talismans(class).contains(&talisman) {run.set_start_talisman(talisman)?;}
+            if let Some(cls)=self.custom.take() {
+                run.extensions.custom_class=Some(cls.id);
+                run.extensions.disable_base_passive=rules.flags&ClassRules::DISABLE_BASE_PASSIVE!=0;
+            }
+            if !skip_talisman&&erdtree_tower::legacy::talismans(class).contains(&talisman) {run.set_start_talisman(talisman)?;}
             let ins=super::inscriptions::refresh(self.owner);
             let pdata=unsafe {player.player_game_data.as_mut()};
             if ins.start_runes>0 {

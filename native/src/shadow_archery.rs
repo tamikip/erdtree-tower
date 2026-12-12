@@ -70,9 +70,9 @@ impl Speed {
 pub struct State { owner: Option<(usize, FieldInsHandle)>, speed: Speed, owns_free_ammo: bool, refill: Refill, refilled: u64 }
 impl State {
     pub fn sync(&mut self, player: Option<&mut PlayerIns>, run: Option<&Run>) {
-        let shadow = run.is_some_and(|r| r.class == Class::Samurai && !matches!(r.phase,Phase::Won|Phase::Dead));
+        let shadow = run.is_some_and(|r| r.has_class_passive(Class::Samurai) && !matches!(r.phase,Phase::Won|Phase::Dead));
         // HansFix 死瞳：所有弹药（含弩炮的大弩箭）都不消耗；射速不在这里改（死瞳换射击动作，见 deadeye.rs）
-        let deadeye = run.is_some_and(|r| r.class == Class::DeadEye && !matches!(r.phase,Phase::Won|Phase::Dead));
+        let deadeye = run.is_some_and(|r| r.has_class_passive(Class::DeadEye) && !matches!(r.phase,Phase::Won|Phase::Dead));
         let mut free = false;
         if let Some(p) = player {
             let owner = (std::ptr::from_ref(&*p) as usize, p.chr_ins.field_ins_handle);

@@ -1,4 +1,4 @@
-// 选择职业：大赐福“开始新旅程”后先选职业，再进入苦难律法。七张职业卡并排（HansFix：加了死瞳），方向键或鼠标选择，点击或 Enter / A 选定后再确认一次，Esc / B 取消选定或返回。
+// 选择职业：横向滚动展示职业卡，选定后再次确认进入旅程。
 use hudhook::imgui::{Condition,DrawListMut,ImColor32,Key,Ui,WindowFlags};
 use crate::law_ui::ornament;
 use crate::run_screen::wrapped;
@@ -17,9 +17,47 @@ pub const ROLES:[Role;7]=[
     Role{name:"死瞳",role:"弓箭 · 标记引爆",mechanic:("死瞳","射箭更快，射击不消耗弹药。手里有瞳时拉满弓蓄力：2 秒强化这一箭，3 秒再强化（射出消耗 1 枚瞳）。大弓也能使用连续射击与宿灵射击。"),kit:"黑弓、死瞳匕首、箭与毒蛇箭、亡骨面具与黑夜骑兵铠甲",bias:"弓、长弓、大弓、匕首",accent:(196,52,60)},
 ];
 /// 选中一张卡后要再确认一次才开始；confirm 之后播一段离场（选中的卡闪一下、其余变暗）再交给下一页
-const CARDS_PER_PAGE:usize=6;
-pub struct ClassScreen {pub focus:usize,opened:Option<f64>,chosen:Option<(usize,f64)>,leaving:Option<f64>,lift:[f32;CARDS_PER_PAGE],dim:[f32;CARDS_PER_PAGE]}
-impl ClassScreen {pub fn new(focus:usize)->Self {Self{focus:focus.min(ROLES.len()-1),opened:None,chosen:None,leaving:None,lift:[0.0;CARDS_PER_PAGE],dim:[0.0;CARDS_PER_PAGE]}}}
+const VISIBLE:usize=6;
+const PITCH:f32=250.0;
+pub struct ClassScreen {
+    pub focus:usize,first:usize,offset:f32,opened:Option<f64>,chosen:Option<(usize,f64)>,leaving:Option<f64>,
+    motion:Vec<(f32,f32)>,
+}
+impl ClassScreen {
+    pub fn new(focus:usize)->Self {
+        let focus=focus.min(ROLES.len()-1);
+        let first=(focus+1).saturating_sub(VISIBLE);
+        Self{focus,first,offset:first as f32,opened:None,chosen:None,leaving:None,motion:Vec::new()}
+    }
+    fn reveal(&mut self,total:usize) {
+        self.first=self.first.clamp((self.focus+1).saturating_sub(VISIBLE),self.focus.min(total.saturating_sub(VISIBLE)));
+    }
+    fn scroll(&mut self,total:usize,right:bool) {
+        if right&&self.first+VISIBLE<total {self.first+=1;self.focus=self.first+VISIBLE-1;}
+        else if !right&&self.first>0 {self.first-=1;self.focus=self.first;}
+    }
+}
+#[test]
+fn class_strip_keeps_six_cards_and_reveals_one_at_a_time() {
+    let mut screen=ClassScreen::new(0);
+    screen.scroll(7,true);
+    assert_eq!((screen.first,screen.focus),(1,6));
+    screen.scroll(7,false);
+    assert_eq!((screen.first,screen.focus),(0,0));
+    screen.focus=5;
+    screen.reveal(10);
+    assert_eq!(screen.first,0);
+    for i in 6..10 {
+        screen.focus=i;
+        screen.reveal(10);
+        assert_eq!(screen.first,i-5);
+    }
+    screen.focus=0;
+    screen.reveal(10);
+    assert_eq!(screen.first,0);
+    assert_eq!(ClassScreen::new(6).first,1);
+}
+
 /// 0→1 的缓出（三次方）
 fn ease(elapsed:f64,start:f64,len:f64)->f32 {let t=((elapsed-start)/len).clamp(0.0,1.0) as f32;1.0-(1.0-t).powi(3)}
 /// 离场动画的长度（秒），播完才返回 Pick
@@ -42,10 +80,8 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
     let custom_classes=crate::plugin_host::custom_classes();
     let total_cards=ROLES.len()+custom_classes.len();
     if screen.focus>=total_cards {screen.focus=0;}
-    let page=screen.focus/CARDS_PER_PAGE;
-    let pages=total_cards.div_ceil(CARDS_PER_PAGE);
-    let page_start=page*CARDS_PER_PAGE;
-    let page_count=(total_cards-page_start).min(CARDS_PER_PAGE);
+    if screen.chosen.is_some_and(|(i,_)|i>=total_cards) {screen.chosen=None;screen.leaving=None;}
+    screen.reveal(total_cards);
     let base_index=|card:usize|->usize {
         if card<ROLES.len() {card}
         else {custom_classes.get(card-ROLES.len()).and_then(|c|erdtree_tower::Class::PLAYABLE.iter().position(|x|*x==c.base_class)).unwrap_or(0)}
@@ -81,14 +117,16 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
     };
     if pressed(&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft]) {step(screen,total_cards-1);}
     if pressed(&[Key::RightArrow,Key::D,Key::GamepadDpadRight]) {step(screen,1);}
-    if pages>1&&pressed(&[Key::Q,Key::GamepadL1]) {
-        if screen.chosen.take().is_some() {crate::sfx::play("close");}
-        screen.focus=((page+pages-1)%pages)*CARDS_PER_PAGE;crate::sfx::play("hover");
-    }
-    if pages>1&&pressed(&[Key::E,Key::Tab,Key::GamepadR1]) {
-        if screen.chosen.take().is_some() {crate::sfx::play("close");}
-        screen.focus=((page+1)%pages)*CARDS_PER_PAGE;crate::sfx::play("hover");
-    }
+    screen.reveal(total_cards);
+    let wheel=ui.io().mouse_wheel_h-ui.io().mouse_wheel;
+    let prev=pressed(&[Key::Q,Key::GamepadL1])||ready&&wheel<0.0;
+    let next=pressed(&[Key::E,Key::Tab,Key::GamepadR1])||ready&&wheel>0.0;
+    let scroll=|screen:&mut ClassScreen,right:bool| {
+        let before=screen.first;
+        screen.scroll(total_cards,right);
+        if screen.first!=before {screen.chosen=None;crate::sfx::play("hover");}
+    };
+    if prev!=next {scroll(screen,next);}
     // 确认键不吃按住连发：按住 Enter 不会在选定后自动确认
     if ready&&[Key::Enter,Key::GamepadFaceDown].iter().any(|k|ui.is_key_pressed_no_repeat(*k)) {choose(screen,screen.focus);}
     else if pressed(&[Key::Escape,Key::GamepadFaceRight]) {
@@ -97,11 +135,17 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
     let moved=ui.io().mouse_delta!=[0.0,0.0];let time=now as f32;
     // 焦点与“其余变暗”的平滑过渡
     let follow=1.0-(-dt*14.0).exp();
-    for slot in 0..CARDS_PER_PAGE {
-        let card=page_start+slot;
-        let lift=if slot<page_count&&screen.focus==card {1.0}else{0.0};screen.lift[slot]+=(lift-screen.lift[slot])*follow;
-        let dim=match screen.chosen {Some((c,_)) if c!=card=>1.0,_=>0.0};screen.dim[slot]+=(dim-screen.dim[slot])*follow;
+    screen.motion.resize(total_cards,(0.0,0.0));
+    for (card,(lift,dim)) in screen.motion.iter_mut().enumerate() {
+        *lift+=(f32::from(screen.focus==card)-*lift)*follow;
+        *dim+=(f32::from(screen.chosen.is_some_and(|(c,_)|c!=card))-*dim)*follow;
     }
+    let target=screen.first as f32;
+    screen.offset+=(target-screen.offset)*(1.0-(-dt*22.0).exp());
+    if (screen.offset-target).abs()<0.002 {screen.offset=target;}
+    let settled=screen.offset==target;
+    let offset=screen.offset;
+    let card_x=|i:usize|57.0+(i as f32-offset)*PITCH;
     let fade=|c:[f32;4],k:f32|[c[0],c[1],c[2],c[3]*k.clamp(0.0,1.0)];
     let title_font=crate::fancy_text::title_font();
     ui.window("选择职业##classes").position([0.0,0.0],Condition::Always).size(size,Condition::Always)
@@ -124,22 +168,20 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
         text(800.0,80.0,"每个职业有一项专属机制、起手装备与擅长的奖励；职业传承按职业分别计算",fade(muted,ease(t,0.15,0.4)),17.0,0.5);
         let line=ease(t,0.2,0.5);
         if line>0.0 {let draw=ui.get_window_draw_list();ornament(&draw,p(800.0,122.0),(12.0+408.0*line)*s,s);}
-        if pages>1 {
-            let prev_tone=crate::archive_style::Tone::Normal;
-            if crate::archive_style::button_pad(ui,"class-prev","‹ 上一页",None,p(1280.0,68.0),p(1396.0,104.0),prev_tone,s)&&ready {
-                if screen.chosen.take().is_some() {crate::sfx::play("close");}
-                screen.focus=((page+pages-1)%pages)*CARDS_PER_PAGE;crate::sfx::play("hover");
-            }
-            if crate::archive_style::button_pad(ui,"class-next","下一页 ›",None,p(1412.0,68.0),p(1528.0,104.0),prev_tone,s)&&ready {
-                if screen.chosen.take().is_some() {crate::sfx::play("close");}
-                screen.focus=((page+1)%pages)*CARDS_PER_PAGE;crate::sfx::play("hover");
-            }
-            text(1264.0,78.0,&format!("第 {} / {} 页（含 {} 个扩展职业）",page+1,pages,custom_classes.len()),fade(gold,ease(t,0.2,0.4)),15.0,1.0);
+        for (right,x) in [(false,26.0),(true,1574.0)] {
+            if (right&&screen.first+VISIBLE>=total_cards)||(!right&&screen.first==0) {continue;}
+            ui.set_cursor_screen_pos(p(x-20.0,420.0));
+            let clicked=ui.invisible_button(if right {"class-right"}else{"class-left"},[40.0*s,120.0*s]);
+            let hover=ui.is_item_hovered();
+            if clicked&&ready {scroll(screen,right);}
+            let draw=ui.get_window_draw_list();
+            let color=ImColor32::from_rgba(244,209,135,(ease(t,0.25,0.35)*if hover {255.0}else{185.0}) as u8);
+            let d=if right {7.0}else{-7.0};
+            for y in [463.0,497.0] {draw.add_line(p(x-d,y),p(x+d,480.0),color).thickness(2.5*s).build();}
         }
-        let row_w=page_count as f32*236.0+(page_count.saturating_sub(1)) as f32*14.0;
-        let start_x=800.0-row_w*0.5;
-        for slot in 0..page_count {
-            let card=page_start+slot;
+        crate::run_screen::clip(p(46.0,126.0),p(1554.0,900.0),|| {
+        for card in offset.floor() as usize..(offset.ceil() as usize+VISIBLE).min(total_cards) {
+            let slot=card.saturating_sub(screen.first).min(VISIBLE-1);
             let base=base_index(card);
             let base_role=&ROLES[base];
             let custom=card.checked_sub(ROLES.len()).and_then(|i|custom_classes.get(i));
@@ -149,22 +191,29 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
             let mech_desc=custom.map_or(base_role.mechanic.1,|c|c.passive_desc.as_str());
             let kit_owned;
             let kit=if let Some(c)=custom {
-                kit_owned=format!("基于「{}」起手，额外附带 {} 项扩展装备",base_role.name,c.starting_items.len());
+                kit_owned=if c.rules.replaces_kit() {
+                    let ids=c.rules.weapons.iter().chain(&c.rules.ammo).copied()
+                        .chain(c.rules.armor.iter().filter(|&&id|id!=0).map(|id|0x10000000|id))
+                        .chain(c.rules.spells.iter().filter(|&&id|id!=0).map(|id|0x40000000|id));
+                    let names:Vec<_>=ids.filter(|&id|id!=0).filter_map(erdtree_tower::rewards::lookup)
+                        .map(|item|crate::i18n::t(item.name).to_string()).take(3).collect();
+                    if names.is_empty() {"自定义起手装备".to_owned()}else{names.join("、")}
+                } else {format!("基于「{}」起手，额外附带 {} 项扩展装备",base_role.name,c.starting_items.len())};
                 kit_owned.as_str()
             } else {base_role.kit};
             let bias=base_role.bias;
             let start=0.18+slot as f64*0.07;
             let rise=ease(t,start,0.55);let content=ease(t,start+0.25,0.4);let reveal=ease(t,start+0.12,0.5);
             let flash=if t>=start+0.35 {1.0-ease(t,start+0.35,0.45)}else{0.0};
-            let (lift,dim)=(screen.lift[slot],screen.dim[slot]);
+            let (lift,dim)=screen.motion[card];
             let chosen=screen.chosen.is_some_and(|c|c.0==card);
             let pick=match screen.chosen {Some((c,at)) if c==card=>ease(now,at,0.3),_=>0.0};
-            let (x,y,w,h)=(start_x+slot as f32*250.0,160.0-14.0*lift-6.0*pick+(1.0-rise)*70.0,236.0,640.0);
+            let (x,y,w,h)=(card_x(card),160.0-14.0*lift-6.0*pick+(1.0-rise)*70.0,236.0,640.0);
             let (min,max)=(p(x,y),p(x+w,y+h));
             ui.set_cursor_screen_pos(min);ui.set_window_font_scale(s);
             let clicked=ui.invisible_button(format!("role-{card}"),[w*s,h*s]);
-            if ui.is_item_hovered()&&moved&&ready&&screen.chosen.is_none()&&screen.focus!=card {screen.focus=card;crate::sfx::play("hover");}
-            if clicked&&ready {choose(screen,card);}
+            if ui.is_item_hovered()&&settled&&moved&&ready&&screen.chosen.is_none()&&screen.focus!=card {screen.focus=card;crate::sfx::play("hover");}
+            if clicked&&ready&&settled {choose(screen,card);}
             if rise<=0.0 {continue;}
             let (r,g,b)=if custom.is_some() {(224,186,104)}else{base_role.accent};
             let accent=[f32::from(r)/255.0,f32::from(g)/255.0,f32::from(b)/255.0,1.0];
@@ -234,15 +283,12 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
             drop(draw);
             if chosen&&pick>0.3 {crate::archive_style::ribbon(ui,"已选择",[max[0],min[1]+8.0*s],s);}
         }
+        });
         // ── 底部：未选定时是操作提示，选定后升起确认栏 ──
         match screen.chosen {
             None=>{
                 let a=ease(t,0.75,0.4);
-                let hints:&[(Option<crate::pad::Input>,&str)]=if pages>1 {
-                    &[(Some(crate::pad::MOVE_X),"选择"),(Some(crate::pad::TABS),"翻页"),(Some(crate::pad::CONFIRM),"选定"),(Some(crate::pad::BACK),"返回")]
-                } else {
-                    &[(Some(crate::pad::MOVE_X),"选择"),(Some(crate::pad::CONFIRM),"选定"),(Some(crate::pad::BACK),"返回")]
-                };
+                let hints:&[(Option<crate::pad::Input>,&str)]=&[(Some(crate::pad::MOVE_X),"选择"),(Some(crate::pad::CONFIRM),"选定"),(Some(crate::pad::BACK),"返回")];
                 crate::pad::hints(ui,p(800.0,852.0),0.5,hints,24.0*s,16.0*s,fade(muted,a),crate::pad::Tone::Light);
             },
             Some((index,at))=>{
@@ -280,13 +326,8 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
     if let Some(l)=leaving {
         let k=ease(l,0.0,LEAVE);let draw=ui.get_foreground_draw_list();
         if let Some((i,_))=screen.chosen {
-            let slot=i.saturating_sub(page_start);
-            if slot<page_count {
-                let row_w=page_count as f32*236.0+(page_count.saturating_sub(1)) as f32*14.0;
-                let start_x=800.0-row_w*0.5;
-                let (x,y)=(start_x+slot as f32*250.0,154.0-14.0*screen.lift[slot]);let d=(4.0+36.0*k)*s;
+            let (x,y)=(card_x(i),154.0-14.0*screen.motion[i].0);let d=(4.0+36.0*k)*s;
                 draw.add_rect([p(x,y)[0]-d,p(x,y)[1]-d],[p(x+236.0,y+640.0)[0]+d,p(x+236.0,y+640.0)[1]+d],ImColor32::from_rgba(255,226,160,((1.0-k)*230.0) as u8)).thickness((3.0-2.0*k)*s).build();
-            }
         }
         draw.add_rect([0.0,0.0],size,ImColor32::from_rgba(0,0,0,(k*k*200.0) as u8)).filled(true).build();
     }

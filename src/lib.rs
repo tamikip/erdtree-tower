@@ -920,6 +920,9 @@ impl Run {
         Some((settled,value.get("seed")?.as_u64()?,value.get("initial_seed").and_then(|v|v.as_u64())))
     }
     pub fn summoner(&self)->bool {self.class==Class::Confessor}
+    pub fn has_class_passive(&self,class:Class)->bool {
+        self.class==class && !self.extensions.disable_base_passive
+    }
     pub fn total_flask_cut(&self)->[u8;2] {let mut cut=self.law.flask_cut();cut[0]=cut[0].saturating_add(self.frenzy_flask_cut);cut}
     pub fn full_flask_limit(&self)->u8 {let cut=self.total_flask_cut();(10+self.flask_bonus*2).saturating_sub(cut[0]+cut[1]).max(1)}
 

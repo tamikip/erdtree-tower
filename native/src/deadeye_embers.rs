@@ -143,7 +143,7 @@ pub fn tick(player:Option<&mut PlayerIns>,run:Option<&Run>,on:bool) {
     let Ok(mut guard)=STATE.try_lock() else{return};
     let state=guard.get_or_insert_with(State::default);
     // 循迹箭羽改的是共用的弹体行：按旅程持有来定（读图时也保持），不跟着每次读图开关
-    let deadeye_run=run.is_some_and(|r|r.class==erdtree_tower::Class::DeadEye&&!matches!(r.phase,erdtree_tower::Phase::Dead|erdtree_tower::Phase::Won));
+    let deadeye_run=run.is_some_and(|r|r.has_class_passive(erdtree_tower::Class::DeadEye)&&!matches!(r.phase,erdtree_tower::Phase::Dead|erdtree_tower::Phase::Won));
     sync_seeker(state,deadeye_run&&run.is_some_and(|r|r.embers.contains(&Ember::Seeker)));
     let Some(player)=player.filter(|_|on) else{
         ME.store(0,Ordering::Relaxed);JUMP_SHOT.store(false,Ordering::Relaxed);

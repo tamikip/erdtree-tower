@@ -69,7 +69,7 @@ fn choose_with(weapon:u32,entropy:u64,deadeye:bool)->i32 {
     PROTECTED.get(&(weapon/100*100)).map_or_else(||choose(entropy),|pool|pool[(entropy%pool.len() as u64) as usize])
 }
 pub fn preview(run:&erdtree_tower::Run,node:usize,slot:usize,weapon:u32)->i32 {
-    let deadeye=run.class==erdtree_tower::Class::DeadEye;
+    let deadeye=run.has_class_passive(erdtree_tower::Class::DeadEye);
     if !eligible_with(weapon,deadeye){return -1;}
     let mut n=run.reward_seed()^u64::from(run.act).wrapping_mul(0x9e3779b97f4a7c15)^(node as u64).wrapping_mul(0xbf58476d1ce4e5b9)^(slot as u64).wrapping_mul(0x94d049bb133111eb)^u64::from(weapon/100*100)^0x4153485052455631;
     n=(n^(n>>30)).wrapping_mul(0xbf58476d1ce4e5b9);n=(n^(n>>27)).wrapping_mul(0x94d049bb133111eb);choose_with(weapon,n^(n>>31),deadeye)

@@ -29,7 +29,7 @@ __declspec(dllexport) int32_t erdtree_tower_plugin_init(const TowerPluginApiV1 *
 
 ### 自定义美术（v1 追加）
 
-这三项排在接口表末尾，旧版宿主没有。使用前先检查表大小：C/C++ 用 `TOWER_API_HAS(api, register_image)`，Rust 比较 `api.struct_size` 与字段偏移（示例里的 `has_art_api`）。
+使用前检查接口表大小。C/C++ 用 `TOWER_API_HAS(api, set_class_art)`，Rust 在读取新增字段前先通过原始指针检查 `struct_size`。
 
 | 函数 | 作用 |
 |---|---|
@@ -42,9 +42,40 @@ __declspec(dllexport) int32_t erdtree_tower_plugin_init(const TowerPluginApiV1 *
 - 图片只用于爬塔自己画的界面。背包、商店等游戏原生菜单里的图标来自游戏的菜单图集，插件改不了。
 - 贴图在渲染线程上按需上传（每帧最多 2 张），刚启动的头几帧可能先显示默认图。
 
+### 自定义职业的装备与核心机制
+
+先用 `TOWER_SCOPE_GAMEPLAY` 注册插件，再用 `register_class` 注册职业。以下接口追加在 v1 表尾，旧插件仍按基础职业起手并继承被动。新版插件应先检查 `TOWER_API_HAS(api, get_custom_class_id)`。
+
+| 接口 | 用途 |
+|---|---|
+| `set_class_rules(mod, id, &rules)` | 设置下一局的穿戴和继承规则。只接受当前插件在自己命名空间注册的职业。 |
+| `register_class_hooks(mod, id, &hooks)` | 只在玩家使用该职业的旅程内派发回调。每个职业可注册一组，重复注册返回 `TOWER_ERR_DUPLICATE`。 |
+| `get_custom_class_id(buf, len)` | 读取当前旅程职业 ID。使用 65 字节缓冲区，成功返回不含结尾零的字节数，基础职业或无活动职业返回 `TOWER_ERR_NOT_FOUND`。 |
+
+下面的配置让已注册职业使用长剑和流浪骑士套装，关闭基础职业被动。
+
+```c
+if (!TOWER_API_HAS(api, get_custom_class_id)) return TOWER_ERR_VALIDATION;
+TowerClassRulesV1 rules = {0};
+rules.flags = TOWER_CLASS_REPLACE_KIT | TOWER_CLASS_DISABLE_BASE_PASSIVE;
+rules.weapons[1] = 2000000;
+for (int i = 0; i < 4; ++i) rules.armor[i] = 660000 + 100 * i;
+int rc = api->set_class_rules(mod, id, &rules);
+if (rc != TOWER_OK) return rc;
+TowerHooksV1 hooks = {0};
+hooks.on_room_clear = my_class_clear;
+return api->register_class_hooks(mod, id, &hooks);
+```
+
+- `TOWER_CLASS_REPLACE_KIT` 替换出身装备、法术和职业赠品。圣杯瓶、灵药及通用必需品保留。`starting_items` 仍额外发到背包，最多 16 项，使用带类别位的物品 ID。
+- `rules` 中使用原始参数 ID，0 表示留空。同一类槽位不要重复填写相同 ID。武器依次填左一、右一、左二、右二、左三、右三，防具依次为头、胸、手、腿。弹药依次为箭一、弩箭一、箭二、弩箭二，数量填在对应的 `ammo_count`，每格 1 到 99。法术从第一格连续填写，合计最多占两格记忆。
+- 替换装备时，非零 `starting_talisman` 会直接佩戴。填 0 时沿用基础职业的传承护符，按原规则发到背包。设置 `TOWER_CLASS_NO_TALISMAN` 可跳过开局护符。
+- `TOWER_CLASS_DISABLE_BASE_PASSIVE` 单独控制职业战斗被动。出身属性、奖励偏好、传承与铭刻仍使用基础职业。`passive_name` 和 `passive_desc` 用于展示，实际机制由回调实现。
+- 用 `set_custom_state` 和 `get_custom_state` 读写本局成长，键名用自己的插件前缀。写入在当帧回调结束后生效，随下一次旅程存档保存。读档会重新进入旅程，避免在开局回调中无条件覆盖已有进度。全局回调仍对全部职业生效，同一奖励只绑定一次。
+
 ## 4. 示例插件
 
-完整 Rust `cdylib` 模板见 `examples/hello-ember/`（含程序生成的余烬徽记与职业立绘）：
+完整 Rust `cdylib` 模板见 `examples/hello-ember/`。示例 1.1.0 要求宿主已支持职业接口。卢恩行者穿戴流浪骑士套装、长剑与红琥珀链坠，每通过三个战斗房额外获得一枚卢恩弯弧。示例还保留了全局的黄金火花余烬。
 
 ```bash
 cd plugin-sdk/examples/hello-ember

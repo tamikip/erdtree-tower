@@ -7,6 +7,7 @@ mod dismissal;
 mod fade;
 pub(crate) mod landing;
 pub(crate) mod refund;
+pub(crate) mod revival;
 pub(crate) mod mimic;
 
 static ACTIVE:AtomicBool=AtomicBool::new(false);
@@ -17,7 +18,7 @@ static REGISTER:AtomicUsize=AtomicUsize::new(0);
 static BOUND:AtomicUsize=AtomicUsize::new(0);
 pub fn begin_frame(){ACTIVE.store(false,Ordering::Release);BOUND.store(0,Ordering::Release);TWIN_ARMED.store(false,Ordering::Release);}
 pub fn set_active(active:bool){ACTIVE.store(active,Ordering::Release);if !active {BOUND.store(0,Ordering::Release);RESUMMON_ARMED.store(false,Ordering::Release);reset_twin();}}
-/// 双生的灵唤铃（余烬，单人与联机）：允许在同一场战斗中召唤任意数量的骨灰同时在场。房主走 Pending 的召唤点、成员走 party_spirits，都经过 Spirits::poll。
+/// 双生的灵唤铃允许多组骨灰共存。房主和成员都通过 Spirits::poll 检查场上召唤物数量。
 /// 原版只记一个“当前召唤”，场上有召唤物时不让用骨灰，所以在“使用前检查”和请求阶段把“有存活召唤物”暂时清掉（ARMED）。
 /// 每次请求接受后，仅跳过更新函数中新召唤替换旧组的那一次清除（0x4b8a90 -> 0x4bba80），让新旧召唤物共存。
 static TWIN:AtomicBool=AtomicBool::new(false);
@@ -29,8 +30,7 @@ static REPLACE_ORIGINAL:AtomicUsize=AtomicUsize::new(0);
 static REPLACE_CALLER:AtomicUsize=AtomicUsize::new(0);
 static REPLACE_READY:AtomicBool=AtomicBool::new(false);
 static REPLACEMENT:Mutex<Option<(usize,i32)>>=Mutex::new(None);
-const PARTY_SUMMON_SOFT_CAP:usize=8;
-const SOLO_SUMMON_SOFT_CAP:usize=24;
+use erdtree_tower::embers::{PARTY_SUMMON_SOFT_CAP,SOLO_SUMMON_SOFT_CAP};
 pub fn set_party(party:bool){PARTY.store(party,Ordering::Release);}
 pub fn take_cap_notice()->Option<String>{CAP_NOTICE.lock().ok().and_then(|mut g|g.take())}
 fn summon_slot_budget(capacity:usize,party:bool)->usize {
@@ -396,7 +396,7 @@ pub struct Spirits {script:Option<TalkScript>,reported:bool,failed:bool,status:O
 // Accessed only from the serialized game task, like the native NPC dialogs.
 unsafe impl Send for Spirits {}
 
-/// 双生的灵唤铃：当前没有待处理召唤且未请求离场时，始终重新开放召唤点，允许召唤任意数量骨灰同时在场
+/// 双生的灵唤铃仅在还有空位、没有待处理召唤或离场请求时重新开放召唤点。
 fn twin_reopen_allowed(twin:bool,used:bool,pending:i32,cancel:bool)->bool {twin&&used&&pending<0&&!cancel}
 fn twin_armed(twin:bool,used:bool,pending:i32,cancel:bool)->bool {twin&&!used&&pending<0&&!cancel}
 fn eligible(block:i32,combat:bool,used:bool)->bool {super::arenas::for_block(block).is_some()&&combat&&!used}
@@ -447,8 +447,8 @@ impl Spirits {
                 let budget=summon_slot_budget(capacity,party);
                 super::log(format!("TOWER_TWIN paused at summon safety cap: used={used_slots} budget={budget} capacity={capacity} party={party}"));
                 if let Ok(mut notice)=CAP_NOTICE.lock() {
-                    *notice=Some(if party {format!("场上召唤物已达联机安全上限（{budget}），待部分离场或阵亡后可继续召唤。")}
-                        else {format!("场上召唤物已达引擎安全上限（{budget}），待部分阵亡后可继续召唤。")});
+                    *notice=Some(if party {format!("全队召唤物已达上限（{budget}只）。请等空位足够再召唤，以免损失骨灰。")}
+                        else {format!("召唤物已达上限（{budget}只）。请等空位足够再召唤，以免损失骨灰。")});
                 }
             }
         } else if within_cap {
@@ -504,6 +504,29 @@ fn anim_set_effect(id:i32)->bool {(5401..=5409).contains(&id)}
 fn restore_anim_set(row:&mut eldenring::param::NPC_PARAM_ST,source_sp0:i32)->bool {
     if anim_set_effect(source_sp0)&&row.sp_effect_id0()!=source_sp0 {row.set_sp_effect_id0(source_sp0);true}else{false}
 }
+// 自制骨灰的友军模板覆盖了来源 NPC 前三个槽位的受击反应。只恢复核对过的映射。
+fn impact_effect(id:i32)->Option<i32> {
+    match id {
+        5300|5302|5304|5324|5330|5333|5360|5362|5364|5367|5369|11602|11965|12404|13085|
+        13502|14000|14461|15330|16150|16151|16270|16271|16565|18011=>Some(id),
+        11800=>Some(5360), // 黑夜骑兵：相同的受击映射，不引入坐骑特效和额外失衡减伤
+        _=>None,
+    }
+}
+fn restore_impact(row:&mut eldenring::param::NPC_PARAM_ST,source:[i32;3])->usize {
+    let mut count=0;
+    for (slot,id) in source.into_iter().enumerate() {
+        let Some(id)=impact_effect(id) else{continue};
+        if [row.sp_effect_id0(),row.sp_effect_id1(),row.sp_effect_id2()].contains(&id) {continue;}
+        match slot {
+            0|1 if row.sp_effect_id1()<=0=>row.set_sp_effect_id1(id),
+            2 if row.sp_effect_id2()<=0=>row.set_sp_effect_id2(id),
+            _=>continue,
+        }
+        count+=1;
+    }
+    count
+}
 fn repair_troll_knight_npc(row:&mut eldenring::param::NPC_PARAM_ST)->bool {
     let mut changed=false;
     if row.sp_effect_id0()==5400 {row.set_sp_effect_id0(TROLL_KNIGHT_ANIM_OFFSET);changed=true;}
@@ -540,10 +563,15 @@ pub fn repair_custom_spirit_ai() {
     }
     // 其余自制骨灰：按来源怪物恢复动作组偏移
     let mut restored=Vec::new();
+    let (mut impact_rows,mut effects)=(0,0);
     for (custom,source) in custom_spirit_sources() {
-        let Some(source_sp0)=params.get::<NpcParam>(source).map(|r|r.sp_effect_id0()) else{continue};
-        if let Some(row)=params.get_mut::<NpcParam>(custom)&&restore_anim_set(row,source_sp0) {restored.push((custom,source_sp0));}
+        let Some(src)=params.get::<NpcParam>(source).map(|r|[r.sp_effect_id0(),r.sp_effect_id1(),r.sp_effect_id2()]) else{continue};
+        let Some(row)=params.get_mut::<NpcParam>(custom) else{continue};
+        if restore_anim_set(row,src[0]) {restored.push((custom,src[0]));}
+        let added=restore_impact(row,src);
+        if added>0 {impact_rows+=1;effects+=added;}
     }
+    if impact_rows>0 {super::log(format!("Custom spirit impact reactions restored: NPCs={impact_rows} effects={effects}"));}
     if !restored.is_empty() {super::log(format!("Custom spirit animation sets restored: {restored:?}"));}
     // 提升所有骨灰（原版 + 自制）攻击欲望：清零 TeamAttackEffectivity（避免多只骨灰在 team 47 里互相谦让轮流出手）
     // 与 thinkAttr_doAdmirer（关闭绕圈围观状态）。只动友军段（>= 100_000_000），不影响敌人 AI。
@@ -577,6 +605,22 @@ mod tests {
         assert!(!hold_due(Some(now),now+WARP_HOLD_LIMIT,true),"give up after the limit and warp as before");
         assert!(!hold_due(Some(now),now+std::time::Duration::from_millis(100),false),"warp as soon as they are gone");
         assert!(!hold_due(None,now,false));
+    }
+    #[test]
+    fn custom_spirit_impact_preserves_buddy_effects() {
+        let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+        row.set_sp_effect_id0(5401);
+        row.set_sp_effect_id4(296010);
+        assert_eq!(super::restore_impact(&mut row,[5400,5304,5362]),2);
+        assert_eq!([row.sp_effect_id0(),row.sp_effect_id1(),row.sp_effect_id2(),row.sp_effect_id4()],[5401,5304,5362,296010]);
+        assert_eq!(super::restore_impact(&mut row,[5400,5304,5362]),0);
+        let mut wolf:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+        wolf.set_sp_effect_id0(5400);
+        assert_eq!(super::restore_impact(&mut wolf,[5360,7030,90400]),1);
+        assert_eq!([wolf.sp_effect_id0(),wolf.sp_effect_id1(),wolf.sp_effect_id2()],[5400,5360,0]);
+        assert_eq!(super::restore_impact(&mut wolf,[5400,5300,11800]),0);
+        assert_eq!(super::impact_effect(11800),Some(5360));
+        assert_eq!(super::impact_effect(7030),None);
     }
     #[test]
     fn custom_spirits_get_their_source_animation_set_back() {

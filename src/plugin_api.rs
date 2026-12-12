@@ -116,6 +116,34 @@ impl CustomEmberDef {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassRules {
+    pub flags: u32,
+    pub weapons: [u32; 6],
+    pub ammo: [u32; 4],
+    pub ammo_count: [u32; 4],
+    pub armor: [u32; 4],
+    pub spells: [u32; 2],
+}
+
+impl ClassRules {
+    pub const REPLACE_KIT: u32 = 1;
+    pub const DISABLE_BASE_PASSIVE: u32 = 2;
+    pub const NO_TALISMAN: u32 = 4;
+    pub fn replaces_kit(&self) -> bool { self.flags & Self::REPLACE_KIT != 0 }
+    pub fn valid(&self) -> bool {
+        if self.flags & !(Self::REPLACE_KIT|Self::DISABLE_BASE_PASSIVE|Self::NO_TALISMAN) != 0 { return false; }
+        let ids = self.weapons.iter().chain(&self.ammo).chain(&self.armor).chain(&self.spells);
+        if ids.clone().any(|&id| id > 0x0fff_ffff || (!self.replaces_kit() && id != 0)) { return false; }
+        if self.spells[0] == 0 && self.spells[1] != 0 { return false; }
+        for slots in [&self.weapons[..], &self.ammo[..], &self.spells[..]] {
+            if slots.iter().enumerate().any(|(i,id)| *id!=0 && slots[..i].contains(id)) { return false; }
+        }
+        self.ammo.iter().zip(self.ammo_count).all(|(&id,n)| if id == 0 { n == 0 } else { (1..=99).contains(&n) })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomClassDef {
     pub id: String,
@@ -129,6 +157,8 @@ pub struct CustomClassDef {
     pub starting_items: Vec<(i32, i32, i32)>,
     /// 开局护符编号（0 表示沿用 base_class 默认护符）
     pub starting_talisman: u32,
+    #[serde(default)]
+    pub rules: ClassRules,
 }
 
 impl CustomClassDef {
@@ -142,6 +172,7 @@ impl CustomClassDef {
         if self.starting_items.len() > 16 {
             return Err("自定义职业开局物品不能超过 16 项".into());
         }
+        if !self.rules.valid() {return Err("自定义职业起手配置无效".into());}
         Ok(())
     }
 }
@@ -228,6 +259,8 @@ impl CustomShopItemDef {
 pub struct RunExtensions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_class: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_base_passive: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_embers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -239,6 +272,7 @@ pub struct RunExtensions {
 impl RunExtensions {
     pub fn is_empty(&self) -> bool {
         self.custom_class.is_none()
+            && !self.disable_base_passive
             && self.custom_embers.is_empty()
             && self.custom_boss_affixes.is_empty()
             && self.custom_state.is_empty()
@@ -280,6 +314,9 @@ impl RunExtensions {
     }
 
     pub fn validate(&self) -> RuleResult<()> {
+        if self.disable_base_passive && self.custom_class.is_none() {
+            return Err("缺少自定义职业 ID".into());
+        }
         if let Some(c) = &self.custom_class
             && (!valid_id(c) || !c.contains(':'))
         {
@@ -338,6 +375,39 @@ pub fn validate_image(owner: &str, name: &str, width: u32, height: u32, used_cou
 mod tests {
     use super::*;
 
+    #[test]
+    fn custom_class_rules_round_trip_without_changing_legacy_runs() {
+        let mut run=crate::Run::new(123,Class::Confessor);
+        assert!(run.has_class_passive(Class::Confessor));
+        assert!(!run.encode().unwrap().contains("disable_base_passive"));
+        run.extensions.custom_class=Some("demo.mod:spirit".into());
+        run.extensions.disable_base_passive=true;
+        run.extensions.set_state("demo.mod:charges","3").unwrap();
+        run.align_party_start(456).unwrap();
+        let restored=crate::Run::decode(&run.encode().unwrap()).unwrap();
+        assert!(!restored.has_class_passive(Class::Confessor));
+        assert!(restored.summoner());
+        assert_eq!(restored.extensions,run.extensions);
+    }
+
+    #[test]
+    fn class_rules_reject_invalid_slot_data() {
+        let mut rules=ClassRules::default();
+        assert!(rules.valid());
+        rules.weapons[1]=1030000;
+        assert!(!rules.valid());
+        rules.flags=ClassRules::REPLACE_KIT;
+        assert!(rules.valid());
+        rules.ammo[0]=50000000;
+        assert!(!rules.valid());
+        rules.ammo_count[0]=20;
+        assert!(rules.valid());
+        rules.spells=[0,4000];
+        assert!(!rules.valid());
+        rules.spells=[4000,0];
+        rules.armor[1]=0x10000001;
+        assert!(!rules.valid());
+    }
     #[test]
     fn plugin_images_stay_in_their_namespace_and_budget() {
         assert!(owned_by("demo.mod", "demo.mod:icon"));

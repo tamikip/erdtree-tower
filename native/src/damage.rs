@@ -6,6 +6,7 @@ const SIGNATURE:&[u8]=&[0x41,0x8b,0x96,0x28,0x02,0x00,0x00,0x45,0x0f,0xb6,0xcc];
 static ORIGINAL:AtomicUsize=AtomicUsize::new(0);
 static AFTER_ORIGINAL:AtomicUsize=AtomicUsize::new(0);
 static FILTER:AtomicUsize=AtomicUsize::new(0);
+pub(super) static DEATHFLAME_ACTIVE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 /// HansFix 死瞳专属余烬：在上面的过滤之后再改一次伤害，可以加，也可以减到 0（静默之瞳）
 static DEADEYE_FILTER:AtomicUsize=AtomicUsize::new(0);
 static OBSERVER:AtomicUsize=AtomicUsize::new(0);
@@ -64,7 +65,9 @@ unsafe extern "C" fn before_hp(module:usize,packet:usize,hp:i32,attacker:usize) 
 unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     let filter=FILTER.load(Ordering::Acquire);
     let deadeye=DEADEYE_FILTER.load(Ordering::Acquire);
-    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!*TRACE {return;}
+    let deathflame=DEATHFLAME_ACTIVE.load(Ordering::Acquire);
+    let revival=super::spirits::revival::ACTIVE.load(Ordering::Acquire);
+    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!deathflame&&!revival&&!*TRACE {return;}
     let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
     let Some(chr)=(unsafe {target.as_ref()}) else{return;};
     let value=unsafe {((packet+0x228) as *const i32).read_unaligned()};
@@ -78,11 +81,13 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
         std::panic::catch_unwind(||callback(&hit)).ok().flatten()
     };
     let mut damage=reduced(value,request);
+    if deathflame {damage=super::embers::deathflame_hit(&hit,chr.modules.data.max_hp,damage);}
     if deadeye!=0 {
         let callback:Filter=unsafe {std::mem::transmute(deadeye)};
         let hit=Hit{damage,..hit};
         if let Some(v)=std::panic::catch_unwind(||callback(&hit)).ok().flatten() {damage=v.clamp(0,damage.saturating_mul(20));}
     }
+    if revival&&let Some(v)=super::spirits::revival::damage(&hit,damage) {damage=v;}
     if damage!=value {unsafe {((packet+0x228) as *mut i32).write_unaligned(damage)};}
     if *TRACE&&LINES.fetch_add(1,Ordering::Relaxed)<256 {
         super::log(format!("DAMAGE_HIT target={} model={} hp={} power={:?} percent={:?} pure={:?} final={} applied={damage}",

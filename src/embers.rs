@@ -12,6 +12,12 @@ pub const EXECUTION_STAMINA_CUT:u32=50;
 pub const BUILDUP:u32=40;
 pub const DEATHFLAME_RADIUS:f32=4.0;
 pub const DEATHFLAME_PERCENT:u32=8;
+pub const DEATHFLAME_THRESHOLD:i32=30;
+pub const DEATHFLAME_BONUS:i32=25;
+pub fn deathflame_damage(hp:i32,max:i32,damage:i32)->i32 {
+    if hp<=0||damage<=0||i64::from(hp)*100>i64::from(max)*i64::from(DEATHFLAME_THRESHOLD) {return damage;}
+    damage.saturating_add(((i64::from(damage)*i64::from(DEATHFLAME_BONUS)+50)/100) as i32)
+}
 pub const LIFESTEAL_PERCENT:u32=6;
 pub const RISE_BELOW_PERCENT:u32=10;
 pub const RISE_TO_PERCENT:u32=30;
@@ -29,8 +35,9 @@ pub const FEAST_PER_FIGHT:u8=1;
 pub const THORNS_PERCENT:u32=40;
 // 召唤流余烬（只在身上带着骨灰时出现）
 pub const SPIRIT_SHARE_PERCENT:u32=50;
-pub const SPIRIT_BURST_RADIUS:f32=6.0;
-pub const SPIRIT_BURST_PERCENT:u32=20;
+pub const PARTY_SUMMON_SOFT_CAP:usize=8;
+pub const SOLO_SUMMON_SOFT_CAP:usize=24;
+pub const SPIRIT_REVIVE_SECONDS:u64=5;
 pub const SPIRIT_FEAST_HEAL_PERCENT:u32=20;
 pub const SPIRIT_FEAST_FP_PERCENT:u32=20;
 pub const SPIRIT_COMMAND_PERCENT:u32=30;
@@ -172,16 +179,20 @@ pub fn capture_chance_permille(hp:i32,max:i32)->Option<u32> {
 /// 倍率计算的点数上限：只防浮点溢出（1.01^1000 约 2 万倍），正常一局远远到不了，规则上视为不设上限
 pub const HARVEST_POINT_CAP:u32=1000;
 
-/// 致命舞步：空载最高物理攻击加成（百分比），按装备负重比例线性递减至 0
-pub const FATAL_DANCE_MAX_PERCENT:u32=15;
-pub fn fatal_dance_attack_rate(weight:f32,max_load:f32)->f32 {
+/// 致命舞步：精力消耗减免与剩余负重比例的 1.5 次方成正比。
+pub const FATAL_DANCE_MAX_PERCENT:u32=75;
+pub fn fatal_dance_stamina_cost_rate(weight:f32,max_load:f32)->f32 {
     if !weight.is_finite()||!max_load.is_finite()||max_load<=0.0 {return 1.0;}
-    1.0+(FATAL_DANCE_MAX_PERCENT as f32/100.0)*(1.0-(weight/max_load).clamp(0.0,1.0))
+    let remaining=1.0-(weight/max_load).clamp(0.0,1.0);
+    1.0-(FATAL_DANCE_MAX_PERCENT as f32/100.0)*remaining*remaining.sqrt()
 }
 #[test]
-fn fatal_dance_physical_bonus_scales_with_load() {
-    for (weight,max,rate) in [(0.0,80.0,1.15),(40.0,80.0,1.075),(90.0,80.0,1.0),(0.0,0.0,1.0)] {
-        assert!((fatal_dance_attack_rate(weight,max)-rate).abs()<0.0001);
+fn fatal_dance_stamina_cost_scales_with_load() {
+    for (weight,max,rate) in [
+        (0.0,80.0,0.25),(8.0,80.0,0.35964),(24.0,80.0,0.56075),(40.0,80.0,0.73483),
+        (56.0,80.0,0.87676),(80.0,80.0,1.0),(90.0,80.0,1.0),(0.0,0.0,1.0),(f32::NAN,80.0,1.0),
+    ] {
+        assert!((fatal_dance_stamina_cost_rate(weight,max)-rate).abs()<0.0001);
     }
 }
 /// 见切·时隙：翻滚/后撤无敌帧擦过敌人攻击时，周围 8 米敌人减速 80%，持续 2 秒，内置冷却 10 秒
@@ -240,8 +251,8 @@ impl Ember {
     pub fn effect(self)->String {match self {
         Self::Unseen=>"魔法、祷告、箭矢与投掷道具\n不再触发敌人读指令闪避".into(),
         Self::Plague=>"破除敌人与 Boss 的异常免疫\n异常反复发作时抗性不再上涨".into(),
-        Self::FatalDance=>format!("装备负重越轻，物理攻击力越高\n空载时物理攻击力最高 +{FATAL_DANCE_MAX_PERCENT}%"),
-        Self::Mikiri=>format!("翻滚无敌帧擦过敌人攻击时\n8 米内敌人减速 {MIKIRI_SLOW_PERCENT}%（2 秒）\n冷却 10 秒"),
+        Self::FatalDance=>format!("装备负重越轻，精力消耗越少\n空载时精力消耗减少 {FATAL_DANCE_MAX_PERCENT}%"),
+        Self::Mikiri=>format!("翻滚或后撤擦过攻击时，无敌 2 秒\n8 米内敌人减速 {MIKIRI_SLOW_PERCENT}%（2 秒）\n冷却 10 秒"),
         Self::Shatter=>format!("冻伤中的敌人触发出血时\n追加 {SHATTER_PERCENT}% 生命伤害（Boss {SHATTER_BOSS_PERCENT}%）\n并解除冻伤以便再次叠满"),
         Self::PhysicalArrow=>"物理箭矢与弩箭\n造成的伤害翻倍".into(),
         Self::CrossFletch=>format!("属性箭矢命中时随机附加 {CROSS_BUILDUP} 点异常\n异常箭矢命中时追加 {CROSS_ELEMENT_PERCENT}% 随机属性伤害"),
@@ -264,7 +275,7 @@ impl Ember {
         Self::Execution=>format!("致命一击后 {EXECUTION_SECONDS} 秒内\n精力消耗 -{EXECUTION_STAMINA_CUT}%"),
         Self::Bloodlord=>format!("每次命中积累\n{BUILDUP} 点出血"),
         Self::Frost=>format!("每次命中积累\n{BUILDUP} 点冻伤"),
-        Self::Deathflame=>format!("敌人倒下时，对 {DEATHFLAME_RADIUS} 米内其他敌人\n造成其最大生命 {DEATHFLAME_PERCENT}% 的伤害\n对 Boss 最多 {BOSS_CAP_PERCENT}%"),
+        Self::Deathflame=>format!("对生命≤{DEATHFLAME_THRESHOLD}%的敌人增伤{DEATHFLAME_BONUS}%\n击杀时对{DEATHFLAME_RADIUS}米内其他敌人造成\n最大生命{DEATHFLAME_PERCENT}%伤害（Boss {BOSS_CAP_PERCENT}%）"),
         Self::Miquella=>format!("造成伤害的 {LIFESTEAL_PERCENT}%\n转为生命"),
         Self::Rise=>format!("每场战斗一次：生命低于 {RISE_BELOW_PERCENT}% 时\n回复到 {RISE_TO_PERCENT}%"),
         Self::DragonHeart=>format!("精力耗尽时回复 {DRAGON_RESTORE_PERCENT}%\n冷却 {DRAGON_COOLDOWN_SECONDS} 秒"),
@@ -274,10 +285,10 @@ impl Ember {
         Self::Feast=>format!("敌人倒下时补回 1 次红圣杯瓶\n每场战斗最多 {FEAST_PER_FIGHT} 次"),
         Self::Thorns=>format!("受到伤害的 {THORNS_PERCENT}%\n反弹给最近的敌人\n对 Boss 每次最多 {BOSS_CAP_PERCENT}%"),
         Self::SpiritLink=>format!("召唤物在场时\n你受到伤害的 {SPIRIT_SHARE_PERCENT}%\n改由召唤物承受"),
-        Self::SpiritBurst=>format!("召唤物倒下或消失时，对 {SPIRIT_BURST_RADIUS} 米内敌人\n造成其最大生命 {SPIRIT_BURST_PERCENT}% 的伤害\n对 Boss 最多 {BOSS_CAP_PERCENT}%"),
+        Self::SpiritBurst=>format!("召唤物濒死时停止行动\n{SPIRIT_REVIVE_SECONDS} 秒内未再受伤则满血复活\n可重复触发"),
         Self::SpiritFeast=>format!("敌人倒下时\n召唤物回复 {SPIRIT_FEAST_HEAL_PERCENT}% 生命\n你回复 {SPIRIT_FEAST_FP_PERCENT}% 专注"),
         Self::SpiritCommand=>format!("场上仅有 1 组召唤物时\n召唤物伤害 +{SPIRIT_COMMAND_PERCENT}%，减伤 {SPIRIT_COMMAND_CUT_PERCENT}%\n且每秒回复 {SPIRIT_COMMAND_REGEN_PERCENT}% 最大生命"),
-        Self::SpiritTwin=>"每场战斗可同时召唤\n任意数量骨灰".into(),
+        Self::SpiritTwin=>format!("可同时召唤多组骨灰，受游戏本体限制\n单人最多{SOLO_SUMMON_SOFT_CAP}只，联机全队最多{PARTY_SUMMON_SOFT_CAP}只\n群体骨灰请预留整组空位\n空位不足时可能消耗骨灰却召唤失败"),
         Self::SoulEater=>format!("击倒得魂：小怪{} 精英{} Boss{}\n每层攻击 +{}%",SOUL_KILL[0],SOUL_KILL[1],SOUL_KILL[2],SOUL_STEP_PERMILLE as f32/10.0),
         Self::Chain=>format!("每次致命一击使致命一击伤害 +{CHAIN_STEP_PERCENT}%\n每房间最多 {CHAIN_ROOM_LIMIT} 层"),
         Self::Godslayer=>format!("每赢一场精英战或 Boss 战叠一层\n每层最大生命 +{SLAYER_HP_PERCENT}%、攻击 +{SLAYER_ATTACK_PERCENT}%\n层数不设上限，整局保留"),
@@ -301,7 +312,7 @@ impl Ember {
     }}
     /// 品质：余烬只有史诗（2）与传说（3），按强度定，决定抽到的概率与奖励卡的颜色
     pub fn quality(self)->u8 {match self {
-        Self::PhysicalArrow|Self::DestinedEye|Self::SilentEye|Self::Rise|Self::SpiritTwin|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind|Self::Unseen|Self::Plague|Self::Mikiri=>3,
+        Self::PhysicalArrow|Self::DestinedEye|Self::SilentEye|Self::Rise|Self::SpiritTwin|Self::SpiritKeeper|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind|Self::Unseen|Self::Plague|Self::Mikiri=>3,
         _=>2,
     }}
     /// 只影响敌人的余烬：联机客机上不生效（敌人由房主计算）
@@ -323,7 +334,7 @@ impl Ember {
             _=>return None,
         })
     }
-    pub fn affects_enemies(self)->bool {matches!(self,Self::Bloodlord|Self::Frost|Self::Deathflame|Self::Thorns|Self::SpiritBurst|Self::HunterMark|Self::VenomFletch)}
+    pub fn affects_enemies(self)->bool {matches!(self,Self::Bloodlord|Self::Frost|Self::Deathflame|Self::Thorns|Self::HunterMark|Self::VenomFletch)}
     /// 召唤流余烬：只有身上带着骨灰时才会出现在奖励里
     pub fn needs_spirit(self)->bool {matches!(self,Self::SpiritLink|Self::SpiritBurst|Self::SpiritFeast|Self::SpiritCommand|Self::SpiritTwin|Self::SpiritKeeper|Self::SpiritResonance)}
     /// 法师余烬：只有身上带着法杖或圣印记时才会出现在奖励里
@@ -362,7 +373,7 @@ impl Ember {
 pub enum Strike {
     /// 命中：鲜血君王的赐福、永冻吐息的异常积累
     Buildup{slot:u8,ember:Ember},
-    /// 按目标最大生命的百分比扣血（Boss 有上限）：死诞之焰、圣杯余响、灵骸迸裂
+    /// 按目标最大生命的百分比扣血（Boss 有上限）：死诞之焰
     Wound{slot:u8,ember:Ember},
     /// 荆棘之躯：按成员受到的伤害反弹
     Thorns{slot:u8,taken:i32},
@@ -393,7 +404,7 @@ impl Strike {
 }
 /// 按目标最大生命百分比扣血的余烬
 pub fn wound_percent(ember:Ember)->Option<u32> {match ember {
-    Ember::Deathflame=>Some(DEATHFLAME_PERCENT),Ember::SpiritBurst=>Some(SPIRIT_BURST_PERCENT),_=>None,
+    Ember::Deathflame=>Some(DEATHFLAME_PERCENT),_=>None,
 }}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct StrikeRequest {pub seq:u32,pub strike:Strike}
@@ -706,7 +717,7 @@ mod tests {
         assert!(!pool(&[],true,true,Some(crate::Class::Samurai),false).contains(&Ember::SpiritTwin));
         let mut run=crate::Run::new(1,crate::Class::Confessor);run.embers.push(Ember::SpiritTwin);
         assert!(crate::Run::decode(&run.encode().unwrap()).unwrap().embers.contains(&Ember::SpiritTwin));
-        assert_eq!(Ember::SpiritTwin.effect(),"每场战斗可同时召唤\n任意数量骨灰");
+        assert_eq!(Ember::SpiritTwin.effect(),"可同时召唤多组骨灰，受游戏本体限制\n单人最多24只，联机全队最多8只\n群体骨灰请预留整组空位\n空位不足时可能消耗骨灰却召唤失败");
     }
     use super::*;
     #[test]
@@ -734,8 +745,8 @@ mod tests {
     #[test]
     fn every_quality_has_embers_and_rolls_follow_the_odds() {
         assert!(Ember::ALL.iter().all(|e|matches!(e.quality(),2|3)),"embers are only epic or legendary");
-        // 作者的 18 枚加死瞳的 3 枚（铁簇的重量、命定之瞳、静默之瞳）
-        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),21);
+        assert_eq!(Ember::SpiritKeeper.quality(),3);
+        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),22);
         assert_eq!(odds(crate::affixes::QUALITY_START),[0,0,85,15]);assert_eq!(odds(crate::affixes::QUALITY_END),[0,0,72,28]);
         let mut counts=[0u32;4];
         for seed in 0..20000u64 {counts[usize::from(offer_by_quality(seed,&[],true,true,None,[0,0,50,50]).unwrap().quality())]+=1;}
@@ -844,6 +855,16 @@ mod tests {
         let mut plain=vec![];
         while let Some(e)=offer(plain.len() as u64*17,&plain,false,false,None) {assert!(!e.needs_spirit()&&!e.needs_casting());plain.push(e);}
         assert_eq!(plain.len(),47);
+    }
+    #[test]
+    fn deathflame_checks_health_before_the_hit() {
+        assert_eq!(deathflame_damage(301,1000,300),300);
+        assert_eq!(deathflame_damage(300,1000,240),300);
+        assert_eq!(deathflame_damage(1,1000,100),125);
+        assert_eq!(deathflame_damage(0,1000,100),100);
+        assert_eq!(deathflame_damage(1,0,100),100);
+        assert_eq!(deathflame_damage(1,1000,0),0);
+        assert_eq!(deathflame_damage(1,i32::MAX,i32::MAX),i32::MAX);
     }
     #[test]
     fn enemy_damage_is_capped_for_bosses() {
@@ -1041,8 +1062,8 @@ mod tests {
         assert_eq!(u32::from(FRENZY_STACKS)*FRENZY_STEP_PERCENT,80);
         assert_eq!(BUILDUP,40);
         assert_eq!((BARRIER_CUT_PERCENT,MOON_ATTACK_PERCENT),(50,30));
-        assert_eq!((SPIRIT_BURST_PERCENT,SPIRIT_FEAST_HEAL_PERCENT,SPIRIT_FEAST_FP_PERCENT,SPIRIT_SHARE_PERCENT),(20,20,20,50));
-        assert_eq!(wound_percent(Ember::SpiritBurst),Some(20));
+        assert_eq!((SPIRIT_REVIVE_SECONDS,SPIRIT_FEAST_HEAL_PERCENT,SPIRIT_FEAST_FP_PERCENT,SPIRIT_SHARE_PERCENT),(5,20,20,50));
+        assert_eq!(wound_percent(Ember::SpiritBurst),None);
         assert_eq!(BOSS_CAP_PERCENT,1,"the existing boss cap is unchanged");
         let mut stacks=Stacks::default();
         for _ in 0..5 {stacks.gain(&[Ember::SoulEater],Gain::Kill{rank:0,spirit:false});}

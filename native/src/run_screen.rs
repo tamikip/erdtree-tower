@@ -324,7 +324,7 @@ fn roll(digit:u32,lock:f64,t:f64)->f32 {
     digit as f32+20.0-behind
 }
 /// 裁剪：f 里画的东西（含文字）只留在 min..max 之内（屏幕坐标）
-fn clip<R>(min:[f32;2],max:[f32;2],f:impl FnOnce()->R)->R {
+pub(crate) fn clip<R>(min:[f32;2],max:[f32;2],f:impl FnOnce()->R)->R {
     use hudhook::imgui::sys::{ImVec2,igPopClipRect,igPushClipRect};
     unsafe {igPushClipRect(ImVec2{x:min[0],y:min[1]},ImVec2{x:max[0],y:max[1]},true);}
     let result=f();unsafe {igPopClipRect();}result

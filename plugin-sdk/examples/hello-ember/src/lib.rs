@@ -121,6 +121,17 @@ pub struct TowerHooksV1 {
 }
 
 #[repr(C)]
+#[derive(Default)]
+pub struct TowerClassRulesV1 {
+    pub flags: u32,
+    pub weapons: [u32; 6],
+    pub ammo: [u32; 4],
+    pub ammo_count: [u32; 4],
+    pub armor: [u32; 4],
+    pub spells: [u32; 2],
+}
+
+#[repr(C)]
 pub struct TowerPluginApiV1 {
     pub api_version: u32,
     pub struct_size: u32,
@@ -146,11 +157,9 @@ pub struct TowerPluginApiV1 {
     pub register_image: extern "C" fn(i32, *const c_char, *const u8, u32, u32) -> i32,
     pub set_ember_icon: extern "C" fn(i32, *const c_char, *const c_char) -> i32,
     pub set_class_art: extern "C" fn(i32, *const c_char, *const c_char) -> i32,
-}
-
-/// 宿主的接口表是否已经带上自定义美术接口（这三项排在表尾）
-fn has_art_api(api: &TowerPluginApiV1) -> bool {
-    api.struct_size as usize >= std::mem::offset_of!(TowerPluginApiV1, set_class_art) + std::mem::size_of::<usize>()
+    pub set_class_rules: extern "C" fn(i32, *const c_char, *const TowerClassRulesV1) -> i32,
+    pub register_class_hooks: extern "C" fn(i32, *const c_char, *const TowerHooksV1) -> i32,
+    pub get_custom_class_id: extern "C" fn(*mut c_char, u32) -> i32,
 }
 
 /// 示例徽记：160×160、透明底的金色火花（真实插件一般是把自己的 PNG 解码成 RGBA 再交给宿主）
@@ -196,6 +205,22 @@ fn rune_seeker_art() -> Vec<u8> {
 }
 
 static API_PTR: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn rune_seeker_clear(_ctx: *const TowerRoomContext) {
+    let api = unsafe { &*(API_PTR.load(Ordering::Acquire) as *const TowerPluginApiV1) };
+    let key = c"example.hello_ember:clears".as_ptr();
+    let mut buf = [0u8; 16];
+    let n = (api.get_custom_state)(key, buf.as_mut_ptr().cast(), buf.len() as u32);
+    let previous = if n > 0 {
+        std::str::from_utf8(&buf[..n as usize]).ok().and_then(|s|s.parse::<u32>().ok()).unwrap_or(0)
+    } else { 0 };
+    let count = previous.saturating_add(1);
+    let value = std::ffi::CString::new(count.to_string()).unwrap();
+    (api.set_custom_state)(key, value.as_ptr());
+    if count % 3 == 0 {
+        (api.give_item)(0x40000000 | 190, 1, -1);
+    }
+}
 static MOD_HANDLE: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn on_run_start(_ctx: *const TowerRunContext) {
@@ -225,6 +250,10 @@ pub extern "C" fn erdtree_tower_plugin_init(api: *const TowerPluginApiV1) -> i32
     if api.is_null() {
         return -1;
     }
+    // 在创建完整表的引用前检查前缀，旧宿主不读取越界字段。
+    if unsafe { (*api).struct_size } < std::mem::size_of::<TowerPluginApiV1>() as u32 {
+        return -2;
+    }
     let host = unsafe { &*api };
     if host.api_version != API_VERSION {
         return -2;
@@ -233,7 +262,7 @@ pub extern "C" fn erdtree_tower_plugin_init(api: *const TowerPluginApiV1) -> i32
 
     let desc = TowerModDesc {
         id: c"example.hello_ember".as_ptr(),
-        version: c"1.0.0".as_ptr(),
+        version: c"1.1.0".as_ptr(),
         name: c"Hello Ember Example".as_ptr(),
         author: c"ErdtreeTower".as_ptr(),
         scope: SCOPE_GAMEPLAY,
@@ -259,16 +288,31 @@ pub extern "C" fn erdtree_tower_plugin_init(api: *const TowerPluginApiV1) -> i32
         name: c"卢恩行者".as_ptr(),
         role: c"扩展职业 · 弯弧专精".as_ptr(),
         passive_name: c"弯弧共鸣".as_ptr(),
-        passive_desc: c"开局自带 2 枚卢恩弯弧".as_ptr(),
+        passive_desc: c"开局自带 2 枚卢恩弯弧，每通过 3 个战斗房再获得 1 枚。".as_ptr(),
         base_class_index: 2, // 影刃
-        starting_talisman: 0,
+        starting_talisman: 1000,
         starting_items: &[[(0x40000000 | 190) as i32, 2, -1]] as *const [i32; 3],
         starting_item_count: 1,
     };
-    (host.register_class)(handle, &custom_class);
+    let result = (host.register_class)(handle, &custom_class);
+    if result != 0 { return result; }
+    let rules=TowerClassRulesV1 {
+        flags: 1 | 2, // 替换起手装备，关闭影刃被动
+        weapons: [0,2000000,0,0,0,0],
+        armor: [660000,660100,660200,660300],
+        ..Default::default()
+    };
+    let result=(host.set_class_rules)(handle, custom_class.id, &rules);
+    if result!=0 {return result;}
+    let class_hooks=TowerHooksV1 {
+        on_tick:None,on_run_start:None,on_room_enter:None,on_room_clear:Some(rune_seeker_clear),
+        on_damage_hit:None,on_player_dodge:None,
+    };
+    let result=(host.register_class_hooks)(handle,custom_class.id,&class_hooks);
+    if result!=0 {return result;}
 
     // 自定义美术：图片名必须在自己的命名空间下（mod_id:xxx），宿主会复制像素，之后可以释放
-    if has_art_api(host) {
+    {
         let emblem = spark_emblem();
         if (host.register_image)(handle, c"example.hello_ember:golden_spark_icon".as_ptr(), emblem.as_ptr(), 160, 160) == 0 {
             (host.set_ember_icon)(handle, c"example.hello_ember:golden_spark".as_ptr(), c"example.hello_ember:golden_spark_icon".as_ptr());

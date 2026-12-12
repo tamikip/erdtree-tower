@@ -3,8 +3,8 @@
 //! 规则改变器余烬（Ember）：
 //! - `Ember::Unseen`（无形之幕）：运行时放开玩家远程弹体（箭矢/法术/祷告/投掷道具）的 `isDisableAiProjectileDodge`，卸下还原。
 //! - `Ember::Plague`（万疫之源）：运行时清空 `ResistCorrectParam` 抗性递增、钳制 `NpcParam` 免疫级抗性并摘除敌对角色免疫特效，卸下还原。
-//! - `Ember::FatalDance`（致命舞步）：按装备负重比例提高物理攻击力（空载最高 +15%）。
-//! - `Ember::Mikiri`（见切·时隙）：翻滚/后撤原版无敌帧擦过敌人攻击或弹体时，触发 2 秒周围 8m 敌人 80% 减速（内置冷却 10 秒）。
+//! - `Ember::FatalDance`（致命舞步）：按装备负重比例降低精力消耗（空载最多减免 75%）。
+//! - 见切·时隙：翻滚/后撤擦过攻击或弹体时，自身无敌、周围 8m 敌人减速 80%，持续 2 秒（冷却 10 秒）。
 //! - `Ember::Shatter`（碎冰裂血）：冻伤中的敌人触发出血时追加 8% 最大生命伤害（Boss 上限 2%）并解除冻伤以便再次叠满。
 //!
 //! 动态武器机制词条（9875100 + kind * 4 + tier）：
@@ -813,11 +813,12 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
             let duration = ember_ms.max(armor_ms);
             let cooldown = if armor_ms >= ember_ms { duration + 5000 } else { embers::MIKIRI_COOLDOWN_MS };
             eng.mikiri_until = Some(now + Duration::from_millis(duration));
-            eng.mikiri_ward_until = armor_mikiri.is_some().then(|| now + Duration::from_millis(800));
+            let ward_ms = mikiri_ward_ms(ember_mikiri, armor_mikiri.is_some());
+            eng.mikiri_ward_until = Some(now + Duration::from_millis(ward_ms));
             eng.mikiri_cd_until = Some(now + Duration::from_millis(cooldown));
             eng.mikiri_factor = if armor_mikiri.is_some() { 0.1 } else { (100 - embers::MIKIRI_SLOW_PERCENT) as f32 / 100.0 };
             super::armor_mechanics::on_mikiri(player);
-            super::log(format!("DARK_MOD mikiri triggered: slow x{} for {duration}ms, cd={cooldown}ms", eng.mikiri_factor));
+            super::log(format!("DARK_MOD mikiri triggered: slow x{} for {duration}ms, ward={ward_ms}ms, cd={cooldown}ms", eng.mikiri_factor));
         }
 
         // 发布自定义无敌标志给 ChrIns_PrePhysicsSafe
@@ -830,7 +831,7 @@ pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run
         if has(Ember::FatalDance) {
             let pgd = unsafe { player.player_game_data.as_ref() };
             if let Some((w, max)) = equip_load(pgd) {
-                modifiers.phys_attack_rate *= embers::fatal_dance_attack_rate(w, max);
+                modifiers.stamina_cost_rate *= embers::fatal_dance_stamina_cost_rate(w, max);
             }
         }
         // 寸劲（k=9）：重击蓄力 SpEffect 100280，或按住 R2 处于单/双手重击蓄力动画
@@ -865,6 +866,10 @@ fn stance_attack_bonus(player: &PlayerIns) -> Option<f32> {
     let weapon = active_weapon_trait_tier(player, STANCE_SWIFT_KIND).map(weapon_rolls::stance_attack_rate);
     let armor = super::armor_mechanics::tier(player, ArmorPrefix::Turn).map(|t| 1.0 + ArmorPrefix::Turn.value(t) / 100.0);
     weapon.into_iter().chain(armor).reduce(f32::max)
+}
+
+fn mikiri_ward_ms(ember: bool, armor: bool) -> u64 {
+    if ember { embers::MIKIRI_DURATION_MS } else if armor { 800 } else { 0 }
 }
 
 fn mikiri_threat_nearby(world: &WorldChrMan, player: &PlayerIns) -> bool {
@@ -1041,6 +1046,14 @@ pub fn observe_combat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mikiri_ward_uses_ember_duration_without_stacking_armor() {
+        assert_eq!(mikiri_ward_ms(true,false),2000);
+        assert_eq!(mikiri_ward_ms(true,true),2000);
+        assert_eq!(mikiri_ward_ms(false,true),800);
+        assert_eq!(mikiri_ward_ms(false,false),0);
+    }
 
     #[test]
     fn mikiri_speed_composes_and_restores_cleanly() {

@@ -49,7 +49,7 @@ pub struct TowerClassDef {
     pub role: *const c_char,
     pub passive_name: *const c_char,
     pub passive_desc: *const c_char,
-    /// 0=守誓骑士, 1=狂战士, 2=影刃, 3=星辉术士, 4=祷誓者, 5=召唤师
+    /// 0=守誓骑士, 1=狂战士, 2=影刃, 3=星辉术士, 4=祷誓者, 5=召唤师, 6=死瞳
     pub base_class_index: u8,
     pub starting_talisman: u32,
     pub starting_items: *const [i32; 3],
@@ -170,6 +170,9 @@ pub struct TowerPluginApiV1 {
     pub register_image: extern "C" fn(i32, *const c_char, *const u8, u32, u32) -> i32,
     pub set_ember_icon: extern "C" fn(i32, *const c_char, *const c_char) -> i32,
     pub set_class_art: extern "C" fn(i32, *const c_char, *const c_char) -> i32,
+    pub set_class_rules: extern "C" fn(i32, *const c_char, *const plugin_api::ClassRules) -> i32,
+    pub register_class_hooks: extern "C" fn(i32, *const c_char, *const TowerHooksV1) -> i32,
+    pub get_custom_class_id: extern "C" fn(*mut c_char, u32) -> i32,
 }
 
 /// 插件注册的一张图片（RGBA8）
@@ -196,6 +199,7 @@ struct Registry {
     mod_ids: HashSet<String>,
     embers: Vec<CustomEmberDef>,
     classes: Vec<CustomClassDef>,
+    class_owners: HashMap<String, i32>,
     boss_affixes: Vec<CustomBossAffixDef>,
     events: Vec<CustomEventDef>,
     shop_items: Vec<CustomShopItemDef>,
@@ -215,6 +219,8 @@ struct Registry {
     last_reward_node: Option<(u64, u8, usize)>,
     last_event_node: Option<(u64, u8, usize)>,
     selected_custom_class: Option<String>,
+    live_class: Option<String>,
+    class_hooks: HashMap<String, TowerHooksV1>,
     was_dodging: bool,
 }
 
@@ -326,6 +332,7 @@ extern "C" fn api_register_class(mod_handle: i32, def: *const TowerClassDef) -> 
         base_class,
         starting_items,
         starting_talisman: d.starting_talisman,
+        rules: Default::default(),
     };
     if item.validate().is_err() {
         return ERR_VALIDATION;
@@ -338,6 +345,7 @@ extern "C" fn api_register_class(mod_handle: i32, def: *const TowerClassDef) -> 
         return ERR_DUPLICATE;
     }
     super::log(format!("PLUGIN_API register_class id={} base={:?}", item.id, item.base_class));
+    reg.class_owners.insert(item.id.clone(),mod_handle);
     reg.classes.push(item);
     OK
 }
@@ -497,6 +505,10 @@ extern "C" fn api_get_custom_state(key: *const c_char, buf: *mut c_char, buf_len
     let Some(k) = read_cstr(key) else { return ERR_INVALID_ARG };
     let Ok(reg) = REGISTRY.lock() else { return ERR_LOCK };
     let Some(val) = reg.live_state.get(&k) else { return ERR_NOT_FOUND };
+    copy_string(val, buf, buf_len)
+}
+
+fn copy_string(val: &str, buf: *mut c_char, buf_len: u32) -> i32 {
     let bytes = val.as_bytes();
     if buf.is_null() || (buf_len as usize) < bytes.len() + 1 {
         return ERR_BUFFER_TOO_SMALL;
@@ -591,6 +603,93 @@ extern "C" fn api_set_class_art(mod_handle: i32, class_id: *const c_char, image:
     bind_art(mod_handle, class_id, image, false)
 }
 
+impl Registry {
+    fn class_index(&self, handle:i32, id:&str)->Result<usize,i32> {
+        let owner=self.mods.get(&handle).ok_or(ERR_UNKNOWN_MOD)?;
+        if owner.scope!=ModScope::Gameplay || !plugin_api::owned_by(&owner.id,id) {return Err(ERR_VALIDATION);}
+        let index=self.classes.iter().position(|c|c.id==id).ok_or(ERR_NOT_FOUND)?;
+        if self.class_owners.get(id)!=Some(&handle) {return Err(ERR_VALIDATION);}
+        Ok(index)
+    }
+    fn active_hooks(&self)->Vec<TowerHooksV1> {
+        let scoped=self.live_class.as_ref().and_then(|id|self.class_hooks.get(id));
+        self.hooks.iter().map(|(_,h)|*h).chain(scoped.copied()).collect()
+    }
+}
+
+#[cfg(test)]
+mod class_tests {
+    use super::*;
+
+    #[test]
+    fn class_callbacks_are_scoped_and_legacy_hooks_remain_global() {
+        let mut reg=Registry::default();
+        reg.hooks.push((1,TowerHooksV1::default()));
+        reg.class_hooks.insert("test:one".into(),TowerHooksV1::default());
+        assert_eq!(reg.active_hooks().len(),1);
+        reg.live_class=Some("test:one".into());
+        assert_eq!(reg.active_hooks().len(),2);
+        reg.live_class=Some("test:two".into());
+        assert_eq!(reg.active_hooks().len(),1);
+        reg.live_class=None;
+        assert_eq!(reg.active_hooks().len(),1);
+    }
+
+    #[test]
+    fn only_registering_gameplay_mod_can_configure_its_class() {
+        let mut reg=Registry::default();
+        let id="demo:one".to_owned();
+        let owner=ModDescriptor{id:"demo".into(),name:"Demo".into(),version:"1.0".into(),author:String::new(),scope:ModScope::Gameplay};
+        reg.mods.insert(1,owner.clone());
+        reg.mods.insert(2,ModDescriptor{id:"other".into(),..owner});
+        reg.classes.push(CustomClassDef{id:id.clone(),name:"A".into(),role:String::new(),passive_name:String::new(),
+            passive_desc:String::new(),base_class:Class::Hero,starting_items:vec![],starting_talisman:0,rules:Default::default()});
+        reg.class_owners.insert(id.clone(),1);
+        assert_eq!(reg.class_index(1,&id),Ok(0));
+        assert_eq!(reg.class_index(1,"demo:other"),Err(ERR_NOT_FOUND));
+        assert_eq!(reg.class_index(2,&id),Err(ERR_VALIDATION));
+        assert_eq!(reg.class_index(3,&id),Err(ERR_UNKNOWN_MOD));
+        reg.mods.get_mut(&1).unwrap().scope=ModScope::ClientOnly;
+        assert_eq!(reg.class_index(1,&id),Err(ERR_VALIDATION));
+    }
+
+    #[test]
+    fn class_api_extends_original_layout_and_copies_terminated_ids() {
+        use std::mem::{size_of,offset_of};
+        assert_eq!(offset_of!(TowerPluginApiV1,set_class_rules),offset_of!(TowerPluginApiV1,set_class_art)+size_of::<usize>());
+        assert_eq!(size_of::<plugin_api::ClassRules>(),21*4);
+        assert_eq!(API_V1.struct_size as usize,size_of::<TowerPluginApiV1>());
+        let mut out=[0i8;9];
+        assert_eq!(copy_string("test:one",out.as_mut_ptr(),8),ERR_BUFFER_TOO_SMALL);
+        assert_eq!(copy_string("test:one",out.as_mut_ptr(),9),8);
+        assert_eq!(read_cstr(out.as_ptr()).as_deref(),Some("test:one"));
+    }
+}
+
+extern "C" fn api_set_class_rules(handle:i32, id:*const c_char, rules:*const plugin_api::ClassRules)->i32 {
+    let (Some(id),Some(rules))=(read_cstr(id),unsafe {rules.as_ref()}) else{return ERR_INVALID_ARG};
+    if !rules.valid() {return ERR_VALIDATION;}
+    let Ok(mut reg)=REGISTRY.lock() else{return ERR_LOCK};
+    let index=match reg.class_index(handle,&id) {Ok(i)=>i,Err(code)=>return code};
+    reg.classes[index].rules=*rules;
+    OK
+}
+
+extern "C" fn api_register_class_hooks(handle:i32, id:*const c_char, hooks:*const TowerHooksV1)->i32 {
+    let (Some(id),Some(hooks))=(read_cstr(id),unsafe {hooks.as_ref()}) else{return ERR_INVALID_ARG};
+    let Ok(mut reg)=REGISTRY.lock() else{return ERR_LOCK};
+    if let Err(code)=reg.class_index(handle,&id) {return code;}
+    if reg.class_hooks.contains_key(&id) {return ERR_DUPLICATE;}
+    if hooks.on_damage_hit.is_some() {HAS_HIT_HOOKS.store(true,Ordering::Release);}
+    reg.class_hooks.insert(id,*hooks);
+    OK
+}
+
+extern "C" fn api_get_custom_class_id(buf:*mut c_char,len:u32)->i32 {
+    let Ok(reg)=REGISTRY.lock() else{return ERR_LOCK};
+    reg.live_class.as_deref().map_or(ERR_NOT_FOUND,|id|copy_string(id,buf,len))
+}
+
 static API_V1: TowerPluginApiV1 = TowerPluginApiV1 {
     api_version: API_VERSION,
     struct_size: std::mem::size_of::<TowerPluginApiV1>() as u32,
@@ -615,6 +714,9 @@ static API_V1: TowerPluginApiV1 = TowerPluginApiV1 {
     register_image: api_register_image,
     set_ember_icon: api_set_ember_icon,
     set_class_art: api_set_class_art,
+    set_class_rules: api_set_class_rules,
+    register_class_hooks: api_register_class_hooks,
+    get_custom_class_id: api_get_custom_class_id,
 };
 
 #[unsafe(no_mangle)]
@@ -847,7 +949,7 @@ pub fn init_loaded_plugins() {
 }
 
 /// 主游戏线程每帧调用：同步快照、派发开局/进房/清房/每帧回调，并安全执行插件请求的游戏动作
-pub fn tick(world: &mut WorldChrMan, mut run: Option<&mut erdtree_tower::Run>, in_combat: bool) {
+pub fn tick(world: &mut WorldChrMan, mut run: Option<&mut erdtree_tower::Run>, in_combat: bool, active_run:bool) {
     PLAYER_SELECTOR.store(
         world.main_player.as_ref().map_or(u32::MAX, |p| p.chr_ins.field_ins_handle.selector.0),
         Ordering::Relaxed,
@@ -947,12 +1049,21 @@ pub fn tick(world: &mut WorldChrMan, mut run: Option<&mut erdtree_tower::Run>, i
         }
     }
 
+    let live_class=run.as_deref().filter(|_|active_run)
+        .and_then(|r|r.extensions.custom_class.as_deref());
     let dodging = super::dark_mechanics::vanilla_dodging();
-    let (hooks, hits, fire_run_start, fire_room_enter, fire_room_clear, fire_dodge) = {
+    let (hooks, hits, fire_run_start, fire_room_enter, fire_room_clear, fire_dodge, class_start) = {
         let Ok(mut reg) = REGISTRY.lock() else { return };
         reg.snapshot = snapshot;
         reg.live_embers = live_embers;
         reg.live_state = live_state;
+        let switched=reg.live_class.as_deref()!=live_class;
+        if switched {
+            reg.live_class=live_class.map(str::to_owned);
+            reg.pending_hits.clear();
+            reg.last_combat_node=None;
+            reg.was_dodging=dodging;
+        }
         let run_start = snapshot.active != 0 && reg.last_run_seed != Some(snapshot.seed);
         if snapshot.active != 0 {
             reg.last_run_seed = Some(snapshot.seed);
@@ -966,14 +1077,16 @@ pub fn tick(world: &mut WorldChrMan, mut run: Option<&mut erdtree_tower::Run>, i
         reg.last_combat_node = cur_combat;
         let dodge_edge = dodging && !reg.was_dodging;
         reg.was_dodging = dodging;
-        let hooks: Vec<TowerHooksV1> = reg.hooks.iter().map(|(_, h)| *h).collect();
+        let hooks=reg.active_hooks();
         let hits = std::mem::take(&mut reg.pending_hits);
-        (hooks, hits, run_start, room_enter, room_clear, dodge_edge)
+        let class_start=if switched&&!run_start {live_class.and_then(|id|reg.class_hooks.get(id)?.on_run_start)}else{None};
+        (hooks, hits, run_start, room_enter, room_clear, dodge_edge, class_start)
     };
 
     let uptime_ms = START_TIME.elapsed().as_millis() as u64;
     if !hooks.is_empty() {
         let tick_ctx = TowerTickContext { snapshot, uptime_ms };
+        if let Some(start)=class_start {start(&TowerRunContext { snapshot });}
         if fire_run_start {
             let ctx = TowerRunContext { snapshot };
             for h in &hooks {

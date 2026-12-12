@@ -120,6 +120,18 @@ pub fn remove_goods(data:&mut PlayerGameData,goods_id:u32,count:i32)->Result<boo
 #[cfg(test)]
 mod tests {
     #[test]
+    fn plugin_loadout_maps_hands_ammo_armor_and_memory_without_base_items() {
+        let rules=super::ClassRules {
+            flags:1,weapons:[0,2000000,0,0,0,0],ammo:[50000000,0,50020000,0],
+            ammo_count:[20,0,10,0],armor:[660000,660100,660200,660300],spells:[4000,0],
+        };
+        assert!(rules.valid());
+        let (gear,spells)=super::plugin_gear(&rules);
+        assert_eq!(gear,[-1,2000000,-1,-1,-1,-1,50000000,-1,50020000,-1,-1,-1,660000,660100,660200,660300]);
+        assert_eq!(spells,[4000,-1,-1,-1]);
+    }
+
+    #[test]
     fn ash_refund_is_confirmed_only_after_the_requested_item_returns() {
         let before=[(212001,1),(232000,1)];
         assert!(!super::ash_refund_confirmed(&before,&[(232000,1)],Some(212001)));
@@ -210,13 +222,75 @@ fn ammo_quantity(class:erdtree_tower::Class,slot:usize,init:i32)->i32 {
     if class==erdtree_tower::Class::DeadEye&&let Some(&(_,n))=erdtree_tower::Class::DEADEYE_ARROWS.get(match slot {6=>0,8=>1,_=>9}) {return n;}
     init.max(1)
 }
-pub fn reset(data: &mut PlayerGameData, archetype: u8) -> Result<(), String> {
+use erdtree_tower::plugin_api::{ClassRules,CustomClassDef};
+
+fn plugin_gear(rules:&ClassRules)->([i32;16],[i32;4]) {
+    let mut gear=[-1;16];
+    let mut spells=[-1;4];
+    let slot=|id:u32|if id==0 {-1}else{id as i32};
+    gear[..6].copy_from_slice(&rules.weapons.map(slot));
+    gear[6..10].copy_from_slice(&rules.ammo.map(slot));
+    gear[12..].copy_from_slice(&rules.armor.map(slot));
+    spells[..2].copy_from_slice(&rules.spells.map(slot));
+    (gear,spells)
+}
+
+pub fn validate_custom(c:&CustomClassDef)->Result<(),String> {
+    use eldenring::cs::{EquipParamWeapon,EquipParamProtector,EquipParamAccessory,EquipParamGoods,EquipParamGem,Magic};
+    let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"初始职业参数未加载")?;
+    let r=&c.rules;
+    let allowed=erdtree_tower::dlc::item_allowed;
+    let invalid=|id|format!("扩展职业「{}」的起手配置无效或不可用（{}）",c.name,id);
+    c.validate()?;
+    if r.flags&ClassRules::NO_TALISMAN==0 && c.starting_talisman!=0 &&
+        (!allowed(0x20000000|c.starting_talisman)||params.get::<EquipParamAccessory>(c.starting_talisman).is_none()) {
+        return Err(invalid(c.starting_talisman));
+    }
+    for (slot,&id) in r.weapons.iter().chain(&r.ammo).enumerate().filter(|(_,id)|**id!=0) {
+        let w=params.get::<EquipParamWeapon>(id).ok_or_else(||invalid(id))?;
+        let valid=match (slot,w.wep_type()) {
+            (6|8,81|83)|(7|9,85|86)=>true,
+            (_,81|83|85|86)=>false,
+            (0|2|4,_)=>w.left_hand_equipable(),
+            (1|3|5,_)=>w.right_hand_equipable(),
+            _=>false,
+        };
+        if !valid||!allowed(id) {return Err(invalid(id));}
+    }
+    for (slot,&id) in r.armor.iter().enumerate().filter(|(_,id)|**id!=0) {
+        if !allowed(0x10000000|id)||!params.get::<EquipParamProtector>(id).is_some_and(|p|p.protector_category() as usize==slot) {return Err(invalid(id));}
+    }
+    let mut slots=0;
+    for id in r.spells.into_iter().filter(|&id|id!=0) {
+        let spell=params.get::<Magic>(id).ok_or_else(||invalid(id))?;
+        slots+=usize::from(spell.slot_length().max(1));
+        if slots>2||!allowed(0x40000000|id)||params.get::<EquipParamGoods>(id).is_none() {return Err(invalid(id));}
+    }
+    for &(tagged,qty,ash) in &c.starting_items {
+        let raw=tagged as u32&0x0fffffff;
+        let exists=match tagged>>28 {
+            0=>params.get::<EquipParamWeapon>(raw/100*100).is_some(),
+            1=>params.get::<EquipParamProtector>(raw).is_some(),
+            2=>params.get::<EquipParamAccessory>(raw).is_some(),
+            4=>params.get::<EquipParamGoods>(raw).is_some(),
+            _=>false,
+        };
+        if !exists||qty<=0||!allowed(tagged as u32)||ash>=0&&(tagged>>28!=0||params.get::<EquipParamGem>(ash as u32).is_none()) {
+            return Err(invalid(raw));
+        }
+    }
+    Ok(())
+}
+
+pub fn reset(data: &mut PlayerGameData, archetype: u8, custom:Option<&CustomClassDef>) -> Result<(), String> {
     if super::class_from_archetype(archetype).is_none() {return Err("无效初始职业".into());}
     let params = unsafe {SoloParamRepository::instance()}.map_err(|_|"初始职业参数未加载")?;
     let p = params.get::<CharaInitParam>(3000+archetype as u32).ok_or("初始职业参数不存在")?;
     let mut gear = [p.equip_wep_left(),p.equip_wep_right(),p.equip_subwep_left(),p.equip_subwep_right(),p.equip_subwep_left3(),p.equip_subwep_right3(),p.equip_arrow(),p.equip_bolt(),p.equip_sub_arrow(),p.equip_sub_bolt(),-1,-1,p.equip_helm(),p.equip_armer(),p.equip_gaunt(),p.equip_leg()];
     starting_weapons(super::class_from_archetype(archetype).unwrap(),&mut gear);
-    let spells = [p.equip_spell_01(),p.equip_spell_02(),p.equip_spell_03(),p.equip_spell_04()];
+    let kit=custom.filter(|c|c.rules.replaces_kit());
+    let mut spells = [p.equip_spell_01(),p.equip_spell_02(),p.equip_spell_03(),p.equip_spell_04()];
+    if let Some(c)=kit {(gear,spells)=plugin_gear(&c.rules);}
     let equip_fn=super::items::checked_function(0x249160,&[0x40,0x53,0x55,0x56,0x57,0x41,0x56,0x48,0x81,0xec,0x90,0,0,0])?;
     let remove_fn=super::items::checked_function(0x24d1e0,&[0x48,0x89,0x5c,0x24,0x20,0x89,0x54,0x24,0x10,0x55,0x56,0x57,0x41,0x56,0x41,0x57])?;
     super::items::checked_function(0x5618b0,&[0x40,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57])?;
@@ -248,7 +322,10 @@ pub fn reset(data: &mut PlayerGameData, archetype: u8) -> Result<(), String> {
         let full=if slot>=12 {id|0x10000000} else {id};
         let class=super::class_from_archetype(archetype).unwrap();
         let quantity=match slot {6=>ammo_quantity(class,6,i32::from(p.arrow_num())),7=>i32::from(p.bolt_num()).max(1),8=>ammo_quantity(class,8,i32::from(p.sub_arrow_num())),9=>i32::from(p.sub_bolt_num()).max(1),_=>1};
-        super::random_ashes::give(&[(full,quantity,-1)])?;
+        if let Some(c)=kit {
+            let count=if (6..10).contains(&slot) {c.rules.ammo_count[slot-6] as i32}else{1};
+            super::items::give(&[(full,count,-1)])?;
+        } else {super::random_ashes::give(&[(full,quantity,-1)])?;}
         equip(data,slot,Some(ItemId::new(category,id as u32).map_err(|e|e.to_string())?),equip_fn)?;
     }
     repair_weapon_slots(data)?;
@@ -257,13 +334,13 @@ pub fn reset(data: &mut PlayerGameData, archetype: u8) -> Result<(), String> {
         data.equipment.equip_magic_data.entries[slot].param_id=id;
     }
     // 祷誓者开局自带惜别泪滴：放进背包；有空的记忆格就直接装上（原版两格已被两个起手祷告占满）
-    if super::class_from_archetype(archetype)==Some(erdtree_tower::Class::Prophet) {
+    if kit.is_none()&&super::class_from_archetype(archetype)==Some(erdtree_tower::Class::Prophet) {
         super::items::give(&[(super::tears::ITEM as i32,1,-1)])?;
         let open=data.unlocked_magic_slots as usize;
         if let Some(entry)=data.equipment.equip_magic_data.entries.iter_mut().take(open).find(|e|e.param_id<0) {entry.param_id=super::tears::SPELL;}
     }
     for (id,qty) in [(p.item_01(),p.item_num_01()),(p.item_02(),p.item_num_02()),(p.item_03(),p.item_num_03()),(p.item_04(),p.item_num_04()),(p.item_05(),p.item_num_05()),(p.item_06(),p.item_num_06()),(p.item_07(),p.item_num_07()),(p.item_08(),p.item_num_08()),(p.item_09(),p.item_num_09()),(p.item_10(),p.item_num_10()),(p.secondary_item_01(),p.secondary_item_num_01()),(p.secondary_item_02(),p.secondary_item_num_02()),(p.secondary_item_03(),p.secondary_item_num_03()),(p.secondary_item_04(),p.secondary_item_num_04()),(p.secondary_item_05(),p.secondary_item_num_05()),(p.secondary_item_06(),p.secondary_item_num_06())] {
-        if id>=0 && qty>0 {super::items::give(&[(id|0x40000000,qty as i32,-1)])?;}
+        if kit.is_none()&&id>=0 && qty>0 {super::items::give(&[(id|0x40000000,qty as i32,-1)])?;}
     }
     super::items::give_flasks(true,true)?;
     super::physick::ensure(data)?;
@@ -277,7 +354,12 @@ pub fn reset(data: &mut PlayerGameData, archetype: u8) -> Result<(), String> {
     super::items::give(&[(0x40000000|8590,1,-1)])?;
     // 开局护符（每个职业有自己的默认护符，职业传承可以更换）在大赐福开局时发放
     super::items::give(&[(0x40000000|8158,1,-1)])?;
-    super::passives::give_starting(data,super::class_from_archetype(archetype).unwrap())?;
+    if kit.is_none() {super::passives::give_starting(data,super::class_from_archetype(archetype).unwrap())?;}
+    if let Some(c)=kit.filter(|c|c.starting_talisman!=0&&c.rules.flags&ClassRules::NO_TALISMAN==0) {
+        let id=c.starting_talisman;
+        super::items::give(&[((0x20000000|id) as i32,1,-1)])?;
+        equip(data,17,Some(ItemId::new(ItemCategory::Accessory,id).map_err(|e|e.to_string())?),equip_fn)?;
+    }
     super::log(format!("Initial class restored: archetype={archetype}, level={}",data.level));
     Ok(())
 }
