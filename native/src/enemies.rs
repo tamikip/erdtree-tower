@@ -115,6 +115,12 @@ static POOLS:LazyLock<Vec<Enemy>>=LazyLock::new(||include_str!("../../scene-asse
         // AI 行原则上取同模型的；同模型没有 AI 行的少数变体（大白狼、两种白金之子）取同系列（编号前三位相同）的
         assert_eq!(spec.think/100000,source as u32/100000,"Variant AI must belong to the model family");
     }
+    // 按具体 NPC 行退出抽取，保留其他变体、预览编号与联机预置实体。
+    spec.retired|=matches!(spec.npc,
+        930101651|942410150|950110091|935500000|
+        930101172|922700000| // 一幕：重装双剑、巨蟹
+        955400000|931810000|956300000| // 二幕：幽影地狼、红狼、大龙虾
+        938100000|959800000|962510000|963100000|945610068|958720091); // 三幕重复变体
     spec
 }).collect());
 pub const POOL_NAME_FIRST:i32=9610000;
@@ -130,17 +136,26 @@ pub fn bar_text(spec:&Enemy)->Option<i32> {
 pub fn bar_rank(spec:&Enemy)->u8 {if spec.bar>0 {0}else if boss_npc(spec.npc)||spec.kind==NodeKind::Boss {1}else if spec.kind==NodeKind::Elite {2}else{3}}
 /// 回归检查：这些高压敌人不能进入普通房强怪池。
 #[cfg(test)]
-const NOT_IN_ORDINARY_ROOMS:[i32;3]=[4290,5040,4460];
+const NOT_IN_ORDINARY_ROOMS:[i32;4]=[4290,5040,4460,5513];
 // 保留原参数及联机槽位；这里只拆分普通房强怪与精英房的抽取资格。
 const ORDINARY_STRONG_MODELS:[i32;19]=[
     4340,3970,4351,3300,4352,4353,4354,4355,4120,4490,
     3451,3170,4164,4550,5080,5270,
     3704,3901,4356,
 ];
-fn ordinary_strong(e:&Enemy)->bool {ORDINARY_STRONG_MODELS.contains(&e.model)||matches!((e.act,e.model),(1,4240|2270|4220|3010)|(2,5251|3810)|(3,4560))}
+fn ordinary_strong(e:&Enemy)->bool {
+    ORDINARY_STRONG_MODELS.contains(&e.model)||matches!((e.act,e.model),
+        (1,4240|3010|3020|5271)|(2,3810|5550|5421)|(3,5081|5840|3900|5931|3061|5320|5061))
+}
 fn field_pool()->impl Iterator<Item=Enemy> {
-    POOLS.iter().copied().filter(|e|e.kind!=NodeKind::Elite||!matches!((e.act,e.model),(2,3350|3400|3600|4130)|(3,4260))).map(|mut e|{
-        if e.kind==NodeKind::Elite {e.act=match e.model {2140=>1,3910=>2,5250=>3,_=>e.act};}
+    POOLS.iter().copied().filter(|e|!e.retired)
+    .filter(|e|e.kind!=NodeKind::Elite||!matches!((e.act,e.model),(2,3350|3400|3600|4130)|(3,4260))).map(|mut e|{
+        match (e.act,e.model) {
+            (2,5251)=>e.kind=NodeKind::Monster,
+            (1,5271)|(2,5513|5640|5550|5421|5081)|(3,3900|5931)=>e.kind=NodeKind::Elite,
+            _=>{}
+        }
+        if e.kind==NodeKind::Elite {e.act=match e.model {2140=>1,3910|4220|5040|5960=>2,5250|5081=>3,_=>e.act};}
         e
     })
 }
@@ -301,7 +316,7 @@ fn roster_group(kind: NodeKind, seed: u64, ordinal: usize, layer: usize,act:u8,p
         .chain((0..weak).map(|i| choose_in(NodeKind::Monster, seed, ordinal * weak + i,act,party))).collect()
 }
 fn choose_strong(seed:u64,ordinal:usize,act:u8,party:bool)->Enemy {
-    let pests=BOSSES.iter().filter(|(_,e)|act==2&&matches!(e.npc,950000202|950000204)).map(|(_,e)|Enemy{kind:NodeKind::Elite,npc:e.npc+1,bar:0,..*e});
+    let pests=BOSSES.iter().filter(|(_,e)|act==2&&e.npc==950000202).map(|(_,e)|Enemy{kind:NodeKind::Elite,npc:e.npc+1,bar:0,..*e});
     select(field_pool().filter(|e|e.act==act&&e.kind==NodeKind::Elite&&ordinary_strong(e)).chain(pests).collect(),seed,ordinal,party)
 }
 fn choose_elite(seed:u64,ordinal:usize,act:u8,party:bool)->Enemy {
@@ -317,6 +332,46 @@ fn choose_elite(seed:u64,ordinal:usize,act:u8,party:bool)->Enemy {
     } else {choose_in(NodeKind::Elite,seed/4,draw/4,act,party)}
 }
 
+#[test]
+fn duplicate_variants_leave_draws_but_keep_party_slots() {
+    let retired=[930101172,922700000,955400000,931810000,956300000,938100000,
+        959800000,962510000,963100000,945610068,958720091,950000123,950000148];
+    for npc in retired {
+        assert!(MAP_ENTITIES.iter().any(|(e,ids)|e.npc==npc&&!ids.is_empty()),"missing slot {npc}");
+        assert!(!debug_pool().iter().any(|e|e.npc==npc),"still in field pool: {npc}");
+    }
+    for (act,tier,npc) in [(1,2,930102172),(2,2,950000203),(2,3,950000075),(2,3,944200000),(3,3,945600000),(3,3,950000339)] {
+        assert!(debug_pool().iter().any(|e|e.npc==npc&&e.act==act&&debug_tier(e)==tier),"missing {npc}");
+    }
+    for i in [61,74] {
+        assert!(![NodeKind::Elite,NodeKind::Boss].into_iter().any(|k|boss_eligible(k,&BOSSES[i].1)));
+    }
+    for i in [55,98,114] {assert!(boss_eligible(NodeKind::Boss,&BOSSES[i].1));}
+}
+#[test]
+fn revised_field_tiers_keep_original_map_entities() {
+    for (act,tier,models) in [
+        (1,2,&[3020,5271][..]),(2,1,&[5251][..]),(2,2,&[5550,5421][..]),
+        (2,3,&[4220,5040,5960,4420,5640,5513][..]),
+        (3,2,&[5081,5840,3900,5931,3061,5320,5061][..]),(3,3,&[4560][..]),
+    ] {
+        for &model in models {
+            let entries:Vec<_>=field_pool().filter(|e|e.model==model).collect();
+            assert!(!entries.is_empty(),"{model}");
+            for e in entries {
+                assert_eq!((e.act,debug_tier(&e)),(act,tier),"{}",e.name);
+                map_entities(&[e]).unwrap();
+            }
+        }
+    }
+    assert!(!field_pool().any(|e|matches!(e.npc,930101651|942410150|950110091|935500000)));
+}
+#[test]
+fn shadow_realm_cemetery_shade_is_act_two_elite() {
+    let shade=field_pool().find(|e|e.model==5513).unwrap();
+    assert!(shade.act==2&&elite_combatant(&shade)&&shade.dlc&&!shade.retired);
+    assert_eq!(map_entities(&[shade]).unwrap(),[48040117]);
+}
 #[test]
 fn ordinary_rosters_follow_wave_order_with_valid_party_entities() {
     use erdtree_tower::encounter::{Role::*,Outcome,may_spawn};
@@ -531,22 +586,26 @@ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
         let seen:std::collections::HashSet<_>=(1..=3).flat_map(|act|(0..2000u64).flat_map(move|seed|[NodeKind::Monster,NodeKind::Elite].into_iter().flat_map(move|kind|roster_in(kind,seed,seed as usize%24,seed as usize%12,act,party)))).filter(|e|e.extended).map(|e|e.npc).collect();
         assert!(!seen.contains(&949600050),"giant skeleton rolled in party={party}");
         assert!(extended.iter().filter(|e|e.model==4191).all(|e|!seen.contains(&e.npc)),"scarab rolled in party={party}");
-        let reachable:std::collections::HashSet<_>=extended.iter().filter(|e|!e.retired&&!(e.kind==NodeKind::Elite&&ordinary_strong(e))).map(|e|e.npc).collect();
-        assert!(reachable.is_subset(&seen),"party={party}: {:?}",reachable.difference(&seen).collect::<Vec<_>>());
+        let reachable:std::collections::HashSet<_>=extended.iter().filter(|e|!e.retired).map(|e|e.npc).collect();
+        assert_eq!(reachable,seen,"party={party}");
     }
     for party in [false,true] {for act in 1..=3 {for layer in 0..12 {for seed in 0..200 {
         assert!(event_roster_in(seed,7,layer,act,false,party).iter().all(|e|!e.extended));
         assert!(survival_roster_in(seed,3,layer,act,party).iter().all(|e|!e.extended));
     }}}}
 }
-const SECOND_ACT_ELITES:[i32;3]=[950000056,950000064,950000074];
+const SECOND_ACT_ELITES:[i32;4]=[950000056,950000060,950000064,950000074];
 fn map_source_act(enemy:&Enemy)->u8 {
-    // 盖乌斯在第三幕抽取，沿用原先烘焙到地图里的第二幕实体。
-    if enemy.kind==NodeKind::Boss&&enemy.npc==950000332 {return 2;}
+    // 跨幕抽取仍使用原地图实体编号。
+    match enemy.npc {
+        942200000|950400000|959600000=>return 1,
+        950810000|950000196|950000198|950000210|950000332=>return 2,
+        _=>{}
+    }
     if enemy.kind==NodeKind::Elite&&(enemy.act==2&&SECOND_ACT_ELITES.contains(&(enemy.npc-1))||enemy.act==3&&enemy.npc==950000109) {1}else{enemy.act}
 }
 fn encounter_act(e:&Enemy)->u8 {
-    match (e.npc-950000000)/2 {93|94|103=>1,28|32|37|111|114=>2,54|98|144|166=>3,_=>e.act}
+    match (e.npc-950000000)/2 {93|94|103=>1,28|30|32|37|111|114=>2,54|98|144|166|171=>3,_=>e.act}
 }
 fn elite_only(e:&Enemy)->bool {
     static INDICES:LazyLock<std::collections::HashSet<i32>>=LazyLock::new(||include_str!("../../scene-assets/elite-only-bosses.txt").lines().map(|s|s.parse().expect("Invalid elite index")).collect());
@@ -555,7 +614,7 @@ fn elite_only(e:&Enemy)->bool {
 fn boss_eligible(kind:NodeKind,e:&Enemy)->bool {
     !e.retired && match kind {
         NodeKind::Elite=>elite_only(e),
-        NodeKind::Boss=>matches!((e.npc-950000000)/2,16|34|39|47|51|55|56|94|96|100|103|111|114|140|141|143..=158|164..=168|171),
+        NodeKind::Boss=>matches!((e.npc-950000000)/2,16|34|39|47|51|55|56|94|96|98|100|103|111|114|140|141|143..=158|160|164..=168|171),
         _=>false
     }
 }
@@ -578,8 +637,7 @@ fn boss_roster_with_dlc(kind:NodeKind,seed:u64,ordinal:usize,act:u8,party:bool,d
     options.sort_by_key(|o|mix(seed ^ (o.iter().fold(0u64,|k,&id|k.wrapping_mul(0x100000001b3)^id as u64)).wrapping_mul(0x9e3779b97f4a7c15)));
     let chosen=&options[ordinal%options.len()];
     if chosen.as_slice()==[136] {return godskin_duo();}
-    let mut group:Vec<Enemy>=chosen.iter().flat_map(|chosen|BOSSES.iter().filter(move |(id,e)|id==chosen&&boss_eligible(kind,e))).map(|(_,e)|*e).collect();
-    if group.len()==1&&group[0].npc==950000122 {group[0].name="熔炉骑士";}
+    let group:Vec<Enemy>=chosen.iter().flat_map(|chosen|BOSSES.iter().filter(move |(id,e)|id==chosen&&boss_eligible(kind,e))).map(|(_,e)|*e).collect();
     group.into_iter().map(|mut enemy|{
         enemy.act=act;enemy.kind=kind;if kind==NodeKind::Elite {enemy.npc+=1;enemy.bar=0;}enemy
     }).collect()
@@ -597,12 +655,11 @@ fn encounter_allowed(kind:NodeKind,id:usize)->bool {
 /// 调试菜单：所有还会抽到的怪物池敌人
 pub fn debug_pool()->&'static [Enemy] {
     static LIST:LazyLock<Vec<Enemy>>=LazyLock::new(|| {
-        let mut entries:Vec<_>=field_pool().filter(|e|!e.retired).collect();
+        let mut entries:Vec<_>=field_pool().collect();
         for (_,e) in BOSSES.iter().filter(|(_,e)|!e.retired) {
-            let pest=matches!(e.npc,950000202|950000204);
+            let pest=e.npc==950000202;
             if elite_only(e)||pest {
-                let name=if e.npc==950000122 {"熔炉骑士"}else{e.name};
-                entries.push(Enemy{act:if pest{2}else{encounter_act(e)},kind:NodeKind::Elite,npc:e.npc+1,bar:0,name,..*e});
+                entries.push(Enemy{act:if pest{2}else{encounter_act(e)},kind:NodeKind::Elite,npc:e.npc+1,bar:0,..*e});
             }
         }
         entries.sort_by_key(|e|(e.act,debug_tier(e),e.name,e.npc));
@@ -613,7 +670,7 @@ pub fn debug_pool()->&'static [Enemy] {
 pub fn debug_tier(e:&Enemy)->usize {
     match e.kind {
         NodeKind::Monster=>1,
-        NodeKind::Elite if ordinary_strong(e)||matches!(e.npc,950000203|950000205)=>2,
+        NodeKind::Elite if ordinary_strong(e)=>2,
         NodeKind::Elite=>3,
         _=>4,
     }
@@ -621,16 +678,17 @@ pub fn debug_tier(e:&Enemy)->usize {
 #[test]
 fn debug_monsters_cover_field_enemies_and_promoted_elites() {
     let list=debug_pool();
-    for e in field_pool().filter(|e|!e.retired) {assert!(list.contains(&e));}
+    for e in field_pool() {assert!(list.contains(&e));}
     assert!(list.iter().any(|e|e.npc==950000075&&e.act==2&&debug_tier(e)==3));
     assert!(list.iter().any(|e|e.npc==950000187&&e.act==1&&debug_tier(e)==3));
-    for npc in [950000203,950000205] {assert!(list.iter().any(|e|e.npc==npc&&e.act==2&&debug_tier(e)==2));}
+    assert!(list.iter().any(|e|e.npc==950000203&&e.act==2&&debug_tier(e)==2));
+    assert!(!list.iter().any(|e|e.npc==950000205));
     let counts=[1,2,3,4].map(|tier|list.iter().filter(|e|debug_tier(e)==tier).count());
     println!("Debug monster counts by tier: {counts:?}");
 }
 /// 调试菜单：每组 Boss 战（同一组的所有部件）
 fn godskin_duo()->Vec<Enemy> {
-    [105,99].into_iter().map(|i|BOSSES[i].1).collect()
+    [105,99].into_iter().map(|i|Enemy{act:3,..BOSSES[i].1}).collect()
 }
 pub fn debug_encounters()->Vec<Vec<Enemy>> {
     let mut groups:Vec<(usize,Vec<Enemy>)>=Vec::new();
@@ -824,12 +882,12 @@ mod tests {
     #[test]
     fn reassigned_field_enemies_are_drawn_only_in_their_new_slots() {
         for party in [false,true] {
-            for (act,models) in [(1,&[4240,2270,4220,3010][..]),(2,&[3810,5251][..]),(3,&[4560][..])] {
+            for (act,models) in [(1,&[4240,3010,3020,5271][..]),(2,&[3810,5550,5421][..]),(3,&[5081,3900,5840,5931,3061,5320,5061][..])] {
                 let strong:std::collections::HashSet<_>=(0..100).map(|n|choose_strong(3,n,act,party).model).collect();
                 assert!(models.iter().all(|m|strong.contains(m)));
                 for i in 0..600 {assert!(!models.contains(&choose_elite(19,i,act,party).model));}
             }
-            for (act,model) in [(1,2140),(2,3910),(3,5250)] {
+            for (act,model) in [(1,2140),(2,3910),(2,4220),(2,5040),(2,5960),(2,4420),(2,5640),(3,5250),(3,4560)] {
                 let e=(0..600).map(|i|choose_elite(42,i,act,party)).find(|e|e.model==model).unwrap();
                 assert_eq!(e.act,act);assert!(map_entities(&[e]).is_ok());
             }
@@ -951,8 +1009,8 @@ mod tests {
             }
         }}}
         assert!((0..40).any(|n|super::roster(NodeKind::Elite,42,n,0,1).iter().any(|e|e.model==4290)));
-        // 咒剑士仍在第一幕的精英战里（DLC 敌人开启时）
-        assert!((0..400).any(|n|super::roster_in(NodeKind::Elite,42,n,0,1,false).iter().any(|e|e.model==5040)));
+        // 咒剑士移到第二幕精英房。
+        assert!((0..400).any(|n|super::roster_in(NodeKind::Elite,42,n,0,2,false).iter().any(|e|e.model==5040)));
     }
     #[test]
     fn preview_groups_duplicates_and_preserves_spawn_names() {
@@ -1143,7 +1201,7 @@ mod tests {
                 if e.kind==NodeKind::Monster {assert!(!["巨蚁"].contains(&e.name),"{}",e.name);}
             }
         }}
-        assert_eq!(POOLS.iter().filter(|e|e.retired&&e.kind==NodeKind::Monster&&e.act>=2).count(),18,"2026-11-29 restored eight weak enemies; c5410 wildlife retired");
+        assert_eq!(POOLS.iter().filter(|e|e.retired&&e.kind==NodeKind::Monster&&e.act>=2).count(),22);
     }
     #[test]
     fn slow_enemies_leave_the_act_two_and_three_pools() {
@@ -1228,7 +1286,7 @@ mod tests {
     #[test]
     fn first_act_elites_use_curated_combatants_and_tree_sentinel() {
         // 狮子混种与混种战士共用模型；新增精英均有独立联机实体。
-        let allowed=[3800,4290,4600,5040,5192,3251,3460,2140,2500,3350,3600,4820,3020];
+        let allowed=[3800,4290,4600,5192,3251,3460,2140,2500,3350,3600,4820];
         let mut seen=std::collections::HashSet::new();
         for seed in 0..100 {for ordinal in 0..24 {for layer in 0..12 {
             let group=roster_in(NodeKind::Elite,seed,ordinal,layer,1,false);
@@ -1283,7 +1341,7 @@ mod tests {
     }
     #[test]
     fn act_three_boss_derived_elites_join_late_pairs_in_solo_and_party() {
-        for party in [false,true] {for name in ["混种圣骑士","老将尼奥","“死龙”弗尔桑克斯","死亡仪式鸟"] {
+        for party in [false,true] {for name in ["混种圣骑士","老将尼奥","死亡仪式鸟"] {
             let mut seen=false;
             for ordinal in 0..400 {
                 let group=roster_in(NodeKind::Elite,91+ordinal as u64*37,ordinal,11,3,party);
@@ -1298,9 +1356,9 @@ mod tests {
     }
     #[test]
     fn large_exile_soldiers_are_back_in_act_one() {
-        // 2026-11-29 恢复：大型流刑士兵重新进第一幕精英池（单人与联机都能抽到）
+        // 大型流刑士兵改为普通房强敌。
         for party in [false,true] {
-            assert!((0..600).any(|seed|(0..24).any(|ordinal|roster_in(NodeKind::Elite,seed,ordinal,seed as usize%12,1,party).iter().any(|e|e.model==3020))),"party={party}");
+            assert!((0..600).any(|seed|(0..24).any(|ordinal|roster_in(NodeKind::Monster,seed,ordinal,11,1,party).iter().any(|e|e.model==3020))),"party={party}");
         }
     }
     #[test]
@@ -1321,8 +1379,8 @@ mod tests {
             assert_eq!(POOLS.iter().filter(|e|e.act==act&&e.kind==NodeKind::Elite&&!e.extended).count(),elite);
             for seed in 0..100 {
                 let groups:Vec<_>=(0..4).flat_map(|n|roster(NodeKind::Monster,seed,n,0,act)).collect();
-                // 前四场普通战的 8 只小怪互不相同；第二幕只剩 7 种可抽的小怪（巨型螯虾改为精英），会有一种重复一次
-                let available=POOLS.iter().filter(|e|e.act==act&&e.kind==NodeKind::Monster&&selectable(e,false)).count();
+                // 按实际弱怪池核对前四场的轮换。
+                let available=field_pool().filter(|e|e.act==act&&e.kind==NodeKind::Monster&&selectable(e,false)).count();
                 assert_eq!(groups.iter().map(|e|e.npc).collect::<std::collections::HashSet<_>>().len(),available.min(8));
                 assert!(groups.iter().all(|e|!e.retired));
             }
@@ -1375,11 +1433,15 @@ mod tests {
         }
     }
     #[test]
-    fn boss_nodes_only_spawn_one_enemy_including_adds() {
+    fn only_godskins_and_configured_duals_can_spawn_two_bosses() {
         for act in 1..=3 {for seed in 0..500 {for ordinal in 0..24 {for party in [false,true] {
             let group=roster_in(NodeKind::Boss,seed,ordinal,11,act,party);
             // 第三幕可能是双王组合：两只不同的 Boss，各有自己的血条
-            if group.len()==2&&act==2 {assert_eq!(group,godskin_duo());map_entities(&group).unwrap();}
+            if group.len()==2&&group==godskin_duo() {
+                assert_eq!(act,3);
+                assert!(!party_only_group(&group));
+                map_entities(&group).unwrap();
+            }
             else if group.len()==2 {
                 assert!(party,"dynamic dual bosses are multiplayer-only");
                 assert_eq!(act,3);assert_ne!(group[0].npc,group[1].npc);
@@ -1410,12 +1472,12 @@ mod tests {
         }
     }
     #[test]
-    fn act_three_bosses_are_single_after_the_carian_pair_is_retired() {
+    fn act_three_only_godskins_spawn_as_a_pair() {
         assert!(DUAL_PAIRS.is_empty());
         for party in [false,true] {
             let mut seen=std::collections::HashMap::new();
             for seed in 0..4000 {let group=roster_in(NodeKind::Boss,seed,0,11,3,party);*seen.entry(group.iter().map(|e|e.name).collect::<Vec<_>>()).or_insert(0)+=1;}
-            assert!(seen.keys().all(|names|names.len()==1&&!names.contains(&"“圣树骑士”罗蕾塔")));
+            assert!(seen.keys().all(|names|(names.len()==1||names==&["神皮使徒","神皮贵族"])&&!names.contains(&"“圣树骑士”罗蕾塔")));
             assert!(seen.contains_key(&vec!["“双月骑士”蕾拉娜"]));
             let options=seen.len() as i32;
             for count in seen.values() {assert!((*count-4000/options).abs()<4000/options/2,"boss drawn {count} times among {options} options");}
@@ -1446,10 +1508,24 @@ mod tests {
         }}
     }
     #[test]
+    fn live_pool_counts_by_act_and_tier() {
+        for act in 1..=3 {
+            let counts=[1,2,3].map(|tier|debug_pool().iter().filter(|e|e.act==act&&debug_tier(e)==tier).count());
+            let bosses=BOSSES.iter().filter(|(_,e)|encounter_act(e)==act&&boss_eligible(NodeKind::Boss,e)).map(|(group,_)|group).collect::<std::collections::HashSet<_>>().len();
+            println!("Act {act}: {counts:?} bosses={bosses}");
+            assert_eq!(counts[0],field_pool().filter(|e|e.act==act&&e.kind==NodeKind::Monster).count());
+            for party in [false,true] {
+                let drawn:std::collections::HashSet<_>=(0..300).flat_map(|i|[choose_strong(0,i,act,party),choose_elite(0,i,act,party)]).map(|e|e.npc).collect();
+                let expected=debug_pool().iter().filter(|e|e.act==act&&e.kind==NodeKind::Elite&&selectable(e,party)).map(|e|e.npc).collect();
+                assert_eq!(drawn,expected);
+            }
+        }
+    }
+    #[test]
     fn curated_boss_indices_match_every_draw_with_and_without_dlc() {
         let lists:[&[i32];3]=[&[16,34,39,47,51,55,56,94,103,140,141,167,168],
-            &[96,100,111,114,143,153,154,158,164,165,171],
-            &[144,145,146,147,148,149,150,151,152,155,156,157,166]];
+            &[96,100,111,114,143,153,154,158,164,165],
+            &[98,144,145,146,147,148,149,150,151,152,155,156,157,160,166,171]];
         for (i,list) in lists.iter().enumerate(){for dlc in [false,true]{for party in [false,true]{
             let expected:std::collections::BTreeSet<_>=list.iter().copied().filter(|&n|dlc||!BOSSES[n as usize].1.dlc).collect();
             let found=(0..expected.len()).map(|n|{
@@ -1602,13 +1678,13 @@ mod tests {
         }}}
     }
     #[test]
-    fn full_grown_fallingstar_is_only_an_act_three_elite() {
+    fn full_grown_fallingstar_is_only_an_act_three_boss() {
         let mut seen=false;
         for party in [false,true] {for act in 1..=3 {for kind in [NodeKind::Monster,NodeKind::Elite,NodeKind::Boss] {for seed in 0..1000 {
             let group=roster_in(kind,seed,0,11,act,party);
             for e in &group {
                 if e.npc==950000196||e.npc==950000197 {
-                    assert_eq!((act,kind,e.act,e.npc),(3,NodeKind::Elite,3,950000197));
+                    assert_eq!((act,kind,e.act,e.npc),(3,NodeKind::Boss,3,950000196));
                     if party {assert!(map_entities(&group).is_ok());}seen=true;
                 }
                 assert!(!matches!(e.npc,950000146|950000147));

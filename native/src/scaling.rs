@@ -7,6 +7,46 @@ const TIER_FIRST:i32=9641000;
 const ACT3_WEAK_TIER:i32=TIER_FIRST+12*10;
 const ACT3_ELITE_TIER:i32=TIER_FIRST+14*10;
 const ACT3_BOSS_TIER:i32=TIER_FIRST+16*10;
+
+// 只调整塔专用行，原值校验避免重复缩放或覆盖其他版本的改动。
+const POOL_HP:&[(u32,u32,u32)]=&[
+    (957800095,2585,1680), // 巨型熊
+    (957900095,5236,1833), // 魔像巨人（戟）
+    (957901095,2442,1832), // 魔像巨人（大弓）
+    (950000109,2447,1835), // 死亡仪式鸟
+    (950000219,2713,2035), // 腐败树灵
+    (950000319,2834,2126), // 老将尼奥
+];
+const POOL_TIERS:[u32;4]=[950000196,950000061,950400000,950810000];
+fn balance_pool_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
+    match id {
+        950000196 if row.sp_effect_id0()==9641100=>row.set_sp_effect_id0(ACT3_BOSS_TIER), // 坠星成兽
+        950000061 if row.sp_effect_id3()==9641020=>row.set_sp_effect_id3(9641090), // 黄金树的化身
+        950400000 if row.sp_effect_id16()==9641020=>row.set_sp_effect_id16(9641090), // 咒剑士
+        950810000 if row.sp_effect_id19()==9641070&&row.hp()==1094=>{ // 血怪之首
+            row.set_sp_effect_id19(ACT3_ELITE_TIER);
+            row.set_hp(660);
+        }
+        _=>{
+            let Some(&(_,_,new))=POOL_HP.iter().find(|&&(npc,old,_)|npc==id&&old==row.hp()) else{return false};
+            row.set_hp(new);
+        }
+    }
+    true
+}
+pub fn apply_pool_balance() {
+    use std::sync::atomic::{AtomicBool,Ordering};
+    static DONE:AtomicBool=AtomicBool::new(false);
+    if DONE.load(Ordering::Relaxed) {return;}
+    let Ok(repo)=(unsafe {SoloParamRepository::instance_mut()}) else{return};
+    let mut changed=0;
+    for id in POOL_HP.iter().map(|r|r.0).chain(POOL_TIERS) {
+        let Some(row)=repo.get_mut::<NpcParam>(id) else{return};
+        changed+=usize::from(balance_pool_row(id,row));
+    }
+    DONE.store(true,Ordering::Relaxed);
+    super::log(format!("TOWER_POOL balanced {changed} enemy rows"));
+}
 /// 无尽模式第 4 幕起将抽到的 1/2 幕敌人基准档位提升到第 3 幕同定位档位，确保所有池子敌人都有后期强度
 fn promoted_act3_tier(current_tier:i32,npc_id:i32)->Option<i32> {
     match current_tier {
@@ -208,6 +248,20 @@ impl Growth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pool_balance_changes_only_expected_rows_once() {
+        let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+        row.set_hp(5236);
+        assert!(balance_pool_row(957900095,&mut row));
+        assert_eq!(row.hp(),1833);
+        assert!(!balance_pool_row(957900095,&mut row));
+        assert!(!balance_pool_row(957901095,&mut row));
+        row.set_sp_effect_id0(9641100);
+        assert!(balance_pool_row(950000196,&mut row));
+        assert_eq!(row.sp_effect_id0(),ACT3_BOSS_TIER);
+        assert!(!balance_pool_row(950000196,&mut row));
+        assert!(!balance_pool_row(950000198,&mut row));
+    }
     #[test]
     fn merchant_uses_current_act_boss_tier_and_shop_layer() {
         for (act,tier) in [(1,3),(2,10),(3,16)] {
