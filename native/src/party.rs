@@ -88,8 +88,8 @@ fn ignored(peer:u64,error:&str) {
     let key=format!("player={peer} {error}");let mut seen=SEEN.lock().unwrap_or_else(|e|e.into_inner());
     if seen.len()<32&&!seen.contains(&key){super::log(format!("PARTY_IGNORED {key}"));seen.push(key);}
 }
-enum Send {Broadcast(Order),Report(Report),Fault(String)}
-enum Receive {Order(Order),Report(u64,Report),Disconnected(u64),PeerFault(u64),Fault(String)}
+enum Send {Chat(u64,String),Broadcast(Order),Report(Report),Fault(String)}
+enum Receive {Chat(u64,String),Order(Order),Report(u64,Report),Disconnected(u64),PeerFault(u64),Fault(String)}
 struct Steam {
     transport:super::steam_messages::Transport,
     handshake:erdtree_tower::party_handshake::Handshake,
@@ -191,6 +191,7 @@ mod scarab_reward_tests {
     }
 }
 pub struct Link {
+    pub chat:Arc<std::sync::Mutex<crate::chat::Channel>>,
     reconnect:super::reconnect::Host,
     pub law_flasks:erdtree_tower::party_law::FlaskCounter,
     pub drawing:erdtree_tower::map_drawing::Sync,
@@ -289,7 +290,7 @@ impl Link {
         }).map_err(|_|"无法启动队伍同步线程")?;
         let ids=std::iter::once(config.player).chain(config.peers.iter().map(|p|p.player)).collect();
         Ok(Some(Self{reconnect:Default::default(),config,gate:Gate::new(ids),epoch:0,arrived:false,bound:false,spawn:false,fighting:false,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
-            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running,last_report:Instant::now()-Duration::from_secs(1),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0}))
+            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running,last_report:Instant::now()-Duration::from_secs(1),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0}))
     }
     pub fn from_steam(pending:super::steam_messages::Pending,session:u64,seed:u64)->Result<Self,String> {
         let roster=pending.roster.clone();
@@ -299,7 +300,7 @@ impl Link {
         let config=Config{session,seed,player:roster.local,host:roster.host,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers};
         let (tx,_commands)=mpsc::sync_channel(1);let (_events,rx)=mpsc::sync_channel(1);
         let mut link=Self{reconnect:super::reconnect::Host{known:roster.members.clone(),..Default::default()},gate:Gate::new(roster.members.clone()),config,epoch:0,arrived:false,bound:false,spawn:false,fighting:false,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
-            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,event:Default::default(),steam:Some(Steam{transport,handshake,roster,latency:Default::default()}),net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now()-Duration::from_secs(1),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
+            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:Some(Steam{transport,handshake,roster,latency:Default::default()}),net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now()-Duration::from_secs(1),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
         for (peer,packet) in packets {match steam_event(&link.config,peer,packet){Ok(Some(event))=>link.queued.push_back(event),Ok(None)=>{},Err(e)=>ignored(peer,&e)}}
         Ok(link)
     }
@@ -514,11 +515,38 @@ impl Link {
             self.net_recovery.record_isolated(peer);
         }
     }
+    fn receive_chat(&mut self,sender:u64,text:String) {
+        let text=crate::chat::clean(&text);
+        if text.is_empty()||sender==self.config.player{return;}
+        if let Some(steam)=&self.steam {
+            if !steam.roster.members.contains(&sender){return;}
+        }
+        let label=crate::chat::line(&self.config,sender,&text);
+        if !self.chat.lock().is_ok_and(|mut c|c.accept(sender,&label)){return;}
+        if self.host(){let _=self.send(Send::Chat(sender,text));}
+    }
+    fn flush_chat(&mut self) {
+        let Some(text)=self.chat.lock().ok().and_then(|mut c|c.pending.take()) else{return;};
+        let me=self.config.player;
+        let label=crate::chat::line(&self.config,me,&text);
+        let sent=self.send(Send::Chat(me,text)).is_ok();
+        if let Ok(mut c)=self.chat.lock(){if sent{c.push(label);}else{c.failed();}}
+    }
     fn send(&mut self,command:Send)->Result<(),String> {
         use erdtree_tower::party_handshake::Payload;
         if self.steam.is_none() {return self.tx.try_send(command).map_err(|_|"队伍同步队列已满或通道已断开".into());}
         let session=self.config.session;
         match command {
+            Send::Chat(sender,text)=>{
+                let transport=&self.steam.as_ref().unwrap().transport;
+                let bytes=Payload::Chat{session,sender,text}.encode()?;
+                if !self.host(){return transport.send(self.config.host,&bytes);}
+                let mut result=Ok(());
+                for peer in self.config.peers.iter().filter(|p|p.player!=sender){
+                    if let Err(e)=transport.send(peer.player,&bytes){result=Err(e);}
+                }
+                result
+            }
             Send::Broadcast(order) if self.host()=>{
                 let best_effort=matches!(order,Order::ForceEnd|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_));
                 let critical=is_critical_order(&order);
@@ -894,6 +922,7 @@ impl Link {
     pub fn poll(&mut self,run:Option<&Run>,alive:bool,at_hub:bool,rest_end:bool)->Vec<Order> {
         if self.poll_force_end(at_hub&&run.is_none()){return vec![Order::ForceEnd];}
         if let Some(error)=&self.stopped{return vec![Order::Stop(error.clone())];}
+        self.flush_chat();
         let mut orders=vec![];
         if let Err(error)=self.receive_steam(at_hub&&run.is_none()){self.stop(error);}
         for _ in 0..64 {
@@ -901,6 +930,7 @@ impl Link {
             match event {
                 Ok(Receive::Order(Order::ForceEnd)) if !self.host()=>return vec![Order::ForceEnd],
                 Ok(Receive::Order(Order::Stop(error)))=>self.stop(error),
+                Ok(Receive::Chat(sender,text))=>self.receive_chat(sender,text),
                 Ok(Receive::Order(order))=>orders.push(order),
                 Ok(Receive::Report(id,report))=>{
                     if report.epoch==self.gate.epoch {
@@ -924,6 +954,7 @@ impl Link {
     }
     fn receive_steam(&mut self,lobby:bool)->Result<(),String> {
         let mut reconnect=Vec::new();
+        let mut chats=Vec::new();
         let mut heard_host=false;
         if let Some(steam)=&mut self.steam {
                 use erdtree_tower::party_handshake::Payload;
@@ -940,6 +971,10 @@ impl Link {
                             for (target,response) in responses {let _=steam.transport.send(target,&Payload::Handshake(response).encode()?);}
                         },
                         packet=>if let Some(event)=steam_event(&self.config,peer,packet).unwrap_or_else(|e|{ignored(peer,&e);None}) {
+                            if let Receive::Chat(sender,text)=event {
+                                if text.len()<=480&&!chats.iter().any(|(id,_)|*id==sender){chats.push((sender,text));}
+                                continue;
+                            }
                             if matches!(event,Receive::Order(Order::ForceEnd)) {
                                 self.queued.clear();self.queued.push_back(event);continue;
                             }
@@ -951,6 +986,7 @@ impl Link {
                 }
                 steam.latency.poll(&steam.transport,&steam.roster,&self.last_seen,self.config.session);
         }
+        for (id,text) in chats {self.receive_chat(id,text);}
         if heard_host {self.net_recovery.guest_ok();}
         for (peer,session,message) in reconnect {if let Err(e)=self.reconnect_message(peer,session,message){ignored(peer,&e);}}
         Ok(())
@@ -1126,9 +1162,11 @@ fn drawing_due(sent:Option<(erdtree_tower::map_drawing::Scope,u64,Instant)>,scop
 }
 fn steam_event(config:&Config,peer:u64,packet:erdtree_tower::party_handshake::Payload)->Result<Option<Receive>,String> {
     use erdtree_tower::party_handshake::Payload;
-    let session=match &packet {Payload::Report{session,..}|Payload::Order{session,..}|Payload::Fault{session}=>*session,_=>return Err("握手消息未处理".into())};
+    let session=match &packet {Payload::Chat{session,..}|Payload::Report{session,..}|Payload::Order{session,..}|Payload::Fault{session}=>*session,_=>return Err("握手消息未处理".into())};
     if session!=config.session {return Ok(None);}
     match packet {
+        Payload::Chat{sender,text,..} if (config.player==config.host&&peer==sender&&config.peers.iter().any(|p|p.player==peer))
+            ||(config.player!=config.host&&peer==config.host)=>Ok(Some(Receive::Chat(sender,text))),
         Payload::Order{order,..} if config.player!=config.host&&peer==config.host=>Ok(Some(Receive::Order(order))),
         Payload::Report{report,..} if config.player==config.host&&config.peers.iter().any(|p|p.player==peer)=>Ok(Some(Receive::Report(peer,report))),
         Payload::Fault{..} if config.player==config.host&&config.peers.iter().any(|p|p.player==peer)=>Ok(Some(Receive::PeerFault(peer))),
@@ -1144,6 +1182,25 @@ pub fn random_entropy()->Result<u64,String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chat_authentication_and_forwarding() {
+        use super::*;
+        let (mut host,_events,commands)=test_link(1);
+        host.config.peers.push(erdtree_tower::party_game::Peer{player:2,token:String::new()});
+        let packet=|session,sender|erdtree_tower::party_handshake::Payload::Chat{session,sender,text:"集合".into()};
+        assert!(steam_event(&host.config,2,packet(16,2)).unwrap().is_none());
+        assert!(steam_event(&host.config,2,packet(17,1)).is_err());
+        assert!(steam_event(&host.config,3,packet(17,3)).is_err());
+        let bytes=packet(17,2).encode().unwrap();
+        let decoded=erdtree_tower::party_handshake::Payload::decode(&bytes).unwrap();
+        assert!(matches!(steam_event(&host.config,2,decoded),Ok(Some(Receive::Chat(2,_)))));
+        host.receive_chat(2,"集合".into());
+        host.receive_chat(2,"重复".into());
+        assert!(matches!(commands.try_recv(),Ok(Send::Chat(2,s)) if s=="集合"));
+        assert!(commands.try_recv().is_err());
+        let (guest,_,_)=test_link(2);
+        assert!(steam_event(&guest.config,3,packet(17,3)).is_err());
+    }
     #[test]
     fn dance_orders_finish_dispatch_for_both_host_and_guest() {
         use super::*;
@@ -1419,7 +1476,7 @@ mod tests {
         let config=Config{session:17,seed:42,player,host:1,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers:vec![]};
         let (tx,commands)=mpsc::sync_channel(64);let (events,rx)=mpsc::sync_channel(64);
         (Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
-            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(true)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0},events,commands)
+            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(true)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0},events,commands)
     }
     #[test]
     fn guest_net_recovery_absorbs_transient_failures_and_expires_after_grace() {
@@ -1587,7 +1644,7 @@ mod tests {
         let config=Config{session:17,seed:42,player:2,host:1,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers:vec![]};
         let (tx,_commands)=mpsc::sync_channel(64);let (_events,rx)=mpsc::sync_channel(64);
         let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
-            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
+            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
         let job=erdtree_tower::party_events::Job{epoch:4,wave:1,player:2,kind:erdtree_tower::party_events::Kind::Guards(0)};
         link.accept(&Order::EventStart(job)).unwrap();link.event.bound=Some(1);
         link.accept(&Order::EventHunt{epoch:4,wave:1}).unwrap();assert!(link.event.combat_active());
@@ -1605,7 +1662,7 @@ mod tests {
         let config=Config{session:17,seed:42,player:2,host:1,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers:vec![]};
         let (tx,_commands)=mpsc::sync_channel(64);let (_events,rx)=mpsc::sync_channel(64);
         let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
-            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
+            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
         assert!(link.accept(&Order::Rewards{epoch:3}).is_err(),"rewards for another fight are still rejected");
         assert!(link.accept(&Order::Rewards{epoch:4}).unwrap());
         assert!(link.victory&&link.rewards&&link.needs_new_run());
@@ -1705,7 +1762,7 @@ mod tests {
         let config=Config{session:17,seed:42,player:2,host:1,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers:vec![]};
         let (tx,_commands)=mpsc::sync_channel(64);let (_events,rx)=mpsc::sync_channel(64);
         let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:true,rewards:true,defeated:true,stopped:None,portal:true,title:0,titles:vec![],
-            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:Some(3),ballots:vec![erdtree_tower::party_vote::Ballot{player:2,node:Some(3)}],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:Some(Instant::now()),strikes:Default::default(),strike_epoch:0,strike_seq:0};
+            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:Some(3),ballots:vec![erdtree_tower::party_vote::Ballot{player:2,node:Some(3)}],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:Some(Instant::now()),strikes:Default::default(),strike_epoch:0,strike_seq:0};
         link.event.job=Some(erdtree_tower::party_events::Job{epoch:4,wave:2,player:2,kind:erdtree_tower::party_events::Kind::Guards(1)});
         let next=Order::NewRun{epoch:5,seed:99};assert!(link.accept(&next).unwrap());
         assert_eq!((link.epoch,link.config.seed),(5,99));assert!(!link.needs_new_run());assert!(!link.portal);
@@ -1743,7 +1800,7 @@ mod tests {
         let config=Config{session:17,seed:42,player:2,host:1,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers:vec![]};
         let (tx,_commands)=mpsc::sync_channel(64);let (events,rx)=mpsc::sync_channel(64);
         let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:0,arrived:false,bound:false,spawn:false,fighting:false,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
-            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:Some(0),ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
+            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:Some(0),ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
         let job=erdtree_tower::party_events::Job{epoch:0,wave:1,player:2,kind:erdtree_tower::party_events::Kind::Scarabs(1)};
         use erdtree_tower::stormveil::Decision;
         assert!(link.accept(&Order::Stormveil{epoch:1,decision:Decision::Challenge}).is_err());
@@ -1867,6 +1924,36 @@ mod tests {
         assert!(received.iter().all(|r|*r));
     }
     #[test]
+    fn chat_tcp_round_trip() {
+        let reservation=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=reservation.local_addr().unwrap();drop(reservation);
+        let token="0123456789abcdef0123456789abcdef".to_string();
+        let config=Config{session:17,seed:42,player:1,host:1,address,token:token.clone(),peers:vec![erdtree_tower::party_game::Peer{player:2,token:token.clone()}]};
+        let (tx,commands)=mpsc::sync_channel(64);let (events,rx)=mpsc::sync_channel(64);
+        let running=Arc::new(AtomicBool::new(true));let guard=WorkerGuard(running.clone());
+        let task=thread::spawn(move||worker(config,commands,&events,running));
+        let deadline=Instant::now()+Duration::from_secs(4);
+        let mut client=loop {
+            if let Ok(client)=Client::connect(address,17,token.clone()){break client;}
+            assert!(Instant::now()<deadline);thread::sleep(Duration::from_millis(10));
+        };
+        let mut replied=false;
+        while !replied&&Instant::now()<deadline {
+            for event in client.poll(){
+                match event {
+                    ClientEvent::Connected(2)=>client.send(ClientMessage::Chat("集合".into())).unwrap(),
+                    ClientEvent::Message(HostMessage::Chat{sender:1,text})=>{assert_eq!(text,"收到");replied=true;},
+                    _=>panic!("unexpected party event"),
+                }
+            }
+            if let Ok(Receive::Chat(2,text))=rx.try_recv(){
+                assert_eq!(text,"集合");tx.send(Send::Chat(1,"收到".into())).unwrap();
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(guard);assert!(task.join().unwrap().is_ok());assert!(replied);
+    }
+    #[test]
     fn votes_before_connection_are_replayed_and_worker_keeps_delivering() {
         let reservation=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address=reservation.local_addr().unwrap();drop(reservation);
@@ -1913,6 +2000,9 @@ fn worker(config:Config,commands:Receiver<Send>,events:&SyncSender<Receive>,runn
         let mut votes:Option<Order>=None;let mut backlog=Backlog::new(QUEUE);
         while running.load(Ordering::Acquire) {
             for event in host.poll(){match event{
+                HostEvent::Message{player,message:ClientMessage::Chat(text)}=>{
+                    if text.len()<=480 {let _=events.try_send(Receive::Chat(player,text));}
+                },
                 HostEvent::Message{player,message:ClientMessage::Game(report)}=>backlog.latest(player,Receive::Report(player,report)),
                 HostEvent::Message{message:ClientMessage::Fault(_),..}=>emit(&mut backlog,Receive::Fault(TEAMMATE_FAULT.into()))?,
                 HostEvent::Message{player,..}=>ignored(player,"队伍协议不匹配"),
@@ -1922,7 +2012,9 @@ fn worker(config:Config,commands:Receiver<Send>,events:&SyncSender<Receive>,runn
                     if let Some(order)=&votes {host.send(id,HostMessage::Game(order.clone())).map_err(|_|"无法补发队伍选路状态")?;}
                 },
             }}
-            for command in commands.try_iter(){if let Send::Broadcast(order)=command {
+            for command in commands.try_iter(){if let Send::Chat(sender,text)=command {
+                for &id in &connected {if id!=sender{let _=host.send(id,HostMessage::Chat{sender,text:text.clone()});}}
+            }else if let Send::Broadcast(order)=command {
                 let snapshot=matches!(order,Order::Votes{..}|Order::MapDrawing(_));
                 if matches!(order,Order::Votes{..}) {votes=Some(order.clone());}
                 if matches!(order,Order::Enter{..}|Order::BossTest{..}|Order::EventTest{..}|Order::NewRun{..}|Order::Stop(_)) {votes=None;}
@@ -1950,6 +2042,9 @@ fn worker(config:Config,commands:Receiver<Send>,events:&SyncSender<Receive>,runn
         while running.load(Ordering::Acquire) {
             for event in client.poll(){match event{
                 ClientEvent::Connected(id) if id==config.player=>connected=true,
+                ClientEvent::Message(HostMessage::Chat{sender,text})=>{
+                    if text.len()<=480 {let _=events.try_send(Receive::Chat(sender,text));}
+                },
                 ClientEvent::Message(HostMessage::Game(order@Order::MapDrawing(_)))=>backlog.latest(0,Receive::Order(order)),
                 ClientEvent::Message(HostMessage::Game(order))=>emit(&mut backlog,Receive::Order(order))?,
                 ClientEvent::Mismatch(version)=>return Err(format!("爬塔协议版本不匹配：本机 {VERSION}，房主 {version}。请所有玩家更新同一版爬塔补丁。")),
@@ -1960,7 +2055,7 @@ fn worker(config:Config,commands:Receiver<Send>,events:&SyncSender<Receive>,runn
             }}
             deliver(&mut backlog,events);
             for command in commands.try_iter(){if connected{
-                let message=match command{Send::Report(r)=>ClientMessage::Game(r),Send::Fault(e)=>ClientMessage::Fault(e),_=>return Err("队友不能发送房主指令".into())};
+                let message=match command{Send::Chat(_,text)=>{let _=client.send(ClientMessage::Chat(text));continue;},Send::Report(r)=>ClientMessage::Game(r),Send::Fault(e)=>ClientMessage::Fault(e),_=>return Err("队友不能发送房主指令".into())};
                 client.send(message).map_err(|_|"无法发送队伍状态")?;
             }}
             thread::sleep(Duration::from_millis(10));

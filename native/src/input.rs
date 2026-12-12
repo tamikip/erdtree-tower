@@ -288,6 +288,9 @@ static PAD_AT: AtomicU64 = AtomicU64::new(0);
 static MOUSE_AT: AtomicU64 = AtomicU64::new(0);
 static CLOCK: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 fn stamp()->u64 {CLOCK.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64}
+static CHAT_UNTIL:AtomicU64=AtomicU64::new(0);
+pub fn chat_capture(on:bool){CHAT_UNTIL.store(if on{stamp()+250}else{0},Ordering::Relaxed);}
+pub fn typing()->bool{CHAT_UNTIL.load(Ordering::Relaxed)>stamp()&&foreground()}
 pub fn note_pad() {PAD_AT.store(stamp(),Ordering::Relaxed);}
 pub fn note_mouse() {MOUSE_AT.store(stamp(),Ordering::Relaxed);}
 pub fn cursor_arrow()->bool {
@@ -370,7 +373,7 @@ pub struct PadCapture {
 
 impl PadCapture {
     pub fn update(&mut self, capture: bool) {
-        let capture=capture||dance_input_active();
+        let capture=capture||dance_input_active()||typing();
         let Ok(manager) = (unsafe { FD4PadManager::instance_mut() }) else {
             return;
         };

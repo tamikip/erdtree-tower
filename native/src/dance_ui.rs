@@ -76,7 +76,7 @@ pub fn draw(ui:&Ui)->bool {
         let Some(session)=slot.as_mut() else {ACTIVE.store(false,Ordering::Relaxed);return false;};
         if session.result.is_none()&&!session.begun {
             if let Some(at)=START_AT.lock().ok().and_then(|mut at|at.take()){session.begins=Some(at);}
-            if ui.is_key_pressed_no_repeat(Key::Escape)||ui.is_key_pressed_no_repeat(Key::GamepadFaceRight)||CANCEL.swap(false,Ordering::AcqRel){session.quit=true;}
+            if !crate::input::typing()&&(ui.is_key_pressed_no_repeat(Key::Escape)||ui.is_key_pressed_no_repeat(Key::GamepadFaceRight))||CANCEL.swap(false,Ordering::AcqRel){session.quit=true;}
             if !session.quit&&session.begins.is_some_and(|at|Instant::now()>=at){
                 session.begun=true;session.clock=Instant::now();
                 session.quit=!session.music.as_mut().is_some_and(|m|m.resume());
@@ -94,7 +94,7 @@ pub fn draw(ui:&Ui)->bool {
                 if crate::dance_motion::available(){perform(Some(crate::dance_motion::HIP_HOP));}
                 else{crate::log("DANCE custom animation assets missing");}
             }
-            let pressed=|keys:&[Key]|keys.iter().any(|k|ui.is_key_pressed_no_repeat(*k));
+            let pressed=|keys:&[Key]|!crate::input::typing()&&keys.iter().any(|k|ui.is_key_pressed_no_repeat(*k));
             for (keys,arrow) in [(&[Key::UpArrow,Key::W,Key::GamepadDpadUp][..],Arrow::Up),(&[Key::DownArrow,Key::S,Key::GamepadDpadDown][..],Arrow::Down),
                 (&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft][..],Arrow::Left),(&[Key::RightArrow,Key::D,Key::GamepadDpadRight][..],Arrow::Right)] {
                 if pressed(keys) {
@@ -438,7 +438,7 @@ fn result(ui:&Ui,play:&Play,quit:bool,age:f64)->bool {
     let size=ui.io().display_size;
     {let bg=ui.get_background_draw_list();bg.add_rect([0.0,0.0],size,ImColor32::from_rgba(40,12,28,(150.0*ease(age,0.0,0.3)) as u8)).filled(true).build();}
     let ready=age>=0.6;
-    let mut close=ready&&[Key::Enter,Key::Space,Key::GamepadFaceDown,Key::Escape,Key::GamepadFaceRight].iter().any(|k|ui.is_key_pressed_no_repeat(*k));
+    let mut close=ready&&!crate::input::typing()&&[Key::Enter,Key::Space,Key::GamepadFaceDown,Key::Escape,Key::GamepadFaceRight].iter().any(|k|ui.is_key_pressed_no_repeat(*k));
     ui.window("##dance-result").position([0.0,0.0],Condition::Always).size(size,Condition::Always)
         .flags(WindowFlags::NO_DECORATION|WindowFlags::NO_BACKGROUND|WindowFlags::NO_MOVE|WindowFlags::NO_NAV|WindowFlags::NO_SCROLL_WITH_MOUSE).build(||{
         let c=Canvas::new(ui);let s=c.s;let a=ease(age,0.0,0.35);let rise=(1.0-a)*24.0;

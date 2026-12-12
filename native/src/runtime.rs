@@ -1944,6 +1944,9 @@ pub fn tick() {
         let ready=state.view.ready&&!state.view.travelling;
         state.ember_notice.tick(scope,ready);
         let mut view=state.view.clone();let owner=state.identity;
+        let preview_chat=state.party.is_none()&&state.party_pending.is_none()&&state.party_error.is_none()
+            &&state.reconnect.is_none()&&PLAYER_READY.load(std::sync::atomic::Ordering::Relaxed)&&super::debug_menu::enabled();
+        super::chat::publish(state.party.as_ref().filter(|p|p.stopped.is_none()).map(|p|&p.chat),preview_chat);
         view.latencies=state.party.as_ref().map_or_else(Vec::new,|p|p.latencies());
         drop(state);
         super::perf::add("后同步",t_post.elapsed());

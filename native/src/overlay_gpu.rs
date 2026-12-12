@@ -19,12 +19,22 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
         _=>unsafe{DefWindowProcW(hwnd,msg,w,l)}}
 }
 unsafe extern "system" fn game_proc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT {
+    let typing=ACTIVE.load(Ordering::Acquire)&&crate::input::typing();
+    let l=match unsafe{hudhook::ime_before(hwnd,msg,w,l,typing,&|ch|{
+        if let Ok(mut events)=EVENTS.lock(){if events.len()<1023{
+            for unit in ch.encode_utf16(&mut [0;2]){events.push((WM_CHAR,*unit as usize));}
+        }}
+    })}{
+        hudhook::Ime::Handled=>return LRESULT(0),
+        hudhook::Ime::Forward(value)=>value,
+    };
     if ACTIVE.load(Ordering::Acquire)&&crate::input::foreground() {
+        if typing&&matches!(msg,WM_KEYDOWN|WM_KEYUP){return LRESULT(0);}
         if msg==WM_SETCURSOR&&crate::input::active() {unsafe{SetCursor(None);}return LRESULT(1);}
         if matches!(msg,WM_CHAR|WM_MOUSEWHEEL|WM_MOUSEHWHEEL) {
             if let Ok(mut events)=EVENTS.lock(){if events.len()<1024 {events.push((msg,w.0));}}
         }
-        if crate::input::active()&&matches!(msg,WM_MOUSEMOVE|WM_LBUTTONDOWN|WM_LBUTTONUP|WM_RBUTTONDOWN|WM_RBUTTONUP|WM_MBUTTONDOWN|WM_MBUTTONUP|WM_MOUSEWHEEL|WM_MOUSEHWHEEL|WM_CHAR) {return LRESULT(0);}
+        if (typing||crate::input::active())&&matches!(msg,WM_MOUSEMOVE|WM_LBUTTONDOWN|WM_LBUTTONUP|WM_RBUTTONDOWN|WM_RBUTTONUP|WM_MBUTTONDOWN|WM_MBUTTONUP|WM_MOUSEWHEEL|WM_MOUSEHWHEEL|WM_CHAR) {return LRESULT(0);}
     }
     let original=ORIGINAL.load(Ordering::Acquire);
     if original==0 {unsafe{DefWindowProcW(hwnd,msg,w,l)}} else {unsafe{CallWindowProcW(std::mem::transmute::<isize,WNDPROC>(original),hwnd,msg,w,l)}}
@@ -149,6 +159,7 @@ impl Keys {
             // XInput owns gamepad events; do not overwrite them with virtual keys.
             if (0xc3..=0xda).contains(&vk.0)||matches!(vk.0,1|2|4|5|6){continue;}
             let down=unsafe{GetAsyncKeyState(vk.0 as i32)}<0;
+            if down&&matches!(vk.0,13|27)&&crate::input::typing()&&hudhook::ime_composing(){self.keyboard[i]=true;}
             let accepted=gate_down(&mut self.keyboard[i],focused&&!self.focused,down);
             io.add_key_event(key,focused&&accepted);
         }
@@ -220,7 +231,7 @@ fn run()->Result<()> {
         let show=visible(foreground,IsIconic(game).as_bool(),width,height);
         keys.feed(&mut ctx,game,show);
         if !show {
-            if shown {let _=ShowWindow(window.overlay,SW_HIDE);shown=false;}
+            if shown {tower.chat.blur();let _=ShowWindow(window.overlay,SW_HIDE);shown=false;}
             crate::input::CAPTURE.store(false,Ordering::Release);
             crate::reward_ui::poll_pad(ctx.io_mut(),false,false);
             // Drain release/focus events without running any UI actions in the background.

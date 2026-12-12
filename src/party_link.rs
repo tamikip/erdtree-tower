@@ -2,7 +2,7 @@ use crate::party_rewards::Request;
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, io::{self, Read, Write}, net::{SocketAddr, TcpListener, TcpStream}, time::{Duration, Instant}};
 
-pub const VERSION: u32 = 71;
+pub const VERSION: u32 = 72;
 const MAX_FRAME: usize = 256 * 1024;
 const MAX_QUEUE: usize = 1024 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -10,9 +10,10 @@ fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "invalid 
 
 pub struct Credential { pub player: u64, pub token: String }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum ClientMessage { Choice(Request), Ready { epoch: u64 }, Game(crate::party_game::Report), Fault(String) }
+pub enum ClientMessage { Chat(String), Choice(Request), Ready { epoch: u64 }, Game(crate::party_game::Report), Fault(String) }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum HostMessage {
+    Chat { sender: u64, text: String },
     Game(crate::party_game::Order),
     Paused(String),
     Snapshot { epoch: u64, state: String },

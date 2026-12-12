@@ -1,8 +1,9 @@
 use serde::{Deserialize,Serialize};
 use crate::{party_roster::Roster,RuleResult};
-pub const VERSION:u32=102;
+pub const VERSION:u32=103;
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub enum Payload {
+    Chat{session:u64,sender:u64,text:String},
     Reconnect{session:u64,message:crate::party_reconnect::Message},
     Handshake(Message),
     Report{session:u64,report:crate::party_game::Report},

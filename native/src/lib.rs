@@ -124,6 +124,7 @@ mod plugin_art;
 mod run_screen;
 mod runtime;
 mod party;
+mod chat;
 mod reconnect;
 mod party_latency;
 mod travel;
@@ -284,6 +285,7 @@ fn capture(_: &FD4TaskData) {
 fn class_from_archetype(archetype: u8) -> Option<Class> {Class::from_archetype(archetype)}
 
 struct TowerPreview {
+    chat:chat::Panel,
     diagnostics:diagnostics::Changes,
     rewards: reward_ui::Panel,
     debug: debug_menu::Menu,
@@ -512,6 +514,7 @@ fn map_preview_available(view:&runtime::View)->bool {
 impl TowerPreview {
     fn new() -> Self {
         Self {
+            chat:Default::default(),
             diagnostics:Default::default(),
             rewards: reward_ui::Panel::default(),
             debug: Default::default(),
@@ -538,7 +541,7 @@ impl ImguiRenderLoop for TowerPreview {
         if {let io=ctx.io();io.mouse_down[0]||io.mouse_wheel!=0.0||io.mouse_delta[0]!=0.0||io.mouse_delta[1]!=0.0} {input::note_mouse();}
         let map=runtime::with_view(|view|view.run.as_ref().is_some_and(|run|
             matches!(run.phase,Phase::Map)&&!run.contract_pending())).unwrap_or(false);
-        reward_ui::poll_pad(ctx.io_mut(),capture&&input::active(),map);
+        reward_ui::poll_pad(ctx.io_mut(),capture&&input::active()&&!input::typing(),map);
         ctx.io_mut().mouse_draw_cursor = capture&&input::cursor_arrow();
         let io = ctx.io_mut();
         if capture {
@@ -569,7 +572,7 @@ impl ImguiRenderLoop for TowerPreview {
     }
 
     fn message_filter(&self, io: &Io) -> MessageFilter {
-        if input::dance_input_active(){return MessageFilter::InputAll;}
+        if input::typing()||input::dance_input_active(){return MessageFilter::InputAll;}
         let player_present = SNAPSHOT.lock().is_ok_and(|snapshot| snapshot.is_some());
         // HansFix：调试台开着时不挡游戏的键盘（开关背包、菜单照常），只拦鼠标；打字时才拦键盘；游戏菜单打开时全部放开
         if debug_menu::open()&&input::foreground()&&player_present&&!run_screen::active()&&!dance_ui::active() {
@@ -673,6 +676,10 @@ impl ImguiRenderLoop for TowerPreview {
     fn render(&mut self, ui: &mut Ui) {
         let mut menu_input=input::menu_frame();
         diagnostics::frame();
+        if self.chat.draw(ui) {
+            dance_ui::draw(ui);
+            return;
+        }
         if options::pressed(ui,Hotkey::Settle) {
             if runtime::PLAYER_READY.load(Ordering::Relaxed) {
                 runtime::QUICK_END.store(true,Ordering::Relaxed);

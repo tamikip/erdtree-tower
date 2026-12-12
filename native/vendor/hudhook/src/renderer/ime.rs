@@ -18,7 +18,11 @@ use windows::Win32::UI::Input::Ime::{
     ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow, CANDIDATEFORM,
     CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, GCS_RESULTSTR, HIMC, IACE_DEFAULT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION};
+use windows::Win32::UI::WindowsAndMessaging::{WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_IME_ENDCOMPOSITION};
+
+static COMPOSING: AtomicBool = AtomicBool::new(false);
+/// Whether the user is currently composing text through an IME.
+pub fn composing() -> bool { COMPOSING.load(Ordering::Relaxed) }
 
 /// The IME is currently switched on for imgui text input
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -46,7 +50,7 @@ fn position() -> Option<POINT> {
 }
 
 /// What the window procedure should do with the message after `before`
-pub(crate) enum Ime {
+pub enum Ime {
     /// Pass the message on (possibly with a changed `lparam`)
     Forward(LPARAM),
     /// Fully handled here; return 0 without calling the game's procedure
@@ -54,13 +58,19 @@ pub(crate) enum Ime {
 }
 
 /// Runs on the window thread for every message, before it is queued for imgui or passed to the game.
-pub(crate) unsafe fn before(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, want_text: bool, push: &dyn Fn(char)) -> Ime {
+pub unsafe fn before(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, want_text: bool, push: &dyn Fn(char)) -> Ime {
     unsafe { sync(hwnd, want_text) };
     if !want_text {
+        COMPOSING.store(false, Ordering::Relaxed);
         return Ime::Forward(lparam);
     }
     match msg {
+        WM_IME_ENDCOMPOSITION => {
+            COMPOSING.store(false, Ordering::Relaxed);
+            Ime::Forward(lparam)
+        },
         WM_IME_STARTCOMPOSITION => {
+            COMPOSING.store(true, Ordering::Relaxed);
             unsafe { place(hwnd) };
             Ime::Forward(lparam)
         },
