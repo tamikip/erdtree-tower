@@ -1,5 +1,5 @@
 // 局外铭刻界面（参考《恶意不息》1.0 职业系统）：
-// 「职业总览」左侧为按类别分槽的当前配装（进攻 2 / 防御 2 / 通用 1 / 升华 1 + 黄金树核心），右侧 6 面职业旗帜；
+// 「职业总览」左侧为按类别分槽的当前配装（进攻 2 / 防御 2 / 通用 1 / 升华 1 + 黄金树核心），右侧各职业旗帜；
 // 「特质树」按 Tier I~IV 排列某职业的 12 个特质，花传承点学习，学会后全职业通用；
 // 「黄金树核心」消耗传承点锻造升级，3 安全槽 + 2 超载风险槽。
 use hudhook::imgui::{DrawListMut, ImColor32, Key, TextureId, Ui};
@@ -7,7 +7,7 @@ use erdtree_tower::{
     Class,
     inscription::{
         CORES, CORE_MAX_LEVEL, CORE_MAX_SLOTS, CORE_SAFE_SLOTS, ClassTrait, OVERLOAD_DAMAGE_PERCENT, TIER_LEVELS,
-        TRAITS_PER_CLASS, TraitKind, core_by_id, trait_at, trait_by_id,
+        TRAITS, TRAITS_PER_CLASS, TraitKind, core_by_id, trait_at, trait_by_id,
     },
     legacy::Legacy,
 };
@@ -245,9 +245,18 @@ pub const CORE_ICON_BASE: u32 = 990970;
 /// 职业特质纹章：scene-assets/reward-icons/990980+(id-1).rgba（GPT 绘制，160×160 透明底）
 pub const TRAIT_ICON_BASE: u32 = 990980;
 
+// 死瞳复用奖励卡上的弓箭与标记纹章，不改原生菜单图集。
+fn trait_texture_id(id: u8) -> u32 {
+    const DEADEYE: [u32; TRAITS_PER_CLASS] = [990051, 990058, 990056, 990052, 990053, 990044, 990057, 990025, 990059, 990054, 990055, 990049];
+    match id {
+        73..=84 => DEADEYE[usize::from(id - 73)],
+        _ => TRAIT_ICON_BASE + u32::from(id) - 1,
+    }
+}
+
 thread_local! {
     static CORE_TEXTURES: std::cell::Cell<[Option<TextureId>; 10]> = const { std::cell::Cell::new([None; 10]) };
-    static TRAIT_TEXTURES: std::cell::Cell<[Option<TextureId>; 72]> = const { std::cell::Cell::new([None; 72]) };
+    static TRAIT_TEXTURES: std::cell::Cell<[Option<TextureId>; TRAITS.len()]> = const { std::cell::Cell::new([None; TRAITS.len()]) };
 }
 
 /// 每帧开头取一次核心贴图（还没加载完的先用程序绘制的宝石代替）
@@ -257,9 +266,9 @@ fn load_core_textures(icon: &mut dyn FnMut(u32) -> Option<TextureId>) {
         *slot = icon(CORE_ICON_BASE + i as u32);
     }
     CORE_TEXTURES.with(|t| t.set(found));
-    let mut traits = [None; 72];
+    let mut traits = [None; TRAITS.len()];
     for (i, slot) in traits.iter_mut().enumerate() {
-        *slot = icon(TRAIT_ICON_BASE + i as u32);
+        *slot = icon(trait_texture_id((i + 1) as u8));
     }
     TRAIT_TEXTURES.with(|t| t.set(traits));
 }
@@ -727,8 +736,8 @@ fn draw_overview(
     };
     draw_loadout(ui, snapshot, legacy, notice, ready, s, ox, oy, 216.0);
 
-    // 右侧 6 面职业旗帜
-    let (x0, w, gap) = (424.0, 172.0, 14.0);
+    let (x0, gap) = (424.0, 10.0);
+    let w = (1540.0 - x0 + gap) / Class::PLAYABLE.len() as f32 - gap;
     let mut open: Option<usize> = None;
     for (ci, class) in Class::PLAYABLE.into_iter().enumerate() {
         let bx = x0 + ci as f32 * (w + gap);
@@ -772,7 +781,7 @@ fn draw_overview(
             .thickness(if selected { 2.0 } else { 1.0 } * s)
             .build();
         drop(draw);
-        text(bx + w * 0.5, 452.0, crate::map_ui::class_name(class), if selected { GOLD } else { WHITE }, 0.98, 0.5);
+        text(bx + w * 0.5, 452.0, crate::map_ui::class_name(class), if selected { GOLD } else { WHITE }, 0.90, 0.5);
         text(bx + w * 0.5, 478.0, &format!("熟练度 Lv.{level}"), MUTED, 0.78, 0.5);
         // 四层进度：每层三颗，已学点亮
         for tier in 1..=4u8 {
@@ -785,8 +794,8 @@ fn draw_overview(
             }
             for col in 0..3 {
                 let Some(t) = trait_at(class, tier, col) else { continue };
-                let cx = bx + 51.0 + col as f32 * 47.0;
-                trait_icon(&draw, p(cx, ty + 16.0), 18.0 * s, t, look(snapshot, t), false, false, s);
+                let cx = bx + 31.0 + (col as f32 + 0.5) * (w - 31.0) / 3.0;
+                trait_icon(&draw, p(cx, ty + 16.0), 16.0 * s, t, look(snapshot, t), false, false, s);
             }
         }
         text(bx + w * 0.5, 764.0, &format!("已学 {learned} / {TRAITS_PER_CLASS}"), if learned > 0 { BOON } else { DIM }, 0.68, 0.5);

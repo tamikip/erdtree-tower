@@ -306,7 +306,7 @@ macro_rules! tr {
 
 use Fx::*;
 
-pub const TRAITS: [ClassTrait; 72] = [
+pub const TRAITS: [ClassTrait; Class::PLAYABLE.len() * TRAITS_PER_CLASS] = [
     // ── 守誓骑士：举盾、防反、重甲 ──
     tr!(1, Vagabond, 1, Offense, "盾击余劲", "盾缘撞上敌甲的那一下，比剑刃更沉。", [Break(6)]),
     tr!(2, Vagabond, 1, Defense, "铁壁誓约", "在漫长的守城岁月中学会卸去利刃的锋芒。", [PhysTaken(-3)]),
@@ -385,6 +385,19 @@ pub const TRAITS: [ClassTrait; 72] = [
     tr!(70, Confessor, 4, Ascension, "唤魂者", "英灵与你同呼吸、共进退。", [AllAtk(6)]),
     tr!(71, Confessor, 4, Ascension, "冥商之友", "冥界的商人认得你的脸。", [Shop(10), StartRunes(400)]),
     tr!(72, Confessor, 4, Ascension, "魂火庇护", "魂火护身，邪祟难近。", [AllTaken(-6)]),
+    // 死瞳：保留前六个职业的存档编号。
+    tr!(73, DeadEye, 1, Offense, "穿甲箭", "箭尖穿过甲片之间的细缝。", [PhysAtk(3)]),
+    tr!(74, DeadEye, 1, Defense, "轻羽步", "落地时，羽毛还在空中。", [StRecover(3)]),
+    tr!(75, DeadEye, 1, Utility, "凝神", "拉满弓前，先静下心来。", [MaxFp(6)]),
+    tr!(76, DeadEye, 2, Offense, "破盾重矢", "一支重箭，足以震开盾牌。", [Break(10)]),
+    tr!(77, DeadEye, 2, Defense, "省力弓弦", "弓弦的力道，恰好握在手中。", [StCost(-5)]),
+    tr!(78, DeadEye, 2, Utility, "猎人赏金", "猎物留下的足迹，指向藏金之处。", [RuneGain(6)]),
+    tr!(79, DeadEye, 3, Offense, "连射呼吸", "旧箭落地时，新箭已在弦上。", [PhysAtk(6), StRecover(2)]),
+    tr!(80, DeadEye, 3, Defense, "猎手披风", "披风下藏着一层细密的锁甲。", [PhysTaken(-4)]),
+    tr!(81, DeadEye, 3, Utility, "远行箭囊", "箭囊底下，还有一袋卢恩。", [StartRunes(500)]),
+    tr!(82, DeadEye, 4, Ascension, "鹰眼穿心", "鹰眼所见，箭锋必至。", [PhysAtk(10)]),
+    tr!(83, DeadEye, 4, Ascension, "不灭之瞳", "最后一线光亮，仍在眼中。", [MaxHp(12)]),
+    tr!(84, DeadEye, 4, Ascension, "猎风", "追风而行，呼吸不乱。", [StRecover(8)]),
 ];
 
 pub fn trait_by_id(id: u8) -> Option<&'static ClassTrait> {
@@ -718,11 +731,12 @@ mod tests {
 
     #[test]
     fn every_class_has_a_full_four_tier_tree() {
-        assert_eq!(TRAITS.len(), 72);
+        let count = Class::PLAYABLE.len() * TRAITS_PER_CLASS;
+        assert_eq!(TRAITS.len(), count);
         let ids: std::collections::BTreeSet<u8> = TRAITS.iter().map(|t| t.id).collect();
-        assert_eq!(ids.len(), 72);
+        assert_eq!(ids.len(), count);
         let names: std::collections::BTreeSet<&str> = TRAITS.iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 72, "trait names must be unique");
+        assert_eq!(names.len(), count, "trait names must be unique");
         for class in Class::PLAYABLE {
             assert_eq!(traits_for_class(class).count(), TRAITS_PER_CLASS, "{class:?}");
             for tier in 1..=3u8 {
@@ -733,6 +747,27 @@ mod tests {
         }
         let slots: usize = TraitKind::ALL.iter().map(|k| k.slots()).sum();
         assert_eq!(slots, TRAIT_SLOTS);
+    }
+
+    #[test]
+    fn deadeye_tree_round_trips_without_renumbering_legacy_traits() {
+        let mut ins = Inscriptions::default();
+        for id in 73..=84 {
+            let t = trait_by_id(id).unwrap();
+            assert_eq!(t.class, Class::DeadEye);
+            assert_eq!(t.tier, (id - 73) / 3 + 1);
+            assert!(ins.learn_trait(id, t.unlock_level() - 1, t.cost()).is_err());
+            assert!(ins.learn_trait(id, t.unlock_level(), t.cost() - 1).is_err());
+            ins.learn_trait(id, t.unlock_level(), t.cost()).unwrap();
+        }
+        let mut saved: Inscriptions = serde_json::from_str(&serde_json::to_string(&ins).unwrap()).unwrap();
+        saved.sanitize();
+        assert_eq!(saved, ins);
+        assert_eq!(saved.learned_in(Class::DeadEye), 12);
+        assert_eq!(saved.equipped_traits, [73, 74, 75, 76, 77, 82]);
+        assert_eq!(saved.spent_points(), 1860);
+        assert_eq!(trait_by_id(72).unwrap().name, "魂火庇护");
+        assert_eq!(trait_by_id(78).unwrap().fx, &[RuneGain(6)]);
     }
 
     #[test]

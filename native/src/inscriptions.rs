@@ -1,5 +1,4 @@
-// 局外铭刻运行时同步：将当前角色已装配的「跨职业特质 + 黄金树核心 + 超载风险」汇总后写入
-// SpEffectParam 9670150/9670151（双行轮换，避免同帧修改在身效果不刷新）并在旅程进行中持续施加。
+// 将负重和三项上限固定在第一行，避免按负重更新「致命舞步」时反复摘掉负重加成。
 use std::sync::Mutex;
 use eldenring::cs::{ChrIns, ChrInsExt, SoloParamRepository, SpEffectParam};
 use fromsoftware_shared::FromStatic;
@@ -97,42 +96,79 @@ fn write_row(row: &mut eldenring::param::SP_EFFECT_PARAM_ST, m: &Modifiers) {
     row.set_have_soul_rate(m.rune_gain_rate);
 }
 
-/// 每帧同步：仅在旅程进行中挂上铭刻效果，死亡/通关/大赐福自动摘除
-pub fn sync(chr: &mut ChrIns, active: bool, m: Modifiers) {
-    let present: Vec<i32> = chr.special_effect.entries().map(|e| e.param_id).collect();
-    if !active || m.is_neutral() {
-        for id in SLOTS {
-            if present.contains(&id) {
-                chr.remove_speffect(id);
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fatal_dance_cannot_cycle_marching_load_or_health() {
+        use erdtree_tower::{embers::fatal_dance_stamina_cost_rate,inscription::Inscriptions,law::Law};
+        assert!(Law::parse("2ZYFZFZZW").unwrap().burden());
+        let mut base=Inscriptions{learned_traits:vec![6],equipped_traits:vec![6],..Default::default()}.modifiers();
+        base.max_hp_rate=1.05;
+        let [caps,rest]=split_caps(base);
+        assert!(eq_f(caps.equip_weight_rate,1.10)&&eq_f(caps.max_hp_rate,1.05));
+        assert!(rest.is_neutral());
+        let mut previous=None;
+        for limit in [38.5,42.4,38.5,42.4] {
+            let mut current=base;
+            current.stamina_cost_rate=fatal_dance_stamina_cost_rate(27.2,limit);
+            let [fixed,dynamic]=split_caps(current);
+            assert_eq!(fixed,caps);
+            assert_eq!(dynamic.equip_weight_rate,1.0);
+            assert_eq!(dynamic.max_hp_rate,1.0);
+            assert_eq!(dynamic.stamina_cost_rate,current.stamina_cost_rate);
+            assert_ne!(previous,Some(dynamic));
+            previous=Some(dynamic);
         }
-        return;
     }
-    let Ok(params) = (unsafe { SoloParamRepository::instance_mut() }) else { return };
-    if let Some(id) = SLOTS.iter().copied().find(|&id| {
-        present.contains(&id) && params.get::<SpEffectParam>(id as u32).is_some_and(|r| matches_row(r, &m))
-    }) {
-        for other in SLOTS {
-            if other != id && present.contains(&other) {
-                chr.remove_speffect(other);
-            }
-        }
-        return;
+    #[test]
+    fn split_preserves_other_modifiers_and_clears_both_slots() {
+        let mut m=Modifiers::NEUTRAL;
+        m.max_mp_rate=1.16;
+        m.max_stamina_rate=1.13;
+        m.phys_attack_rate=1.08;
+        m.stamina_cost_rate=0.72;
+        let [caps,rest]=split_caps(m);
+        assert_eq!((caps.max_mp_rate,caps.max_stamina_rate),(1.16,1.13));
+        assert_eq!((rest.max_mp_rate,rest.max_stamina_rate),(1.0,1.0));
+        assert_eq!((rest.phys_attack_rate,rest.stamina_cost_rate),(1.08,0.72));
+        assert_eq!((caps.phys_attack_rate,caps.stamina_cost_rate),(1.0,1.0));
+        assert!(split_caps(Modifiers::NEUTRAL).iter().all(Modifiers::is_neutral));
     }
-    let Some(free) = SLOTS.into_iter().find(|id| !present.contains(id)) else {
-        for id in SLOTS {
-            if present.contains(&id) {
-                chr.remove_speffect(id);
-            }
-        }
-        return;
+}
+
+fn split_caps(mut m: Modifiers) -> [Modifiers; 2] {
+    let caps = Modifiers {
+        max_hp_rate: std::mem::replace(&mut m.max_hp_rate, 1.0),
+        max_mp_rate: std::mem::replace(&mut m.max_mp_rate, 1.0),
+        max_stamina_rate: std::mem::replace(&mut m.max_stamina_rate, 1.0),
+        equip_weight_rate: std::mem::replace(&mut m.equip_weight_rate, 1.0),
+        ..Modifiers::NEUTRAL
     };
-    let Some(row) = params.get_mut::<SpEffectParam>(free as u32) else { return };
-    write_row(row, &m);
-    for id in SLOTS {
-        if id != free && present.contains(&id) {
-            chr.remove_speffect(id);
+    [caps, m]
+}
+
+pub fn sync(chr: &mut ChrIns, active: bool, m: Modifiers) {
+    let mut present = [false; 2];
+    for entry in chr.special_effect.entries() {
+        if let Some(i) = SLOTS.iter().position(|&id| id == entry.param_id) {
+            present[i] = true;
         }
     }
-    chr.apply_speffect(free, false);
+    for ((id, applied), effect) in SLOTS.into_iter().zip(present).zip(split_caps(m)) {
+        if !active || effect.is_neutral() {
+            if applied { chr.remove_speffect(id); }
+            continue;
+        }
+        let Ok(params) = (unsafe { SoloParamRepository::instance_mut() }) else { continue };
+        let Some(row) = params.get::<SpEffectParam>(id as u32) else { continue };
+        if applied && matches_row(row, &effect) { continue; }
+        if applied { chr.remove_speffect(id); }
+        let Some(row) = params.get_mut::<SpEffectParam>(id as u32) else { continue };
+        write_row(row, &effect);
+        chr.apply_speffect(id, false);
+        if id == SLOTS[0] && !eq_f(effect.equip_weight_rate, 1.0) {
+            super::log_repeating(format!("TOWER_INSCRIPTION load_limit multiplier={:.3} reapplied={applied}", effect.equip_weight_rate));
+        }
+    }
 }
