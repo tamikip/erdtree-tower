@@ -90,6 +90,7 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     }
 }
 
+fn has_observer(observer:usize,deadeye:usize)->bool {observer!=0||deadeye!=0}
 unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
     // HansFix 失衡保底：玩家打中敌人时记下目标和那一刻的失衡值（stance_floor 下一帧补到至少 1 点）
     if module!=0&&packet!=0&&hp>0&&attacker!=0 {
@@ -101,14 +102,14 @@ unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
         }
     }
     let (observer,deadeye)=(OBSERVER.load(Ordering::Acquire),DEADEYE_OBSERVER.load(Ordering::Acquire));
-    if observer==0&&deadeye==0||module==0||packet==0||hp<=0||attacker==0 {return;}
+    if module==0||packet==0||hp<=0 {return;}
     let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
     let Some(chr)=(unsafe {target.as_ref()}) else{return};
     let damage=hp.saturating_sub(chr.modules.data.hp);
     if damage<=0 {return;}
     let attacker_handle=if attacker==0 {None}else{Some(unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()})};
     let _=std::panic::catch_unwind(||super::plugin_host::on_damage_hit(chr.field_ins_handle,attacker_handle,damage,hp));
-    if observer==0||attacker_handle.is_none() {return;}
+    if attacker_handle.is_none()||!has_observer(observer,deadeye) {return;}
     let hit=Hit{attacker:attacker_handle,
         target:chr.field_ins_handle,target_address:target as usize,hp_before:hp,damage,
         power:unsafe {(packet as *const [f32;5]).read_unaligned()},
@@ -193,6 +194,13 @@ pub unsafe fn install()->Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deadeye_observes_hits_without_a_leech_tracker() {
+        assert!(has_observer(0,1));
+        assert!(has_observer(1,0));
+        assert!(has_observer(1,1));
+        assert!(!has_observer(0,0));
+    }
     #[test]
     fn mixed_percent_and_invalid_channels_never_become_pure() {
         for i in 0..5 {

@@ -152,10 +152,12 @@ fn set_y(physics:&mut eldenring::cs::CSChrPhysicsModule,y:f32) {
     physics.position.1=y;physics.last_update_position=physics.position;physics.chr_proxy_pos_update_requested=true;
 }
 
-pub fn tick(world:&mut WorldChrMan,run:Option<&Run>) {
+pub fn tick(world:&mut WorldChrMan,run:Option<&Run>)->Vec<(eldenring::cs::FieldInsHandle,i32)> {
     let (on,dashing)=tick_player(world.main_player.as_mut().map(|p|&mut **p),run);
-    super::deadeye_mark::tick(world,on,dashing);
+    let mut fallback=Vec::new();
+    super::deadeye_mark::tick(world,on,dashing,&mut fallback);
     super::deadeye_mark::set_hud_eyes(on.then(||eyes(run)));
+    fallback
 }
 /// 返回 (在死瞳的旅程里, 这一帧在放死瞳标记)
 fn tick_player(mut player:Option<&mut PlayerIns>,run:Option<&Run>)->(bool,bool) {

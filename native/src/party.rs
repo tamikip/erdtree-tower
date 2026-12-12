@@ -975,7 +975,7 @@ impl Link {
             if let Some(run)=run {
                 let mut report=Report::new(run,self.epoch,self.arrived,self.bound,alive);
                 report.dance=self.event.dance;
-                if !self.host() && run.class==erdtree_tower::Class::Astrologer && matches!(run.phase,erdtree_tower::Phase::Combat{..}) {
+                if !self.host() && matches!(run.class,erdtree_tower::Class::Astrologer|erdtree_tower::Class::DeadEye) && matches!(run.phase,erdtree_tower::Phase::Combat{..}) {
                     report.star_bursts=self.event.star_requests.iter().copied().collect();
                 }
                 report.pause_saved=self.event.pause.ticket.filter(|_|self.event.pause.saved);

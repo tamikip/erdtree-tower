@@ -107,8 +107,8 @@ struct Contact {key:u64,at:Instant,dash:u32,npc:i32,model:u32,hp:i32,max_hp:i32,
 static STATE:Mutex<Option<State>>=Mutex::new(None);
 /// 伤害观察（游戏线程的扣血函数里）记下的命中，tick 里处理
 /// 一下命中：目标、攻击者（句柄键）、伤害、行为编号
-struct HitRecord {target:FieldInsHandle,attacker:Option<u64>,damage:i32,behavior:i32}
-impl HitRecord {fn of(hit:&super::damage::Hit,damage:i32)->Self {Self{target:hit.target,attacker:hit.attacker.as_ref().map(key),damage,behavior:hit.behavior}}}
+struct HitRecord {target:FieldInsHandle,attacker:Option<u64>,damage:i32,behavior:i32,atk:i32}
+impl HitRecord {fn of(hit:&super::damage::Hit,damage:i32)->Self {Self{target:hit.target,attacker:hit.attacker.as_ref().map(key),damage,behavior:hit.behavior,atk:hit.atk}}}
 static HITS:Mutex<Vec<HitRecord>>=Mutex::new(Vec::new());
 /// 本局新得的瞳（runtime 取走记进旅程）
 static EYE_GAINS:AtomicU32=AtomicU32::new(0);
@@ -189,6 +189,7 @@ fn foes(world:&WorldChrMan)->Vec<Foe> {
 fn put_f32s(data:&mut [u8;0x110],offset:usize,v:[f32;4]) {for (i,x) in v.into_iter().enumerate() {data[offset+i*4..offset+i*4+4].copy_from_slice(&x.to_le_bytes());}}
 /// 在敌人身上生成一个本机的弹体（行为编号）
 /// 生成数据的模板：本机射过箭就有；存到 runtime 文件夹，下次开游戏没射箭也能用
+const MISSING_TEMPLATE:i32=-200;
 fn template_path()->std::path::PathBuf {crate::LOG_PATH.with_file_name("deadeye-spawn-template.bin")}
 fn keep_template(state:&mut State) {
     let current=TEMPLATE.lock().ok().and_then(|t|*t);
@@ -214,7 +215,7 @@ fn sanitize(data:&mut [u8;0x110]) {
 }
 fn spawn_at(owner:&FieldInsHandle,behavior:i32,target:&FieldInsHandle,at:[f32;3],from:[f32;3])->Result<(),i32> {
     // 没有模板就不生成（自己拼的生成数据缺字段，可能让游戏崩溃）
-    let Some(mut data)=TEMPLATE.lock().ok().and_then(|t|*t) else{return Err(-200)};
+    let Some(mut data)=TEMPLATE.lock().ok().and_then(|t|*t) else{return Err(MISSING_TEMPLATE)};
     sanitize(&mut data);
     data[0..8].copy_from_slice(&key(owner).to_le_bytes());
     data[0x08..0x0c].copy_from_slice(&behavior.to_le_bytes());
@@ -244,8 +245,9 @@ static DAGGER_POWER:AtomicU32=AtomicU32::new(0);
 const SPHERE_TIMES:f32=0.45;
 const SPHERE_ATKS:std::ops::RangeInclusive<i32>=300_408_905..=300_408_907;
 /// 伤害过滤里（deadeye_embers::filter 开头）：死瞳标记接触（匕首面板 ×2）与命定之瞳斩击球（×0.45）按目标攻击力换算伤害
+fn is_contact(behavior:i32,atk:i32)->bool {behavior==CONTACT_BEHAVIOR||atk==CONTACT_ATK as i32}
 pub fn contact_scale(hit:&super::damage::Hit,damage:f32)->f32 {
-    let (times,what)=if hit.behavior==CONTACT_BEHAVIOR {(CONTACT_TIMES,"contact")}
+    let (times,what)=if is_contact(hit.behavior,hit.atk) {(CONTACT_TIMES,"contact")}
         else if hit.behavior==DOOM_SPHERE||SPHERE_ATKS.contains(&hit.atk) {(SPHERE_TIMES,"sphere")} else {return damage};
     let target=f32::from_bits(DAGGER_POWER.load(Ordering::Relaxed))*times;
     let power:f32=hit.power.iter().map(|p|p.max(0.0)).sum();
@@ -395,7 +397,7 @@ impl State {
 }
 
 /// 每帧（死瞳的旅程里）：dashing = 这一帧在放死瞳标记
-pub fn tick(world:&mut WorldChrMan,on:bool,dashing:bool) {
+pub fn tick(world:&mut WorldChrMan,on:bool,dashing:bool,fallback:&mut Vec<(FieldInsHandle,i32)>) {
     super::damage::set_deadeye_observer(on.then_some(observe as super::damage::Observer));
     OBSERVING.store(on,Ordering::Relaxed);
     let Ok(mut guard)=STATE.try_lock() else{return};
@@ -409,7 +411,7 @@ pub fn tick(world:&mut WorldChrMan,on:bool,dashing:bool) {
         .chain(world.summon_buddy_chr_set.characters().map(|c|key(&c.field_ins_handle))).collect();
     let frame=Frame{now,me,origin,foes:foes(world),friends};
     let mut detonated=Vec::new();
-    dash_contacts(state,world,&frame,dashing,&mut detonated);
+    dash_contacts(state,world,&frame,dashing,&mut detonated,fallback);
     take_hits(state,&frame,&mut detonated);
     // 生命比例同步：敌人已损失的生命比例也算进度
     for m in &mut state.marks {
@@ -436,6 +438,8 @@ pub fn tick(world:&mut WorldChrMan,on:bool,dashing:bool) {
 }
 /// 离开死瞳的旅程：摘掉所有标记，清掉记录
 fn leave(state:&mut State,world:&mut WorldChrMan) {
+    state.pending_contacts.clear();
+    state.was_dashing=false;
     if !state.marks.is_empty()||!state.arrows.is_empty() {
         for m in std::mem::take(&mut state.marks) {if let Some(chr)=world.chr_ins_by_handle_mut(&m.handle) {chr.remove_speffect(MARK_EFFECT);}}
         state.blasts.clear();state.fillings.clear();state.arrows.clear();
@@ -446,28 +450,48 @@ fn leave(state:&mut State,world:&mut WorldChrMan) {
     if let Ok(mut m)=MARKED.lock() {m.clear();}
     if let Ok(mut d)=DEFERRED.lock() {d.clear();}
 }
+fn missing_contact_damage(result:Result<(),i32>,power:f32)->Option<i32> {
+    if result!=Err(MISSING_TEMPLATE)||!power.is_finite()||power<=0.0 {return None;}
+    Some((power*CONTACT_TIMES).round().clamp(1.0,65535.0) as i32)
+}
 /// 冲刺碰到的敌人：生成接触弹体（伤害）+ 挂标记（按「中」积累点数）
-fn dash_contacts(state:&mut State,world:&mut WorldChrMan,frame:&Frame,dashing:bool,detonated:&mut Vec<FieldInsHandle>) {
-    if dashing&&!state.was_dashing {state.dash_hits.clear();state.dash_no+=1;}
+fn dash_contacts(state:&mut State,world:&mut WorldChrMan,frame:&Frame,dashing:bool,detonated:&mut Vec<FieldInsHandle>,fallback:&mut Vec<(FieldInsHandle,i32)>) {
+    if dashing&&!state.was_dashing {
+        state.dash_hits.clear();
+        state.dash_no+=1;
+        super::sfx::play("deadeye-dash");
+    }
     state.was_dashing=dashing;
     if !dashing {return;}
     let (now,origin)=(frame.now,frame.origin);
     let mut contacts=Vec::new();
     for foe in &frame.foes {
-        if state.dash_hits.contains(&key(&foe.handle)) {continue;}
+        if foe.no_hit||state.dash_hits.contains(&key(&foe.handle)) {continue;}
         let horizontal=((foe.pos[0]-origin[0]).powi(2)+(foe.pos[2]-origin[2]).powi(2)).sqrt();
         let dy=origin[1]-foe.pos[1];
-        if horizontal<=foe.radius+1.0&&dy>-1.0&&dy<foe.height+0.5 {state.dash_hits.push(key(&foe.handle));contacts.push(*foe);}
+        if horizontal<=foe.radius+1.0&&dy>-1.0&&dy<foe.height+0.5 {contacts.push(*foe);}
     }
     for foe in contacts {
+        if world.chr_ins_by_handle(&foe.handle).is_none_or(|chr|chr.chr_flags1c5.is_invincible()) {continue;}
+        state.dash_hits.push(key(&foe.handle));
         let r=spawn_at(&frame.me,CONTACT_BEHAVIOR,&foe.handle,foe.center,origin);
         let dist=((foe.pos[0]-origin[0]).powi(2)+(foe.pos[1]-origin[1]).powi(2)+(foe.pos[2]-origin[2]).powi(2)).sqrt();
         state.contact_total+=1;
-        state.pending_contacts.push(Contact{key:key(&foe.handle),at:now,dash:state.dash_no,npc:foe.npc,model:foe.model,hp:foe.hp,max_hp:foe.max_hp,dist,no_hit:foe.no_hit,spawn:format!("{r:?}")});
+        if r!=Err(MISSING_TEMPLATE) {state.pending_contacts.push(Contact{key:key(&foe.handle),at:now,dash:state.dash_no,npc:foe.npc,model:foe.model,hp:foe.hp,max_hp:foe.max_hp,dist,no_hit:foe.no_hit,spawn:format!("{r:?}")});}
         let rank=foe.rank;
         let fresh=!state.marks.iter().any(|m|m.handle==foe.handle);
         if fresh {state.marks.push(Mark{handle:foe.handle,points:0.0,max:mark_cap(rank),lost:0.0,until:now,center:foe.center,gauges:foe.gauges,rank,max_hp:foe.max_hp,held:0.0});}
         let m=state.marks.iter_mut().find(|m|m.handle==foe.handle).unwrap();
+        // No native shot exists on a fresh install until the first arrow is fired.
+        // Never compensate a delayed native hit or a transient engine error.
+        if let Some(amount)=missing_contact_damage(r,f32::from_bits(DAGGER_POWER.load(Ordering::Relaxed))) {
+            if SILENT.load(Ordering::Relaxed) {
+                m.held+=amount as f32;
+            }else{
+                fallback.push((foe.handle,amount));
+            }
+            super::log(format!("DEADEYE_CONTACT_FALLBACK npc={} damage={amount} spawn={r:?}",foe.npc));
+        }
         // 战技本身按「中」积累点数（第一下就算）；再标只刷新时间，不清零
         m.until=now+MARK_TIME;m.points+=impact_points(CONTACT_LEVEL);
         let progress=m.progress();
@@ -483,14 +507,15 @@ fn take_hits(state:&mut State,frame:&Frame,detonated:&mut Vec<FieldInsHandle>) {
     }
     let hits=HITS.lock().map(|mut h|std::mem::take(&mut *h)).unwrap_or_default();
     let stage_hit=super::deadeye::stage_shot_within(STAGE_HIT_WINDOW);
-    for HitRecord{target:handle,attacker,damage,behavior} in hits {
+    for HitRecord{target:handle,attacker,damage,behavior,atk} in hits {
         let target=key(&handle);
         let ours=attacker.is_some_and(|a|frame.friends.contains(&a));
-        // 刚生成过接触弹体、还在等它打中的敌人：这一下就是死瞳标记本身（生成时已经按「中」加过点数）
-        // （敌人动作模组里的「最后受到的攻击编号」实测一直是 99999，认不出是哪种攻击）
-        if let Some(p)=state.pending_contacts.iter().position(|c|c.key==target) {
-            let c=state.pending_contacts.remove(p);
-            state.note(format!("DEADEYE_CONTACT 第{}次标记 敌人 c{:04} npc={} 伤害 {damage}{}",c.dash,c.model,c.npc,if ours {""} else {"（攻击者不是我方）"}));
+        // A teammate or a delayed arrow can hit the same enemy before the dash does.
+        if is_contact(behavior,atk) {
+            if attacker==Some(key(&frame.me))&&let Some(p)=state.pending_contacts.iter().position(|c|c.key==target) {
+                let c=state.pending_contacts.remove(p);
+                state.note(format!("DEADEYE_CONTACT 第{}次标记 敌人 c{:04} npc={} 伤害 {damage}",c.dash,c.model,c.npc));
+            }
             continue;
         }
         if !ours {continue;}
@@ -826,6 +851,17 @@ pub fn draw(ui:&hudhook::imgui::Ui,icon:&mut dyn FnMut(u32)->Option<hudhook::img
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dash_contact_requires_its_own_attack_and_never_pays_twice() {
+        assert!(is_contact(CONTACT_BEHAVIOR,-1));
+        assert!(is_contact(-1,CONTACT_ATK as i32));
+        assert!(!is_contact(105000300,109300));
+        assert!(!is_contact(DETONATE_BEHAVIOR,109991));
+        assert_eq!(missing_contact_damage(Err(-200),137.0),Some(274));
+        assert_eq!(missing_contact_damage(Ok(()),137.0),None);
+        assert_eq!(missing_contact_damage(Err(-101),137.0),None);
+        assert_eq!(missing_contact_damage(Err(-200),f32::NAN),None);
+    }
     #[test]
     fn mark_numbers_follow_the_design() {
         assert_eq!(mark_cap(0),15.0);assert_eq!(mark_cap(1),15.0);assert_eq!(mark_cap(2),8.0);assert_eq!(mark_cap(3),6.0);

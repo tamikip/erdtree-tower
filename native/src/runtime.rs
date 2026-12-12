@@ -2057,7 +2057,21 @@ fn tick_locked() {
             }
         }
         // HansFix 死瞳：射击动作替换、拉弓阶段、大弓战技行开关（旅程外也要跑一次，用来还原）
-        super::deadeye::tick(world,run);
+        let contacts=super::deadeye::tick(world,run);
+        for (handle,amount) in contacts {
+            if let Some(link)=runtime.party.as_mut().filter(|p|!p.host()) {
+                if link.fighting&&!link.victory&&!link.defeated&&let Some(r)=run
+                    &&let Phase::Combat{id}=r.phase
+                    &&let Ok(ids)=super::enemies::map_entities(&super::enemies::node_roster(r,id))
+                    &&let Some(chr)=world.chr_ins_by_handle(&handle)
+                    &&let Some(slot)=ids.iter().position(|&id|id==chr.event_entity_id) {
+                    enqueue_burst(&mut link.event.star_requests,slot as u8,amount);
+                }
+            } else if (!in_party||runtime.party.as_ref().is_some_and(|p|p.host()))
+                && let Some(chr)=world.chr_ins_by_handle_mut(&handle) {
+                chr.modules.data.hp=chr.modules.data.hp.saturating_sub(amount).max(0);
+            }
+        }
         // HansFix 死瞳的卢恩：一关 = 一个房间（加载完、站在房间的地块里）
         let deadeye=run.is_some_and(|r|r.class==erdtree_tower::Class::DeadEye);
         let room=run.filter(|_|deadeye).and_then(|r|runtime.room.as_ref().filter(|room|!room.view.loading).map(|room|(r.seed,r.act,room.node,room.block,room.entered)));
@@ -3967,6 +3981,11 @@ fn member_combat(state:&mut Runtime,world:&mut WorldChrMan) {
     }
     if member_fighting(state) {member_embers(state,world);}
 }
+fn enqueue_burst(requests:&mut std::collections::VecDeque<erdtree_tower::party_game::StarBurst>,slot:u8,amount:i32) {
+    let sequence=requests.back().map_or(1,|b|b.sequence.saturating_add(1));
+    if requests.len()==erdtree_tower::embers::STRIKE_WINDOW {requests.pop_front();}
+    requests.push_back(erdtree_tower::party_game::StarBurst{sequence,slot,amount});
+}
 /// 联机成员的余烬（见 member_combat）
 fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     let Some(run)=state.view.run.as_ref() else{return};
@@ -3994,9 +4013,7 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         let requests=&mut link.event.star_requests;
         super::starsurge::fight(world,&foes,true,Some(&mut |h,amount| {
             if let Some((_,_,slot))=foes.iter().find(|f|f.0==h) {
-                let sequence=requests.back().map_or(1,|b|b.sequence.saturating_add(1));
-                if requests.len()==erdtree_tower::embers::STRIKE_WINDOW {requests.pop_front();}
-                requests.push_back(erdtree_tower::party_game::StarBurst{sequence,slot:*slot,amount});
+                enqueue_burst(requests,*slot,amount);
             }
         }));
     }
