@@ -162,7 +162,25 @@ static CHAIN_OWNER:AtomicUsize=AtomicUsize::new(0);
 static CRITICAL_PENDING:AtomicBool=AtomicBool::new(false);
 static CRITICAL_HOOK_READY:AtomicBool=AtomicBool::new(false);
 fn own_critical(owner:usize,source:usize,effect:i32)->bool {owner!=0&&source==owner&&effect==350501}
+// 余裕独立收取处决事件，不消费余烬的 CRITICAL_PENDING。
+#[derive(Default)]
+struct ComposureListener {owner:AtomicUsize,pending:AtomicUsize}
+static COMPOSURE:ComposureListener=ComposureListener{owner:AtomicUsize::new(0),pending:AtomicUsize::new(0)};
+impl ComposureListener {
+    fn record(&self,source:usize,effect:i32){
+        if effect==350501&&own_critical(self.owner.load(Ordering::Acquire),source,effect){
+            self.pending.store(source,Ordering::Release);
+        }
+    }
+    fn poll(&self,owner:usize)->bool{
+        let previous=self.owner.swap(owner,Ordering::AcqRel);
+        let pending=self.pending.swap(0,Ordering::AcqRel);
+        owner!=0&&owner==previous&&pending==owner
+    }
+}
+pub fn composure_critical(owner:usize)->bool{COMPOSURE.poll(owner)}
 unsafe extern "C" fn observe_native_critical(target:usize,effect:i32,source:usize) {
+    COMPOSURE.record(source,effect);
     if own_critical(CHAIN_OWNER.load(Ordering::Relaxed),source,effect){CRITICAL_PENDING.store(true,Ordering::Release);}
     super::capture::observe_hit(target,effect,source);
 }
@@ -1213,6 +1231,23 @@ fn critical_marker_counts_once_per_execution_not_per_damage_stage() {
     assert!(!edge.observe(false,true));assert!(!edge.observe(true,true));
     assert!(!edge.observe(true,false));assert!(!edge.observe(false,false));assert!(!edge.observe(false,false));
     assert!(edge.observe(true,true));
+}
+#[test]
+fn composure_marker_is_independent_and_clears_on_unequip() {
+    let listener=ComposureListener::default();
+    assert!(!listener.poll(100));
+    listener.record(200,350501);
+    listener.record(100,350500);
+    assert!(!listener.poll(100));
+    listener.record(100,350501);
+    listener.record(200,350501);
+    assert!(listener.poll(100));
+    assert!(!listener.poll(100));
+    listener.record(100,350501);
+    assert!(!listener.poll(0));
+    assert!(!listener.poll(100));
+    listener.record(100,350501);
+    assert!(!listener.poll(200));
 }
 #[test]
 fn critical_listener_rejects_other_players_and_noncritical_effects() {

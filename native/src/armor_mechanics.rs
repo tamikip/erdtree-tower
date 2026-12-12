@@ -77,6 +77,31 @@ enum PendingPulse {
 }
 
 #[derive(Default)]
+struct Composure {
+    marked:bool,
+    guard:bool,
+    active:bool,
+    paid_at:Option<Instant>,
+}
+impl Composure {
+    fn observe(&mut self,now:Instant,marked:bool,guard:bool,throwing:bool)->Option<&'static str>{
+        // 同一处决的多段伤害、无敌标记与最后一击可能相差数帧。
+        if !self.active&&self.paid_at.is_some_and(|at|now.duration_since(at)>Duration::from_millis(350)){
+            self.paid_at=None;
+        }
+        self.marked|=marked;
+        self.guard|=guard;
+        self.active=guard||throwing;
+        if self.active{return None;}
+        let native=std::mem::take(&mut self.marked);
+        let fallback=std::mem::take(&mut self.guard);
+        if !native&&!fallback{return None;}
+        if self.paid_at.replace(now).is_some(){return None;}
+        Some(if native{"native"}else{"guard"})
+    }
+}
+
+#[derive(Default)]
 struct State {
     owner: Option<FieldInsHandle>,
     /// 本模块挂在玩家身上的特效
@@ -88,6 +113,7 @@ struct State {
     prev_attacking: bool,
     quiet_since: Option<Instant>,
     crit: bool,
+    composure: Composure,
     execute_until: Option<Instant>,
     zanshin: Option<(Instant, u8)>,
     zanshin_swinging: bool,
@@ -254,6 +280,7 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
     let now = Instant::now();
     let Some(player) = world.main_player.as_mut() else {
         LOCAL_OWNER.store(0, Ordering::Relaxed);
+        super::embers::composure_critical(0);
         SPELL_BULLET_SEEN.store(false, Ordering::Relaxed);
         with(|s| {
             s.applied.clear();
@@ -285,6 +312,10 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
     let cast_button = input.magic_r() || input.magic_l() || input.magic_r2() || input.magic_l2();
     let charging = player.chr_ins.special_effect.entries().any(|e| e.param_id == CHARGE_EFFECT);
     let crit_now = player.chr_ins.modules.action_flag.action_modifiers_flags.invincible_during_throw_attacker();
+    let composure=tiers.get(&ArmorPrefix::Composure).copied().filter(|_|alive);
+    let marked=super::embers::composure_critical(if composure.is_some(){std::ptr::from_ref(&player.chr_ins) as usize}else{0});
+    let throwing=composure.is_some()&&unsafe{std::ptr::addr_of!(player.chr_ins.modules.throw.throw_node.throw_state).cast::<u32>().read()}==3;
+    let mut composure_proc=None;
     let present: HashSet<i32> = player.chr_ins.special_effect.entries().map(|e| e.param_id).collect();
     let pos = { let p = player.chr_ins.modules.physics.position; [p.0, p.1, p.2] };
     let gesture_now = if tiers.contains_key(&ArmorPrefix::Elegance) {
@@ -355,13 +386,16 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
         }
 
         // 致命一击：攻击方投技无敌标记的起落
-        if s.crit && !crit_now {
-            if t(ArmorPrefix::Execute).is_some() { s.execute_until = Some(now + EXECUTE_WINDOW); }
-            if let Some(tr) = t(ArmorPrefix::Composure) {
+        if s.crit && !crit_now && t(ArmorPrefix::Execute).is_some() { s.execute_until = Some(now + EXECUTE_WINDOW); }
+        if let Some(tr)=composure {
+            if let Some(source)=s.composure.observe(now,marked,crit_now,throwing) {
+                composure_proc=Some((tr,source));
                 add_stamina += ArmorPrefix::Composure.value(tr) as i32;
                 add_fp += ArmorPrefix::Composure.value2(tr) as i32;
                 heal_hp += (max_hp as f32 * ArmorPrefix::composure_hp(tr) / 100.0) as i32;
             }
+        } else {
+            s.composure=Composure::default();
         }
         s.crit = crit_now;
 
@@ -612,9 +646,14 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
         }
     });
     let data = &mut player.chr_ins.modules.data;
+    let before=(data.hp,data.fp,data.stamina);
     if alive && heal_hp > 0 { data.hp = (data.hp + heal_hp).min(data.max_hp); }
     if alive && add_fp > 0 { data.fp = (data.fp + add_fp).min(data.max_fp); }
     if alive && add_stamina > 0 { data.stamina = (data.stamina + add_stamina).min(data.max_stamina); }
+    if let Some((tier,source))=composure_proc {
+        logs.push(format!("composure tier={tier} source={source} frame_gain hp={} fp={} stamina={}",
+            data.hp-before.0,data.fp-before.1,data.stamina-before.2));
+    }
     for line in logs { super::log(format!("ARMOR_PREFIX {line}")); }
 }
 
@@ -898,6 +937,41 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
 mod tests {
     use super::*;
 
+    #[test]
+    fn composure_recovers_without_guard_and_deduplicates_both_sources() {
+        let start=Instant::now();
+        let mut edge=Composure::default();
+        let mut tick=|ms,marked,guard,throwing|edge.observe(start+Duration::from_millis(ms),marked,guard,throwing);
+        assert_eq!(tick(0,true,false,false),Some("native"));
+        assert_eq!(tick(32,true,false,false),None);
+        assert_eq!(tick(80,false,true,true),None);
+        assert_eq!(tick(1200,true,true,true),None);
+        assert_eq!(tick(1300,false,false,false),None);
+        assert_eq!(tick(1900,false,true,true),None);
+        assert_eq!(tick(2000,true,true,true),None);
+        assert_eq!(tick(2600,true,false,true),None);
+        assert_eq!(tick(2800,false,false,false),Some("native"));
+        assert_eq!(tick(2816,true,false,false),None);
+        assert_eq!(tick(3400,false,true,false),None);
+        assert_eq!(tick(3500,false,false,false),Some("guard"));
+        assert_eq!(tick(3516,true,false,false),None);
+        assert_eq!(tick(4500,false,false,true),None);
+        assert_eq!(tick(4800,false,false,false),None);
+    }
+
+    #[test]
+    fn composure_multiple_hits_and_separate_executions(){
+        let start=Instant::now();
+        let mut edge=Composure::default();
+        for i in 0..2 {
+            let at=start+Duration::from_secs(i*4);
+            for ms in [0,400,850,1430] {
+                assert_eq!(edge.observe(at+Duration::from_millis(ms),true,false,true),None);
+            }
+            assert_eq!(edge.observe(at+Duration::from_secs(2),false,false,false),Some("native"));
+            assert_eq!(edge.observe(at+Duration::from_millis(2016),false,false,false),None);
+        }
+    }
     #[test]
     fn row_ids_match_the_generated_manifest() {
         let manifest = include_str!("../../scene-assets/armor-prefix-rows.tsv");
