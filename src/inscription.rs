@@ -310,14 +310,14 @@ pub const TRAITS: [ClassTrait; 72] = [
     // ── 守誓骑士：举盾、防反、重甲 ──
     tr!(1, Vagabond, 1, Offense, "盾击余劲", "盾缘撞上敌甲的那一下，比剑刃更沉。", [Break(6)]),
     tr!(2, Vagabond, 1, Defense, "铁壁誓约", "在漫长的守城岁月中学会卸去利刃的锋芒。", [PhysTaken(-3)]),
-    tr!(3, Vagabond, 1, Utility, "行军口粮", "老兵总把圣杯瓶的露滴省着喝。", [Flask(5)]),
+    tr!(3, Vagabond, 1, Utility, "行军口粮", "老兵总把圣杯瓶的露滴省着喝。", [Flask(6)]),
     tr!(4, Vagabond, 2, Offense, "防反架势", "挡下一击，再还以更重的一击。", [PhysAtk(4)]),
     tr!(5, Vagabond, 2, Defense, "稳固架势", "盾面微斜三分，便能省去半数气力。", [Guard(-10)]),
     tr!(6, Vagabond, 2, Utility, "重甲行军", "百战骑士的肩甲早已与筋骨融为一体。", [Weight(10)]),
-    tr!(7, Vagabond, 3, Offense, "骑士冲锋", "披甲冲阵，连人带盾撞开敌阵。", [PhysAtk(4), Break(5)]),
+    tr!(7, Vagabond, 3, Offense, "骑士冲锋", "披甲冲阵，连人带盾撞开敌阵。", [PhysAtk(6), Break(5)]),
     tr!(8, Vagabond, 3, Defense, "不屈脊梁", "只要旗帜未倒，便绝不后退半步。", [Poise(-12)]),
     tr!(9, Vagabond, 3, Utility, "誓约之盾", "誓言化作看不见的护盾，挡下异界的火与雷。", [ElemTaken(-4)]),
-    tr!(10, Vagabond, 4, Ascension, "坩埚铁壁", "以坩埚之力硬化全身，刀剑难入。", [AllTaken(-7)]),
+    tr!(10, Vagabond, 4, Ascension, "坩埚铁壁", "以坩埚之力硬化全身，刀剑难入。", [AllTaken(-6)]),
     tr!(11, Vagabond, 4, Ascension, "守城宿将", "守住城门比攻破城门更需要血肉。", [MaxHp(12)]),
     tr!(12, Vagabond, 4, Ascension, "盾誓长存", "盾不离手，甲不离身。", [Guard(-25), MaxSt(8)]),
     // ── 狂战士：重武器、硬抗、狂血 ──
@@ -339,13 +339,13 @@ pub const TRAITS: [ClassTrait; 72] = [
     tr!(27, Samurai, 1, Utility, "暗袋盘缠", "游侠总会在暗袋里留好救急的盘缠。", [StartRunes(250)]),
     tr!(28, Samurai, 2, Offense, "居合精研", "刀未出鞘，战技已在心中成形。", [ArtsCost(-10)]),
     tr!(29, Samurai, 2, Defense, "疾风步履", "收刀入鞘的一瞬，气息已然归位。", [StCost(-5)]),
-    tr!(30, Samurai, 2, Utility, "猎手直觉", "洞悉猎物要害，也熟知战利品的去处。", [RuneGain(8)]),
-    tr!(31, Samurai, 3, Offense, "无形锋刃", "快到肉眼难辨的斩击，兼顾迅捷与致命。", [PhysAtk(5), StRecover(2)]),
+    tr!(30, Samurai, 2, Utility, "猎手直觉", "洞悉猎物要害，也熟知战利品的去处。", [RuneGain(6)]),
+    tr!(31, Samurai, 3, Offense, "无形锋刃", "快到肉眼难辨的斩击，兼顾迅捷与致命。", [PhysAtk(6), StRecover(2)]),
     tr!(32, Samurai, 3, Defense, "残影", "敌人砍中的，往往只是你留下的影子。", [PhysTaken(-4)]),
     tr!(33, Samurai, 3, Utility, "暗影行囊", "多一个暗袋，就多一分退路。", [StartRunes(500)]),
-    tr!(34, Samurai, 4, Ascension, "一闪", "一刀定胜负，没有第二次机会。", [PhysAtk(8)]),
+    tr!(34, Samurai, 4, Ascension, "一闪", "一刀定胜负，没有第二次机会。", [PhysAtk(10)]),
     tr!(35, Samurai, 4, Ascension, "疾风之影", "轻装如风，气息绵长。", [StRecover(8)]),
-    tr!(36, Samurai, 4, Ascension, "黑市门路", "认识对的人，价钱自然好商量。", [Shop(8), StartRunes(400)]),
+    tr!(36, Samurai, 4, Ascension, "黑市门路", "认识对的人，价钱自然好商量。", [Shop(10), StartRunes(400)]),
     // ── 星辉术士：辉石魔法、专注 ──
     tr!(37, Astrologer, 1, Offense, "辉石共鸣", "让每一缕辉石魔力都精准聚焦于杖尖。", [MagicAtk(3)]),
     tr!(38, Astrologer, 1, Defense, "星光护幕", "以微弱的星光织成常驻护幕。", [ElemTaken(-3)]),
@@ -353,7 +353,7 @@ pub const TRAITS: [ClassTrait; 72] = [
     tr!(40, Astrologer, 2, Offense, "星轨聚焦", "沿着星轨引导魔力，弹道便不再发散。", [MagicAtk(5)]),
     tr!(41, Astrologer, 2, Defense, "奥术屏障", "抵御异界元素的护幕又厚了一层。", [ElemTaken(-5)]),
     tr!(42, Astrologer, 2, Utility, "冥想吐纳", "咏唱时放缓呼吸，魔力便流失得更少。", [SpellCost(-6)]),
-    tr!(43, Astrologer, 3, Offense, "群星涌动", "群星的余辉也落在火与雷之上。", [MagicAtk(6), ElemAtk(3)]),
+    tr!(43, Astrologer, 3, Offense, "群星涌动", "群星的余辉也落在火与雷之上。", [MagicAtk(6), ElemAtk(6)]),
     tr!(44, Astrologer, 3, Defense, "辉石皮肤", "辉石粉尘渗进肌理，刀剑也难以深入。", [PhysTaken(-4)]),
     tr!(45, Astrologer, 3, Utility, "星象识海", "多铭记一道星轨，便多出一重破局之法。", [StartMemory(1)]),
     tr!(46, Astrologer, 4, Ascension, "满月之力", "借满月之力倾泻魔力。", [MagicAtk(10)]),
@@ -366,8 +366,8 @@ pub const TRAITS: [ClassTrait; 72] = [
     tr!(52, Prophet, 2, Offense, "雷霆祷言", "古龙的雷霆回应了你的祷词。", [ElemAtk(5)]),
     tr!(53, Prophet, 2, Defense, "律法之盾", "黄金律法拒斥一切污秽与诅咒。", [Resist(40)]),
     tr!(54, Prophet, 2, Utility, "祷文简诵", "熟极而流的祷文，无需多费心神。", [SpellCost(-6)]),
-    tr!(55, Prophet, 3, Offense, "双指之怒", "神谕的怒火也灼烧着你的兵刃。", [ElemAtk(6), PhysAtk(2)]),
-    tr!(56, Prophet, 3, Defense, "圣树庇护", "圣树的根须在血脉中扎下了生机。", [MaxHp(6)]),
+    tr!(55, Prophet, 3, Offense, "双指之怒", "神谕的怒火也灼烧着你的兵刃。", [ElemAtk(6), PhysAtk(6)]),
+    tr!(56, Prophet, 3, Defense, "圣树庇护", "圣树的根须在血脉中扎下了生机。", [MaxHp(7)]),
     tr!(57, Prophet, 3, Utility, "黄金弯弧", "随身珍藏一缕黄金律法的余光，随时唤醒大卢恩。", [StartArcs(1)]),
     tr!(58, Prophet, 4, Ascension, "癫火之誓", "癫火在掌心燃烧，却听从你的意志。", [ElemAtk(10)]),
     tr!(59, Prophet, 4, Ascension, "圣杯满溢", "每一口圣杯瓶都饱含赐福。", [Flask(15), FpFlask(15)]),
@@ -380,10 +380,10 @@ pub const TRAITS: [ClassTrait; 72] = [
     tr!(65, Confessor, 2, Defense, "灵界契约", "精神与体魄在契约中更加协调。", [MaxFp(6), MaxSt(4)]),
     tr!(66, Confessor, 2, Utility, "墓地行商", "亡者的遗物，总有人愿意出价。", [RuneGain(6)]),
     tr!(67, Confessor, 3, Offense, "英灵引导", "英灵在耳边低语，指引战技的时机。", [ArtsCost(-8), AllAtk(2)]),
-    tr!(68, Confessor, 3, Defense, "亡者之息", "与亡魂共处久了，生死的界线也变得模糊。", [MaxHp(5), ElemTaken(-3)]),
+    tr!(68, Confessor, 3, Defense, "亡者之息", "与亡魂共处久了，生死的界线也变得模糊。", [MaxHp(7), ElemTaken(-4)]),
     tr!(69, Confessor, 3, Utility, "灵灰行囊", "熟客总能拿到更好的价钱。", [Shop(6)]),
     tr!(70, Confessor, 4, Ascension, "唤魂者", "英灵与你同呼吸、共进退。", [AllAtk(6)]),
-    tr!(71, Confessor, 4, Ascension, "冥商之友", "冥界的商人认得你的脸。", [Shop(10), StartRunes(300)]),
+    tr!(71, Confessor, 4, Ascension, "冥商之友", "冥界的商人认得你的脸。", [Shop(10), StartRunes(400)]),
     tr!(72, Confessor, 4, Ascension, "魂火庇护", "魂火护身，邪祟难近。", [AllTaken(-6)]),
 ];
 
@@ -696,6 +696,25 @@ impl Inscriptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_tier_effects_match_across_classes() {
+        let mut seen = std::collections::HashMap::new();
+        for t in &TRAITS {
+            for &fx in t.fx {
+                let key = (t.tier, std::mem::discriminant(&fx));
+                if let Some((name, value)) = seen.insert(key, (t.name, fx)) {
+                    assert_eq!(value, fx, "tier {}: {name} / {}", t.tier, t.name);
+                }
+            }
+        }
+        for id in [18, 30, 66] {
+            let ins = Inscriptions {
+                learned_traits: vec![id], equipped_traits: vec![id], ..Default::default()
+            };
+            assert!((ins.modifiers().rune_gain_rate - 1.06).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn every_class_has_a_full_four_tier_tree() {
