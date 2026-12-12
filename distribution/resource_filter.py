@@ -9,6 +9,8 @@ EMBEDDED = frozenset({
 })
 
 BUILD_ONLY = frozenset({
+    'inscription-art/cores_process.py', 'inscription-art/great_runes_process.py',
+    'inscription-art/traits_slice.py',
     'heretical-rise-start.json', 'vanilla-talisman-quality.tsv',
     'affix-effect-remap.tsv', 'random-ashes.tsv', 'talisman-catalog.txt',
     'retired-spell-strip.json', 'reward-art/extra-icons.txt',
