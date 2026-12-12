@@ -51,6 +51,9 @@ function Copy-TowerSoloData([string]$PackageRoot, [string]$Runtime, [string]$Ext
     foreach ($file in Get-ChildItem -LiteralPath $PackageRoot -File -Filter 'tower-*') {
         if (!$file.Name.StartsWith('tower-', [StringComparison]::OrdinalIgnoreCase) -or $file.Extension -eq '.lock') {continue}
         if ($file.Extension -in @('.log','.party-award') -or $skip -contains $file.Name) {continue}
+        if ($file.Extension -eq '.v260-ready') {continue}
+        if ($file.Name -match '^(tower-\d+-\d+)\.(json|paused|autosave|pause-tmp|reconnect|reconnect-tmp|fp|fp-tmp|timer|affix-rolls|tmp|reset)$' -and
+            (Test-Path -LiteralPath (Join-Path $Runtime ($Matches[1]+'.v260-ready')))) {continue}
         $target = Join-Path $Runtime $file.Name
         if (Test-Path -LiteralPath $target) {continue}
         Copy-Item -LiteralPath $file.FullName -Destination $target

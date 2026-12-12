@@ -482,6 +482,7 @@ struct Runtime {
     view: View,
     command: Option<Action>,
     identity: Option<(u32, i32)>,
+    upgrade_checked: Option<(u32, i32)>,
     hub_failed: Option<((u32,i32),Instant)>,
     ashes_checked: Option<Instant>,
     /// 召唤师胜利后的一小段时间：召唤物离场后才变成“用掉”的骨灰也补回，而不是清理掉
@@ -578,6 +579,7 @@ fn fresh_runtime()->Runtime {
         view: initial_view(),
         command: None,
         identity: None,
+        upgrade_checked: None,
         hub_failed: None,
         ashes_checked: None,
         ash_guard: None,
@@ -2039,6 +2041,18 @@ fn tick_locked() {
         state.view.ready = false;
         return;
     };
+    if let Some(player)=world.main_player.as_ref().filter(|_|game.save_slot>=0) {
+        let owner=(unsafe {player.player_game_data.as_ref()}.character_id,game.save_slot);
+        if state.upgrade_checked!=Some(owner) {
+            if state.hub_failed.is_some_and(|(id,at)|id==owner&&at.elapsed()<Duration::from_secs(5)){return;}
+            if let Err(e)=super::upgrade::prepare(owner) {
+                state.hub_failed=Some((owner,Instant::now()));
+                report(&mut state,format!("旧旅程归档失败，已暂停读取：{e}"));
+                return;
+            }
+            state.upgrade_checked=Some(owner);
+        }
+    }
     {
         let runtime=&mut *state;
         let run=runtime.view.run.as_ref().filter(|_|game.save_slot>=0 && !game.warp_requested && !runtime.hub.as_ref().is_some_and(|h|h.active)

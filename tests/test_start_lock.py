@@ -21,6 +21,11 @@ class StartLockTests(unittest.TestCase):
             (root / 'tower-0-0.json').write_text('progress')
             (root / 'tower-0-1.json').write_text('old progress')
             (runtime / 'tower-0-1.json').write_text('current progress')
+            (runtime / 'tower-0-2.v260-ready').touch()
+            (root / 'tower-0-2.json').write_text('pre-upgrade run')
+            (root / 'tower-0-2.paused').write_text('pre-upgrade pause')
+            (root / 'tower-0-2.legacy').write_text('mastery')
+            (root / 'tower-0-0.v260-ready').touch()
             (root / 'tower-debug.enable').touch()
             (root / 'tower-lobby.json').write_text('private')
             fixture = root / 'migration.ps1'
@@ -32,7 +37,8 @@ try {Copy-TowerSoloData $PSScriptRoot (Join-Path $PSScriptRoot 'runtime') 'ertow
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((runtime / 'tower-0-0.json').read_text(), 'progress')
             self.assertEqual((runtime / 'tower-0-1.json').read_text(), 'current progress')
-            self.assertEqual(sorted(p.name for p in runtime.iterdir()), ['tower-0-0.json', 'tower-0-1.json'])
+            self.assertEqual((runtime / 'tower-0-2.legacy').read_text(), 'mastery')
+            self.assertEqual(sorted(p.name for p in runtime.iterdir()), ['tower-0-0.json', 'tower-0-1.json', 'tower-0-2.legacy', 'tower-0-2.v260-ready'])
 
     def test_two_launchers_cannot_start_the_same_package_and_lock_releases(self):
         script = Path(__file__).resolve().parents[1] / 'distribution/Start-Tower.ps1'

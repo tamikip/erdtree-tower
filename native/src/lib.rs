@@ -125,6 +125,7 @@ mod run_screen;
 mod runtime;
 mod party;
 mod chat;
+mod upgrade;
 mod reconnect;
 mod party_latency;
 mod travel;
