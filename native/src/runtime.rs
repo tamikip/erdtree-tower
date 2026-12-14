@@ -2540,7 +2540,7 @@ fn tick_locked() {
         let settled=state.room.as_ref().is_none_or(|r|!r.view.loading);
         if settled {if member {super::starsurge::fight_unsynced(world);}else{super::starsurge::fight(world,&[],state.party.is_some(),None);}}
         super::frost_shackle::observe(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::FrostShackle));
-        super::spirit_affixes::tick(world,&foes,!member);
+        super::spirit_affixes::tick(world,&foes,!member,|_| false);
         super::armor_mechanics::observe(world,&foes,!member);
         super::weapon_mechanics::observe(world,&foes,!member);
         super::dark_mechanics::observe_combat(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::Shatter),!member);
@@ -3879,6 +3879,10 @@ fn grant_feast(flasks:Option<&mut super::flasks::Flasks>,world:&mut WorldChrMan)
     }
 }
 /// 房主与单人的余烬结算一帧；联机时房主还执行成员发来的敌人侧效果
+fn pending_boss(pending:&Pending,slot:u8)->bool {
+    pending.foes.get(usize::from(slot)).is_some_and(|foe|
+        super::enemies::role(&foe.spec)==erdtree_tower::encounter::Role::Boss)
+}
 fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     let Some(pending)=state.pending.as_ref() else{return};
     let run=&pending.next_run;
@@ -3923,7 +3927,8 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         let frost=erdtree_tower::embers::Ember::FrostShackle;
         let enabled=embers.contains(&frost)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&frost));
         super::frost_shackle::observe(world,key,&foes,enabled);
-        super::spirit_affixes::tick(world,&foes,true);
+        super::spirit_affixes::tick(world,&foes,true,|slot|
+            state.pending.as_ref().is_some_and(|pending|pending_boss(pending,slot)));
         super::armor_mechanics::observe(world,&foes,true);
         super::weapon_mechanics::observe(world,&foes,true);
         let shatter=erdtree_tower::embers::Ember::Shatter;
@@ -4031,7 +4036,7 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     super::deadeye_mark::set_ranks(&foes);
     let key=(run.seed,run.act,id);
     if let Some(link)=state.party.as_ref(){super::frost_shackle::receive(world,key,&foes,&link.event.frost_shackles);}
-    super::spirit_affixes::tick(world,&foes,false);
+    super::spirit_affixes::tick(world,&foes,false,|_| false);
     super::armor_mechanics::observe(world,&foes,false);
     super::weapon_mechanics::observe(world,&foes,false);
     let keeper=run.ember_stacks.level(erdtree_tower::embers::Ember::SpiritKeeper);
