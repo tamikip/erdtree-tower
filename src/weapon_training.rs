@@ -40,8 +40,42 @@ impl Preference {
 }
 #[derive(Clone,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(default)]
-pub struct Training {pub selected:Option<u8>,pub level:u8,pub levels:Vec<Preference>,pub enabled:Vec<u8>}
+pub struct Training {
+    pub selected:Option<u8>,pub level:u8,pub levels:Vec<Preference>,pub enabled:Vec<u8>,
+    #[serde(skip_serializing_if="Vec::is_empty",deserialize_with="read_classes")]
+    pub by_class:Vec<(Class,Vec<u8>)>,
+}
+fn read_classes<'de,D:serde::Deserializer<'de>>(d:D)->Result<Vec<(Class,Vec<u8>)>,D::Error> {
+    let mut rows=Vec::new();
+    if let serde_json::Value::Array(entries)=serde_json::Value::deserialize(d)? {
+        for entry in entries {
+            if let Ok((class,mut kinds))=serde_json::from_value::<(Class,Vec<u8>)>(entry) {
+                if rows.iter().any(|(c,_)|*c==class){continue;}
+                kinds.retain(|k|known(*k));kinds.sort_unstable();kinds.dedup();
+                rows.push((class,kinds));
+            }
+        }
+    }
+    Ok(rows)
+}
 impl Training {
+    // A missing row inherits the old save's defaults. An empty row disables all preferences.
+    pub fn enabled_for(&self,class:Class)->&[u8] {
+        self.by_class.iter().find(|(c,_)|*c==class).map_or(&self.enabled,|(_,k)|k)
+    }
+    pub fn toggle_for(&mut self,class:Class,kind:u8)->Result<(),&'static str> {
+        if self.level_for(kind)==0{return Err("请先升级此类武器研习");}
+        let index=self.by_class.iter().position(|(c,_)|*c==class).unwrap_or_else(||{
+            self.by_class.push((class,self.enabled.clone()));self.by_class.len()-1
+        });
+        let kinds=&mut self.by_class[index].1;
+        if kinds.contains(&kind){kinds.retain(|k|*k!=kind);}else{kinds.push(kind);kinds.sort_unstable();}
+        Ok(())
+    }
+    pub fn preferences_for(&self,class:Class)->Vec<Preference> {
+        let enabled=self.enabled_for(class);
+        self.levels.iter().copied().filter(|p|enabled.contains(&p.kind)).collect()
+    }
     pub fn valid(&self)->bool {self.level<=5&&self.selected.is_none_or(known)&&valid_preferences(&self.levels)
         &&self.enabled.iter().enumerate().all(|(i,k)|known(*k)&&!self.enabled[..i].contains(k))}
     pub fn migrate(&mut self) {

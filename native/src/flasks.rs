@@ -15,7 +15,7 @@ pub struct Flasks {
     pending: Option<PendingGrant>,
 }
 
-fn capacity(_class:Class,bonus:u8,cut:[u8;2])->Result<[u8;2],String> {
+pub(crate) fn capacity(_class:Class,bonus:u8,cut:[u8;2])->Result<[u8;2],String> {
     if bonus>4||cut[0]>10||cut[1]>2 {return Err("圣杯容量增益无效".into());}
     let base=5+bonus;
     let red=base.saturating_sub(cut[0]);
@@ -181,6 +181,28 @@ fn write_targets(data:&mut PlayerGameData,targets:[(ItemId,u32);2])->Result<bool
     Ok(true)
 }
 
+fn usable_flask_entry(target:ItemId,actual:ItemId,quantity:u32)->bool {
+    target==actual && quantity>0
+}
+
+fn sync_flask_counts<'a>(
+    entries:impl Iterator<Item=&'a mut eldenring::cs::EquipInventoryDataListEntry>,
+    chosen:[*const eldenring::cs::EquipInventoryDataListEntry;2],targets:[(ItemId,u32);2],
+)->Result<(),String>{
+    let mut found=[None,None];
+    for entry in entries {
+        if let Some(i)=chosen.iter().position(|&ptr|std::ptr::eq(ptr,entry))
+            && usable_flask_entry(targets[i].0,entry.item_id,entry.quantity) {
+            found[i]=Some(entry);
+            if found.iter().all(Option::is_some){break;}
+        }
+    }
+    let [Some(red),Some(blue)]=found else{return Err("圣杯瓶条目发生变化，正在重新同步。".into())};
+    red.quantity=targets[0].1;
+    blue.quantity=targets[1].1;
+    Ok(())
+}
+
 fn finalize_targets(data:&mut PlayerGameData,targets:[(ItemId,u32);2])->Result<(),String> {
     let stones_before=super::smith::remaining(data);
     let quick_layout=data.equipment.equip_item_data.quick_slots.each_ref().map(flask_color);
@@ -195,18 +217,29 @@ fn finalize_targets(data:&mut PlayerGameData,targets:[(ItemId,u32);2])->Result<(
         for slot in obsolete.into_iter().rev(){unsafe{remove(inventory,slot,1);}}
     }
     let items = &mut data.equipment.equip_inventory_data.items_data;
-    for entry in items.items_mut() {
-        for (id,quantity) in targets {
-            if entry.item_id == id {
-                entry.quantity = quantity;
-            }
-        }
+    let mut slots=Vec::with_capacity(2);
+    let mut chosen=[std::ptr::null();2];
+    let mut needs_write=false;
+    for (i,(id,quantity)) in targets.into_iter().enumerate() {
+        let mapped=items.find_item_idx(id);
+        let entry=mapped.and_then(|i|items.entry_at_slot(i)?.as_option().map(|e|(i,e)));
+        let (index,entry)=if let Some(pair)=entry.filter(|(_,e)|usable_flask_entry(id,e.item_id,e.quantity)) {
+            pair
+        } else {
+            let actual=entry.map(|(_,e)|e.item_id.into_inner());
+            super::log_repeating(format!("FLASK_SLOT mismatch target={} mapped={mapped:?} actual={actual:?}",id.param_id()));
+            items.current_key_entries().iter().enumerate().map(|(i,e)|(i as u32,e))
+                .chain(items.normal_entries().iter().enumerate().map(|(i,e)|(items.key_items_capacity+i as u32,e)))
+                .find_map(|(i,e)|e.as_option().filter(|e|usable_flask_entry(id,e.item_id,e.quantity)).map(|e|(i,e)))
+                .ok_or("圣杯瓶条目尚未就绪")?
+        };
+        chosen[i]=std::ptr::from_ref(entry);
+        needs_write|=entry.quantity!=quantity;
+        slots.push(EquipDataItem{gaitem_handle:entry.gaitem_handle,index:index as i32});
     }
-    let mut slots=Vec::new();
-    for (id,_) in targets {
-        let entry=items.items().find(|e|e.item_id==id).ok_or("圣杯瓶条目尚未就绪")?;
-        let index=items.find_item_idx(id).ok_or("圣杯瓶快捷栏索引未就绪")? as i32;
-        slots.push(EquipDataItem{gaitem_handle:entry.gaitem_handle,index});
+    // items_mut 与上面的只读查找覆盖相同槽位。地址只在本次扫描中比较，不保存或解引用。
+    if needs_write {
+        sync_flask_counts(items.items_mut(),chosen,targets)?;
     }
     restore_flask_slots(&mut data.equipment.equip_item_data.quick_slots,&quick_layout,&slots);
     restore_flask_slots(&mut data.equipment.equip_item_data.pouch_slots,&pouch_layout,&slots);
@@ -414,6 +447,30 @@ mod tests {
         assert_eq!(camp_supply([1,2],[5,5],[0,3]),[1,5]);
         assert_eq!(camp_supply([4,4],[5,5],[3,0]),[5,4]);
         assert_eq!(camp_supply([4,4],[5,5],[0,3]),[4,5]);
+    }
+    #[test]
+    fn sparse_flasks_update_the_selected_instances_or_neither() {
+        use eldenring::cs::EquipInventoryDataListEntry;
+        let item=|id|EquipInventoryDataListEntry{item_id:goods(id),quantity:1,sort_id:9,
+            gaitem_handle:GaitemHandle::from_parts(id,GaitemCategory::Goods),is_new:false,pot_group:-1};
+        let mut bag=[Some(item(1001)),None,None,Some(item(1001)),None,Some(item(1051))];
+        let chosen=[3,5].map(|i|std::ptr::from_ref(bag[i].as_ref().unwrap()));
+        let targets=[(goods(1001),4),(goods(1051),5)];
+        assert!(sync_flask_counts(bag[..4].iter_mut().flatten(),chosen,targets).is_err());
+        assert_eq!(bag[3].as_ref().unwrap().quantity,1);
+        sync_flask_counts(bag.iter_mut().flatten(),chosen,targets).unwrap();
+        assert_eq!(bag.iter().flatten().map(|e|e.quantity).collect::<Vec<_>>(),[1,4,5]);
+        bag[5]=Some(item(110));
+        assert!(sync_flask_counts(bag.iter_mut().flatten(),chosen,targets).is_err());
+        assert_eq!(bag[5].as_ref().unwrap().quantity,1);
+    }
+    #[test]
+    fn flask_slot_rejects_a_glass_shard_or_an_empty_stack() {
+        for id in [1000,1001,1025,1050,1051,1075] {
+            assert!(!usable_flask_entry(goods(id),goods(10000),1));
+            assert!(!usable_flask_entry(goods(id),goods(id),0));
+            assert!(usable_flask_entry(goods(id),goods(id),1));
+        }
     }
     #[test]
     fn removed_flasks_do_not_survive_in_equipment_display_ids() {

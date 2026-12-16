@@ -68,11 +68,13 @@ pub fn tick(player:&mut PlayerIns) {
     let physics=&chr.modules.physics;
     let (y,falling,touching)=(physics.position.1,physics.is_falling,physics.is_touching_ground);
     let tae=chr.modules.action_request.action_request_queue.current_tae_id;
-    if GIVE_RUNE.swap(false,Ordering::AcqRel) {
+    let solo=crate::debug_menu::solo();
+    if GIVE_RUNE.swap(false,Ordering::AcqRel)&&solo {
         let r=super::items::give(&[((0x40000000|super::deadeye_rune::GOODS) as i32,1,-1)]);
         super::log(format!("DEADEYE_RUNE debug give: {r:?}"));
     }
     let _=with(|lab|{
+        if !solo {lab.eyes=0;}
         super::deadeye::DEBUG_EYES.store(if lab.eyes>0 {lab.eyes as i32} else {-1},Ordering::Relaxed);
         if weapons!=lab.held {lab.log(format!("DEADEYE_WEAPONS held={weapons:?}（参数编号, 动作类别）"));lab.held=weapons;}
         if anim!=lab.anim {

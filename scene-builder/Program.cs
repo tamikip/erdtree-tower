@@ -1,5 +1,16 @@
 using SoulsFormats;
 using System.Numerics;
+if(args.Length==4&&args[3]=="journey-menus") {
+    Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
+    DeadEyeAssets.PatchMenus(args[2],args[1]);return;
+}
+if(args.Length==4 && args[3]=="spirit-inscription-patch") {
+    SpiritInscriptionAssets.Patch(args[2],args[1]);return;
+}
+if(args.Length==4 && args[3]=="boss-bar-affixes") {
+    Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
+    AffixTextFix.PatchBarNames(args[2],args[1]);return;
+}
 if(args.Length==4 && args[3] is "ember-detail-icons" or "ember-detail-recipes"){
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     EmberDetailIcons.Build(args[0],args[2],args[1],args[3]=="ember-detail-recipes");return;
@@ -114,6 +125,10 @@ if(args.Length==4&&args[3]=="portal-minimal-patch") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     PortalArchAssets.Patch(args[0],args[2],args[1],true);return;
 }
+if(args.Length==4&&args[3]=="arena-loading-patch") {
+    Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
+    PartyPlacement.PatchLoading(args[2],args[1]);return;
+}
 if(args.Length==4&&args[3]=="radahn-visibility-patch") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     RadahnVisibility.Patch(args[2],args[1]);return;
@@ -196,6 +211,10 @@ if(args.Length==4&&args[3]=="flask-batch-text") {
 if(args.Length==4&&args[3]=="shop-supplies-patch") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     MerchantAssets.ExpandSupplies(args[2],args[1]);return;
+}
+if(args.Length==4&&args[3]=="shop-no-skill-patch") {
+    Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
+    MerchantAssets.ExpandNoSkill(args[2],args[1]);return;
 }
 if(args.Length==5&&args[3]=="english-theme") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));

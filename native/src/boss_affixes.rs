@@ -44,6 +44,21 @@ const BAR_MARKER_V5:i32=FIRST+101;
 const BAR_MARKER_V6:i32=FIRST+102;
 const BAR_MARKER_V7:i32=FIRST+103;
 static BAR_NAMES:std::sync::atomic::AtomicU8=std::sync::atomic::AtomicU8::new(0);
+#[test]
+fn destined_death_titles_require_the_same_marker_as_the_builder() {
+    assert!(include_str!("../../scene-builder/BossBarNames.cs").contains(&format!("BarMarkerV7={BAR_MARKER_V7}")));
+    for combo in erdtree_tower::boss_affixes::combos().iter().filter(|c|c.contains(&Affix::DestinedDeath)) {
+        for i in 0..super::enemies::boss_name_count() as i32 {
+            let base=super::enemies::BOSS_NAME_FIRST;
+            assert!(erdtree_tower::boss_affixes::bar_name(combo,base+i,base).is_some());
+        }
+        for i in 0..super::enemies::pool_name_count() as i32 {
+            let base=super::enemies::POOL_NAME_FIRST;
+            assert!(erdtree_tower::boss_affixes::pool_bar_name(combo,base+i,base).is_some());
+        }
+    }
+}
+
 /// 名称资源版本：1 最早组合，2 扩展组合，3 追加 Boss，4 精英，5 适应，6 预算调整新增组合（260..），7 命定之死的
 fn bar_names_version()->u8 {
     let known=BAR_NAMES.load(std::sync::atomic::Ordering::Relaxed);

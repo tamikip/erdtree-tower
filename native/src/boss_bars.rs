@@ -51,8 +51,65 @@ fn bind(entry:&mut eldenring::cs::BossHealthDisplayEntry,desired:Option<(i32,eld
         entry.fmg_id=-1;entry.field_ins_handle.selector.0=u32::MAX;entry.damage_taken=0;
     }
 }
+const HP_CAP:u32=524_287;
+
+fn trim_overflow(max_hp:i32,hp:u32,uncapped:&mut u32,grey:&mut u32)->bool {
+    // 只去除引擎血量封顶产生的差额，保留命定之死等真实的上限削减。
+    if max_hp!=HP_CAP as i32 || hp>HP_CAP || *uncapped<=HP_CAP || *grey!=*uncapped-HP_CAP {
+        return false;
+    }
+    *uncapped=HP_CAP;
+    *grey=0;
+    true
+}
+
+// MenuMan 已填好本帧血条，Scaleform 尚未绘制。只修正 HUD 副本，不写角色血量。
+pub fn fix_capped_bars(world:&eldenring::cs::WorldChrMan) {
+    use fromsoftware_shared::FromStatic;
+    let Ok(fe)=(unsafe {eldenring::cs::CSFeManImp::instance_mut()}) else{return;};
+    for (slot,entry) in fe.boss_health_displays.iter().enumerate() {
+        let handle=entry.field_ins_handle;
+        if handle.is_empty() || !ours(entry.fmg_id) {continue;}
+        let Some(chr)=world.chr_ins_by_handle(&handle) else{continue};
+        let max=chr.modules.data.max_hp;
+        if max!=HP_CAP as i32 {continue;}
+        let values=unsafe {fe.front_end_view.front_end_view_values.as_mut()};
+        let tag=&mut values.boss_list_tag_data[slot];
+        let raw=tag.hp_max_uncapped;
+        let grey=tag.hp_max_uncapped_difference;
+        let matched=tag.field_ins_handle==handle;
+        let fixed=matched && trim_overflow(max,tag.hp,&mut tag.hp_max_uncapped,&mut tag.hp_max_uncapped_difference);
+        static LOGGED:[AtomicBool;2]=[const {AtomicBool::new(false)};2];
+        if !LOGGED[usize::from(fixed)].swap(true,Ordering::Relaxed) {
+            crate::log(format!("BOSS_BAR_CAP npc={} slot={slot} hp={} max={max} uncapped={} raw={raw} grey={grey} matched={matched} fixed={fixed}",chr.npc_param_id,tag.hp,chr.modules.data.max_uncapped_hp));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn late_boss_bar_shows_actual_full_and_damaged_health() {
+        let cap=524_287;
+        for hp in [cap,468_430,391_899,1,0] {
+            let mut max=1_134_000;
+            let mut grey=max-cap;
+            assert!(super::trim_overflow(cap as i32,hp,&mut max,&mut grey));
+            assert_eq!((max,grey),(cap,0));
+            assert!(!super::trim_overflow(cap as i32,hp,&mut max,&mut grey));
+        }
+    }
+
+    #[test]
+    fn keep_real_max_hp_debuffs_and_ignore_stale_tags() {
+        for (cap,hp,raw,diff) in [(20_000,20_000,25_000,5000),(524_287,500_000,520_000,0),
+            (524_287,524_288,900_000,375_713),(524_287,100,900_000,400_000),(0,0,600_000,0)] {
+            let (mut max,mut grey)=(raw,diff);
+            assert!(!super::trim_overflow(cap,hp,&mut max,&mut grey));
+            assert_eq!((max,grey),(raw,diff));
+        }
+    }
+
     #[test]
     fn native_display_uses_live_handle_and_clears_only_tower_slots() {
         use eldenring::cs::{BossHealthDisplayEntry,FieldInsHandle,FieldInsSelector,BlockId};

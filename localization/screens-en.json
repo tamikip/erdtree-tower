@@ -1,5 +1,21 @@
 {
   "切换部位": "Change slot",
+  "即将挑战": "Upcoming enemies",
+  "旅程存档管理": "Journey Slots",
+  "暂无旅程": "No active journey",
+  "等待重置": "Pending reset",
+  "无法读取": "Unreadable",
+  "幕": "Act",
+  "层": "Floor",
+  "当前": "Current",
+  "下次启动": "Next launch",
+  "同一角色可保留十局旅程。每局独立保存等级和装备，局外养成共享。": "Keep ten journeys per character. Levels and gear are separate. Legacy progress is shared.",
+  "联机请先全队暂退，重启后各自载入对应进度再组队。": "In co-op, save as a party first. Restart into matching journeys before regrouping.",
+  "存档位选择保存失败": "Could not save the slot selection.",
+  "下次启动使用选中槽位": "Use selected slot on next launch",
+  "下次启动使用存档位": "Slot on next launch",
+  "请正常退出并重启游戏": "Quit normally and restart the game",
+  "已选择其他存档位。请正常退出并重启游戏，或在旅程存档管理中重新选择当前槽位。": "Another slot is selected. Quit normally and restart, or select the current slot again in Journey Slots.",
   "构筑": "Build",
   "房主": "Host",
   "暂无响应": "No response",
@@ -160,7 +176,7 @@
   "传承点": "Legacy Points",
   "研习等级  {level} / 5": "Study Level {level} / 5",
   "{now}  ·  研习已满级": "{now} · Study Maxed",
-  "只影响武器类型的相对出率，不提高金紫品质。每类独立升级，下一局生效。": "Only changes relative drop rates for weapon types, not rarity. Each type is upgraded independently. Takes effect next run.",
+  "研习等级共享，偏好按职业保存，下一局生效。只影响武器类型出率，不提高品质。": "Shared levels. Class preferences apply next run to weapon type odds only, not rarity.",
   "研习已满级": "Study Maxed",
   "研习升级  ·  {c} 传承点": "Upgrade Study · {c} Legacy Points",
   "传承点不足 · 还差 {}": "Insufficient Legacy Points · Need {0} more",
@@ -171,6 +187,5 @@
   "挑战完成": "Challenge Complete",
   "继续选路": "Continue",
   "详细原因已记录到 tower-preview.log": "Details have been recorded in tower-preview.log",
-  "获得护符赐福 · 本局持续生效，不占护符栏位": "Talisman blessings gained · Active for this run, no slot needed",
-  "联机警告：召唤师在联机中容易触发 bug 导致闪退，请慎重选择，并提前告诉队友。": "Co-op warning: the Summoner often triggers bugs that crash the game in co-op. Choose carefully and let your party know first."
+  "获得护符赐福 · 本局持续生效，不占护符栏位": "Talisman blessings gained · Active for this run, no slot needed"
 }

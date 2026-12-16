@@ -112,12 +112,21 @@ impl Legacy {
         self.inscriptions.modifiers()
     }
     pub fn upgrade_training(&mut self,kind:u8)->Result<(),&'static str> {
+        self.raise_training(kind)?;
+        if !self.training.enabled.contains(&kind){self.training.enabled.push(kind);}
+        Ok(())
+    }
+    pub fn upgrade_training_for(&mut self,class:Class,kind:u8)->Result<(),&'static str> {
+        self.raise_training(kind)?;
+        if !self.training.enabled_for(class).contains(&kind){self.training.toggle_for(class,kind)?;}
+        Ok(())
+    }
+    fn raise_training(&mut self,kind:u8)->Result<(),&'static str> {
         if !crate::weapon_training::known(kind){return Err("无效的武器类型");}
         let cost=self.training.cost_for(kind).ok_or("此类武器偏好已满级")?;
         if self.training_balance()<cost{return Err("传承点不足");}
         if let Some(p)=self.training.levels.iter_mut().find(|p|p.kind==kind){p.level+=1;}
         else {self.training.levels.push(crate::weapon_training::Preference{kind,level:1});}
-        if !self.training.enabled.contains(&kind){self.training.enabled.push(kind);}
         Ok(())
     }
     pub fn get(&self,class:Class)->ClassLegacy {self.classes.iter().find(|(c,_)|*c==class).map(|(_,l)|l.clone()).unwrap_or_default()}

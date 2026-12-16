@@ -3,6 +3,7 @@ use fromsoftware_shared::FromStatic;
 use std::sync::atomic::{AtomicBool,Ordering};
 pub static END_ALLOWED:AtomicBool=AtomicBool::new(false);
 pub static END_REQUESTED:AtomicBool=AtomicBool::new(false);
+pub static SAVE_ALLOWED:AtomicBool=AtomicBool::new(false);
 static SHOP_MENU_OPEN:AtomicBool=AtomicBool::new(false);
 static SELL_MENU_OPEN:AtomicBool=AtomicBool::new(false);
 static OWNED_MENU_OPEN:AtomicBool=AtomicBool::new(false);
@@ -29,7 +30,6 @@ pub struct NativeTalk {
     event_menu: EventMenu,
     event_request: Option<EventRequest>,
     event_confirmation: Option<i32>,
-    enemies: Vec<i32>,
     talismans: Vec<super::smith::TalismanOffer>,
     talisman: Option<super::smith::TalismanOffer>,
     spirit_session: Option<super::spirit_tune::Session>,
@@ -167,7 +167,7 @@ impl NativeTalk {
         if service == 1 {
             tighten_smith_talk_range();
         }
-        Self { script: TalkScript::new(BlockId::from(block), 950000000 + service as i32, handle), service, state: 0, menu_kind: 0, choice: None, flask_upgrade: None, camp: CampInteraction::default(),revival_offers:vec![],revival_selected:None,revival_request:None,event_menu:Default::default(),event_request:None,event_confirmation:None,enemies:Vec::new(),talismans:Vec::new(),talisman:None,spirit_session:None }
+        Self { script: TalkScript::new(BlockId::from(block), 950000000 + service as i32, handle), service, state: 0, menu_kind: 0, choice: None, flask_upgrade: None, camp: CampInteraction::default(),revival_offers:vec![],revival_selected:None,revival_request:None,event_menu:Default::default(),event_request:None,event_confirmation:None,talismans:Vec::new(),talisman:None,spirit_session:None }
     }
     fn event(&mut self, id: i32, args: &[i32]) -> Result<(), String> {
         if id==48 {super::whetblades::sync_owned()?;}
@@ -216,12 +216,6 @@ impl NativeTalk {
         self.spirit_session=None;
         self.state=0;self.choice=None;self.event_request=None;self.event_confirmation=None;
         Ok(())
-    }
-    pub fn set_enemies(&mut self,enemies:&[i32]) {self.enemies=enemies.to_vec();}
-    fn information(&mut self,texts:&[i32])->Result<(),String> {
-        self.event(110,&[])?;self.event(20,&[])?;
-        for (i,&text) in texts.iter().enumerate(){self.event(19,&[i as i32+1,text,-1])?;}
-        self.event(19,&[99,9500003,-1])?;self.event(10,&[1])?;self.state=15;Ok(())
     }
     pub fn waiting_revival(&self)->bool {self.service==0&&self.state==27}
     pub fn set_revival_offers(&mut self,offers:&[(u32,u32)]){
@@ -331,6 +325,7 @@ impl NativeTalk {
                 } else if self.service == 3 {
                     let messages: &[i32] = &[9500020,9500021,9500104];
                     for (i,&message) in messages.iter().enumerate() { self.event(19,&[i as i32+1,message,-1])?; }
+                    self.event(19,&[4,9500124,-1])?;
                     self.event(19,&[99,9500003,-1])?;
                 } else if self.service==0 {
                     // 一级菜单：补充圣杯瓶（进二级菜单选分配）、升级骨灰、复活骨灰；与 camp_main_menu 相同
@@ -345,9 +340,11 @@ impl NativeTalk {
                     if super::embers::BATTLEMAGE_HELD.load(Ordering::Relaxed) {self.event(19,&[4,BATTLEMAGE_OPTION,-1])?;}
                     self.event(19,&[99,9500003,-1])?;
                 } else if self.service==5 {
-                    for (i,message) in [9500040,9500042,9500043,9500045,9500046,9500071,9500100,9500101,9500108].into_iter().enumerate() {self.event(19,&[i as i32+1,message,-1])?;}
+                    for (i,message) in [9500040,9500042,9500043,9500045,9500046,9500071].into_iter().enumerate() {self.event(19,&[i as i32+1,message,-1])?;}
                     // HansFix：储物箱（选项 10，原版赐福的 OpenRepository）
                     self.event(19,&[STORAGE_CHOICE,STORAGE_OPTION,-1])?;
+                    if SAVE_ALLOWED.load(Ordering::Acquire){self.event(19,&[11,9500123,-1])?;}
+                    self.event(19,&[9,9500108,-1])?;
                     self.event(19,&[99,9500003,-1])?;
                 } else if self.service==2 {
                     // 商店：查看货物、出售武器、强化武器（消耗一块强化石，与营地铁匠相同）
@@ -412,16 +409,15 @@ impl NativeTalk {
                     return Ok(());
                 }
                 if self.service==5&&choice!=1 {
+                    if choice==11 && SAVE_ALLOWED.load(Ordering::Acquire) {
+                        self.state=0;
+                        super::suspension::REQUEST.store(true,Ordering::Release);
+                        return Ok(());
+                    }
                     if choice==9 {
                         if !END_ALLOWED.load(Ordering::Relaxed){return self.dialog(9500110);}
                         self.event(17,&confirmation_dialog(9500109))?;self.state=16;return Ok(());
                     }
-                    if choice==7 {
-                        let player=unsafe {eldenring::cs::PlayerIns::local_player()}.map_err(|_|"角色未加载")?;
-                        let data=unsafe {player.player_game_data.as_ref()};
-                        return self.information(&[9501000+i32::from(data.max_hp_flask),9501300+i32::from(data.max_fp_flask)]);
-                    }
-                    if choice==8 {return self.information(&if self.enemies.is_empty(){vec![9500102]}else{self.enemies.clone()});}
                     if choice==5 {
                         if self.query(47,&[3,erdtree_tower::elite::TEAR as i32,2,0,0])?==0{return self.dialog(9500048);}
                         let player=unsafe {eldenring::cs::PlayerIns::local_player()}.map_err(|_|"角色未加载")?;
@@ -557,14 +553,22 @@ impl NativeTalk {
             },
             3 => if self.query(59, &[5, 0])? == 0 { if self.service==2 {sync_inventory_before_menu_close(true,false);SHOP_MENU_OPEN.store(false,Ordering::Release);self.log_shop_tear("close");} self.state = 0; },
             4 => if self.query(58, &[0])? == 0 { self.state = 0; },
-            15 => if self.query(59,&[1,0])?==0 {self.state=0;},
             16 => if self.query(58,&[0])?==0 {
                 if dialog_confirmed(self.query(22,&[])?)&&END_ALLOWED.load(Ordering::Relaxed){END_REQUESTED.store(true,Ordering::Relaxed);}
                 self.state=0;
             },
             21 => if self.query(59,&[1,0])?==0 {
                 let choice=self.query(23,&[])?;self.state=0;
-                if matches!(choice,1|2) && let Ok(mut request)=BATTLEMAGE_REQUEST.lock() {*request=Some((choice-1) as u8);}
+                if matches!(choice,1|2) {
+                    self.event(17,&confirmation_dialog(9500190+choice-1))?;
+                    self.state=29+(choice-1) as u8;
+                }
+            },
+            29|30 => if self.query(58,&[0])?==0 {
+                let stat=confirmed_scaling(self.state,self.query(22,&[])?);
+                self.state=0;
+                if let Some(stat)=stat && super::embers::BATTLEMAGE_HELD.load(Ordering::Relaxed)
+                    && let Ok(mut request)=BATTLEMAGE_REQUEST.lock(){*request=Some(stat);}
             },
             17 => if self.query(59,&[1,0])?==0 {
                 let choice=self.query(23,&[])?;
@@ -659,6 +663,10 @@ fn smith_uses_allowance(choice:i32)->bool {matches!(choice,1|2)}
 fn dialog_confirmed(result:i32)->bool {result==1}
 // ER uses GR_Dialogues text IDs for the left/right labels: 1=OK, 2=Cancel.
 fn confirmation_dialog(text:i32)->[i32;5] {[8,text,1,2,2]}
+fn confirmed_scaling(state:u8,result:i32)->Option<u8>{
+    if !dialog_confirmed(result){return None;}
+    match state {29=>Some(0),30=>Some(1),_=>None}
+}
 fn smith_menu(choice:i32)->Option<(i32,Vec<i32>,i32)> {
     match choice {
         1=>Some((24,vec![0],9)),
@@ -789,6 +797,13 @@ mod tests {
         assert_eq!(guest.pending.take(),Some(2));
         assert!(!guest.request(99));
         assert!(guest.request(1));
+    }
+    #[test]
+    fn battlemage_only_applies_the_confirmed_stat() {
+        for (state,stat) in [(29,0),(30,1)] {
+            assert_eq!(super::confirmed_scaling(state,1),Some(stat));
+            for result in [-1,0,2,3]{assert_eq!(super::confirmed_scaling(state,result),None);}
+        }
     }
     #[test]
     fn only_left_confirm_button_accepts_consumable_services() {

@@ -9,6 +9,37 @@ namespace Tower.Update.Tests
     public class WorkshopTests
     {
         [Fact]
+        public void Plugin_labels_survive_offline_and_old_records_keep_their_installed_version()
+        {
+            var root = Directory.CreateTempSubdirectory();
+            try
+            {
+                var dll = Path.Combine(root.FullName, "gambler_class_plugin.dll");
+                File.WriteAllText(dll, "fixture");
+                var ws = new Workshop(root.FullName);
+                var path = ws.InstallLocalAsset("tyh050828/erdtree-tower-gambler", "1.0.1", dll).Single();
+                var row = ws.PluginList().Single();
+                Assert.Equal("赌徒职业扩展", row.Name);
+                Assert.Equal(path, row.Path);
+                Assert.Equal("1.0.1", row.Version);
+                new Plugins(root.FullName).SetEnabled(path,false);
+                ws.CacheMetadata(new[]{new Workshop.ModInfo {Repo=row.Repo, Name="作者命名", Author="Alice", Version="2.0", HasManifest=true}});
+                row = new Workshop(root.FullName).PluginList().Single();
+                Assert.Equal("作者命名", row.Name);
+                Assert.Equal("Alice", row.Author);
+                Assert.Equal("1.0.1", row.Version);
+                Assert.False(row.Enabled);
+                var local = Directory.CreateDirectory(Path.Combine(root.FullName,"local"));
+                File.Copy(dll,Path.Combine(local.FullName,"gambler_class_plugin.dll"));
+                File.WriteAllText(Path.Combine(local.FullName,Workshop.ManifestFile),"""{"name":"本地同名 DLL","version":"3.0"}""");
+                new Plugins(root.FullName).AddFolder(local.FullName);
+                var manual=ws.PluginList().Single(p=>p.Repo=="");
+                Assert.Equal("本地同名 DLL",manual.Name);
+                Assert.Equal("3.0",manual.Version);
+            }
+            finally {root.Delete(true);}
+        }
+        [Fact]
         public void ParseSearchResponse_FiltersToActiveReposWithTowerTopic()
         {
             var json = @"{

@@ -65,9 +65,13 @@ fn enemy(name: &'static str, model: i32,act:u8,kind:NodeKind) -> Enemy {
     }
 }
 /// 预览名称追加在普通怪之后的 Boss 序号起点（DLC 的融泥骑士、黄金河马、贝勒、拉塔恩、梅瑟莫）
+#[cfg(test)]
 const LATE_BOSS_FIRST:i32=153;
+#[cfg(test)]
 const WOLF_AND_SKELETON:[i32;2]=[4070,3510];
+#[cfg(test)]
 const LATEST_POOL_MODELS:[i32;3]=[4000,4491,4460];
+#[cfg(test)]
 static PREVIEW_NAMES:LazyLock<Vec<&'static str>>=LazyLock::new(|| {
     let mut names=Vec::new();
     // 追加顺序固定：旧敌人、旧 Boss、DLC 敌人、新 Boss、新普通怪、再之后追加的 Boss（序号 153 起），保持名称编号不变。
@@ -81,18 +85,30 @@ static PREVIEW_NAMES:LazyLock<Vec<&'static str>>=LazyLock::new(|| {
         .chain(POOLS.iter().filter(|e|e.extended).map(|e|e.name)) {if !names.contains(&name){names.push(name);}}
     names
 });
-pub fn preview_texts(group:&[Enemy])->Vec<i32> {
-    let names=&*PREVIEW_NAMES;
+fn preview_counts(group:&[Enemy])->Vec<(&'static str,usize)> {
     let mut counts:Vec<(&str,usize)>=Vec::new();
     for enemy in group {
         if let Some((_,count))=counts.iter_mut().find(|(name,_)|*name==enemy.name){*count+=1;}else{counts.push((enemy.name,1));}
     }
-    counts.into_iter().map(|(name,count)|preview_text(names.iter().position(|n|*n==name).expect("Preview enemy missing"),count)).collect()
+    counts
+}
+pub fn preview_names(group:&[Enemy])->String {
+    preview_counts(group).into_iter().map(|(name,count)|{
+        let name=crate::i18n::t(name);
+        if count>1{format!("{name} ×{count}")}else{name}
+    }).collect::<Vec<_>>().join("  ·  ")
+}
+#[cfg(test)]
+fn preview_texts(group:&[Enemy])->Vec<i32> {
+    preview_counts(group).into_iter().map(|(name,count)|preview_text(PREVIEW_NAMES.iter().position(|n|*n==name).expect("Preview enemy missing"),count)).collect()
 }
 /// 预览名文本：前 312 个在 9510000 起（之后的 9515000 是护符换购文本），再往后放在空着的 9516000～9518999（最多 187 个）。
 /// 与 scene-builder/MelinaAssets.PreviewId 一致
-pub const PREVIEW_FIRST_LIMIT:usize=312;
-pub const PREVIEW_OVERFLOW_FIRST:i32=9516000;
+#[cfg(test)]
+const PREVIEW_FIRST_LIMIT:usize=312;
+#[cfg(test)]
+const PREVIEW_OVERFLOW_FIRST:i32=9516000;
+#[cfg(test)]
 fn preview_text(index:usize,count:usize)->i32 {
     let base=if index<PREVIEW_FIRST_LIMIT {9510000+index as i32*16}else{PREVIEW_OVERFLOW_FIRST+(index-PREVIEW_FIRST_LIMIT) as i32*16};
     base+count.min(15) as i32
@@ -623,6 +639,11 @@ fn boss_roster(kind:NodeKind,seed:u64,ordinal:usize,act:u8,party:bool)->Vec<Enem
     boss_roster_with_dlc(kind,seed,ordinal,act,party,erdtree_tower::dlc::enemies_allowed())
 }
 fn boss_roster_with_dlc(kind:NodeKind,seed:u64,ordinal:usize,act:u8,party:bool,dlc:bool)->Vec<Enemy> {
+    let mut options=boss_options(kind,act,party,dlc);
+    options.sort_by_key(|o|mix(seed ^ (o.iter().fold(0u64,|k,&id|k.wrapping_mul(0x100000001b3)^id as u64)).wrapping_mul(0x9e3779b97f4a7c15)));
+    boss_group(kind,act,&options[ordinal%options.len()])
+}
+fn boss_options(kind:NodeKind,act:u8,party:bool,dlc:bool)->Vec<Vec<usize>> {
     let mut encounters=Vec::new();
     for (id,_) in BOSSES.iter().filter(|(id,e)|!e.retired&&!(party&&(e.solo||PARTY_UNSYNCED.contains(&e.name)))&&encounter_act(e)==act&&boss_eligible(kind,e)
         &&(dlc||!BOSSES.iter().any(|(group,part)|group==id&&part.dlc))) {if !encounters.contains(id){encounters.push(*id);}}
@@ -634,13 +655,30 @@ fn boss_roster_with_dlc(kind:NodeKind,seed:u64,ordinal:usize,act:u8,party:bool,d
     }).collect()}else{Vec::new()};
     for &id in &encounters {if !pairs.iter().any(|p|p.contains(&id)) {options.push(vec![id]);}}
     for pair in &pairs {options.push(pair.to_vec());}
-    options.sort_by_key(|o|mix(seed ^ (o.iter().fold(0u64,|k,&id|k.wrapping_mul(0x100000001b3)^id as u64)).wrapping_mul(0x9e3779b97f4a7c15)));
-    let chosen=&options[ordinal%options.len()];
-    if chosen.as_slice()==[136] {return godskin_duo();}
+    options
+}
+fn boss_group(kind:NodeKind,act:u8,chosen:&[usize])->Vec<Enemy> {
+    if chosen==[136] {return godskin_duo();}
     let group:Vec<Enemy>=chosen.iter().flat_map(|chosen|BOSSES.iter().filter(move |(id,e)|id==chosen&&boss_eligible(kind,e))).map(|(_,e)|*e).collect();
     group.into_iter().map(|mut enemy|{
         enemy.act=act;enemy.kind=kind;if kind==NodeKind::Elite {enemy.npc+=1;enemy.bar=0;}enemy
     }).collect()
+}
+/// 图鉴跨单人和联机统计。旧旅程用首个敌人的名字记录战绩，界面显示整组名称。
+pub fn codex_bosses(dlc:bool)->Vec<(u8,&'static str,String)> {
+    let mut seen=std::collections::HashSet::new();
+    let mut entries=Vec::new();
+    for act in 1..=3 {
+        for party in [false,true] {
+            for ids in boss_options(NodeKind::Boss,act,party,dlc) {
+                let group=boss_group(NodeKind::Boss,act,&ids);
+                if let Some(first)=group.first() && seen.insert(first.name) {
+                    entries.push((act,first.name,debug_group_name(&group)));
+                }
+            }
+        }
+    }
+    entries
 }
 /// Windows party-boss-model-sync 已验证模型与 AI；当前无待同步的联机 Boss。
 const PARTY_UNSYNCED:[&str;0]=[];
@@ -969,7 +1007,7 @@ mod tests {
     }
     #[test]
     fn every_enemy_gets_a_tower_bar_name_and_bosses_keep_theirs() {
-        let names=include_str!("../../scene-builder/AffixTextFix.cs");assert!(names.contains(&format!("PoolNameFirst={}",super::POOL_NAME_FIRST)));
+        let names=include_str!("../../scene-builder/BossBarNames.cs");assert!(names.contains(&format!("PoolNameFirst={}",super::POOL_NAME_FIRST)));
         for e in super::POOLS.iter() {let text=super::bar_text(e).unwrap();assert!((super::POOL_NAME_FIRST..super::POOL_NAME_FIRST+super::pool_name_count() as i32).contains(&text));}
         for (_,boss) in super::BOSSES.iter() {
             let text=super::bar_text(boss).unwrap();assert!((super::BOSS_NAME_FIRST..super::BOSS_NAME_FIRST+super::boss_name_count() as i32).contains(&text));
@@ -1016,6 +1054,8 @@ mod tests {
     fn preview_groups_duplicates_and_preserves_spawn_names() {
         use super::*;
         let first=POOLS[0];let other=*POOLS.iter().find(|e|e.name!=first.name).unwrap();
+        assert_eq!(preview_names(&[first,other,first]),format!("{} ×2  ·  {}",crate::i18n::t(first.name),crate::i18n::t(other.name)));
+        assert!(preview_names(&[]).is_empty());
         let one=preview_texts(&[first]);
         let repeated=preview_texts(&[first,other,first]);
         assert_eq!(repeated.len(),2);
@@ -1518,6 +1558,25 @@ mod tests {
                 let drawn:std::collections::HashSet<_>=(0..300).flat_map(|i|[choose_strong(0,i,act,party),choose_elite(0,i,act,party)]).map(|e|e.npc).collect();
                 let expected=debug_pool().iter().filter(|e|e.act==act&&e.kind==NodeKind::Elite&&selectable(e,party)).map(|e|e.npc).collect();
                 assert_eq!(drawn,expected);
+            }
+        }
+    }
+    #[test]
+    fn codex_matches_reachable_boss_rooms_in_both_modes() {
+        for (dlc,counts) in [(false,[12,7,8]),(true,[13,10,16])] {
+            let entries=codex_bosses(dlc);
+            assert_eq!(entries.len(),counts.iter().sum::<usize>());
+            for party in [false,true] {
+                for (i,&count) in counts.iter().enumerate() {
+                    let act=i as u8+1;
+                    let mut actual=(0..count).map(|ordinal|{
+                        let group=boss_roster_with_dlc(NodeKind::Boss,19,ordinal,act,party,dlc);
+                        (group[0].name,debug_group_name(&group))
+                    }).collect::<Vec<_>>();
+                    let mut shown=entries.iter().filter(|e|e.0==act).map(|e|(e.1,e.2.clone())).collect::<Vec<_>>();
+                    actual.sort();shown.sort();
+                    assert_eq!(shown,actual);
+                }
             }
         }
     }

@@ -13,12 +13,14 @@ const BLOOD:i32=FIRST+10;
 const FROST:i32=FIRST+11;
 const POISON:i32=FIRST+12;
 const ROT:i32=FIRST+13;
+const ARROW_BLOOD:i32=FIRST+52;
+const ARROW_FROST:i32=FIRST+53;
 const HUNTER_MARK:i32=FIRST+47;
 fn buildup_effect(ember:Ember)->Option<i32> {
     match ember {Ember::Bloodlord=>Some(BLOOD),Ember::Frost=>Some(FROST),_=>None}
 }
 fn venom_effect(kind:u8)->Option<i32> {
-    match kind {0=>Some(POISON),1=>Some(ROT),2=>Some(BLOOD),3=>Some(FROST),_=>None}
+    match kind {0=>Some(POISON),1=>Some(ROT),2=>Some(ARROW_BLOOD),3=>Some(ARROW_FROST),_=>None}
 }
 pub fn practice_held(held:&[Ember])->Vec<Ember> {
     held.iter().copied().filter(|e|!matches!(e,Ember::Rise|Ember::Feast|Ember::SpiritFeast|Ember::Harvest|Ember::Chain|Ember::SoulEater|Ember::Godslayer)).collect()
@@ -28,10 +30,10 @@ fn buildup_target(row:&mut SP_EFFECT_PARAM_ST) {
     // ChrIns::apply_speffect uses the recipient as its own source, unlike a weapon hit.
     row.set_effect_target_self_target(true);
 }
-/// 百毒淬羽的异常积累（0 中毒、1 猩红腐败、2 出血、3 冻伤，各 BUILDUP 点）；死瞳的交错的箭羽也用
+/// 百毒淬羽的异常积累（0 中毒、1 猩红腐败、2 出血、3 冻伤，各 VENOM_BUILDUP 点）；死瞳的交错的箭羽也用
 pub(crate) fn venom_buildup(chr:&mut ChrIns,kind:u8) {if let Some(effect)=venom_effect(kind) {apply_buildup(chr,effect);}}
 fn apply_buildup(chr:&mut ChrIns,effect:i32) {
-    if !matches!(effect,BLOOD|FROST|POISON|ROT) {return;}
+    if !matches!(effect,BLOOD|FROST|POISON|ROT|ARROW_BLOOD|ARROW_FROST) {return;}
     let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return;};
     let Some(row)=params.get_mut::<SpEffectParam>(effect as u32) else{return;};
     buildup_target(row);
@@ -147,11 +149,8 @@ fn spirit_link_transfer(taken:i32,mitigated_by_effect:bool,spare_hp:i32)->(i32,i
         (transfer,transfer)
     }
 }
-fn spirit_regen_due(last:&mut Option<Instant>,active:bool,now:Instant)->bool {
-    if !active {*last=None;return false;}
-    let Some(at)=*last else{*last=Some(now);return false;};
-    if now.duration_since(at)<Duration::from_secs(1) {return false;}
-    *last=Some(now);true
+fn spirit_feast_heal(max_hp:i32,kills:i64)->i64 {
+    i64::from(max_hp)*i64::from(embers::SPIRIT_FEAST_HEAL_PERCENT)/100*kills
 }
 fn frenzy_effect(stack:u8)->i32 {if stack<=8 {FIRST+30+i32::from(stack)}else{FIRST+100+i32::from(stack)-9}}
 /// 旧版本常驻效果只用于清理；原生处决由攻击表的 350501 事件识别。
@@ -668,8 +667,6 @@ pub struct Fight {
     capture_seed:u64,
     /// 卡利亚剑阵：最近一次轻攻击输入窗口与剑阵内置冷却到期时间
     normal_attack_until:Option<Instant>,phalanx_ready:Option<Instant>,
-    /// 孤王的契约：召唤物每秒持续回血计时
-    lone_king_regen:Option<Instant>,
     /// 重咏之威：当前生效的基础专注消耗，及刚施放高耗蓝法术时的短暂锁存（切法术不掉在飞弹体的加成）
     heavy_cast_mp:u32,heavy_cast_latch:Option<(u32,Instant)>,
     /// 狩猎印记 & 百毒淬羽：最近手持弓弩的锁存窗口、百毒淬羽优先追踪目标与当前生效异常种数
@@ -1041,7 +1038,6 @@ impl Fight {
         }
         // 众灵的盛宴、孤王的契约、替身的分担：都作用在本机召唤物上
         let lone_king=has(Ember::SpiritCommand)&&super::spirits::local_living_group_count(world)==1;
-        let lone_king_heal=spirit_regen_due(&mut self.lone_king_regen,lone_king,now);
         if !local_spirits.is_empty()&&(spirit_loss>0||has(Ember::SpiritCommand)||has(Ember::SpiritFeast)&&!deaths.is_empty()) {
             let feast_heal=if has(Ember::SpiritFeast) {deaths.len() as i64}else{0};
             let mut order:Vec<_>=local_spirits.iter().copied().collect();
@@ -1054,10 +1050,9 @@ impl Fight {
                 let data=&mut chr.modules.data;
                 let take=pending_loss.min(i64::from((data.hp-1).max(0)));
                 pending_loss-=take;
-                let restored=i64::from(data.max_hp)*i64::from(embers::SPIRIT_FEAST_HEAL_PERCENT)/100*feast_heal;
-                let regen=if lone_king_heal&&data.max_hp>0 {(i64::from(data.max_hp)*i64::from(embers::SPIRIT_COMMAND_REGEN_PERCENT)/100).max(1)}else{0};
-                if take>0||restored>0||regen>0 {
-                    data.hp=(i64::from(data.hp)-take+restored+regen).clamp(1,i64::from(data.max_hp)) as i32;
+                let restored=spirit_feast_heal(data.max_hp,feast_heal);
+                if take>0||restored>0 {
+                    data.hp=(i64::from(data.hp)-take+restored).clamp(1,i64::from(data.max_hp)) as i32;
                 }
                 if has(Ember::SpiritCommand)&&ready(&[SPIRIT_COMMAND]) {
                     let active=chr.special_effect.entries().any(|e|e.param_id==SPIRIT_COMMAND);
@@ -1479,7 +1474,7 @@ mod tests {
         assert!([SPIRIT_RESONANCE,SPIRIT_LINK,ARTS_ATTACK,ARTS_COST,BULWARK].into_iter().all(|id|ids.contains(&id)));
         assert!(!ids.contains(&EXECUTION_RELIEF),"the relief expires on its own, sync never strips it");
         assert_eq!(frenzy_effect(embers::FRENZY_STACKS),FIRST+131);
-        let mut all=ids.clone();all.extend([BLOOD,FROST,POISON,ROT,FLASH,PHALANX_CAST,HUNTER_MARK,SPIRIT_COMMAND,CHAIN_MARK,CHAIN_RESIDENT+1,EXECUTION+1,EXECUTION_RELIEF]);
+        let mut all=ids.clone();all.extend([BLOOD,FROST,POISON,ROT,ARROW_BLOOD,ARROW_FROST,FLASH,PHALANX_CAST,HUNTER_MARK,SPIRIT_COMMAND,CHAIN_MARK,CHAIN_RESIDENT+1,EXECUTION+1,EXECUTION_RELIEF]);
         all.extend(Ember::ALL.into_iter().filter_map(slots).flatten());
         let count=all.len();all.sort();all.dedup();assert_eq!(all.len(),count,"effect ids overlap");
         assert!(all.iter().all(|id|(FIRST..FIRST+200).contains(id)),"inside the ember range");
@@ -1502,17 +1497,10 @@ mod tests {
         assert!(!is_normal_melee_hit(true,false,false,MELEE_REACH+0.1));
     }
     #[test]
-    fn lone_king_regen_ticks_every_second_and_resets_when_inactive() {
-        let start=Instant::now();
-        let mut last=None;
-        assert!(!spirit_regen_due(&mut last,false,start));
-        assert!(last.is_none());
-        assert!(!spirit_regen_due(&mut last,true,start),"first active frame arms timer");
-        assert!(!spirit_regen_due(&mut last,true,start+Duration::from_millis(999)));
-        assert!(spirit_regen_due(&mut last,true,start+Duration::from_secs(1)));
-        assert!(!spirit_regen_due(&mut last,true,start+Duration::from_millis(1500)));
-        assert!(!spirit_regen_due(&mut last,false,start+Duration::from_secs(2)),"second group clears timer");
-        assert!(last.is_none());
+    fn spirit_healing_requires_feast_kills() {
+        assert_eq!(spirit_feast_heal(1000,0),0);
+        assert_eq!(spirit_feast_heal(1000,1),200);
+        assert_eq!(spirit_feast_heal(1000,2),400);
     }
     #[test]
     fn heavy_cast_latch_keeps_high_fp_bonus_briefly_when_swapping_spells() {
@@ -1561,7 +1549,10 @@ mod tests {
         assert_eq!(observe_ailments([2,5,260,437],&mut bursts,now+Duration::from_secs(6)),4);
         // After burst window expires, only persistent Poison+Rot remain
         assert_eq!(observe_ailments([2,5],&mut bursts,now+Duration::from_secs(17)),2);
-        assert_eq!([0,1,2,3].map(venom_effect),[Some(POISON),Some(ROT),Some(BLOOD),Some(FROST)]);
+        assert_eq!([0,1,2,3].map(venom_effect),[Some(POISON),Some(ROT),Some(9670052),Some(9670053)]);
+        assert_eq!((embers::CROSS_BUILDUP,embers::VENOM_BUILDUP,embers::BUILDUP),(25,25,40));
+        assert_eq!(embers::HAWK_LEAP_PERCENT,40);
+        assert_eq!((embers::shatter_damage(1000,false),embers::shatter_damage(1000,true)),(250,100));
         assert_eq!(venom_effect(4),None);
     }
     #[test]

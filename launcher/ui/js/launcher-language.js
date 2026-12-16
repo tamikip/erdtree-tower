@@ -76,7 +76,7 @@
   observer.observe(document.documentElement, {subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:attrs});
   window.launcherLanguage = {apply:function (choice, mod) {
     var next = language(choice) || language(mod) || language(navigator.language) || 'en-US';
-    document.documentElement.lang = next;
+    if (document.documentElement.lang !== next) document.documentElement.lang = next;
     if (locale !== next) { locale = next; visit(document.documentElement); }
   }};
 })();

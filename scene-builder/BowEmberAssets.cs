@@ -1,15 +1,21 @@
 using SoulsFormats;
 
 /// 弓箭流派余烬「狩猎印记」与「百毒淬羽」：
-/// - SpEffectParam 9670012（中毒积累 40，复制中毒油脂命中 3176）、9670013（猩红腐败积累 40，复制腐败油脂命中 3311），开启 effectTargetSelfTarget=1；
+/// - SpEffectParam 9670012（中毒积累 25，复制中毒油脂命中 3176）、9670013（猩红腐败积累 25，复制腐败油脂命中 3311），开启 effectTargetSelfTarget=1；
 /// - SpEffectParam 9670047（狩猎印记：挂在敌人身上持续 12 秒，全属性受到伤害 ×1.30，开启 effectTargetSelfTarget=1）；
 /// - SpEffectParam 9670048、9670049（百毒淬羽：两行轮换，复制箭矢护符 321300 并保留 magicSubCategoryChange1=100 仅增强弓弩弹药伤害，运行时按目标异常种数改写倍率）；
 /// - 拾取提示的显示物品 9900044（狩猎印记，沿用 9900026/65026 图标）与 9900045（百毒淬羽，沿用 9900001/65001 图标），见 TentAssets.Display。
 static class BowEmberAssets {
     const int PoisonId=9670012,RotId=9670013,HunterMarkId=9670047;
     static readonly int[] VenomSlots={9670048,9670049};
-    static readonly int[] AllEffects={PoisonId,RotId,HunterMarkId,9670048,9670049};
-    const int Buildup=40;
+    static readonly int[] AllEffects={PoisonId,RotId,HunterMarkId,9670048,9670049,9670052,9670053};
+    const int Buildup=25;
+    public static IEnumerable<PARAM.Row> ArrowRows(PARAM p) {
+        foreach(var (id,source,key) in new[]{(9670052,9670010,"bloodAttackPower"),(9670053,9670011,"freezeAttackPower")}) {
+            var row=new PARAM.Row(p.Rows.Single(r=>r.ID==source)){ID=id,Name="Tower arrow "+key};
+            Set(row,key,Buildup);Set(row,"effectTargetSelfTarget",1);yield return row;
+        }
+    }
     const float MarkSeconds=12f,MarkDamageTaken=1.30f;
     static void Set(PARAM.Row row,string key,object value)=>row[key].Value=Convert.ChangeType(value,row[key].Value.GetType());
 
@@ -22,7 +28,7 @@ static class BowEmberAssets {
         var def=PARAMDEF.XmlDeserialize(Path.Combine(defs,"SpEffect.xml"));
         var p=PARAM.Read(before);p.ApplyParamdef(def);
 
-        var rows=new List<PARAM.Row>();
+        var rows=ArrowRows(p).ToList();
         // 中毒 / 猩红腐败积累：复制原版油脂命中效果，开启直接施加
         var poison=new PARAM.Row(p.Rows.Single(r=>r.ID==3176)){ID=PoisonId,Name="Tower ember poison buildup"};
         Set(poison,"poizonAttackPower",Buildup);Set(poison,"effectTargetSelfTarget",1);rows.Add(poison);
@@ -78,10 +84,12 @@ static class BowEmberAssets {
         TentAssets.Display(stage1,stage2,game,9900044,9900025,"Footwork","HunterMark","余烬：狩猎印记","Ember: Hunter's Mark");
         TentAssets.Display(stage2,output,game,9900045,9900001,"Bloodlord","VenomFletch","余烬：百毒淬羽","Ember: Venomed Fletching");
         Directory.Delete(stage1,true);Directory.Delete(stage2,true);
-        Console.WriteLine("BowEmberAssets: SpEffectParam 9670012/9670013/9670047/9670048/9670049 and display goods 9900044/9900045 verified.");
+        Console.WriteLine("BowEmberAssets: SpEffectParam 9670012/9670013/9670047/9670048/9670049/9670052/9670053 and display goods 9900044/9900045 verified.");
     }
 
     public static void Verify(PARAM p) {
+        foreach(var (id,field) in new[]{(9670052,"bloodAttackPower"),(9670053,"freezeAttackPower")})
+            if(Convert.ToInt32(p.Rows.Single(r=>r.ID==id)[field].Value)!=Buildup)throw new Exception($"Invalid arrow buildup {id}");
         var poi=p.Rows.Single(r=>r.ID==PoisonId);
         if(Convert.ToInt32(poi["poizonAttackPower"].Value)!=Buildup||Convert.ToInt32(poi["effectTargetSelfTarget"].Value)!=1||Convert.ToInt32(poi["stateInfo"].Value)!=2)
             throw new Exception("Invalid poison buildup row 9670012");

@@ -427,6 +427,16 @@ fn extras(group:&str)->Vec<Stock> {
         (p[0]==group).then(||Stock{kind:p[1].parse().unwrap(),id:p[2].parse().unwrap(),price:p[3].parse().unwrap(),quantity:p[4].parse().unwrap()})
     }).filter(|item|(group!="food"||!withdrawn(item))&&offered(item)).collect()
 }
+const NO_SKILL_STOCK:Stock=Stock{kind:4,id:super::random_ashes::NO_SKILL,price:1000,quantity:1};
+fn is_no_skill(item:&Stock)->bool {(item.kind,item.id)==(NO_SKILL_STOCK.kind,NO_SKILL_STOCK.id)}
+fn restore_no_skill_stock(stock:&mut Vec<Stock>) {
+    if let Some(item)=stock.iter_mut().find(|item|is_no_skill(item)) {
+        item.price=NO_SKILL_STOCK.price;
+    } else if stock.len()<MAX_STOCK as usize {
+        stock.push(NO_SKILL_STOCK);
+    }
+}
+
 #[cfg(test)]
 fn stock(run:&Run)->Vec<Stock> {stock_capped(run,erdtree_tower::rewards::spirit_cap(run))}
 /// spirit_cap：骨灰最高等级（进店时按当前骨灰等级：本局骨灰记录、背包里的骨灰与武器等价强化中最高的；更早的存档按旧规则 +1）
@@ -510,6 +520,7 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     }
     result.extend(select(extras("grease"),3,run.reward_seed()^0x677265617365,visit));
     result.extend(additional_stock(run,visit,&result));
+    result.push(NO_SKILL_STOCK);
     for (kind,count) in run.bells.counts.iter().enumerate() {
         let pool:Vec<Stock>=match kind {
             0=>catalog.iter().filter(|s|s.kind==0).cloned().collect(),
@@ -711,6 +722,7 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
         for item in &mut stock {item.price=final_price(run,item.price);}
         stock
     };
+    restore_no_skill_stock(&mut stock);
     if saved.is_some() {
         if stock.len()+5<=MAX_STOCK as usize&&!stock.iter().any(|i|i.kind==0&&i.id==51000000) {
             let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
@@ -1134,6 +1146,37 @@ pub fn add_blessings(run: &mut Run, indices: &[usize]) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn no_skill_ash_is_fixed_stock_alongside_two_random_ashes() {
+        for class in erdtree_tower::Class::PLAYABLE {
+            for seed in 0..16 {
+                let mut run=erdtree_tower::Run::new(seed,class);
+                run.bells.counts=[22,21,21];
+                let rows=super::stock(&run);
+                assert!(rows.len()<=super::MAX_STOCK as usize);
+                let ashes:Vec<_>=rows.iter().filter(|s|s.kind==4).collect();
+                assert_eq!(ashes.len(),3);
+                let fixed:Vec<_>=ashes.into_iter().filter(|s|s.id==super::super::random_ashes::NO_SKILL).collect();
+                assert_eq!(fixed.len(),1);
+                assert_eq!((fixed[0].price,fixed[0].quantity),(1000,1));
+            }
+        }
+    }
+
+    #[test]
+    fn saved_shops_keep_existing_slots_and_no_skill_purchase_state() {
+        let old=super::Stock{kind:4,id:40000,price:1200,quantity:0};
+        let mut rows=vec![old.clone();super::MAX_STOCK as usize-1];
+        super::restore_no_skill_stock(&mut rows);
+        assert_eq!(rows.len(),super::MAX_STOCK as usize);
+        assert_eq!(rows[0],old);
+        let last=rows.last_mut().unwrap();
+        assert_eq!(*last,super::NO_SKILL_STOCK);
+        last.quantity=0;
+        super::restore_no_skill_stock(&mut rows);
+        assert_eq!(rows.len(),super::MAX_STOCK as usize);
+        assert_eq!(rows.last().unwrap().quantity,0);
+    }
+    #[test]
     fn every_shop_keeps_ten_boluses_and_no_livers() {
         for class in erdtree_tower::Class::PLAYABLE {for seed in 0..32 {
             let rows=super::stock(&erdtree_tower::Run::new(seed,class));
@@ -1259,7 +1302,7 @@ mod tests {
         assert_eq!(first.iter().filter(|s|s.kind==2).count(),2);
         assert!(first.iter().all(|s|s.kind!=3 || !(9500000..9500008).contains(&s.id)));
         assert_eq!(first.iter().filter(|s| s.kind == 0&&s.quantity==1).count(), 5);
-        assert_eq!(first.iter().filter(|s| s.kind == 4).count(), 2);
+        assert_eq!(first.iter().filter(|s| s.kind == 4).count(), 3);
         let shop = run
             .nodes
             .iter()

@@ -166,7 +166,7 @@ fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// 每帧同步场上本机召唤物的词条效果；`foes` 为本场战斗敌人名单（用于爆裂与战意）
-pub fn tick(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], authority: bool) {
+pub fn tick(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], authority: bool, is_boss: impl Fn(u8) -> bool) {
     let Some(seed) = active_seed() else {
         return;
     };
@@ -286,8 +286,6 @@ pub fn tick(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], authorit
                 if !disappearing {
                     if track.roll.has(SpiritAffix::Martyr) {
                         martyr_heals.push(track.roll.tier);
-                    }
-                    if track.roll.has(SpiritAffix::Blast) {
                         blasts.push((track.pos, track.roll.tier));
                     }
                 }
@@ -419,15 +417,14 @@ pub fn tick(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], authorit
         let r2 = 6.0 * 6.0;
         for (origin, tier) in blasts {
             let mut hit_count = 0usize;
-            for &(handle, rank, _) in foes {
+            for &(handle, _, slot) in foes {
                 let Some(chr) = world.chr_ins_by_handle_mut(&handle) else { continue };
                 if chr.modules.data.hp <= 0 || chr.modules.data.max_hp <= 0 || chr.chr_flags1c5.death_flag() {
                     continue;
                 }
                 let q = chr.modules.physics.position;
                 if dist_sq([q.0, q.1, q.2], origin) <= r2 {
-                    let boss = rank >= 2;
-                    let permille = SpiritAffix::blast_permille(tier, boss);
+                    let permille = SpiritAffix::blast_permille(tier, is_boss(slot));
                     let dmg = ((i64::from(chr.modules.data.max_hp) * i64::from(permille)) / 1000).max(1) as i32;
                     chr.modules.data.hp = chr.modules.data.hp.saturating_sub(dmg).max(0);
                     hit_count += 1;

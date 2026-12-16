@@ -26,7 +26,7 @@ pub fn orb_flow_row(tier: u8, kind: u8, orbs: u8) -> i32 {
     FIRST + ArmorPrefix::OrbFlow.index() as i32 * 100 + i32::from(tier.min(3)) * 14 + i32::from(kind.min(1)) * 7 + i32::from(n)
 }
 
-const CHARGE_EFFECT: i32 = 100_280;
+pub(crate) const CHARGE_EFFECT: i32 = 100_280;
 const ZANSHIN_WINDOW: Duration = Duration::from_secs(3);
 const EXECUTE_WINDOW: Duration = Duration::from_secs(10);
 const BUBBLE_QUIET: Duration = Duration::from_secs(15);
@@ -189,28 +189,28 @@ pub fn tier(player: &PlayerIns, prefix: ArmorPrefix) -> Option<u8> {
     equipped(player).0.get(&prefix).copied()
 }
 
-fn is_guard_hit_anim(anim: i32) -> bool {
+pub(crate) fn is_guard_hit_anim(anim: i32) -> bool {
     let motion = anim % 1_000_000;
     matches!(motion, 22000..=22999)
 }
 
-fn is_guard_counter_anim(anim: i32) -> bool {
+pub(crate) fn is_guard_counter_anim(anim: i32) -> bool {
     let motion = anim % 1_000_000;
     matches!(motion, 34000..=34999)
 }
 
-fn is_jump_attack_anim(anim: i32) -> bool {
+pub(crate) fn is_jump_attack_anim(anim: i32) -> bool {
     let motion = anim % 1_000_000;
     matches!(motion, 37000..=38999)
 }
 
-fn is_skill_anim(anim: i32) -> bool {
+pub(crate) fn is_skill_anim(anim: i32) -> bool {
     let set = anim / 1_000_000;
     let motion = anim % 1_000_000;
     matches!(motion, 40000..=49999) || (set >= 100 && matches!(motion, 30000..=49999))
 }
 
-fn is_spell_anim(anim: i32) -> bool {
+pub(crate) fn is_spell_anim(anim: i32) -> bool {
     let motion = anim % 1_000_000;
     matches!(motion, 60000..=69999)
 }
@@ -657,7 +657,7 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
     for line in logs { super::log(format!("ARMOR_PREFIX {line}")); }
 }
 
-fn current_anim(chr: &ChrIns) -> i32 {
+pub(crate) fn current_anim(chr: &ChrIns) -> i32 {
     let t = &chr.modules.time_act;
     t.anim_queue.get(t.read_idx as usize).map_or(-1, |a| a.anim_id)
 }

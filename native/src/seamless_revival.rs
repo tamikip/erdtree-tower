@@ -93,13 +93,18 @@ fn locate(memory:&impl Memory,base:usize,world:usize,build:&Build)->Option<Spect
     if keys!=7{return None;}
     Some(Spectator{root,address,target:memory.pointer(address+0x58)?,key})
 }
-struct Pending {player:usize,owner:u32,origin:Position,block_goal:Option<Position>,relocate:bool,fp:i32,started:Instant,sent:bool,stable:u8,reported_lookup:bool}
+struct Pending {player:usize,owner:u32,origin:Position,block_goal:Option<Position>,relocate:bool,fp:i32,started:Instant,sent:bool,stable:u8,reported_lookup:bool,exited:bool}
 pub fn available()->bool {BASE.load(Ordering::Acquire)!=0}
 pub fn verified_module()->Option<(&'static str,std::path::PathBuf)> {
     let base=BASE.load(Ordering::Acquire);if base==0{return None;}
     Some((BUILDS.get(PROFILE.load(Ordering::Acquire))?.version,super::diagnostics::module_path(base)?))
 }
 pub fn finished(player:usize)->bool {player!=0&&FINISHED.load(Ordering::Acquire)==player}
+pub fn bridge_exit_fp(player:usize)->Option<i32>{
+    let q=PENDING.try_lock().ok()?;
+    let p=q.as_ref()?;
+    (p.player==player&&p.exited&&p.block_goal?.block==super::bridge_rescue::BLOCK).then_some(p.fp)
+}
 pub fn owned_address<T>(player:&fromsoftware_shared::OwnedPtr<T>)->usize {player.as_ptr() as usize}
 pub fn cancel(){if let Ok(mut p)=PENDING.lock(){*p=None;}FINISHED.store(0,Ordering::Release);}
 pub fn request(player:&PlayerIns,origin:Position)->Result<(),String> {
@@ -120,7 +125,7 @@ fn request_inner(player:&PlayerIns,origin:Position,relocate:bool,block_goal:Opti
     let mut pending=PENDING.lock().map_err(|_|"复活状态锁不可用")?;
     if pending.is_none() {
         *pending=Some(Pending{player:player as *const _ as usize,owner:unsafe {player.player_game_data.as_ref()}.character_id,
-            origin,block_goal,relocate,fp:player.chr_ins.modules.data.fp,started:Instant::now(),sent:false,stable:0,reported_lookup:false});
+            origin,block_goal,relocate,fp:player.chr_ins.modules.data.fp,started:Instant::now(),sent:false,stable:0,reported_lookup:false,exited:false});
         FINISHED.store(0,Ordering::Release);
     }
     Ok(())
@@ -162,6 +167,7 @@ pub fn tick(world:&mut WorldChrMan,game:&GameMan) {
         *queue=None;return;
     }
     let build=&BUILDS[PROFILE.load(Ordering::Acquire)];
+    pending.exited=false;
     let Some(spectator)=locate(&Local,BASE.load(Ordering::Acquire),world_address,build) else{
         if !pending.reported_lookup {
             pending.reported_lookup=true;
@@ -181,10 +187,11 @@ pub fn tick(world:&mut WorldChrMan,game:&GameMan) {
         super::log(format!("PARTY_REVIVE native request submitted without detour target={:#x}",spectator.target));
         return;
     }
+    pending.exited=alive&&spectator.target==usize::MAX&&spectator.key==0;
     let placement=placement(pending.relocate,pending.block_goal,positions(player).0,
         player.chr_ins.modules.physics.standing_on_solid_ground,player.chr_ins.modules.physics.is_falling,
         player.chr_ins.modules.physics.chr_proxy_pos_update_requested);
-    if placement==Placement::Move&&alive&&pending.sent&&spectator.target==usize::MAX&&spectator.key==0 {
+    if placement==Placement::Move&&pending.exited {
         if let Some(goal)=pending.block_goal {
             let (block,physics)=positions(player);
             let Some(origin)=goal.in_physics_space(block,physics) else{return;};

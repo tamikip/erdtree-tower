@@ -18,7 +18,7 @@ static class EmberAssets {
     const int Buildup=40,FrenzyStacks=40,FlashVfx=1605000;
     // 叠层余烬（与 src/embers.rs 的常量一致）
     const float HarvestStep=0.01f;
-    const float SlayerHp=0.05f,SlayerAttack=0.04f,SoulStep=0.006f,ChainStep=0.05f,KeeperAttack=0.03f,KeeperCut=0.02f;
+    const float SlayerHp=0.05f,SlayerAttack=0.04f,SoulStep=0.006f,ChainStep=0.05f,KeeperAttack=0.02f,KeeperCut=0.01f;
     const int CriticalState=288,CriticalOnly=367;
     static readonly string[] Kept=["spCategory","categoryPriority","effectTargetOpposeTarget","effectTargetFriendlyTarget","effectTargetSelfTarget","effectTargetSelf","effectTargetFriend","effectTargetEnemy","effectTargetPlayer","effectTargetAI","effectTargetLive","effectTargetGhost"];
     static void Set(PARAM.Row r,string key,object value)=>r[key].Value=Convert.ChangeType(value,r[key].Value.GetType());
@@ -83,7 +83,7 @@ static class EmberAssets {
         // 前 8 层编号保留；新增层使用 +100 至 +131，避开其他余烬效果。
         for(int stack=1;stack<=FrenzyStacks;stack++)rows.Add(Player(p,(stack<=8?First+30+stack:First+100+stack-9),$"Tower ember frenzy {stack}",1f+FrenzyStep*stack,-1f));
         var flash=Enemy(p,First+40,"Tower ember flash",1f);Set(flash,"vfxId",FlashVfx);rows.Add(flash);
-        // 孤王的契约（原灵唤铃的号令）：仅场上 1 组本机召唤物时挂在召唤物身上，伤害 +30%、受到的伤害 -20%（持续回血由运行时处理）
+        // 孤王的契约（原灵唤铃的号令）：仅场上 1 组本机召唤物时挂在召唤物身上，伤害 +30%、受到的伤害 -20%
         var command=Enemy(p,First+50,"Tower ember spirit command",-1f);
         foreach(var element in new[]{"physics","magic","fire","thunder","dark"})Set(command,element+"AttackPowerRate",CommandAttack);
         foreach(var cut in new[]{"slash","blow","thrust","neutral","magic","fire","thunder","dark"})Set(command,cut+"DamageCutRate",CommandCut);
@@ -137,7 +137,7 @@ static class EmberAssets {
         if(new[]{First+80,First+81}.Any(id=>Convert.ToInt32(p.Rows.Single(r=>r.ID==id)["throwAttackParamChange"].Value)!=1))throw new Exception("Chain stacks must only boost critical hits");
     }
     public static PARAM.Row FrostShackle(PARAM p) {
-        var row=Enemy(p,First+28,"Tower ember frost shackles",10f);
+        var row=Enemy(p,First+28,"Tower ember frost shackles",3f);
         Set(row,"effectTargetSelfTarget",1);
         foreach(var element in new[]{"physics","magic","fire","thunder","dark"})Set(row,element+"AttackPowerRate",0.8f);
         return row;

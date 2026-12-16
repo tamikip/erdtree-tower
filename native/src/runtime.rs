@@ -198,8 +198,8 @@ pub struct View {
     pub law_clock: Option<i64>,
     /// 身上词条装备的名称与词条（路线图的构筑面板）
     pub build: Vec<super::reward_ui::Gear>,
-    /// 篝火营地的测伤假人统计（单人、在营地时才有）
-    pub dummy: Option<super::dummy::View>,
+    /// 篝火营地的本机测伤统计，依次为普通和固定血量假人。
+    pub dummy: Option<[super::dummy::View;2]>,
     /// 构筑面板的数值加成（身上生效的特效按项连乘）
     pub stats: super::stats::Summary,
     /// 整合包的场地文件缺失或与 DLL 不一致：(提示序号, 文件)。开局检查一次、出发被拒时再提示，界面据此弹出醒目提示
@@ -462,7 +462,7 @@ struct Runtime {
     drawing:erdtree_tower::map_drawing::Sync,
     drawing_owner:Option<(u32,i32)>,
     rest_end:super::rest_end::RestEnd,
-    arc_room:Option<((u32,i32),u64,u8,usize)>,
+    arc_act:Option<((u32,i32),(u64,u8))>,
     diagnostics:super::diagnostics::Changes,
     diagnostic_probe:Option<Instant>,
     host_death:HostDeath,
@@ -507,12 +507,13 @@ struct Runtime {
     growth: super::scaling::Growth,
     law_fight: super::law::Fight,
     weapon_traits: super::weapon_traits::State,
+    trait_windows:super::inscriptions::Windows,
     ember_fight: super::embers::Fight,
     ember_practice: super::embers::Fight,
     bout: super::debug_menu::Bout,
     pending: Option<Pending>,
     spawn_used: bool,
-    dummy: Option<super::dummy::Dummy>,
+    dummy: Option<super::dummy::CampDummies>,
     last_player_probe: Option<(u32, i32, i32, u8, bool)>,
     pad_capture: super::input::PadCapture,
     travel: Option<(super::travel::Travel, Instant, i32, i32)>,
@@ -547,6 +548,7 @@ struct Runtime {
     stormveil: Option<(Instant,i32,i32,bool)>,
     stormveil_probe:Option<Instant>,
     stormveil_barrier:super::parkour_barrier::Barrier,
+    bridge_rescue:super::bridge_rescue::Guard,
     chariot_clock:Option<ChariotClock>,
     chariot_chase:super::chariot::Chase,
 }
@@ -563,7 +565,7 @@ fn fresh_runtime()->Runtime {
         radahn_probe:None,
         drawing:Default::default(),drawing_owner:None,
         rest_end:Default::default(),
-        arc_room:None,
+        arc_act:None,
         diagnostics:Default::default(),
         diagnostic_probe:None,
         host_death:Default::default(),
@@ -601,6 +603,7 @@ fn fresh_runtime()->Runtime {
         growth: Default::default(),
         law_fight: Default::default(),
         weapon_traits: Default::default(),
+        trait_windows:Default::default(),
         ember_fight: Default::default(),
         ember_practice: Default::default(),
         bout: Default::default(),
@@ -635,6 +638,7 @@ fn fresh_runtime()->Runtime {
         stormveil: None,
         stormveil_probe:None,
         stormveil_barrier:Default::default(),
+        bridge_rescue:Default::default(),
         chariot_clock:None,
         chariot_chase:Default::default(),
     }
@@ -774,6 +778,18 @@ pub(super) fn record_checked(run: &Run)->Result<(),String> {
 /// 守卫兜底提示：场景借用期间不能调用 report，直接写界面状态
 fn guard_notice(view:&mut View,message:&str) {
     if view.status!=message {view.status=message.to_string();view.prompt=view.prompt.wrapping_add(1);}
+}
+fn prebattle_notice(state:&mut Runtime,message:impl Into<String>){
+    let mut message=message.into();
+    if let Some((travel,..))=&mut state.travel && let Some(run)=&state.view.run {
+        let names=travel.enemy_preview.get_or_insert_with(||{
+            if state.party.is_none()&&!run.boss_test.is_some_and(|test|test.act==run.act)
+                &&let Some(names)=super::debug_menu::preview_roster(){return names;}
+            super::enemies::preview_names(&super::enemies::node_roster(run,travel.node))
+        });
+        if !names.is_empty(){message.push_str(&format!("\n{}  ·  {names}",super::i18n::t("即将挑战")));}
+    }
+    report(state,message);
 }
 fn report(state: &mut Runtime, message: impl Into<String>) {
     let message = message.into();
@@ -1606,7 +1622,29 @@ fn tick_revival(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Result
     if state.party_death_wave!=wave {
         state.party_death_wave=wave;state.party_death=Default::default();super::seamless_revival::cancel();
     }
-    let trial_goal=link.filter(|p|p.event.trial_victory()).and_then(|p|trial_revival_destination(p.event.trial_decision));
+    let on_bridge=state.stormveil.is_some()&&state.view.run.as_ref().is_some_and(|run|run.regional_event.hidden_road.is_some());
+    let trial_goal=link.filter(|p|p.event.trial_victory()).and_then(|p|trial_revival_destination(
+        if on_bridge {Some(erdtree_tower::regional_events::Trial::HereticalRise)}else{p.event.trial_decision}
+    ));
+    if let Some((saved_epoch,fp))=state.bridge_rescue.revival {
+        if epoch==Some(saved_epoch)&&state.stormveil.is_some()&&trial_goal.is_some_and(|g|g.block==super::bridge_rescue::BLOCK) {
+            if game.warp_requested{return Ok(());}
+            let Some(p)=world.main_player.as_mut() else{return Ok(());};
+            if i32::from(p.current_block_id)!=super::bridge_rescue::BLOCK{return Ok(());}
+            if p.chr_ins.modules.data.hp>0&&!p.chr_ins.chr_flags1c5.death_flag(){
+                let b=&p.block_position;let h=&p.chr_ins.modules.physics;
+                if !state.bridge_rescue.landed([b.x,b.y,b.z],h.standing_on_solid_ground&&!h.is_falling&&!h.chr_proxy_pos_update_requested){return Ok(());}
+                p.chr_ins.modules.data.hp=1;
+                p.chr_ins.modules.data.fp=fp.min(p.chr_ins.modules.data.max_fp);
+                state.bridge_rescue.revival=None;
+                state.party_death=Default::default();
+                super::log("BRIDGE_RESCUE confirmed landing after spectator exit");
+                return Ok(());
+            }
+            state.party_death=Default::default();
+        }
+        state.bridge_rescue.revival=None;
+    }
     let mausoleum_goal=epoch.and_then(|_|state.room.as_ref().filter(|room|room.mausoleum)).and_then(|room|{
         let survivor=link.and_then(|p|p.roster()).is_some_and(|roster|world.player_chr_set.characters().any(|p|
             i32::from(p.current_block_id)==room.block&&p.chr_ins.modules.data.hp>0&&!p.chr_ins.chr_flags1c5.death_flag()
@@ -1622,13 +1660,18 @@ fn tick_revival(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Result
         goal.in_physics_space(Position{block,xyz:[b.x,b.y,b.z]},Position{block,xyz:[h.0,h.1,h.2]})
     }));
     let victory=mausoleum_goal.is_some()&&destination.is_some()||link.is_some_and(|p|p.victory||p.event.victory()||p.event.merchant_phase==3||p.event.trial_victory());
+    // Never fall back to the death coordinates while the bridge block is streaming.
+    let victory=victory&&(!on_bridge||trial_goal.is_some()&&destination.is_some());
     if epoch.is_some()&&victory {super::seamless_revival::tick(world,game);}
     let player=world.main_player.as_ref().map(|p|{
         let pos=&p.chr_ins.modules.physics.position;
         (Position{block:i32::from(p.current_block_id),xyz:[pos.0,pos.1,pos.2]},p.chr_ins.modules.data.hp<=0||p.chr_ins.chr_flags1c5.death_flag())
     });
     let recovered=world.main_player.as_ref().is_some_and(|p|super::seamless_revival::finished(super::seamless_revival::owned_address(p)));
-    if let Some(destination)=destination {state.party_death.redirect(destination);}
+    if let Some(destination)=destination {
+        if on_bridge {state.party_death.redirect_bridge(destination);}
+        else {state.party_death.redirect(destination);}
+    }
     match state.party_death.observe_confirmed(epoch,player,victory,game.warp_requested,recovered) {
         Recovery::RequestRevival(origin)=>{
             let destination=destination.filter(|p|p.block==origin.block);
@@ -1677,10 +1720,19 @@ fn suspend_snapshot(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Re
         ||state.room.as_ref().is_some_and(|r|r.dialog_active())||state.attendant.as_ref().is_some_and(|r|r.dialog_active())
         ||state.view.travelling||!state.ash_refunds.is_empty()||super::run_screen::active()
         ||super::hub::path(owner,"party-award").exists(){return Err("等待当前交易、领奖、召唤物退场或传送完成".into());}
-    if super::spirits::dismiss_local_for_suspend(world)&&super::spirits::has_local_groups(world) {
-        return Err("正在遣返召唤物，随后自动暂退".into());
+    let spawning=state.pending.as_ref().is_some_and(|p|!p.completed&&p.foes.iter()
+        .any(|foe|foe.requested.is_some()&&foe.fight.handle().is_none()));
+    let summoning=world.summon_buddy_manager.request_summon_speffect_id>=0;
+    let groups=super::spirits::has_local_groups(world);
+    match state.suspension.summon_step(Instant::now(),spawning||summoning,groups) {
+        super::suspension::SummonStep::Wait=>return Err("等待出怪、召唤和骨灰退场完成".into()),
+        super::suspension::SummonStep::Dismiss=>{
+            super::spirits::log_remaining(world,"suspend_wait");
+            world.summon_buddy_manager.disappear_requested=true;
+            return Err("正在遣返召唤物，随后自动暂退".into());
+        }
+        super::suspension::SummonStep::Ready=>{}
     }
-    let player=world.main_player.as_ref().ok_or("等待角色加载")?;
     let run=state.view.run.as_ref().ok_or("当前没有正在进行的旅程")?;
     let mut saved=erdtree_tower::suspension::prepare(run,unsafe {player.player_game_data.as_ref()}.rune_count,state.flasks.as_ref().map(|f|f.total()))?;
     saved.hp=(i64::from(saved.max_hp)*i64::from(player.chr_ins.modules.data.hp)/i64::from(player.chr_ins.modules.data.max_hp.max(1))).clamp(1,i64::from(saved.max_hp.max(1))) as u32;
@@ -1695,8 +1747,9 @@ fn return_suspended_to_hub(state:&mut Runtime,world:&mut WorldChrMan,game:&mut G
     if state.hub.is_none(){state.hub=Some(super::hub::Hub::new(owner,unsafe {player.player_game_data.as_ref()}.archetype)?);}
     stop_map_combat(state,world);
     if let Some(room)=state.room.take(){room.retire(world);}
-    if let Some(scene)=state.party_scene.take(){scene.retire(world);}
-    if let Some(pending)=state.pending.take(){retire_group(&pending,world);}
+    // stop_map_combat 已经通知场景和敌人退场。
+    state.party_scene=None;
+    state.pending=None;
     state.hub.as_mut().unwrap().pause(saved);
     state.command=None;state.view.run=None;state.view.room=None;state.view.shared_event=false;state.view.busy=false;state.view.travelling=false;
     state.travel=None;state.reward_wait=None;state.flasks=None;state.identity=None;state.party_error=None;state.party_pending=None;
@@ -1704,7 +1757,7 @@ fn return_suspended_to_hub(state:&mut Runtime,world:&mut WorldChrMan,game:&mut G
     state.event_start=None;state.survival_engaged=None;state.descent=None;state.stormveil=None;state.chariot_clock=None;let _=clear_chariot();
     super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);
     super::seamless_revival::cancel();super::spirits::refund::close();state.ash_tracking=false;state.ash_guard=None;state.ash_refund_stalled=None;state.ash_refunds.clear();state.ash_revival_refund=false;state.twin_refund=None;
-    super::spirits::prepare_warp(world,"suspend_to_hub");
+    super::spirits::set_active(false);
     state.suspension.returning=true;state.suspension.committed=Some(Instant::now());state.suspension.requested=false;
     game.save_requested=true;
     super::suspension::notice("旅程已暂存，正在返回大赐福。请勿强制关闭游戏。");
@@ -1712,12 +1765,14 @@ fn return_suspended_to_hub(state:&mut Runtime,world:&mut WorldChrMan,game:&mut G
 }
 fn tick_suspension(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Result<bool,String> {
     use std::sync::atomic::Ordering;
+    super::native_talk::SAVE_ALLOWED.store(state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Dead|Phase::Won)),Ordering::Release);
     if state.view.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Dead|Phase::Won))&&state.suspension.prepared.is_none() {
         state.suspension=Default::default();if let Some(link)=state.party.as_mut(){link.event.pause.queued=false;}
         super::suspension::notice("");super::suspension::REQUEST.store(false,Ordering::Release);return Ok(false);
     }
     let role=state.party.as_ref().map_or(0,|p|if p.host(){1}else{2});super::suspension::ROLE.store(role,Ordering::Release);
     if super::suspension::REQUEST.swap(false,Ordering::AcqRel)&&!state.suspension.returning {
+        state.suspension.reset_summons();
         if state.suspension.requested&&state.suspension.prepared.is_none()&&state.party.as_ref().is_none_or(|p|p.event.pause.ticket.is_none()) {
             state.suspension.requested=false;if let Some(link)=state.party.as_mut(){link.event.pause.queued=false;}
             super::suspension::notice("已取消等待暂退。");return Ok(false);
@@ -1920,9 +1975,16 @@ pub fn tick() {
             let in_active_run=state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Won|Phase::Dead))
                 && !state.hub.as_ref().is_some_and(|h|h.active);
             super::spirit_affixes::set_run_seed(if in_active_run {state.view.run.as_ref().map_or(0,|r|r.spirit_affix_seed())}else{0});
-            let mut modifiers=super::inscriptions::current();
+            let state=&mut *state;
+            let run=state.view.run.as_ref().filter(|_|in_active_run&&!state.view.travelling&&state.travel.is_none());
+            let mut modifiers=state.trait_windows.modifiers(world,run);
+            if in_active_run && super::inscriptions::prepare_spirit_rows()
+                && run.is_some_and(|r|r.class==erdtree_tower::Class::Confessor) {
+                super::inscriptions::sync_spirits(world,modifiers.spirit_traits);
+            }
             super::armor_mechanics::sync(world,in_active_run,&mut modifiers);
-            super::dark_mechanics::sync_player(world,&active_embers,in_active_run,&mut modifiers);
+            let immune_dummy=state.dummy.as_ref().and_then(|d|d.fixed_target(world));
+            super::dark_mechanics::sync_player(world,&active_embers,in_active_run,&mut modifiers,immune_dummy);
             if let Some(player)=world.main_player.as_mut(){
                 super::inscriptions::sync(&mut player.chr_ins,in_active_run,modifiers);
             }
@@ -1992,6 +2054,10 @@ fn current_fight(state:&Runtime,run:&Run)->Option<(usize,u64)> {
         state.room.as_ref().filter(|r|r.hunter_defeated_at.is_none()&&r.hunter.as_ref().is_some_and(|g|g.spawn_requested())).map(|r|(r.node,4))
     }
 }
+fn arc_scope(run:&Run)->Option<(u64,u8)> {
+    (!matches!(run.phase,Phase::Dead|Phase::Won)).then_some((run.seed,run.act))
+}
+
 fn tick_locked() {
     super::star_stream::clear();
     super::spirits::begin_frame();
@@ -2001,9 +2067,10 @@ fn tick_locked() {
     if state.departure.as_mut().is_some_and(|departure|departure.tick()){state.departure=None;}
     // 无缝入口独自游玩仍可调试；实际组队时关闭。
     let in_party=state.party.is_some()||!solo_session();
-    // 界面线程读：选职业时联机提示召唤师的风险
     IN_PARTY.store(in_party,std::sync::atomic::Ordering::Relaxed);
-    super::debug_menu::apply_cheats(in_party);
+    let debug_waiting=state.party_pending.is_some()||state.reconnect.is_some()||state.party_error.is_some();
+    super::debug_menu::sync_role(state.party.as_ref(),in_party||debug_waiting,debug_waiting);
+    super::debug_menu::apply_cheats(in_party||debug_waiting);
     let lobby=state.view.run.is_none();
     if state.party.as_mut().is_some_and(|link|link.poll_force_end(lobby)) {
         super::log("HOME_SYNC received host force end before room processing");
@@ -2062,26 +2129,18 @@ fn tick_locked() {
         if !game.warp_requested && game.save_slot >= 0 && let Some(player)=world.main_player.as_mut() {
             let data=unsafe {player.player_game_data.as_mut()};
             let owner=(data.character_id,game.save_slot);
-            if runtime.arc_room.is_some_and(|(old,..)|old!=owner) {runtime.arc_room=None;}
-            if runtime.identity==Some(owner) && (runtime.view.run.is_some() || runtime.arc_room.is_some()) {
-                let scope=runtime.view.run.as_ref().and_then(|run|{
-                    let node=match &run.phase {
-                        Phase::Combat{id}|Phase::Node{id}=>Some(*id),
-                        Phase::Map=>run.preparing_combat.or_else(||runtime.travel.as_ref().map(|t|t.0.node))
-                            .or_else(||runtime.room.as_ref().map(|r|r.node)).filter(|id|!run.visited.contains(id)),
-                        Phase::Reward{..}|Phase::Dead|Phase::Won=>None,
-                    };
-                    node.map(|id|(owner,run.seed,run.act,id))
-                });
-                if data.rune_arc_active && (scope.is_none() || runtime.arc_room.is_some() && runtime.arc_room!=scope) {
+            if runtime.arc_act.is_some_and(|(old,_)|old!=owner) {runtime.arc_act=None;}
+            if runtime.identity==Some(owner) && (runtime.view.run.is_some() || runtime.arc_act.is_some()) {
+                let scope=runtime.view.run.as_ref().and_then(arc_scope).map(|act|(owner,act));
+                if data.rune_arc_active && (scope.is_none() || runtime.arc_act.is_some() && runtime.arc_act!=scope) {
                     data.rune_arc_active=false;
                     data.frontend_flags.set_rune_arc_active(false);
                     let effects:Vec<_>=player.chr_ins.special_effect.entries().map(|e|e.param_id)
                         .filter(|id|matches!(id,600|602|603|610|612|613|620|630|640|649|650|651|790)).collect();
                     for id in effects {player.chr_ins.remove_speffect(id);}
-                    super::log("RUNE_ARC expired at room boundary");
+                    super::log("RUNE_ARC expired at act or journey end");
                 }
-                runtime.arc_room=if data.rune_arc_active {scope} else {None};
+                runtime.arc_act=if data.rune_arc_active {scope} else {None};
             }
         }
         // HansFix 死瞳：射击动作替换、拉弓阶段、大弓战技行开关（旅程外也要跑一次，用来还原）
@@ -2368,7 +2427,8 @@ fn tick_locked() {
             state.view.ready=false;state.view.busy=false;state.command=None;report(&mut state,error);poll_blocked_hub(&mut state,world,game);return;
         }
     }
-    super::debug_menu::set_party_role(state.party.as_ref().map(|p|p.host()));
+    super::debug_menu::sync_role(state.party.as_ref(),in_party,party_waiting||state.party_pending.is_some());
+    super::debug_menu::sync_test_ready(state.party.as_ref(),state.view.run.as_ref());
     if let Some(command)=super::debug_menu::take_test() {
         let result=debug_boss_command(&mut state,world,game,command);
         if let Err(error)=result {super::log(format!("BOSS_TEST rejected: {error}"));report(&mut state,error);}
@@ -2481,7 +2541,7 @@ fn tick_locked() {
         let steady=state.pending.is_none()&&!state.view.travelling&&state.view.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Map|Phase::Node{..}));
         if due&&steady&&let Some(player)=world.main_player.as_ref()&&let Ok(params)=unsafe {SoloParamRepository::instance()} {
             let live=super::smith::effective_peak(unsafe {player.player_game_data.as_ref()},params).clamp(0,i32::from(erdtree_tower::contracts::MAX_PEAK)) as u8;
-            let spirit=(live/5).min(erdtree_tower::rewards::SPIRIT_MAX);
+            let spirit=erdtree_tower::rewards::spirit_level_from_peak(live);
             if let Some(run)=state.view.run.as_ref().filter(|r|live>r.weapon_peak.unwrap_or(0)||spirit>r.spirit_peak.unwrap_or(0)) {
                 let mut next=run.clone();next.weapon_peak=Some(live);next.spirit_peak=Some(next.spirit_peak.unwrap_or(0).max(spirit));
                 match record_checked(&next) {
@@ -2507,29 +2567,25 @@ fn tick_locked() {
         if state.attendant.is_none() {
             match super::rooms::Room::attendant(i32::from(world.main_player.as_ref().unwrap().current_block_id)) {Ok(room)=>state.attendant=Some(room),Err(e)=>super::log(e)}
         }
-        let roster=if let Some((travel,_,_,_))=&state.travel {
-            state.view.run.as_ref().map(|run|super::enemies::node_roster(run,travel.node)).unwrap_or_default()
-        }else if let Some(pending)=state.pending.as_ref() {pending.foes.iter().map(|f|f.spec).collect()
-        }else{state.view.run.as_ref().and_then(|run|if let Phase::Combat{id}=run.phase {Some(super::enemies::node_roster(run,id))}else{None}).unwrap_or_default()};
-        let texts=super::enemies::preview_texts(&roster);
-        if let Some(room)=state.attendant.as_mut() {room.set_enemies(&texts);if let Err(e)=room.poll(world,game){super::log_repeating(format!("Arena attendant: {e}"));}}
+        if let Some(room)=state.attendant.as_mut() {if let Err(e)=room.poll(world,game){super::log_repeating(format!("Arena attendant: {e}"));}}
     } else if let Some(room)=state.attendant.take() {room.retire(world);}
     // 称号：本机选用的称号随汇报发给房主；原版友方名牌按全队称号显示“称号·名字”（单人时恢复原名）
     if let Some(link)=state.party.as_mut() {link.title=super::name_tags::worn();}
     super::name_tags::publish(state.party.as_ref().map_or(&[][..],|l|&l.titles));
-    // 篝火营地的测伤假人：营地布置好后生成，离开营地撤下。联机时每人一个、只在本机生成（不同步），只统计自己的伤害；
+    // 篝火营地的两名测伤假人只在本机生成，离开营地时撤下。
     // 营地的服务 NPC 用的是地图实体，不占用调试生成接口
     let camp=!game.warp_requested&&state.room.as_ref().is_some_and(|r|r.kind==erdtree_tower::NodeKind::Camp&&!r.view.loading);
-    let practice=!game.warp_requested&&!state.view.travelling&&state.pending.is_none()&&!member_fighting(&state)
+    let outside_combat=!game.warp_requested&&!state.view.travelling&&!member_fighting(&state)
         &&state.hub.as_ref().is_none_or(|h|!h.active)
         &&state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Combat{..}|Phase::Dead|Phase::Won));
+    let practice=outside_combat&&state.pending.is_none();
     if practice {
         let run=state.view.run.as_ref().unwrap();
         let held=super::embers::practice_held(&super::embers::held(Some(run)));
         let node=if let Phase::Node{id}=run.phase {id}else{usize::MAX};
         let key=(run.seed,run.act,node);
         let keeper=run.ember_stacks.level(erdtree_tower::embers::Ember::SpiritKeeper);
-        let foes:Vec<_>=if camp {state.dummy.as_ref().and_then(|d|d.target(world)).map(|h|vec![(h,3,0)]).unwrap_or_default()}else{vec![]};
+        let foes=state.dummy.as_ref().filter(|_|camp).map(|d|d.targets(world)).unwrap_or_default();
         let flasks=state.flasks.as_ref().map(|f|f.total());
         // Practice never forwards combat rewards or persistent stack gains.
         let _=state.ember_practice.tick(world,key,&held,&foes,true,false,flasks,keeper,false);
@@ -2540,20 +2596,29 @@ fn tick_locked() {
         let settled=state.room.as_ref().is_none_or(|r|!r.view.loading);
         if settled {if member {super::starsurge::fight_unsynced(world);}else{super::starsurge::fight(world,&[],state.party.is_some(),None);}}
         super::frost_shackle::observe(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::FrostShackle));
-        super::spirit_affixes::tick(world,&foes,!member);
+        super::spirit_affixes::tick(world,&foes,!member,|_| false);
         super::armor_mechanics::observe(world,&foes,!member);
-        super::weapon_mechanics::observe(world,&foes,!member);
-        super::dark_mechanics::observe_combat(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::Shatter),!member);
+        // 营地假人只存在于本机。
+        super::weapon_mechanics::observe(world,&foes,|chr,_,tier|super::weapon_mechanics::detonate(chr,tier,false));
+        // 巨人杀手、碎冰裂血按目标最大生命扣血，仅在普通假人上结算。
+        let standard=&foes[..foes.iter().take_while(|(_,_,slot)|*slot==0).count()];
+        super::dark_mechanics::observe_combat(world,key,standard,held.contains(&erdtree_tower::embers::Ember::Shatter),!member);
         super::embers::clear_practice_critical();
     } else {
         if state.ember_practice.active() {super::embers::clear_practice_critical();}
         state.ember_practice=Default::default();
+        // Event guards and survival own a Pending but never enter the normal combat tick.
+        if outside_combat&&state.party.is_none()
+            &&let (Some(run),Some(pending),Some(player))=(&state.view.run,&state.pending,&world.main_player)
+            &&event_spirit_affixes(run,pending,i32::from(player.current_block_id)) {
+            super::spirit_affixes::tick(world,&pending_foes(pending),true,|slot| pending_boss(pending,slot));
+        }
     }
     if camp {
         let clock=super::weapon_glow::clock();
         let act=state.view.run.as_ref().map_or(1,|r|r.act);
         let dummy=state.dummy.get_or_insert_with(Default::default);
-        if let Err(error)=dummy.tick(world,clock,act){super::log_repeating(format!("Damage dummy: {error}"));}
+        dummy.tick(world,clock,act);
         state.view.dummy=Some(dummy.view(clock));
     } else if let Some(mut dummy)=state.dummy.take() {dummy.retire(world);state.view.dummy=None;}
     if practice {state.ember_practice.observe_practice_refill(world);}
@@ -2956,7 +3021,7 @@ fn tick_locked() {
         if state.view.run.is_none(){
             let entropy=match super::party::random_entropy(){Ok(value)=>value,Err(error)=>{report(&mut state,error);return;}};
             state.view.run=class.map(|class|Run::new_personal(seed,class,entropy));
-            if let Some(run)=state.view.run.as_mut(){run.weapon_preferences=super::legacy::load(identity).training.preferences();}
+            if let Some(run)=state.view.run.as_mut(){run.weapon_preferences=super::legacy::load(identity).training.preferences_for(run.class);}
         }
         if let Some(run)=&state.view.run{record(run);}
         if let Some(run)=state.view.run.clone() {
@@ -3161,7 +3226,7 @@ fn tick_locked() {
         }
         match progress {
             super::travel::Progress::Loading => {}
-            super::travel::Progress::Fog => {report(&mut state,if arena.uses_circle(){"靠近场地中心，自动倒计时开战。"}else{"穿过雾门开始战斗。"});}
+            super::travel::Progress::Fog => {prebattle_notice(&mut state,if arena.uses_circle(){"靠近场地中心，自动倒计时开战。"}else{"穿过雾门开始战斗。"});}
             super::travel::Progress::Countdown(seconds) => {
                 let (travel, _, saved_hp, saved_fp) = state.travel.as_mut().unwrap();
                 if !travel.resources_restored {
@@ -3173,7 +3238,7 @@ fn tick_locked() {
                     }
                     travel.resources_restored = true;
                 }
-                report(
+                prebattle_notice(
                     &mut state,
                     format!("已触发 · {} · 敌人将在 {seconds} 秒后出现",arena.name),
                 );
@@ -3877,6 +3942,37 @@ fn grant_feast(flasks:Option<&mut super::flasks::Flasks>,world:&mut WorldChrMan)
     }
 }
 /// 房主与单人的余烬结算一帧；联机时房主还执行成员发来的敌人侧效果
+fn pending_foes(pending:&Pending)->Vec<(FieldInsHandle,u8,u8)> {
+    pending.foes.iter().enumerate().filter_map(|(slot,f)|Some((f.fight.handle()?,super::enemies::bar_rank(&f.spec),slot as u8))).collect()
+}
+fn pending_boss(pending:&Pending,slot:u8)->bool {
+    pending.foes.get(usize::from(slot)).is_some_and(|foe|
+        super::enemies::role(&foe.spec)==erdtree_tower::encounter::Role::Boss)
+}
+fn event_spirit_affixes(run:&Run,pending:&Pending,block:i32)->bool {
+    !pending.completed&&!pending.networked&&pending.block==block&&run.regional_event.guards
+        &&matches!((&run.phase,&pending.next_run.phase),(Phase::Node{id},Phase::Node{id:other}) if id==other)
+}
+#[test]
+fn event_spirit_affixes_cover_guards_and_survival_without_double_ticking_combat(){
+    let mut run=Run::new(42,erdtree_tower::Class::Confessor);
+    run.phase=Phase::Node{id:0};
+    run.regional_event.guards=true;
+    let mut pending=Pending{entity_base:None,networked:false,all_at_once:false,spirits:Default::default(),
+        foes:vec![],next_run:run.clone(),block:123,completed:false,stall:None,godskin_pace:Default::default()};
+    assert!(event_spirit_affixes(&run,&pending,123));
+    pending.all_at_once=true;
+    assert!(event_spirit_affixes(&run,&pending,123));
+    assert!(!event_spirit_affixes(&run,&pending,124));
+    pending.completed=true;
+    assert!(!event_spirit_affixes(&run,&pending,123));
+    pending.completed=false;
+    run.regional_event.guards=false;
+    assert!(!event_spirit_affixes(&run,&pending,123));
+    run.regional_event.guards=true;
+    pending.next_run.phase=Phase::Combat{id:0};
+    assert!(!event_spirit_affixes(&run,&pending,123));
+}
 fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     let Some(pending)=state.pending.as_ref() else{return};
     let run=&pending.next_run;
@@ -3885,7 +3981,7 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     let flasks=state.flasks.as_ref().map(|f|f.total());
     let embers=super::embers::held(Some(run));
     // 名单位置：联机时 Pending 的敌人按名单顺序排（单人时不用）
-    let foes:Vec<_>=pending.foes.iter().enumerate().filter_map(|(slot,f)|Some((f.fight.handle()?,super::enemies::bar_rank(&f.spec),slot as u8))).collect();
+    let foes=pending_foes(pending);
     super::deadeye_mark::set_ranks(&foes);
     let keeper=run.ember_stacks.level(erdtree_tower::embers::Ember::SpiritKeeper);
     let key=(run.seed,run.act,id);
@@ -3921,9 +4017,30 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         let frost=erdtree_tower::embers::Ember::FrostShackle;
         let enabled=embers.contains(&frost)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&frost));
         super::frost_shackle::observe(world,key,&foes,enabled);
-        super::spirit_affixes::tick(world,&foes,true);
+        super::spirit_affixes::tick(world,&foes,true,|slot|
+            state.pending.as_ref().is_some_and(|pending|pending_boss(pending,slot)));
         super::armor_mechanics::observe(world,&foes,true);
-        super::weapon_mechanics::observe(world,&foes,true);
+        let Some(pending)=state.pending.as_ref() else{return};
+        let mut plague=std::collections::BTreeMap::<u8,u8>::new();
+        if let Some(link)=state.party.as_mut().filter(|p|p.fighting&&!p.victory&&!p.defeated) {
+            for (peer,hit) in link.gate.plague_hits(&pending.next_run) {
+                if hit.take_new(link.event.plague_seen.entry(peer).or_default()) {
+                    let tier=plague.entry(hit.slot).or_default();
+                    *tier=(*tier).max(hit.tier);
+                }
+            }
+        }
+        let boss=|slot:u8|pending_boss(pending,slot);
+        super::weapon_mechanics::observe(world,&foes,|chr,slot,tier|{
+            let tier=plague.remove(&slot).map_or(tier,|other|tier.max(other));
+            super::weapon_mechanics::detonate(chr,tier,boss(slot));
+        });
+        for (slot,tier) in plague {
+            if let Some((h,_,_))=foes.iter().find(|f|f.2==slot)
+                && let Some(chr)=world.chr_ins_by_handle_mut(h) {
+                super::weapon_mechanics::detonate(chr,tier,boss(slot));
+            }
+        }
         let shatter=erdtree_tower::embers::Ember::Shatter;
         let shatter_on=embers.contains(&shatter)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&shatter));
         super::dark_mechanics::observe_combat(world,key,&foes,shatter_on,true);
@@ -4029,9 +4146,16 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     super::deadeye_mark::set_ranks(&foes);
     let key=(run.seed,run.act,id);
     if let Some(link)=state.party.as_ref(){super::frost_shackle::receive(world,key,&foes,&link.event.frost_shackles);}
-    super::spirit_affixes::tick(world,&foes,false);
+    super::spirit_affixes::tick(world,&foes,false,|_| false);
     super::armor_mechanics::observe(world,&foes,false);
-    super::weapon_mechanics::observe(world,&foes,false);
+    super::weapon_mechanics::observe(world,&foes,|_,slot,tier|{
+        if let Some(link)=state.party.as_mut() {
+            let requests=&mut link.event.plague_requests;
+            let sequence=requests.back().map_or(1,|h|h.sequence.saturating_add(1));
+            if requests.len()==erdtree_tower::embers::STRIKE_WINDOW {requests.pop_front();}
+            requests.push_back(erdtree_tower::party_game::PlagueHit{sequence,slot,tier});
+        }
+    });
     let keeper=run.ember_stacks.level(erdtree_tower::embers::Ember::SpiritKeeper);
     let flasks=state.flasks.as_ref().map(|f|f.total());
     let thinks:Vec<u32>=roster.iter().map(|spec|spec.think).collect();
@@ -6017,7 +6141,7 @@ fn retire_group(pending:&Pending,world:&mut WorldChrMan){
 
 struct ParkourRoute {block:i32,entry:u32,flag:u32,name:&'static str,goal:[f32;3]}
 fn hidden_road_route(_:erdtree_tower::regional_events::Trial)->ParkourRoute {
-    ParkourRoute{block:0x3c343900,entry:1052570988,flag:10007990,name:"异端魔法师塔·隐形桥",goal:[68.088,1683.763,-48.374]}
+    ParkourRoute{block:super::bridge_rescue::BLOCK,entry:1052570988,flag:10007990,name:"异端魔法师塔·隐形桥",goal:[68.088,1683.763,-48.374]}
 }
 fn run_parkour_route(run:&Run)->ParkourRoute {
     run.regional_event.hidden_road.map(hidden_road_route).unwrap_or_else(||parkour_route(run.regional_event.chariot))
@@ -6093,6 +6217,7 @@ fn start_stormveil(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan,r
     super::native_talk::set_flag(route.flag,true)?;
     game.move_map_target=BlockId::from(route.block);game.initial_area_entity_id=route.entry;game.warp_requested=true;
     state.stormveil=Some((Instant::now(),hp,fp,false));
+    state.bridge_rescue=Default::default();
     state.stormveil_barrier.reset();
     state.room=None;state.party_scene=None;state.pending=None;state.travel=None;state.command=None;
     let message=if run.regional_event.chariot{"泥头车生存：正在前往竞技场中心".into()}else{format!("{}：抵达路线终点",route.name)};
@@ -6185,11 +6310,11 @@ fn tick_chariot(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Result
 fn stormveil_finish(block:i32,x:f32,y:f32,z:f32,grounded:bool)->bool {
     parkour_route(false).reached(block,[x,y,z],grounded)
 }
-fn tick_stormveil(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Result<(),String> {
+fn tick_stormveil(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Result<(),String> {
     use erdtree_tower::stormveil::{Progress,Decision};
     if state.view.run.as_ref().is_some_and(|r|r.regional_event.chariot){return tick_chariot(state,world,game);}
     let route=run_parkour_route(state.view.run.as_ref().ok_or("旅程未加载")?);
-    if state.party.is_some()&&state.stormveil_probe.is_none_or(|at|at.elapsed()>=Duration::from_secs(5)) {
+    if (state.party.is_some()||route.block==super::bridge_rescue::BLOCK)&&state.stormveil_probe.is_none_or(|at|at.elapsed()>=Duration::from_secs(5)) {
         state.stormveil_probe=Some(Instant::now());
         let local=world.main_player.as_ref().map(|p|{
             let b=&p.block_position;let h=&p.chr_ins.modules.physics;
@@ -6205,7 +6330,9 @@ fn tick_stormveil(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Resu
     let player=world.main_player.as_mut().ok_or("角色正在加载")?;
     let (started,hp,fp,restored)=state.stormveil.as_mut().unwrap();
     let block=i32::from(player.current_block_id);
+    let bridge=route.block==super::bridge_rescue::BLOCK;
     if game.warp_requested||block!=route.block {
+        if bridge{state.bridge_rescue.poll(started.elapsed(),None,false);}
         state.stormveil_barrier.reset();
         if started.elapsed()>Duration::from_secs(60)&&!*restored{return Err(format!("{}加载超时",route.name));}
         return Ok(());
@@ -6217,6 +6344,31 @@ fn tick_stormveil(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Resu
         return Ok(());
     }
     let grounded=alive&&player.chr_ins.modules.physics.standing_on_solid_ground&&!player.chr_ins.modules.physics.is_falling;
+    if bridge {
+        use super::bridge_rescue::Step;
+        let waiting=state.party_death.awaiting_revival();
+        let exit=state.party.as_ref().filter(|p|waiting&&p.event.trial_victory()&&!p.defeated&&p.stopped.is_none())
+            .and_then(|p|super::seamless_revival::bridge_exit_fp(super::seamless_revival::owned_address(player)).map(|fp|(p.epoch,fp)));
+        let b=&player.block_position;
+        let airborne=alive&&(!grounded||exit.is_some())&&(!waiting||exit.is_some()||state.bridge_rescue.revival.is_some());
+        match state.bridge_rescue.poll(started.elapsed(),airborne.then_some(b.y),exit.is_some()){
+            Step::Warp=>{
+                super::log(format!("BRIDGE_RESCUE reload entry={} map={:?} revival={waiting} exit={exit:?}",route.entry,[b.x,b.y,b.z]));
+                if let Some(saved)=exit{state.bridge_rescue.revival=Some(saved);super::seamless_revival::cancel();}
+                if exit.is_some(){*restored=true;}
+                if let Some(link)=state.party.as_mut(){link.event.storm_finish=false;}
+                super::spirits::prepare_warp(world,"bridge_rescue");
+                game.move_map_target=BlockId::from(route.block);game.initial_area_entity_id=route.entry;game.warp_requested=true;
+                report(state,"隐形桥落地异常，正在返回桥头。");
+                return Ok(());
+            }
+            Step::Exhausted=>{
+                super::log_repeating("BRIDGE_RESCUE exhausted");
+                return Err("隐形桥未能安全落地，请退出重进并保留日志。".into());
+            }
+            Step::Wait=>{}
+        }
+    }
     if !*restored&&grounded {
         super::ailments::clear(&mut player.chr_ins)?;
         super::travel::restore_arrival_hp(&mut player.chr_ins,*hp,"parkour arrival");
@@ -6229,7 +6381,7 @@ fn tick_stormveil(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Resu
         link.event.storm_finish=reached;
         link.event.storm_decision==Some(Decision::Complete)
     }else{reached};
-    if !complete||!alive||state.party_death.awaiting_revival(){return Ok(());}
+    if !complete||!alive||state.party_death.awaiting_revival()||bridge&&(!grounded||state.bridge_rescue.revival.is_some()){return Ok(());}
     let mut next=state.view.run.clone().ok_or("旅程未加载")?;
     if next.regional_event.stormveil!=Some(Progress::Running){return Err("跑城进度不匹配".into());}
     super::elite::validate()?;
@@ -6664,6 +6816,23 @@ mod tests {
         assert_eq!(guard,Some(earned));
         guard=None;
         assert!(!super::ash_refund_ready(None,true,&mut guard),"living summons alone do not authorize a refund");
+    }
+    #[test]
+    fn rune_arc_survives_rooms_and_rewards_until_act_end() {
+        use erdtree_tower::{Run,Class,Phase};
+        let mut run=Run::new(88,Class::Samurai);
+        let first=super::arc_scope(&run);
+        assert!(first.is_some());
+        for phase in [Phase::Combat{id:0},Phase::Reward{id:0,offers:vec![]},Phase::Map,Phase::Node{id:1}] {
+            run.phase=phase;
+            assert_eq!(super::arc_scope(&run),first);
+        }
+        run.act+=1;
+        assert_ne!(super::arc_scope(&run),first);
+        for phase in [Phase::Dead,Phase::Won] {
+            run.phase=phase;
+            assert_eq!(super::arc_scope(&run),None);
+        }
     }
     #[test]
     fn ash_tracking_includes_preparation_and_does_not_restart_at_combat() {

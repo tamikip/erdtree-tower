@@ -75,13 +75,50 @@ impl WarpGate {
         }
     }
 }
+pub(crate) mod journey;
+pub(crate) fn slot_path(root:&std::path::Path,owner:(u32,i32),suffix:&str,slot:u8)->PathBuf {
+    let file=format!("tower-{}-{}.{suffix}",owner.1,owner.0);
+    if slot==1||matches!(suffix,"legacy"|"cosmetics"|"appearance"|"law-best"|"law-last"|"title"){root.join(file)}
+    else{root.join("journey-slots").join(slot.to_string()).join(file)}
+}
 pub fn path(owner:(u32,i32), suffix:&str)->PathBuf {
-    super::LOG_PATH.with_file_name(format!("tower-{}-{}.{suffix}",owner.1,owner.0))
+    slot_path(super::LOG_PATH.parent().unwrap(),owner,suffix,journey::active(owner))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn journey_slot_selector_is_character_bound_and_validated(){
+        let root=std::env::temp_dir().join(format!("tower-bind-{}",crate::party::random_entropy().unwrap()));
+        std::fs::create_dir(&root).unwrap();
+        let owner=(55,0);
+        let interrupted=slot_path(&root,owner,"pause-tmp",1);
+        std::fs::write(&interrupted,"recovery").unwrap();
+        assert_eq!(super::journey::read(&root,owner).unwrap(),(1,1));
+        super::journey::choose(&root,owner,1,10).unwrap();
+        assert_eq!(super::journey::read(&root,owner).unwrap(),(1,10));
+        assert_eq!(super::journey::read(&root,(55,1)).unwrap(),(1,1));
+        assert_eq!(super::journey::read(&root,(56,0)).unwrap(),(1,1));
+        assert!(super::journey::choose(&root,owner,1,11).is_err());
+        assert_eq!(super::journey::read(&root,owner).unwrap(),(1,10));
+        super::journey::choose(&root,owner,1,1).unwrap();
+        assert_eq!(std::fs::read_to_string(interrupted).unwrap(),"recovery");
+        assert_eq!(super::journey::read(&root,owner).unwrap(),(1,1));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn journey_slots_isolate_gameplay_files_but_keep_mastery() {
+        let root=std::path::Path::new("runtime");
+        let file=|slot,ext|slot_path(root,(7,2),ext,slot);
+        assert_eq!(file(1,"paused"),root.join("tower-2-7.paused"));
+        for ext in ["kit","json","paused","timer","reconnect","affix-rolls","party-award","history","fp","class","reset","autosave","starsurge"] {
+            assert_eq!((1..=10).map(|s|file(s,ext)).collect::<std::collections::HashSet<_>>().len(),10);
+        }
+        for ext in ["legacy","title","law-best","law-last","cosmetics","appearance"] {
+            assert_eq!(file(1,ext),file(10,ext));
+        }
+    }
     fn sec(n:u64)->Duration {Duration::from_secs(n)}
     #[test]
     fn settled_falling_player_returns_before_reset_without_another_void_respawn() {
@@ -306,7 +343,21 @@ impl Hub {
         if player.chr_ins.modules.data.hp<=0 || player.chr_ins.chr_flags1c5.death_flag() {return Ok(None);}
         if (self.reset || matches!(self.warp,WarpGate::Idle)) && (game.warp_requested || i32::from(player.current_block_id)==-1) {return Ok(None);}
         let grounded=player.chr_ins.modules.physics.standing_on_solid_ground&&!player.chr_ins.modules.physics.is_falling;
-        if return_before_reset(self.recovery_return,self.reset,self.settled,i32::from(player.current_block_id),grounded) {
+        let switching=journey::restoring(self.owner);
+        if switching && i32::from(player.current_block_id)==BLOCK {
+            if game.warp_requested||!grounded||player.chr_ins.chr_flags1c5.is_invincible(){return Ok(None);}
+            if guard!=PartyChoiceGuard::Solo || game.save_slot!=self.owner.1 {
+                return Err("请先单独回到大赐福恢复旅程装备，再与队友组队。".into());
+            }
+            let player=world.main_player.as_mut().unwrap();
+            let data=unsafe{player.player_game_data.as_mut()};
+            journey::restore(self.owner,self.suspended_run(),data)?;
+            if self.paused {self.chosen=data.archetype;}
+            game.save_requested=true;
+            self.warp=WarpGate::default();
+            return Ok(None);
+        }
+        if switching||return_before_reset(self.recovery_return,self.reset,self.settled,i32::from(player.current_block_id),grounded) {
             self.recovery_return=true;
             match self.warp.poll(self.clock.elapsed(),false,false) {
                 WarpStep::Request=>{
@@ -436,7 +487,7 @@ impl Hub {
             if !ins.is_neutral()||ins.start_runes>0||ins.start_memory_slots>0||ins.start_rune_arcs>0 {
                 super::log(format!("TOWER_INSCRIPTION start runes=+{} mem=+{} arcs=+{} overload={}",ins.start_runes,ins.start_memory_slots,ins.start_rune_arcs,ins.overload_slots));
             }
-            run.weapon_preferences=super::legacy::load(self.owner).training.preferences();
+            run.weapon_preferences=super::legacy::load(self.owner).training.preferences_for(run.class);
             return Ok(Some(run));
         }
         if self.room.is_none() {
@@ -456,8 +507,21 @@ impl Hub {
         }
         if let Some(class)=super::run_screen::take_class_start() {self.begin(class,None,Default::default(),false);return Ok(None);}
         if super::run_screen::active(){return Ok(None);}
+        if let Some(target)=super::run_screen::take_slot(self.owner) {
+            let data=unsafe{world.main_player.as_ref().unwrap().player_game_data.as_ref()};
+            let result=journey::schedule(self.owner,target,self.resume.as_ref(),data);
+            match result {
+                Ok(())=>super::suspension::notice(format!("{}  {target:02}  ·  {}",crate::i18n::t("下次启动使用存档位"),crate::i18n::t("请正常退出并重启游戏"))),
+                Err(e)=>super::run_screen::party_notice(format!("无法切换旅程：{e}")),
+            }
+            return Ok(None);
+        }
         room.poll(world,game)?;
         if let Some((npc,choice))=room.hub_choice() {
+            if npc==0 && matches!(choice,1..=3) && journey::pending(self.owner) {
+                super::run_screen::party_notice("已选择其他存档位。请正常退出并重启游戏，或在旅程存档管理中重新选择当前槽位。".into());
+                return Ok(None);
+            }
             if !choice_allowed(npc,choice,party_ready) {
                 let reason=blocked.unwrap_or("尚未收到队伍就绪确认，原因待核实。");
                 room.view.message=reason.into();
@@ -472,6 +536,7 @@ impl Hub {
                 return Ok(None);
             }
             match (npc,choice) {
+                (0,4)=>super::run_screen::journey_slots(self.owner),
                 (1,1)=>super::run_screen::progression_entry(),
                 // 联机由房主选律法，客机选完职业后等待规则同步。
                 (0,1)=>super::run_screen::class_entry(None,law_start_allowed(),self.current_class()),

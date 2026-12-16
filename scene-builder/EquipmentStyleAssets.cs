@@ -85,23 +85,24 @@ static class EquipmentStyleAssets {
         }
         var colors=File.ReadAllLines(Path.Combine(input,"equipment-colors.txt")).Select(l=>l.Split('|')).ToDictionary(p=>int.Parse(p[0]),p=>p[1]);
         if(colors.Count!=4||colors.Values.Any(v=>!Regex.IsMatch(v,"^[0-9A-F]{6}$")))throw new Exception("Invalid rarity palette");
-        var rarity=File.ReadAllLines(Path.Combine(input,"reward-rarities.tsv")).Select(l=>l.Split('\t')).ToDictionary(p=>uint.Parse(p[0]),p=>Math.Clamp(int.Parse(p[1]),0,3));
-        var named=File.ReadAllLines(Path.Combine(input,"reward-catalog.txt")).Select(l=>l.Split('|')).Where(p=>p[0] is "weapon" or "armor").ToArray();
-        var tiers=named.ToDictionary(p=>(p[0],int.Parse(p[1])),p=>rarity[(p[0]=="weapon"?0u:0x10000000u)|uint.Parse(p[1])]);
-        var affixed=new HashSet<(string,int)>();
-        foreach(var p in variants){var key=(p[0],int.Parse(p[1]));tiers[key]=int.Parse(p[3]);affixed.Add(key);}
+        var baseEquipment=File.ReadLines(Path.Combine(input,"reward-catalog.txt")).Select(l=>l.Split('|'))
+            .Where(p=>p[0] is "weapon" or "armor").Select(p=>(p[0],int.Parse(p[1]))).ToHashSet();
+        var tiers=variants.ToDictionary(p=>(p[0],int.Parse(p[1])),p=>int.Parse(p[3]));
         int colored=0;
         foreach(var file in messages.Files) {
             string table=Path.GetFileNameWithoutExtension(file.Name).Split("_dlc")[0];
             if(!new[]{"WeaponName","WeaponInfo","WeaponCaption","ProtectorName","ProtectorInfo","ProtectorCaption"}.Contains(table))continue;
             string kind=table.StartsWith("Weapon")?"weapon":"armor";var fmg=FMG.Read(file.Bytes);
             foreach(var entry in fmg.Entries) {
-                if(!tiers.TryGetValue((kind,entry.ID),out int tier)||string.IsNullOrWhiteSpace(entry.Text))continue;
+                if(string.IsNullOrWhiteSpace(entry.Text))continue;
+                if(!tiers.TryGetValue((kind,entry.ID),out int tier)) {
+                    if(baseEquipment.Contains((kind,entry.ID))&&!table.EndsWith("Caption"))entry.Text=Plain(entry.Text);
+                    continue;
+                }
                 var plain=Plain(entry.Text);var before=plain;
                 if(table.EndsWith("Name")) {
                     entry.Text=Color(plain,colors[tier]);
                 } else if(table.EndsWith("Caption")) {
-                    if(!affixed.Contains((kind,entry.ID)))continue;
                     int split=plain.IndexOf("\n\n",StringComparison.Ordinal);
                     entry.Text=split<0?Color(plain,colors[tier]):Color(plain[..split],colors[tier])+plain[split..];
                 } else entry.Text=Color(plain,colors[tier]);

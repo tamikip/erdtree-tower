@@ -6,6 +6,37 @@ namespace Tower.Update.Tests;
 public sealed class HistoryAndLogsTests
 {
     [Fact]
+    public void Feedback_exports_latest_live_game_logs_only_and_masks_private_fields()
+    {
+        var dir=Directory.CreateTempSubdirectory();
+        try {
+        var root=dir.FullName;
+        var output=Path.Combine(root,"feedback");
+        File.WriteAllText(Path.Combine(root,"tower-preview.log"),"");
+        Assert.Null(ModLogs.Export(root,output,"v145"));
+        var party=Directory.CreateDirectory(Path.Combine(root,"seamless-entry","onlinefix-runtime")).FullName;
+        File.WriteAllText(Path.Combine(root,"crash-trace.txt"),"stale");
+        File.SetLastWriteTimeUtc(Path.Combine(root,"crash-trace.txt"),DateTime.UtcNow.AddDays(-2));
+        File.WriteAllText(Path.Combine(party,"ersc_settings.ini"),"secret");
+        File.WriteAllText(Path.Combine(party,"crash-trace.txt"),"trace");
+        var path=Path.Combine(party,"tower-preview.log");
+        File.WriteAllText(path,@"战斗 C:\Users\Alice\game 76561198000000000
+cooppassword=secret value");
+        using var live=File.Open(path,FileMode.Append,FileAccess.Write,FileShare.ReadWrite);
+        var file=ModLogs.Export(root,output,"v145")!;
+        using var zip=System.IO.Compression.ZipFile.OpenRead(file);
+        string Read(string name) {using var reader=new StreamReader(zip.GetEntry(name)!.Open());return reader.ReadToEnd();}
+        Assert.Equal(3,zip.Entries.Count);
+        Assert.Contains("v145",Read("info.txt"));
+        Assert.Equal("trace",Read("crash-trace.txt"));
+        var log=Read("tower-preview.log");
+        Assert.Contains("战斗",log);
+        foreach(var value in new[]{"Alice","76561198000000000","secret","value"})Assert.DoesNotContain(value,log);
+        live.Dispose();
+        Assert.Contains("secret",File.ReadAllText(path));
+        } finally {dir.Delete(true);}
+    }
+    [Fact]
     public void History_excludes_drafts_preserves_notes_and_merges_by_tag()
     {
         var rows=ReleaseHistory.ParseGitHub("""

@@ -1,5 +1,6 @@
 use eldenring::cs::{CharaInitParam, EquipGameData, EquipInventoryData, ItemCategory, ItemId, PlayerGameData, SoloParamRepository};
 use fromsoftware_shared::FromStatic;
+pub(crate) mod kit;
 
 fn clear_empty_icons(slots:&[eldenring::cs::EquipDataItem],ids:&mut [eldenring::cs::OptionalItemId]) {
     for (slot,id) in slots.iter().zip(ids) {
@@ -120,6 +121,30 @@ pub fn remove_goods(data:&mut PlayerGameData,goods_id:u32,count:i32)->Result<boo
 #[cfg(test)]
 mod tests {
     #[test]
+    fn journey_slot_duplicates_keep_individual_ashes_and_equipped_copy(){
+        let mut kit=super::kit::Kit::default();
+        kit.level=33;kit.stats=[15;8];kit.owner=(5,1);kit.slot=10;
+        for n in 1..=2 {
+            kit.items.push(super::kit::SavedItem{id:2000003,count:1,gem:10000+n,roll:Some((5,n as u32)),..Default::default()});
+        }
+        kit.equipped[1]=Some(1);
+        let json=serde_json::to_string(&kit).unwrap();
+        let mut loaded=super::kit::Kit::decode(&json,(5,1),10).unwrap();
+        kit.verify(&loaded).unwrap();
+        assert_eq!(loaded.items[loaded.equipped[1].unwrap()].gem,10002);
+        assert_eq!(loaded.items[0].roll,Some((5,1)));
+        assert_eq!(loaded.level,33);
+        loaded.equipped[1]=Some(0);
+        assert!(kit.verify(&loaded).is_err());
+        loaded.equipped[1]=Some(1);
+        loaded.items[0].roll=None;
+        assert!(kit.verify(&loaded).is_err());
+        assert!(super::kit::Kit::decode(&json,(5,2),10).is_err());
+        assert!(super::kit::Kit::decode(&json,(5,1),1).is_err());
+        kit.equipped[1]=Some(2);
+        assert!(super::kit::Kit::decode(&serde_json::to_string(&kit).unwrap(),(5,1),10).is_err());
+    }
+    #[test]
     fn plugin_loadout_maps_hands_ammo_armor_and_memory_without_base_items() {
         let rules=super::ClassRules {
             flags:1,weapons:[0,2000000,0,0,0,0],ammo:[50000000,0,50020000,0],
@@ -185,6 +210,9 @@ pub(crate) fn equip(data: &mut PlayerGameData, slot: usize, item: Option<ItemId>
         let handle = inventory.get_entry(item).ok_or("初始装备句柄不存在")?.gaitem_handle;
         (unsafe { std::mem::transmute::<_, u32>(handle) }, index)
     } else { (u32::MAX, u32::MAX) };
+    equip_instance(data,slot,handle,index,function)
+}
+fn equip_instance(data:&mut PlayerGameData,slot:usize,handle:u32,index:u32,function:usize)->Result<(),String>{
     let call: unsafe extern "C" fn(*mut EquipGameData,i32,*const u32,u32,i32,i32,i32)->usize = unsafe {std::mem::transmute(function)};
     unsafe {call(&mut data.equipment,slot as i32,&handle,index,1,1,0);}
     Ok(())
@@ -282,15 +310,7 @@ pub fn validate_custom(c:&CustomClassDef)->Result<(),String> {
     Ok(())
 }
 
-pub fn reset(data: &mut PlayerGameData, archetype: u8, custom:Option<&CustomClassDef>) -> Result<(), String> {
-    if super::class_from_archetype(archetype).is_none() {return Err("无效初始职业".into());}
-    let params = unsafe {SoloParamRepository::instance()}.map_err(|_|"初始职业参数未加载")?;
-    let p = params.get::<CharaInitParam>(3000+archetype as u32).ok_or("初始职业参数不存在")?;
-    let mut gear = [p.equip_wep_left(),p.equip_wep_right(),p.equip_subwep_left(),p.equip_subwep_right(),p.equip_subwep_left3(),p.equip_subwep_right3(),p.equip_arrow(),p.equip_bolt(),p.equip_sub_arrow(),p.equip_sub_bolt(),-1,-1,p.equip_helm(),p.equip_armer(),p.equip_gaunt(),p.equip_leg()];
-    starting_weapons(super::class_from_archetype(archetype).unwrap(),&mut gear);
-    let kit=custom.filter(|c|c.rules.replaces_kit());
-    let mut spells = [p.equip_spell_01(),p.equip_spell_02(),p.equip_spell_03(),p.equip_spell_04()];
-    if let Some(c)=kit {(gear,spells)=plugin_gear(&c.rules);}
+fn empty_inventory(data:&mut PlayerGameData)->Result<usize,String>{
     let equip_fn=super::items::checked_function(0x249160,&[0x40,0x53,0x55,0x56,0x57,0x41,0x56,0x48,0x81,0xec,0x90,0,0,0])?;
     let remove_fn=super::items::checked_function(0x24d1e0,&[0x48,0x89,0x5c,0x24,0x20,0x89,0x54,0x24,0x10,0x55,0x56,0x57,0x41,0x56,0x41,0x57])?;
     super::items::checked_function(0x5618b0,&[0x40,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57])?;
@@ -309,6 +329,18 @@ pub fn reset(data: &mut PlayerGameData, archetype: u8, custom:Option<&CustomClas
     for spell in &mut data.equipment.equip_magic_data.entries {spell.param_id=-1;spell.charges=0;}
     clear_inventory(&mut data.equipment.equip_inventory_data,remove_fn)?;
     if let Some(storage)=data.storage.as_mut() {clear_inventory(storage,remove_fn)?;}
+    Ok(equip_fn)
+}
+pub fn reset(data: &mut PlayerGameData, archetype: u8, custom:Option<&CustomClassDef>) -> Result<(), String> {
+    if super::class_from_archetype(archetype).is_none() {return Err("无效初始职业".into());}
+    let params = unsafe {SoloParamRepository::instance()}.map_err(|_|"初始职业参数未加载")?;
+    let p = params.get::<CharaInitParam>(3000+archetype as u32).ok_or("初始职业参数不存在")?;
+    let mut gear = [p.equip_wep_left(),p.equip_wep_right(),p.equip_subwep_left(),p.equip_subwep_right(),p.equip_subwep_left3(),p.equip_subwep_right3(),p.equip_arrow(),p.equip_bolt(),p.equip_sub_arrow(),p.equip_sub_bolt(),-1,-1,p.equip_helm(),p.equip_armer(),p.equip_gaunt(),p.equip_leg()];
+    starting_weapons(super::class_from_archetype(archetype).unwrap(),&mut gear);
+    let kit=custom.filter(|c|c.rules.replaces_kit());
+    let mut spells = [p.equip_spell_01(),p.equip_spell_02(),p.equip_spell_03(),p.equip_spell_04()];
+    if let Some(c)=kit {(gear,spells)=plugin_gear(&c.rules);}
+    let equip_fn=empty_inventory(data)?;
     data.archetype=archetype;
     data.vigor=(p.base_vit() as u32+10).min(99);data.mind=p.base_wil() as u32;data.endurance=p.base_end() as u32;
     data.strength=p.base_str() as u32;data.dexterity=p.base_dex() as u32;data.intelligence=p.base_mag() as u32;

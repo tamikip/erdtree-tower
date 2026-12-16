@@ -16,10 +16,8 @@ pub enum SpiritAffix {
     Regen,
     /// 每只召唤物首次血量低于 20% 时立即大幅回血
     Unyielding,
-    /// 召唤物阵亡时为召唤者回复生命与专注
+    /// 召唤物阵亡时为召唤者回复生命与专注，并引爆周围 6 米敌人
     Martyr,
-    /// 召唤物阵亡时引爆周围 6 米敌人
-    Blast,
     /// 20 米内有敌人倒下时召唤物回复生命
     Zeal,
     /// 召唤物存活时召唤者每秒回复生命与专注
@@ -27,24 +25,23 @@ pub enum SpiritAffix {
 }
 
 impl SpiritAffix {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Taunt,
         Self::Swift,
         Self::Fury,
         Self::Regen,
         Self::Unyielding,
         Self::Martyr,
-        Self::Blast,
         Self::Zeal,
         Self::Aegis,
     ];
 
     pub fn swift_rate(tier: u8) -> f32 {
-        1.0 + [0.20, 0.30, 0.40, 0.55][usize::from(tier.min(3))]
+        1.0 + [0.10, 0.15, 0.20, 0.25][usize::from(tier.min(3))]
     }
 
     pub fn fury_rate(tier: u8) -> f32 {
-        1.0 + [0.30, 0.40, 0.50, 0.65][usize::from(tier.min(3))]
+        1.0 + [0.15, 0.20, 0.25, 0.35][usize::from(tier.min(3))]
     }
 
     /// 每秒回复最大生命的千分比
@@ -62,7 +59,7 @@ impl SpiritAffix {
         [15, 22, 30, 40][usize::from(tier.min(3))]
     }
 
-    /// 爆裂阵亡时对 6m 内敌人造成的最大生命千分比（Boss 有独立上限）
+    /// 殉道阵亡时对 6m 内敌人造成的最大生命千分比
     pub fn blast_permille(tier: u8, boss: bool) -> u32 {
         if boss {
             [15, 20, 25, 30][usize::from(tier.min(3))]
@@ -98,8 +95,6 @@ impl SpiritAffix {
             (Self::Unyielding, _) => "不屈",
             (Self::Martyr, 2) => "Martyr",
             (Self::Martyr, _) => "殉道",
-            (Self::Blast, 2) => "Blast",
-            (Self::Blast, _) => "爆裂",
             (Self::Zeal, 1) => "戰意",
             (Self::Zeal, 2) => "Zeal",
             (Self::Zeal, _) => "战意",
@@ -112,19 +107,19 @@ impl SpiritAffix {
     /// 词条说明：lang 0 = 简体中文，1 = 繁體中文，2 = English
     pub fn label(self, tier: u8, lang: usize) -> String {
         let t = usize::from(tier.min(3));
+        let swift = ((Self::swift_rate(tier) - 1.0) * 100.0).round() as u32;
+        let fury = ((Self::fury_rate(tier) - 1.0) * 100.0).round() as u32;
+        let blast = Self::blast_permille(tier, false) / 10;
+        let boss_blast = Self::blast_permille(tier, true) as f32 / 10.0;
+        let martyr_hp = Self::martyr_hp_percent(tier);
         match lang {
             2 => match self {
                 Self::Taunt => "Taunt: greatly draws enemy aggro onto this spirit".into(),
-                Self::Swift => format!("Swift: spirit action speed +{}%", [20, 30, 40, 55][t]),
-                Self::Fury => format!("Fury: below 40% HP, spirit speed +{}% and +2% HP/s", [30, 40, 50, 65][t]),
+                Self::Swift => format!("Swift: spirit action speed +{swift}%"),
+                Self::Fury => format!("Fury: below 40% HP, spirit speed +{fury}% and +2% HP/s"),
                 Self::Regen => format!("Regen: spirit recovers {:.1}% max HP per second", [1.5, 2.5, 3.5, 5.0][t]),
                 Self::Unyielding => format!("Unyielding: first time below 20% HP, recovers {}% max HP", [35, 45, 55, 70][t]),
-                Self::Martyr => format!("Martyr: on death, restores {}% HP and 20% FP to summoner", [15, 22, 30, 40][t]),
-                Self::Blast => format!(
-                    "Blast: on death, deals {}% max HP to foes within 6m (boss {:.1}%)",
-                    [10, 14, 18, 25][t],
-                    [1.5, 2.0, 2.5, 3.0][t]
-                ),
+                Self::Martyr => format!("Martyr: on death, restores {martyr_hp}% max HP and 20% max FP to the summoner. Foes within 6m take {blast}% of their max HP (bosses {boss_blast:.1}%)."),
                 Self::Zeal => format!("Zeal: enemy deaths within 20m heal spirit for {}% max HP", [10, 15, 20, 30][t]),
                 Self::Aegis => format!(
                     "Aegis: while alive, summoner recovers {:.1}% HP and {} FP/s",
@@ -135,16 +130,11 @@ impl SpiritAffix {
             _ => {
                 let zh = match self {
                     Self::Taunt => "挑衅：移除低仇恨并大幅吸引敌人仇恨".to_string(),
-                    Self::Swift => format!("迅捷：召唤物动作速度 +{}%", [20, 30, 40, 55][t]),
-                    Self::Fury => format!("激昂：血量低于 40% 时动作速度 +{}% 且每秒回血 2%", [30, 40, 50, 65][t]),
+                    Self::Swift => format!("迅捷：召唤物动作速度 +{swift}%"),
+                    Self::Fury => format!("激昂：血量低于 40% 时动作速度 +{fury}% 且每秒回血 2%"),
                     Self::Regen => format!("再生：召唤物每秒回复 {:.1}% 最大生命", [1.5, 2.5, 3.5, 5.0][t]),
                     Self::Unyielding => format!("不屈：首次血量低于 20% 时立刻回复 {}% 最大生命", [35, 45, 55, 70][t]),
-                    Self::Martyr => format!("殉道：阵亡时为召唤者回复 {}% 生命与 20% 专注", [15, 22, 30, 40][t]),
-                    Self::Blast => format!(
-                        "爆裂：阵亡时对 6 米内敌人造成 {}% 最大生命伤害（Boss {:.1}%）",
-                        [10, 14, 18, 25][t],
-                        [1.5, 2.0, 2.5, 3.0][t]
-                    ),
+                    Self::Martyr => format!("殉道：阵亡时回复召唤者 {martyr_hp}% 最大生命与 20% 最大专注，并对 6 米内敌人造成其最大生命 {blast}% 的伤害（Boss {boss_blast:.1}%）"),
                     Self::Zeal => format!("战意：20 米内敌人倒下时回复召唤物 {}% 最大生命", [10, 15, 20, 30][t]),
                     Self::Aegis => format!(
                         "庇护：存活时召唤者每秒回复 {:.1}% 生命与 {} 专注",
@@ -245,12 +235,18 @@ pub fn roll(reward_seed: u64, raw_id: u32) -> Option<SpiritRoll> {
         _ => 3,
     };
     let count = if tier >= 2 { 2 } else { 1 };
+    // 保留旧抽取顺序，原爆裂位置迁移为殉道，避免已有骨灰的其他词条变化。
     let mut pool = SpiritAffix::ALL.to_vec();
+    pool.insert(6, SpiritAffix::Martyr);
     let mut affixes = Vec::with_capacity(count);
     for _ in 0..count {
         seed = crate::mix(seed);
         let idx = (seed % pool.len() as u64) as usize;
         affixes.push(pool.swap_remove(idx));
+    }
+    if count == 2 && affixes[0] == affixes[1] {
+        let mut replacements = SpiritAffix::ALL.into_iter().filter(|a| *a != SpiritAffix::Martyr);
+        affixes[1] = replacements.nth((crate::mix(seed) % (SpiritAffix::ALL.len() - 1) as u64) as usize).unwrap();
     }
     Some(SpiritRoll { base, tier, affixes })
 }
@@ -259,6 +255,17 @@ pub fn roll(reward_seed: u64, raw_id: u32) -> Option<SpiritRoll> {
 mod tests {
     use super::*;
     use crate::rewards::{CATALOG, ItemKind};
+
+    #[test]
+    fn martyr_includes_the_explosion_and_speed_uses_lower_rates() {
+        assert_eq!(SpiritAffix::ALL.len(), 8);
+        let text = SpiritAffix::Martyr.label(3, 0);
+        assert!(text.contains("40%") && text.contains("20%") && text.contains("25%") && text.contains("Boss 3.0%"));
+        assert_eq!(SpiritAffix::swift_rate(3), 1.25);
+        assert_eq!(SpiritAffix::fury_rate(3), 1.35);
+        assert_eq!(SpiritAffix::blast_permille(3, false), 250);
+        assert_eq!(SpiritAffix::blast_permille(3, true), 30);
+    }
 
     #[test]
     fn spirit_affix_rolls_are_stable_across_upgrades_and_vary_by_ash_and_seed() {
@@ -293,7 +300,7 @@ mod tests {
             }
         }
         assert!(tiers.iter().all(|&c| c > 0), "all 4 tiers should roll: {tiers:?}");
-        assert_eq!(kinds.len(), SpiritAffix::ALL.len(), "all 9 spirit affixes should roll");
+        assert_eq!(kinds.len(), SpiritAffix::ALL.len(), "all spirit affixes should roll");
 
         let rare = SpiritRoll { base: first, tier: 1, affixes: vec![SpiritAffix::Unyielding] };
         assert_eq!(rare.decorate_name("恶兵的骨灰 +4", 0), "稀有·不屈·恶兵的骨灰 +4");

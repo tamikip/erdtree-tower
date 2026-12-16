@@ -245,26 +245,39 @@ pub fn spirit_cap(run:&Run)->u32 {
         // 骨灰规则 1（新旅程）：上限就是当前骨灰等级，取持有过的骨灰最高等级与武器等价强化等级中较大的，不再 +1
         Some(_) if run.spirit_rules>=1=>u32::from(spirit_level_now(run)),
         Some(peak)=>(u32::from(peak)+1).min(10),
-        None=>run.weapon_peak.map_or(10,|peak|(u32::from(peak)/5+1).min(10)),
+        None=>run.weapon_peak.map_or(10,|peak|(u32::from(spirit_level_from_peak(peak))+1).min(10)),
     }
 }
-/// 骨灰沿用每级 5 点共享进度，独立于普通/失色武器的换算比例。
+/// 骨灰与失色武器共用强化比例，每级等效普通武器三级。
+pub fn spirit_level_from_peak(peak:u8)->u8 {
+    crate::contracts::reinforcement_level(peak,10).min(SPIRIT_MAX)
+}
+pub fn spirit_upgrade_peak(level:u8)->u8 {
+    crate::contracts::reinforcement_peak(level.min(SPIRIT_MAX),10)
+}
 pub fn spirit_level_now(run:&Run)->u8 {
-    (shared_upgrade_peak(run)/5).min(SPIRIT_MAX)
+    spirit_level_from_peak(shared_upgrade_peak(run))
 }
 pub fn shared_upgrade_peak(run:&Run)->u8 {
-    run.weapon_peak.unwrap_or(0).max(run.spirit_peak.unwrap_or(0).min(SPIRIT_MAX).saturating_mul(5)).min(crate::contracts::MAX_PEAK)
+    run.weapon_peak.unwrap_or(0).max(spirit_upgrade_peak(run.spirit_peak.unwrap_or(0))).min(crate::contracts::MAX_PEAK)
 }
 #[test]
 fn shared_upgrade_progress_converts_both_ways_without_rounding_growth() {
     let mut run=Run::new(5,Class::Confessor);
-    run.spirit_peak=Some(10);assert_eq!(shared_upgrade_peak(&run),50);
-    assert_eq!(crate::contracts::reinforcement_level(shared_upgrade_peak(&run),25),25);
-    run.weapon_peak=Some(56);assert_eq!(spirit_level_now(&run),11);
-    run.spirit_peak=Some(11);assert_eq!(shared_upgrade_peak(&run),56);
-    run.spirit_peak=Some(39);assert_eq!(shared_upgrade_peak(&run),195);
+    for level in 0..=SPIRIT_MAX {
+        run.spirit_peak=Some(level);
+        let peak=shared_upgrade_peak(&run);
+        assert_eq!(crate::contracts::reinforcement_level(peak,25),(level*3).min(99));
+        assert_eq!(crate::contracts::reinforcement_level(peak,10),level);
+        assert_eq!(spirit_level_now(&run),level);
+    }
+    run.spirit_peak=Some(8);
+    run.weapon_peak=Some(52); // 旧版普通武器 +26
+    assert_eq!(spirit_level_now(&run),8);
+    assert_eq!(shared_upgrade_peak(&run),52);
+    run.spirit_peak=Some(39);
     run.weapon_peak=Some(198);assert_eq!(spirit_level_now(&run),39);
-    assert_eq!(shared_upgrade_peak(&Run::decode(&run.encode().unwrap()).unwrap()),198);
+    assert_eq!(shared_upgrade_peak(&Run::decode(&run.encode().unwrap()).unwrap()),234);
 }
 /// 骨灰等级（+0～+39）；不是骨灰时为 None
 pub fn spirit_level(id:u32)->Option<u8> {
@@ -283,7 +296,7 @@ fn camp_revival_uses_current_progress(){
     run.spirit_peak=Some(10);
     assert_eq!(camp_revival_target(&run,id+2),Some(id+11));
     run.weapon_peak=Some(75);
-    assert_eq!(camp_revival_target(&run,id+2),Some(id+16));
+    assert_eq!(camp_revival_target(&run,id+2),Some(id+13));
     run.spirit_peak=Some(39);
     assert_eq!(camp_revival_target(&run,id+39),Some(id+39));
 }
@@ -713,12 +726,12 @@ mod tests {
     fn spirit_rewards_stay_within_the_spirit_peak_plus_one() {
         let run=|spirit:Option<u8>,weapon:Option<u8>,rules:u8|{let mut r=crate::Run::new(1,crate::Class::Confessor);r.spirit_peak=spirit;r.weapon_peak=weapon;r.spirit_rules=rules;r};
         assert_eq!(spirit_cap(&run(None,None,0)),10);
-        assert_eq!([0u8,4,5,24,45,50].map(|p|spirit_cap(&run(None,Some(p),0))),[1,1,2,5,10,10],"saves without a spirit record keep the weapon rule");
+        assert_eq!([0u8,5,6,24,45,50,54].map(|p|spirit_cap(&run(None,Some(p),0))),[1,1,2,5,8,9,10],"legacy rewards still add one level up to +10");
         assert_eq!([0u8,1,5,9,10].map(|p|spirit_cap(&run(Some(p),Some(50),0))),[1,2,6,10,10],"rule 0: the spirit record plus one");
         // 规则 1：上限就是当前骨灰等级 = max(持有过的骨灰最高等级, 武器等价强化等级)，不再 +1
         assert_eq!([0u8,1,5,9,10].map(|p|spirit_cap(&run(Some(p),None,1))),[0,1,5,9,10]);
-        assert_eq!([0u8,3,7].map(|p|spirit_cap(&run(Some(p),Some(25),1))),[5,5,7],"the higher of the ash record and the weapon level");
-        assert_eq!(spirit_cap(&run(Some(2),Some(50),1)),10);
+        assert_eq!([0u8,3,7].map(|p|spirit_cap(&run(Some(p),Some(25),1))),[4,4,7],"the higher of the ash record and the weapon level");
+        assert_eq!(spirit_cap(&run(Some(2),Some(50),1)),8);
         let fresh=crate::Run::new(7,crate::Class::Hero);assert_eq!((fresh.spirit_peak,fresh.spirit_rules),(Some(0),1));
         let mut seen=[false;11];
         for seed in 0..3000 {for peak in [Some(0u8),Some(3),Some(9),None] {

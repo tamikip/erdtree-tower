@@ -10,7 +10,10 @@ for texture, name, w, h in [(100000,'paper',1024,1536),(100001,'icons',1254,1254
     path=assets/'map-art'/f'{name}.rgba'
     if path.exists(): textures[texture]=np.frombuffer(path.read_bytes(),dtype=np.uint8).reshape(h,w,4)
 for file in (assets/'reward-icons').glob('*.rgba'):
-    textures[int(file.stem)+1] = np.frombuffer(file.read_bytes(), dtype=np.uint8).reshape(160, 160, 4)
+    side=256 if file.stat().st_size==256*256*4 else 160
+    textures[int(file.stem)+1] = np.frombuffer(file.read_bytes(), dtype=np.uint8).reshape(side,side,4)
+for idx,name,w,h in [(200015,'reliquary',1672,941),(200016,'amber',380,363)]:
+    textures[idx]=np.frombuffer((assets/'inscription-art'/f'{name}.rgba').read_bytes(),dtype=np.uint8).reshape(h,w,4)
 for index,(name,w,h) in enumerate([('cards',1254,1254),('background',1672,941),('button',2172,724)]):
     path=assets/'oath-art'/f'{name}.rgba'
     if path.exists(): textures[200000+index]=np.frombuffer(path.read_bytes(),dtype=np.uint8).reshape(h,w,4)

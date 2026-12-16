@@ -28,6 +28,9 @@ namespace Tower.Update
 
         public sealed class Entry
         {
+            public string Repo { get; set; } = "";
+            public string Author { get; set; } = "";
+            public string Version { get; set; } = "";
             public string Path { get; set; } = "";
             public string Name { get; set; } = "";
             public bool Enabled { get; set; }

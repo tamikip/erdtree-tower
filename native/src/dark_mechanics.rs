@@ -5,7 +5,7 @@
 //! - `Ember::Plague`（万疫之源）：运行时清空 `ResistCorrectParam` 抗性递增、钳制 `NpcParam` 免疫级抗性并摘除敌对角色免疫特效，卸下还原。
 //! - `Ember::FatalDance`（致命舞步）：按装备负重比例降低精力消耗（空载最多减免 75%）。
 //! - 见切·时隙：翻滚/后撤擦过攻击或弹体时，自身无敌、周围 8m 敌人减速 80%，持续 2 秒（冷却 10 秒）。
-//! - `Ember::Shatter`（碎冰裂血）：冻伤中的敌人触发出血时追加 8% 最大生命伤害（Boss 上限 2%）并解除冻伤以便再次叠满。
+//! - `Ember::Shatter`（碎冰裂血）：冻伤中的敌人触发出血时追加 25% 最大生命伤害（Boss 上限 10%）并解除冻伤以便再次叠满。
 //!
 //! 动态武器机制词条（9875100 + kind * 4 + tier）：
 //! - `k=9`  寸劲：蓄力重击时降低架势损失。
@@ -237,7 +237,7 @@ struct PlagueState {
 }
 
 impl PlagueState {
-    fn sync(&mut self, world: &mut WorldChrMan, want: bool, now: Instant) {
+    fn sync(&mut self, world: &mut WorldChrMan, want: bool, now: Instant, immune_dummy:Option<FieldInsHandle>) {
         if want {
             if !self.active {
                 if let Ok(repo) = unsafe { SoloParamRepository::instance_mut() } {
@@ -283,6 +283,7 @@ impl PlagueState {
             let mut stripped_now = 0usize;
             for chr in world.chr_sets.iter_mut().flatten().flat_map(|s| s.characters()) {
                 if Some(chr.field_ins_handle) == local
+                    || Some(chr.field_ins_handle) == immune_dummy
                     || chr.npc_id == 1000
                     || chr.modules.data.hp <= 0
                     || chr.chr_flags1c5.death_flag()
@@ -422,7 +423,7 @@ fn is_bow_or_crossbow_anim(anim: i32) -> bool {
         && matches!(motion, 33000..=33120 | 36000..=36600 | 37000..=37150 | 39700..=39750)
 }
 
-fn is_heavy_charge_anim(anim: i32) -> bool {
+pub(crate) fn is_heavy_charge_anim(anim: i32) -> bool {
     let motion = anim % 1_000_000;
     !is_bow_or_crossbow_anim(anim) && matches!(motion, 33000..=33999 | 43000..=43999)
 }
@@ -727,12 +728,12 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
 }
 
 /// 每帧同步玩家侧余烬（无形、万疫、致命舞步、见切）与武器机制词条（寸劲、飞鸿、转念、巧手）
-pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run: bool, modifiers: &mut erdtree_tower::inscription::Modifiers) {
+pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run: bool, modifiers: &mut erdtree_tower::inscription::Modifiers, immune_dummy:Option<FieldInsHandle>) {
     let now = Instant::now();
     with_engine(|eng| {
         let has = |e: Ember| in_active_run && held_embers.contains(&e);
         eng.unseen.sync(has(Ember::Unseen), now);
-        eng.plague.sync(world, has(Ember::Plague), now);
+        eng.plague.sync(world, has(Ember::Plague), now, immune_dummy);
 
         let Some(player) = world.main_player.as_ref() else {
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);

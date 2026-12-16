@@ -237,6 +237,8 @@ namespace Tower.Launcher
                     settings.Channel = beta ? Channels.Beta : Channels.Stable;
                     settings.Save(paths.SettingsFile);
                     source = CreateSource();
+                    latest = null;
+                    PushStatus();
                     if (beta) _ = CheckAsync(true); else _ = OfferStableAsync();
                     return;
                 case "route":
@@ -408,6 +410,8 @@ namespace Tower.Launcher
             try
             {
                 workshopMods = await workshop.FetchAsync(workshopHttp, query, CancellationToken.None);
+                try { if (workshop.CacheMetadata(workshopMods)) PushValues(InstallState.Load(paths.InstallDir)); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { Log.Write("工坊名称缓存失败：" + e.Message); }
                 workshopLoading = false;
                 PushWorkshop();
             }
@@ -544,6 +548,7 @@ namespace Tower.Launcher
                 case "openLicenses": OpenDocument(PackageDocument("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"), Repo + "/tree/main/licenses"); break;
                 case "openLogs": OpenLogs(); break;
                 case "openModLogs": OpenModLogs(); break;
+                case "exportFeedback": _ = ExportFeedbackAsync(); break;
                 case "releaseHistory": _ = HistoryAsync(); break;
                 case "switchVersion": _ = UpdateAsync(false, Text(data, "tag")); break;
                 case "restartLauncher": Restart(); break;
@@ -577,7 +582,7 @@ namespace Tower.Launcher
             else Toast(text, "success", ms);
         }
 
-        void PushStatus()
+        void PushStatus(bool announce = false)
         {
             var state = InstallState.Load(paths.InstallDir);
             var installed = IsInstalled(state);
@@ -586,6 +591,7 @@ namespace Tower.Launcher
             note += " · " + settings.Loader;
             form.Post("game", "status", new { game = Game, installed, version = PackageVersion(state), updateTo, note });
             PushValues(state);
+            if (announce && latest != null) PushNotes(latest, updateTo != null && running == null && !launching);
         }
 
         void PushValues(InstallState? state)
@@ -599,7 +605,8 @@ namespace Tower.Launcher
                 ["renderer"] = TowerOptions.RendererLabel(options),
                 ["language"] = TowerOptions.LanguageLabel(options),
                 ["launcherLanguage"] = settings.LauncherLanguage,
-                ["plugins"] = plugins.List().Select(p => new Dictionary<string, object?> { ["path"] = p.Path, ["name"] = p.Name, ["enabled"] = p.Enabled, ["exists"] = p.Exists }).ToList(),
+                ["plugins"] = workshop.PluginList().Select(p => new { path = p.Path, name = p.Name, repo = p.Repo,
+                    author = p.Author, version = p.Version, enabled = p.Enabled, exists = p.Exists }).ToList(),
                 ["mode"] = settings.Mode == HostSettings.Seamless ? "无缝联机" : "单人",
                 ["network"] = NetworkProfile.Label(settings.Network),
                 ["loader"] = settings.Loader,
@@ -620,9 +627,10 @@ namespace Tower.Launcher
         }
 
         /// <summary>页面从完整 Markdown 提取玩家更新要点。</summary>
-        void PushNotes(ReleaseManifest release)
+        void PushNotes(ReleaseManifest release, bool offer)
         {
-            form.Post("game", "news", new { game = Game, tab = "notice", notes = release.Notes, version = Label(release) });
+            form.Post("game", "news", new { game = Game, tab = "notice", notes = release.Notes, notesEn = release.NotesEn,
+                version = Label(release), tag = release.Tag, offer });
         }
 
         void SetStatus(string text)
@@ -672,8 +680,10 @@ namespace Tower.Launcher
             try
             {
                 var state = InstallState.Load(paths.InstallDir);
-                var stable = await source.LatestAsync(CancellationToken.None);
-                latest = stable; PushStatus();
+                var lines = source;
+                var stable = await lines.LatestAsync(CancellationToken.None);
+                if (lines != source) return;
+                latest = stable; PushStatus(announce: true);
                 if (state != null && state.Channel == Channels.Beta && state.Version > stable.Version)
                     Toast($"已切回正式版通道。当前装的是测试版 {Label(state)}，比正式版 {Label(stable)} 新；需要的话可以退回正式版", "info", 0, "退回正式版", "switchStable");
                 else Toast("已切回正式版通道", "success");
@@ -695,27 +705,32 @@ namespace Tower.Launcher
         async Task CheckAsync(bool user)
         {
             if (checking) return;
+            var lines = source;
             checking = true;
             SetStatus("正在检查…");
             try
             {
-                var lines = source;
-                latest = await lines.LatestAsync(CancellationToken.None);
+                var release = await lines.LatestAsync(CancellationToken.None);
+                if (lines != source) return;
+                latest = release;
                 var state = InstallState.Load(paths.InstallDir);
                 var newer = state == null || latest.Version > state.Version;
                 SetStatus(newer ? $"发现新版本 {Label(latest)}（{lines.Chosen}）" : $"已是最新版本（{Label(latest)} · {lines.Chosen}）");
-                PushNotes(latest);
-                PushStatus();
-                if (newer && IsInstalled(state)) Toast($"发现新版本 {Label(latest)}：点「立即更新」，只下载有变化的文件", "info", 6000);
-                else if (user && !newer) Toast("已是最新版本", "success");
+                PushStatus(announce: true);
+                if (user && !newer) Toast("已是最新版本", "success");
             }
             catch (Exception e)
             {
                 Log.Write("检查更新失败：" + e);
+                if (lines != source) return;
                 SetStatus("检查失败：" + Describe(e));
                 if (user) Toast("检查更新失败：" + Describe(e), "error", 6000);
             }
-            finally { checking = false; }
+            finally
+            {
+                checking = false;
+                if (lines != source && latest == null && settings.Channel == Channels.Beta) _ = CheckAsync(user);
+            }
         }
 
         /// <summary>
@@ -1529,6 +1544,34 @@ namespace Tower.Launcher
             }
             catch (Win32Exception) { Toast("已取消：修改注册表项需要管理员权限", "info", 6000); }
             catch (Exception e) { Toast("恢复加载线程设置失败：" + e.Message, "error", 6000); }
+        }
+
+        bool exportingFeedback;
+        async Task ExportFeedbackAsync()
+        {
+            if(exportingFeedback)return;
+            exportingFeedback=true;
+            try
+            {
+                Toast("正在整理游戏日志…");
+                var path=await Task.Run(()=>
+                {
+                    var state=InstallState.Load(paths.InstallDir);
+                    var version=state==null?"unknown":Label(state)+" (v"+state.Version+")";
+                    return ModLogs.Export(paths.InstallDir,Path.Combine(paths.DataDir,"Feedback"),
+                        $"Mod: {version}\r\nLauncher: {LauncherVersionLabel(state)}");
+                });
+                if(path==null){Toast("未找到游戏日志，请进入游戏后再试","warn",6000);return;}
+                try {Process.Start("explorer.exe","/select,"+Quote(path))?.Dispose();}
+                catch(Win32Exception){Toast("反馈包已保存到 "+path,"info",0);return;}
+                Toast("反馈包已生成，请将选中的 ZIP 和问题描述发给作者","success",8000);
+            }
+            catch(Exception e)
+            {
+                Log.Write("导出反馈包失败："+e.Message);
+                Toast("导出失败，请检查日志文件权限和磁盘空间后重试","error",7000);
+            }
+            finally {exportingFeedback=false;}
         }
 
         void OpenModLogs()

@@ -1,6 +1,6 @@
 // 局外铭刻界面（参考《恶意不息》1.0 职业系统）：
 // 「职业总览」左侧为按类别分槽的当前配装（进攻 2 / 防御 2 / 通用 1 / 升华 1 + 黄金树核心），右侧各职业旗帜；
-// 「特质树」按 Tier I~IV 排列某职业的 12 个特质，花传承点学习，学会后全职业通用；
+// 「特质树」按 Tier I~IV 排列某职业的 12 个特质，花传承点学习，每个职业独立装配；
 // 「黄金树核心」消耗传承点锻造升级，3 安全槽 + 2 超载风险槽。
 use hudhook::imgui::{DrawListMut, ImColor32, Key, TextureId, Ui};
 use erdtree_tower::{
@@ -13,7 +13,7 @@ use erdtree_tower::{
 };
 use crate::{
     archive_style::{DIM, GOLD, MUTED, WHITE},
-    law_ui::panel,
+    law_ui::panel as base_panel,
     pad::{self, Input, Pad},
     run_screen::wrapped,
 };
@@ -25,6 +25,138 @@ const OVERLOAD_RED: [f32; 4] = [0.92, 0.34, 0.31, 1.0];
 const TIER_NAMES: [&str; 4] = ["第 一 层", "第 二 层", "第 三 层", "第 四 层"];
 const MODES: [&str; 3] = ["职业总览", "特质树", "黄金树核心"];
 
+pub(crate) mod reliquary;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Item { Trait(u8), Core(u8) }
+
+#[derive(Clone, Copy)]
+enum Beat { Equip, Release, Learn, Forge, Overload }
+
+#[derive(Default)]
+struct Motion {
+    focus: Option<Item>,
+    since: f64,
+    pulse: Option<(Item, Beat, f64)>,
+    origin: Option<(usize, usize, [f32; 2])>,
+}
+
+impl Motion {
+    fn select(&mut self, item: Item, now: f64) {
+        if self.focus != Some(item) {
+            self.focus = Some(item);
+            self.since = now;
+            if self.pulse.is_some_and(|(id, _, _)| id != item) {
+                self.pulse = None;
+            }
+        }
+    }
+
+    fn start(&mut self, item: Item, beat: Beat, now: f64) {
+        self.pulse = Some((item, beat, now));
+        self.origin = None;
+    }
+
+    fn zoom(&self, now: f64) -> f32 {
+        1.0 - 0.18 * (1.0 - ((now - self.since) as f32 / 0.2).clamp(0.0, 1.0)).powi(3)
+    }
+
+    fn sample(&self, item: Item, now: f64) -> Option<(Beat, f32)> {
+        let (id, beat, start) = self.pulse?;
+        let t = (now - start) as f32 / 0.72;
+        (item == id && (0.0..1.0).contains(&t)).then_some((beat, t))
+    }
+}
+
+fn sparks(draw: &DrawListMut<'_>, c: [f32; 2], r: f32, beat: Beat, t: f32) {
+    let release = matches!(beat, Beat::Release);
+    let forge = matches!(beat, Beat::Forge | Beat::Learn);
+    let color = match beat {
+        Beat::Overload => [255, 101, 56],
+        Beat::Release => [191, 187, 168],
+        Beat::Learn => [255, 244, 195],
+        _ => [255, 202, 102],
+    };
+    let fade = (1.0 - t * t).powi(2);
+    let ring = if release || forge { 0.72 + 0.65 * t } else { 1.38 - 0.44 * (t * 3.0).min(1.0) };
+    draw.add_circle(c, r * ring, rgb(color, (190.0 * fade) as u8)).num_segments(64)
+        .thickness((r * 0.023).max(1.0)).build();
+    let count = if forge { 26 } else { 16 };
+    for i in 0..count {
+        let k = (i * 17 % 23) as f32 / 23.0;
+        let u = (t * (1.0 + 0.6 * k)).min(1.0);
+        let v = if release || forge { u } else { 1.0 - u };
+        let a = i as f32 * 2.39996 + v * 0.62;
+        let (dy, dx) = a.sin_cos();
+        let dist = r * (0.83 + v * (0.32 + k * 0.41));
+        let point = |d: f32| [c[0] + dx * d, c[1] + dy * d - r * u * 0.22];
+        let alpha = (255.0 * (std::f32::consts::PI * u).sin().max(0.0)) as u8;
+        draw.add_line(point(dist), point(dist + r * 0.14), rgb(color, alpha / 2)).build();
+        draw.add_circle(point(dist), (r * 0.025).max(1.0), rgb(color, alpha)).filled(true).build();
+    }
+}
+
+fn closeup(ui: &Ui, fx: &mut Motion, item: Item, c: [f32; 2], r: f32, light: u8, accent: [u8; 3]) {
+    let now = ui.time();
+    fx.select(item, now);
+    let draw = ui.get_window_draw_list();
+    let pulse = fx.sample(item, now);
+    let kick = pulse.map_or(0.0, |(beat, t)| {
+        let amount = match beat { Beat::Release => -0.09, Beat::Forge => 0.12, _ => 0.08 };
+        amount * (t * 12.0).sin() * (1.0 - t).powi(3)
+    });
+    let size = r * (fx.zoom(now) + kick);
+    glow(&draw, c, r, accent, 170);
+    for scale in [1.09, 1.15] {
+        draw.add_circle(c, r * scale, rgba(GOLD, 0.38)).num_segments(80).build();
+    }
+    for i in 0..48 {
+        let a = i as f32 * std::f32::consts::TAU / 48.0;
+        let (dy, dx) = a.sin_cos();
+        let point = |k: f32| [c[0] + dx * r * k, c[1] + dy * r * k];
+        draw.add_line(point(1.10), point(if i % 6 == 0 { 1.22 } else { 1.14 }), rgba(GOLD, 0.58)).build();
+    }
+    match item {
+        Item::Trait(id) => {
+            let Some(t) = trait_by_id(id) else { return };
+            if let Some(tex) = TRAIT_TEXTURES.with(|v| v.get()[usize::from(id - 1)]) {
+                draw.add_image(tex, [c[0]-size, c[1]-size], [c[0]+size, c[1]+size])
+                    .col(rgb([light; 3], 255)).build();
+            } else {
+                trait_icon(&draw, c, size, t, Look::Learned, false, false, r / 80.0);
+            }
+        }
+        Item::Core(id) => core_art(&draw, c, size / 1.3, id, accent, light),
+    }
+    let angle = (now % 12.0) as f32 * std::f32::consts::TAU / 12.0;
+    let (dy, dx) = angle.sin_cos();
+    let [x, y] = [c[0] + dx * r * 1.15, c[1] + dy * r * 1.15];
+    for (w, h) in [(0.11, 0.0), (0.0, 0.07)] {
+        draw.add_line([x-w*r, y-h*r], [x+w*r, y+h*r], rgba(GOLD, 0.9)).build();
+    }
+    draw.add_circle([x,y], r * 0.025, rgba(WHITE, 1.0)).filled(true).build();
+    if let Some((beat, t)) = pulse {
+        sparks(&draw, c, r, beat, t);
+    }
+}
+
+#[test]
+fn closeup_motion_is_scoped_and_expires() {
+    let mut fx = Motion::default();
+    let item = Item::Trait(1);
+    fx.select(item, 0.0);
+    assert!(fx.zoom(0.0) < fx.zoom(0.2));
+    fx.start(item, Beat::Equip, 1.0);
+    fx.select(item, 1.1);
+    assert!(fx.sample(item, 1.2).is_some());
+    assert!(fx.sample(Item::Core(1), 1.2).is_none());
+    assert!(fx.sample(item, 2.0).is_none());
+    fx.start(item, Beat::Release, 2.0);
+    assert!(matches!(fx.sample(item, 2.1), Some((Beat::Release, _))));
+    fx.select(Item::Core(1), 2.1);
+    assert!(fx.sample(item, 2.2).is_none());
+}
+
 pub struct InscriptionState {
     /// 0 = 职业总览，1 = 特质树，2 = 黄金树核心
     pub mode: usize,
@@ -35,11 +167,13 @@ pub struct InscriptionState {
     pub col: usize,
     /// 当前选中的黄金树核心
     pub core_idx: usize,
+    motion: Motion,
+    case: reliquary::Case,
 }
 
 impl Default for InscriptionState {
     fn default() -> Self {
-        Self { mode: 0, class_idx: 0, tier: 0, col: 0, core_idx: 0 }
+        Self { mode: 0, class_idx: 0, tier: 0, col: 0, core_idx: 0, motion: Motion::default(), case: Default::default() }
     }
 }
 
@@ -143,67 +277,55 @@ fn outline(draw: &DrawListMut<'_>, mut points: Vec<[f32; 2]>, color: ImColor32, 
     draw.add_polyline(points, color).thickness(thickness).build();
 }
 
-/// 特质徽记：类别决定外框（进攻菱形 / 防御盾形 / 通用圆环 / 升华金色双环），中间是职业插画
+/// 金属纹章，贴图尚未载入时使用职业插画。
 fn trait_icon(draw: &DrawListMut<'_>, center: [f32; 2], r: f32, t: &ClassTrait, look: Look, selected: bool, hover: bool, s: f32) {
     let kc = kind_color(t.kind);
     let (x, y) = (center[0], center[1]);
-    if selected {
-        draw.add_circle(center, r * 1.32, rgba(GOLD, 0.10)).filled(true).num_segments(32).build();
-    }
-    draw.add_polyline(shape(t.kind, center, r), ImColor32::from_rgba(14, 12, 10, 235)).filled(true).build();
-    let inner = match t.kind {
-        TraitKind::Offense => r * 0.62,
-        TraitKind::Defense => r * 0.66,
-        _ => r * 0.60,
-    };
     let light = match look {
-        Look::Locked => 70,
-        Look::Learnable => 140,
-        Look::Learned => 215,
+        Look::Locked => 110,
+        Look::Learnable => 195,
+        Look::Learned => 230,
         Look::Equipped => 255,
     };
     let emblem = TRAIT_TEXTURES.with(|tex| tex.get()).get(usize::from(t.id).wrapping_sub(1)).copied().flatten();
+    if selected || hover {
+        glow(draw, center, r, [239, 187, 87], if selected { 255 } else { 140 });
+    }
     if let Some(texture) = emblem {
-        // 每个特质一枚专属纹章
-        let half = inner * 1.12;
-        draw.add_image(texture, [x - half, y - half], [x + half, y + half]).col(ImColor32::from_rgba(light, light, light, 255)).build();
-    } else if crate::oath_art::ready() {
-        // 纹章还没加载：退回职业插画
-        crate::oath_art::class_art(draw, class_index(t.class), [x - inner, y - inner], [x + inner, y + inner], light, 2.4);
-    }
-    let alpha = match look {
-        Look::Locked => 0.30,
-        Look::Learnable => 0.62,
-        Look::Learned => 0.85,
-        Look::Equipped => 1.0,
-    };
-    let alpha = if hover { (alpha + 0.2_f32).min(1.0) } else { alpha };
-    outline(draw, shape(t.kind, center, r), rgba(kc, alpha), 2.2 * s);
-    if t.kind == TraitKind::Ascension {
-        draw.add_circle(center, r * 1.08, rgba(kc, alpha * 0.8)).thickness(1.2 * s).num_segments(32).build();
-        for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
-            let tip = [x + dx * r * 1.26, y + dy * r * 1.26];
-            let base = [x + dx * r * 1.02, y + dy * r * 1.02];
-            let side = [-dy * r * 0.10, dx * r * 0.10];
-            draw.add_triangle(tip, [base[0] + side[0], base[1] + side[1]], [base[0] - side[0], base[1] - side[1]], rgba(kc, alpha))
-                .filled(true)
-                .build();
+        let half = r * 1.04;
+        draw.add_image(texture, [x - half, y - half], [x + half, y + half])
+            .col(ImColor32::from_rgba(light, light, light, 255)).build();
+    } else {
+        draw.add_polyline(shape(t.kind, center, r), rgb([14, 12, 10], 235)).filled(true).build();
+        if crate::oath_art::ready() {
+            let inner = r * 0.60;
+            crate::oath_art::class_art(draw, class_index(t.class), [x - inner, y - inner], [x + inner, y + inner], light, 2.4);
         }
+        outline(draw, shape(t.kind, center, r), rgba(kc, light as f32 / 255.0), 1.6 * s);
     }
-    if selected {
-        outline(draw, shape(t.kind, center, r + 5.0 * s), rgba(GOLD, 0.95), 1.6 * s);
+    if selected || hover {
+        draw.add_circle(center, r * 1.11, rgba(GOLD, if selected { 0.95 } else { 0.5 }))
+            .thickness(1.4 * s).num_segments(48).build();
+        if selected {
+            for side in [-1.0, 1.0] {
+                let px = x + side * r * 1.11;
+                draw.add_polyline(vec![[px, y - 4.0*s], [px + 8.0*s, y], [px, y + 4.0*s], [px - 8.0*s, y]],
+                    rgba(GOLD, 1.0)).filled(true).build();
+            }
+        }
     }
     match look {
         Look::Locked if r >= 24.0 * s => {
             // 小锁
-            let (lx, ly) = (x + r * 0.52, y + r * 0.50);
+            let (lx, ly) = (x + r * 0.74, y + r * 0.68);
             let w = 7.0 * s;
             draw.add_rect([lx - w, ly - w * 0.3], [lx + w, ly + w], ImColor32::from_rgba(40, 36, 30, 245)).filled(true).rounding(1.5 * s).build();
             draw.add_rect([lx - w, ly - w * 0.3], [lx + w, ly + w], rgba(MUTED, 0.9)).thickness(1.2 * s).rounding(1.5 * s).build();
             draw.add_circle([lx, ly - w * 0.3], w * 0.62, rgba(MUTED, 0.9)).thickness(1.4 * s).num_segments(12).build();
         }
         Look::Equipped => {
-            let (ex, ey) = (x + r * 0.62, y - r * 0.62);
+            let s = s.min(r / 24.0);
+            let (ex, ey) = (x + r * 0.72, y - r * 0.68);
             draw.add_circle([ex, ey], 7.5 * s, rgba(AMBER, 1.0)).filled(true).num_segments(14).build();
             draw.add_polyline(vec![[ex - 3.5 * s, ey], [ex - 0.8 * s, ey + 2.8 * s], [ex + 3.8 * s, ey - 2.8 * s]], ImColor32::from_rgba(28, 20, 10, 255))
                 .thickness(1.8 * s)
@@ -238,29 +360,44 @@ fn socket(draw: &DrawListMut<'_>, c: [f32; 2], r: f32, over: bool, hover: bool, 
     outline(draw, ring(r * 0.74), rgba(if over { OVERLOAD_RED } else { GOLD }, 0.18), s);
 }
 
-/// 切面宝石：外六边形 + 亮色台面 + 左上高光
-/// 黄金树核心贴图：scene-assets/reward-icons/990970+(id-1).rgba（GPT 绘制，160×160 透明底）
 pub const CORE_ICON_BASE: u32 = 990970;
-
-/// 职业特质纹章：scene-assets/reward-icons/990980+(id-1).rgba（GPT 绘制，160×160 透明底）
 pub const TRAIT_ICON_BASE: u32 = 990980;
+const TREE_SEAL: u32 = 991092;
 
-// 死瞳复用奖励卡上的弓箭与标记纹章，不改原生菜单图集。
+#[test]
+fn inscription_art_has_distinct_assets() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scene-assets/reward-icons");
+    assert_eq!(std::fs::metadata(root.join(format!("{TREE_SEAL}.rgba"))).unwrap().len(), 256 * 256 * 4);
+    let mut ids = std::collections::HashSet::new();
+    for id in TRAITS.iter().map(|t| trait_texture_id(t.id))
+        .chain(CORES.iter().map(|c| CORE_ICON_BASE + u32::from(c.id) - 1))
+    {
+        assert!((990970..=991051).contains(&id) || (991080..=991091).contains(&id), "{id}");
+        assert!(ids.insert(id), "{id}");
+        let bytes = std::fs::read(root.join(format!("{id}.rgba"))).unwrap();
+        assert_eq!(bytes.len(), 160 * 160 * 4);
+        assert_eq!(bytes[3], 0);
+        assert!(bytes.chunks_exact(4).any(|p| p[3] == 255));
+    }
+}
+
 fn trait_texture_id(id: u8) -> u32 {
-    const DEADEYE: [u32; TRAITS_PER_CLASS] = [990051, 990058, 990056, 990052, 990053, 990044, 990057, 990025, 990059, 990054, 990055, 990049];
+    // 跳过大卢恩图标段。
     match id {
-        73..=84 => DEADEYE[usize::from(id - 73)],
+        73..=84 => 991080 + u32::from(id - 73),
         _ => TRAIT_ICON_BASE + u32::from(id) - 1,
     }
 }
 
 thread_local! {
+    static SEAL_TEXTURE: std::cell::Cell<Option<TextureId>> = const { std::cell::Cell::new(None) };
     static CORE_TEXTURES: std::cell::Cell<[Option<TextureId>; 10]> = const { std::cell::Cell::new([None; 10]) };
     static TRAIT_TEXTURES: std::cell::Cell<[Option<TextureId>; TRAITS.len()]> = const { std::cell::Cell::new([None; TRAITS.len()]) };
 }
 
 /// 每帧开头取一次核心贴图（还没加载完的先用程序绘制的宝石代替）
 fn load_core_textures(icon: &mut dyn FnMut(u32) -> Option<TextureId>) {
+    SEAL_TEXTURE.with(|t| t.set(icon(TREE_SEAL)));
     let mut found = [None; 10];
     for (i, slot) in found.iter_mut().enumerate() {
         *slot = icon(CORE_ICON_BASE + i as u32);
@@ -273,6 +410,29 @@ fn load_core_textures(icon: &mut dyn FnMut(u32) -> Option<TextureId>) {
     TRAIT_TEXTURES.with(|t| t.set(traits));
 }
 
+fn panel(draw: &DrawListMut<'_>, min: [f32; 2], max: [f32; 2], s: f32) {
+    base_panel(draw, min, max, s);
+    let side = (max[0] - min[0]).min(max[1] - min[1]);
+    if side < 200.0 * s { return; }
+    if let Some(id) = SEAL_TEXTURE.with(|t| t.get()) {
+        let x = (min[0] + max[0] - side) * 0.5;
+        let y = (min[1] + max[1] - side) * 0.5;
+        draw.add_image(id, [x, y], [x + side, y + side]).col(rgb([255; 3], 42)).build();
+    }
+    for (x, dx) in [(min[0], s), (max[0], -s)] {
+        for (y, dy) in [(min[1], s), (max[1], -s)] {
+            draw.add_polyline(vec![[x+42.0*dx, y+5.0*dy], [x+18.0*dx, y+5.0*dy],
+                [x+5.0*dx, y+18.0*dy], [x+5.0*dx, y+42.0*dy]], rgba(GOLD, 0.48)).thickness(s).build();
+        }
+    }
+}
+
+fn glow(draw: &DrawListMut<'_>, c: [f32; 2], r: f32, color: [u8; 3], light: u8) {
+    for (scale, alpha) in [(1.46, 0.035), (1.30, 0.06), (1.16, 0.10), (1.0, 0.14)] {
+        draw.add_circle(c, r * scale, rgb(color, (alpha * light as f32) as u8)).num_segments(36).filled(true).build();
+    }
+}
+
 fn has_core_texture(id: u8) -> bool {
     CORE_TEXTURES.with(|t| t.get()).get(usize::from(id).wrapping_sub(1)).copied().flatten().is_some()
 }
@@ -281,6 +441,7 @@ fn has_core_texture(id: u8) -> bool {
 fn core_art(draw: &DrawListMut<'_>, c: [f32; 2], r: f32, id: u8, accent: [u8; 3], light: u8) {
     let texture = CORE_TEXTURES.with(|t| t.get()).get(usize::from(id).wrapping_sub(1)).copied().flatten();
     if let Some(texture) = texture {
+        glow(draw, c, r, accent, light);
         let half = r * 1.3;
         draw.add_image(texture, [c[0] - half, c[1] - half], [c[0] + half, c[1] + half])
             .col(ImColor32::from_rgba(light, light, light, 255))
@@ -327,17 +488,23 @@ fn level_pips(draw: &DrawListMut<'_>, left: [f32; 2], lv: u8, accent: [u8; 3], s
     }
 }
 
-fn save_and_refresh(owner: (u32, i32), legacy: &Legacy, notice: &mut Option<(String, f64)>, msg: String, now: f64) {
+fn save_and_refresh(fx: &mut Motion, item: Item, beat: Beat, owner: (u32, i32), legacy: &Legacy, notice: &mut Option<(String, f64)>, msg: String, now: f64) {
     match crate::legacy::save(owner, legacy) {
         Ok(()) => {
             crate::inscriptions::refresh(owner);
+            fx.start(item, beat, now);
+            crate::sfx::play(match beat {
+                Beat::Release => "close",
+                Beat::Forge | Beat::Overload => "stamp",
+                _ => "confirm",
+            });
             *notice = Some((msg, now));
         }
-        Err(err) => *notice = Some((err, now)),
+        Err(err) => { crate::sfx::play("close"); *notice = Some((err, now)); }
     }
 }
 
-fn summary_text(legacy: &Legacy) -> String {
+fn summary_parts(legacy: &Legacy) -> Vec<String> {
     let m = legacy.inscription_modifiers();
     let mut parts = Vec::new();
     let pct = |r: f32| ((r - 1.0) * 100.0).round() as i32;
@@ -383,10 +550,9 @@ fn summary_text(legacy: &Legacy) -> String {
         parts.push(format!("弯弧 ×{}", m.start_rune_arcs));
     }
     if parts.is_empty() {
-        "尚未装配任何特质或核心 · 下一局起生效".to_owned()
-    } else {
-        parts.join("  ·  ")
+        parts.push("尚未装配核心".to_owned());
     }
+    parts
 }
 
 pub fn handle_input(
@@ -404,6 +570,9 @@ pub fn handle_input(
     if pressed(&[Key::PageUp, Key::GamepadL2]) {
         state.mode = (state.mode + MODES.len() - 1) % MODES.len();
         crate::sfx::play("hover");
+    }
+    if state.mode == 2 && legacy.is_some() && crate::oath_art::reliquary().is_some() {
+        return;
     }
     let left = pressed(&[Key::LeftArrow, Key::A, Key::GamepadDpadLeft]);
     let right = pressed(&[Key::RightArrow, Key::D, Key::GamepadDpadRight]);
@@ -449,7 +618,7 @@ pub fn handle_input(
             if confirm {
                 let class = Class::PLAYABLE[state.class_idx.min(classes - 1)];
                 if let Some(t) = trait_at(class, state.tier as u8 + 1, state.col) {
-                    trait_action(t.id, legacy, notice, ui.time());
+                    trait_action(&mut state.motion, t.id, legacy, notice, ui.time());
                 }
             }
         }
@@ -472,23 +641,25 @@ pub fn handle_input(
                 crate::sfx::play("hover");
             }
             if confirm && let Some(c) = CORES.get(state.core_idx) {
-                toggle_core_action(c.id, legacy, notice, ui.time());
+                toggle_core_action(&mut state.motion, c.id, legacy, notice, ui.time());
             }
             if pressed(&[Key::Space, Key::GamepadFaceUp]) && let Some(c) = CORES.get(state.core_idx) {
-                upgrade_core_action(c.id, legacy, notice, ui.time());
+                upgrade_core_action(&mut state.motion, c.id, legacy, notice, ui.time());
             }
         }
     }
 }
 
 /// 确认键对特质的默认操作：未学会则学习，已学会则装配 / 卸下
-fn trait_action(id: u8, legacy: &mut Option<((u32, i32), Legacy)>, notice: &mut Option<(String, f64)>, now: f64) {
+fn trait_action(fx: &mut Motion, id: u8, legacy: &mut Option<((u32, i32), Legacy)>, notice: &mut Option<(String, f64)>, now: f64) {
+    fx.pulse = None;
     let Some((owner, data)) = legacy.as_mut() else {
         *notice = Some(("载入角色后才能配置特质".into(), now));
         return;
     };
     let Some(t) = trait_by_id(id) else { return };
-    let result = if data.inscriptions.learned(id) {
+    let learned = data.inscriptions.learned(id);
+    let result = if learned {
         data.toggle_trait(id).map(|on| {
             if on {
                 format!("已将「{}」装进{}槽", t.name, t.kind.label())
@@ -507,8 +678,8 @@ fn trait_action(id: u8, legacy: &mut Option<((u32, i32), Legacy)>, notice: &mut 
     };
     match result {
         Ok(msg) => {
-            crate::sfx::play("confirm");
-            save_and_refresh(*owner, data, notice, msg, now);
+            let beat = if data.inscriptions.equipped(id) { Beat::Equip } else if learned { Beat::Release } else { Beat::Learn };
+            save_and_refresh(fx, Item::Trait(id), beat, *owner, data, notice, msg, now);
         }
         Err(err) => {
             crate::sfx::play("close");
@@ -563,7 +734,7 @@ pub fn draw(
         }
         let active = state.mode == m;
         let hover = ui.is_item_hovered();
-        text(cx, 168.0, label, if active { GOLD } else if hover { WHITE } else { MUTED }, 0.92, 0.5);
+        text(cx, 168.0, label, if active { GOLD } else if hover { WHITE } else { MUTED }, 1.15, 0.5);
         if active {
             let draw = ui.get_window_draw_list();
             draw.add_rect(p(cx - 44.0, 196.0), p(cx + 44.0, 198.0), rgba(GOLD, 0.9)).filled(true).build();
@@ -573,14 +744,24 @@ pub fn draw(
             }
         }
     }
-    text(1540.0, 168.0, &format!("传承点  {}", snapshot.training_balance()), GOLD, 0.9, 1.0);
+    text(1540.0, 168.0, &format!("传承点  {}", snapshot.training_balance()), GOLD, 1.15, 1.0);
 
     match state.mode {
         0 => draw_overview(ui, state, &snapshot, legacy, notice, ready, s, ox, oy),
         1 => draw_tree(ui, state, &snapshot, legacy, notice, ready, s, ox, oy),
         _ => {
-            draw_core_dock(ui, &snapshot, legacy, notice, ready, s, ox, oy);
+            draw_core_dock(state, ui, &snapshot, legacy, notice, ready, s, ox, oy);
             draw_cores_view(ui, state, &snapshot, legacy, notice, ready, s, ox, oy);
+        }
+    }
+    if let (Some((mode, class, [x,y])), Some((item, _, _))) = (state.motion.origin, state.motion.pulse) {
+        if mode == state.mode && class == state.class_idx {
+            if let Some((beat, t)) = state.motion.sample(item, ui.time()) {
+                let radius = if mode == 0 { 24.0 } else { 17.0 };
+                sparks(&ui.get_window_draw_list(), p(x,y), radius * s, beat, t);
+            }
+        } else {
+            state.motion.origin = None;
         }
     }
 }
@@ -588,6 +769,7 @@ pub fn draw(
 /// 左侧配装栏：按类别列出槽位，点击已装配的槽位卸下
 #[allow(clippy::too_many_arguments)]
 fn draw_loadout(
+    state: &mut InscriptionState,
     ui: &Ui,
     snapshot: &Legacy,
     legacy: &mut Option<((u32, i32), Legacy)>,
@@ -609,8 +791,10 @@ fn draw_loadout(
         let draw = ui.get_window_draw_list();
         panel(&draw, p(60.0, top), p(400.0, 800.0), s);
     }
-    text(230.0, top + 14.0, "当 前 配 装", GOLD, 0.92, 0.5);
+    let class = Class::PLAYABLE[state.class_idx];
+    text(230.0, top + 14.0, crate::map_ui::class_name(class), GOLD, 0.92, 0.5);
     let mut unequip: Option<u8> = None;
+    let mut origin = None;
     let rows: [(&str, &[TraitKind]); 3] = [
         ("进攻", &[TraitKind::Offense, TraitKind::Offense]),
         ("防御", &[TraitKind::Defense, TraitKind::Defense]),
@@ -622,7 +806,7 @@ fn draw_loadout(
         let mut used = [0usize; 4];
         for (si, &kind) in kinds.iter().enumerate() {
             let k = TraitKind::ALL.iter().position(|x| *x == kind).unwrap_or(0);
-            let equipped = snapshot.inscriptions.equipped_of(kind).get(used[k]).copied();
+            let equipped = snapshot.inscriptions.equipped_of(class,kind).get(used[k]).copied();
             used[k] += 1;
             let cx = 150.0 + si as f32 * 160.0;
             let cy = ry + 52.0;
@@ -642,6 +826,7 @@ fn draw_loadout(
                 }
                 if clicked {
                     unequip = Some(t.id);
+                    origin = Some([cx, cy]);
                 }
             } else {
                 outline(&draw, shape(kind, p(cx, cy), 30.0 * s), rgba(kind_color(kind), 0.22), 1.4 * s);
@@ -700,18 +885,20 @@ fn draw_loadout(
             text(cx, sy + 27.0, if hover { "卸下" } else { short }, if hover { OVERLOAD_RED } else if over { [0.86, 0.5, 0.46, 1.0] } else { MUTED }, 0.54, 0.5);
             if clicked {
                 core_off = Some(c.id);
+                origin = Some([cx, sy]);
             }
         } else {
             drop(draw);
             text(cx, sy - 8.0, if over { "+12%" } else { "空" }, if over { [0.62, 0.34, 0.31, 1.0] } else { DIM }, 0.54, 0.5);
         }
     }
-    if let Some(id) = core_off {
-        toggle_core_action(id, legacy, notice, ui.time());
-        return;
-    }
-    if let Some(id) = unequip {
-        trait_action(id, legacy, notice, ui.time());
+    if let Some(pos) = origin {
+        if let Some(id) = core_off {
+            toggle_core_action(&mut state.motion, id, legacy, notice, ui.time());
+        } else if let Some(id) = unequip {
+            trait_action(&mut state.motion, id, legacy, notice, ui.time());
+        }
+        state.motion.origin = Some((state.mode, state.class_idx, pos));
     }
 }
 
@@ -734,7 +921,7 @@ fn draw_overview(
         ui.set_cursor_screen_pos([ox + x * s - w * align, oy + y * s]);
         ui.text_colored(color, crate::i18n::t(value));
     };
-    draw_loadout(ui, snapshot, legacy, notice, ready, s, ox, oy, 216.0);
+    draw_loadout(state, ui, snapshot, legacy, notice, ready, s, ox, oy, 216.0);
 
     let (x0, gap) = (424.0, 10.0);
     let w = (1540.0 - x0 + gap) / Class::PLAYABLE.len() as f32 - gap;
@@ -824,11 +1011,16 @@ fn draw_tree(
     oy: f32,
 ) {
     let p = |x: f32, y: f32| [ox + x * s, oy + y * s];
-    let text = |x: f32, y: f32, value: &str, color: [f32; 4], scale: f32, align: f32| {
+    let text = |x: f32, y: f32, value: &str, color: [f32; 4], scale: f32, align: f32, limit: f32| {
         ui.set_window_font_scale(scale * s);
-        let w = ui.calc_text_size(crate::i18n::t(value))[0];
+        let value = crate::i18n::t(value);
+        let width = ui.calc_text_size(&value)[0];
+        if width > limit * s {
+            ui.set_window_font_scale(scale * s * limit * s / width);
+        }
+        let w = ui.calc_text_size(&value)[0];
         ui.set_cursor_screen_pos([ox + x * s - w * align, oy + y * s]);
-        ui.text_colored(color, crate::i18n::t(value));
+        ui.text_colored(color, value);
     };
     let class = Class::PLAYABLE[state.class_idx];
     let level = snapshot.get(class).level();
@@ -857,7 +1049,7 @@ fn draw_tree(
             .build();
         drop(draw);
         let lv = snapshot.get(c).level();
-        text(bx + 70.0, 220.0, &format!("{}  Lv.{lv}", crate::map_ui::class_name(c)), if active { GOLD } else if hover { WHITE } else { MUTED }, 0.74, 0.5);
+        text(bx + 70.0, 219.0, &format!("{}  Lv.{lv}", crate::map_ui::class_name(c)), if active { GOLD } else if hover { WHITE } else { MUTED }, 1.06, 0.5, 132.0);
     }
 
     // 特质树
@@ -867,11 +1059,14 @@ fn draw_tree(
     }
     let col_x = |col: usize| 400.0 + col as f32 * 220.0;
     let row_y = |tier: usize| 312.0 + tier as f32 * 124.0;
-    // 竖向连线
     {
         let draw = ui.get_window_draw_list();
-        for col in 0..3 {
-            draw.add_line(p(col_x(col), row_y(0) + 30.0), p(col_x(col), row_y(3) - 30.0), rgba(GOLD, 0.12)).thickness(1.4 * s).build();
+        for tier in 0..4 {
+            let y = row_y(tier) - 4.0;
+            for col in 0..2 {
+                let x = col_x(col);
+                crate::law_ui::ornament(&draw, p(x + 110.0, y), 62.0 * s, s);
+            }
         }
     }
     let mut action: Option<u8> = None;
@@ -879,21 +1074,17 @@ fn draw_tree(
         let ry = row_y(tier);
         let need = TIER_LEVELS[tier];
         let reached = level >= need;
-        text(90.0, ry - 22.0, TIER_NAMES[tier], if reached { GOLD } else { DIM }, 0.86, 0.0);
+        text(90.0, ry - 22.0, TIER_NAMES[tier], if reached { GOLD } else { MUTED }, 1.2, 0.0, 202.0);
         text(
             90.0,
             ry + 4.0,
             &if reached { format!("熟练度 Lv.{need}  已达成") } else { format!("需要熟练度 Lv.{need}") },
-            if reached { SAFE_GREEN } else { DIM },
-            0.62,
-            0.0,
+            if reached { SAFE_GREEN } else { MUTED },
+            0.94,
+            0.0, 202.0,
         );
         if tier == 3 {
-            text(90.0, ry + 24.0, "升华 · 只能装一个", kind_color(TraitKind::Ascension), 0.6, 0.0);
-        }
-        {
-            let draw = ui.get_window_draw_list();
-            draw.add_line(p(80.0, ry + 62.0), p(924.0, ry + 62.0), rgba(GOLD, if tier < 3 { 0.08 } else { 0.0 })).thickness(s).build();
+            text(90.0, ry + 32.0, "升华 · 只能装一个", kind_color(TraitKind::Ascension), 0.94, 0.0, 202.0);
         }
         for col in 0..3usize {
             let Some(t) = trait_at(class, tier as u8 + 1, col) else { continue };
@@ -901,7 +1092,7 @@ fn draw_tree(
             let cy = ry - 4.0;
             ui.set_cursor_screen_pos(p(cx - 100.0, cy - 40.0));
             ui.set_window_font_scale(s);
-            let clicked = ui.invisible_button(format!("ins-trait-{}", t.id), [200.0 * s, 112.0 * s]) && ready;
+            let clicked = ui.invisible_button(format!("ins-trait-{}", t.id), [200.0 * s, 122.0 * s]) && ready;
             let hover = ui.is_item_hovered();
             let selected = state.tier == tier && state.col == col;
             if clicked {
@@ -917,13 +1108,16 @@ fn draw_tree(
             {
                 let draw = ui.get_window_draw_list();
                 trait_icon(&draw, p(cx, cy), 30.0 * s, t, lk, selected, hover, s);
+                if let Some((beat, t)) = state.motion.sample(Item::Trait(t.id), ui.time()) {
+                    sparks(&draw, p(cx, cy), 28.0*s, beat, t);
+                }
             }
             let name_color = match lk {
-                Look::Locked => DIM,
-                Look::Learnable => MUTED,
+                Look::Locked => MUTED,
+                Look::Learnable => WHITE,
                 _ => WHITE,
             };
-            text(cx, cy + 38.0, t.name, if selected { GOLD } else { name_color }, 0.80, 0.5);
+            text(cx, cy + 38.0, t.name, if selected { GOLD } else { name_color }, 1.12, 0.5, 202.0);
             let status = match lk {
                 Look::Locked => "锁定".to_owned(),
                 Look::Learnable => format!("{} 传承点", t.cost()),
@@ -931,14 +1125,14 @@ fn draw_tree(
                 Look::Equipped => "已装配".to_owned(),
             };
             let status_color = match lk {
-                Look::Locked => DIM,
+                Look::Locked => MUTED,
                 Look::Learnable if balance >= t.cost() => GOLD,
-                Look::Learnable => [0.62, 0.42, 0.38, 1.0],
+                Look::Learnable => [0.86, 0.61, 0.51, 1.0],
                 Look::Learned => SAFE_GREEN,
                 Look::Equipped => AMBER,
             };
-            text(cx - 6.0, cy + 58.0, t.kind.label(), kind_color(t.kind), 0.62, 1.0);
-            text(cx + 6.0, cy + 58.0, &status, status_color, 0.62, 0.0);
+            text(cx - 6.0, cy + 62.0, t.kind.label(), kind_color(t.kind), 0.94, 1.0, 92.0);
+            text(cx + 6.0, cy + 62.0, &status, status_color, 0.94, 0.0, 110.0);
         }
     }
 
@@ -950,26 +1144,15 @@ fn draw_tree(
     let Some(t) = trait_at(class, state.tier as u8 + 1, state.col) else { return };
     let lk = look(snapshot, t);
     let kc = kind_color(t.kind);
-    {
-        let draw = ui.get_window_draw_list();
-        draw.add_rect(p(964.0, 264.0), p(1540.0, 268.0), rgba(kc, 0.9)).filled(true).build();
-        trait_icon(&draw, p(1030.0, 322.0), 34.0 * s, t, lk, false, false, s);
-    }
-    text(1084.0, 288.0, &format!("{} · {} · {}", crate::map_ui::class_name(t.class), TIER_NAMES[usize::from(t.tier - 1)].replace(' ', ""), t.kind.label()), kc, 0.74, 0.0);
-    text(1084.0, 312.0, t.name, WHITE, 1.3, 0.0);
-    {
-        let draw = ui.get_window_draw_list();
-        draw.add_line(p(990.0, 372.0), p(1514.0, 372.0), rgba(GOLD, 0.25)).thickness(s).build();
-    }
-    let mut y = 388.0;
-    for fx in t.fx {
-        text(996.0, y, &fx.describe(), if fx.is_drawback() { OVERLOAD_RED } else { BOON }, 0.92, 0.0);
-        y += 30.0;
-    }
-    y += 8.0;
-    wrapped(ui, p(996.0, y), ox + 1510.0 * s, t.flavor, MUTED, 0.74 * s);
-    text(996.0, 548.0, "学会后所有职业都能装配；同类别槽位：", DIM, 0.66, 0.0);
-    let slots = snapshot.inscriptions.equipped_of(t.kind);
+    let light = if lk == Look::Locked { 154 } else { 255 };
+    closeup(ui, &mut state.motion, Item::Trait(t.id), p(1090.0, 394.0), 88.0*s, light, class_accent(t.class));
+    text(1210.0, 304.0, &format!("{} · {} · {}", crate::map_ui::class_name(t.class), TIER_NAMES[usize::from(t.tier - 1)].replace(' ', ""), t.kind.label()), kc, 1.02, 0.0, 304.0);
+    text(1210.0, 339.0, t.name, WHITE, 1.76, 0.0, 304.0);
+    wrapped(ui, p(1210.0, 389.0), ox + 1516.0 * s, t.trigger.label(), GOLD, 1.08 * s);
+    wrapped(ui, p(1210.0, 451.0), ox + 1516.0 * s, &t.fx[0].describe(), BOON, 1.17 * s);
+    crate::law_ui::ornament(&ui.get_window_draw_list(), p(1252.0, 520.0), 251.0*s, s);
+    text(996.0, 540.0, "各职业独立配装，仅当前职业生效", MUTED, 0.98, 0.0, 496.0);
+    let slots = snapshot.inscriptions.equipped_of(class,t.kind);
     let slot_line = if slots.is_empty() {
         format!("{}槽 0 / {}（空）", t.kind.label(), t.kind.slots())
     } else {
@@ -981,11 +1164,11 @@ fn draw_tree(
             slots.iter().map(|x| x.name).collect::<Vec<_>>().join("、")
         )
     };
-    text(996.0, 570.0, &slot_line, kc, 0.72, 0.0);
+    text(996.0, 570.0, &slot_line, kc, 1.02, 0.0, 496.0);
 
     // 状态框
     let (status, status_color) = match lk {
-        Look::Locked => (format!("需要「{}」熟练度 Lv.{}（当前 Lv.{level}）", crate::map_ui::class_name(class), t.unlock_level()), DIM),
+        Look::Locked => (format!("需要「{}」熟练度 Lv.{}（当前 Lv.{level}）", crate::map_ui::class_name(class), t.unlock_level()), MUTED),
         Look::Learnable if balance >= t.cost() => (format!("学习花费 {} 传承点（余额 {balance}）", t.cost()), GOLD),
         Look::Learnable => (format!("传承点不足：需要 {}，当前 {balance}", t.cost()), OVERLOAD_RED),
         Look::Learned => ("已学会，尚未装配".to_owned(), SAFE_GREEN),
@@ -996,7 +1179,7 @@ fn draw_tree(
         draw.add_rect(p(990.0, 612.0), p(1514.0, 660.0), ImColor32::from_rgba(20, 18, 14, 210)).filled(true).rounding(3.0 * s).build();
         draw.add_rect(p(990.0, 612.0), p(1514.0, 660.0), rgba(status_color, 0.45)).thickness(s).rounding(3.0 * s).build();
     }
-    text(1252.0, 626.0, &status, status_color, 0.78, 0.5);
+    text(1252.0, 624.0, &status, status_color, 1.06, 0.5, 496.0);
 
     // 操作按钮
     let label = match lk {
@@ -1010,27 +1193,33 @@ fn draw_tree(
         Look::Learnable => balance >= t.cost(),
         _ => true,
     };
-    let pos = p(1000.0, 690.0);
+    let pos = p(1000.0, 672.0);
     let ext = [504.0 * s, 64.0 * s];
     ui.set_cursor_screen_pos(pos);
     ui.set_window_font_scale(s);
     let clicked = ui.invisible_button("ins-trait-act", ext) && ready;
     let hover = ui.is_item_hovered();
     crate::oath_art::button(&ui.get_window_draw_list(), pos, [pos[0] + ext[0], pos[1] + ext[1]], if !enabled { 110 } else if hover { 255 } else { 215 });
-    text(1252.0, 710.0, &label, if !enabled { DIM } else if lk == Look::Equipped { OVERLOAD_RED } else { GOLD }, 0.94, 0.5);
+    text(1252.0, 690.0, &label, if !enabled { MUTED } else if lk == Look::Equipped { OVERLOAD_RED } else { GOLD }, 1.23, 0.5, 408.0);
     if clicked && enabled {
         action = Some(t.id);
     }
-    wrapped(ui, p(990.0, 764.0), ox + 1514.0 * s, &summary_text(snapshot), DIM, 0.6 * s);
+    text(990.0, 747.0, "核心加成", GOLD, 0.94, 0.0, 89.0);
+    let parts = summary_parts(snapshot);
+    let columns = if parts.len() > 3 { parts.len().div_ceil(2) } else { parts.len() };
+    for (row, line) in parts.chunks(columns).enumerate() {
+        text(1090.0, 747.0 + row as f32 * 23.0, &line.join("  ·  "), MUTED, 0.94, 0.0, 424.0);
+    }
 
     if let Some(id) = action {
-        trait_action(id, legacy, notice, ui.time());
+        trait_action(&mut state.motion, id, legacy, notice, ui.time());
     }
 }
 
 /// 核心页顶部：5 个核心槽（3 安全 + 2 超载），点击卸下
 #[allow(clippy::too_many_arguments)]
 fn draw_core_dock(
+    state: &mut InscriptionState,
     ui: &Ui,
     snapshot: &Legacy,
     legacy: &mut Option<((u32, i32), Legacy)>,
@@ -1059,7 +1248,7 @@ fn draw_core_dock(
     };
     text(82.0, 219.0, &label, if overload > 0 { OVERLOAD_RED } else { GOLD }, 0.8, 0.0);
     text(1518.0, 221.0, "点击已装槽位可卸下", DIM, 0.66, 1.0);
-    let mut unequip: Option<u8> = None;
+    let mut unequip = None;
     for slot in 0..CORE_MAX_SLOTS {
         let (sx, sy, sw, sh) = (82.0 + slot as f32 * 290.0, 250.0, 276.0, 52.0);
         let over = slot >= CORE_SAFE_SLOTS;
@@ -1082,6 +1271,9 @@ fn draw_core_dock(
             }
         }
         if let Some(c) = core {
+            if let Some((beat, t)) = state.motion.sample(Item::Core(c.id), ui.time()) {
+                sparks(&draw, p(sx + 30.0, sy + 26.0), 17.0*s, beat, t);
+            }
             core_art(&draw, p(sx + 30.0, sy + 26.0), if has_core_texture(c.id) { 15.0 } else { 12.5 } * s, c.id, c.accent, 255);
             let lv = snapshot.inscriptions.core_level(c.id);
             level_pips(&draw, p(sx + 66.0, sy + 38.0), lv, c.accent, s);
@@ -1092,24 +1284,27 @@ fn draw_core_dock(
                 text(sx + sw - 12.0, sy + 16.0, "卸下", OVERLOAD_RED, 0.7, 1.0);
             }
             if clicked {
-                unequip = Some(c.id);
+                unequip = Some((c.id, [sx + 30.0, sy + 26.0]));
             }
         } else {
             drop(draw);
             text(sx + 60.0, sy + 15.0, if over { "超载槽 · 承伤 +12%" } else { "空 · 安全核心槽" }, if over { [0.7, 0.36, 0.33, 1.0] } else { DIM }, 0.68, 0.0);
         }
     }
-    if let Some(id) = unequip {
-        toggle_core_action(id, legacy, notice, ui.time());
+    if let Some((id, pos)) = unequip {
+        toggle_core_action(&mut state.motion, id, legacy, notice, ui.time());
+        state.motion.origin = Some((state.mode, state.class_idx, pos));
     }
 }
 
 fn toggle_core_action(
+    fx: &mut Motion,
     id: u8,
     legacy: &mut Option<((u32, i32), Legacy)>,
     notice: &mut Option<(String, f64)>,
     now: f64,
 ) {
+    fx.pulse = None;
     let Some((owner, data)) = legacy.as_mut() else {
         *notice = Some(("载入角色后才能装配核心".into(), now));
         return;
@@ -1117,7 +1312,6 @@ fn toggle_core_action(
     let name = core_by_id(id).map_or("核心", |c| c.name);
     match data.toggle_core(id) {
         Ok(equipped) => {
-            crate::sfx::play(if equipped { "confirm" } else { "close" });
             let ov = data.inscriptions.overload_slots();
             let msg = if equipped && ov > 0 {
                 format!("已超载装配「{name}」（当前超载 ×{ov}，承伤 +{}%）", u32::from(ov) * OVERLOAD_DAMAGE_PERCENT)
@@ -1126,7 +1320,8 @@ fn toggle_core_action(
             } else {
                 format!("已卸下「{name}」")
             };
-            save_and_refresh(*owner, data, notice, msg, now);
+            let beat = if !equipped { Beat::Release } else if ov > 0 { Beat::Overload } else { Beat::Equip };
+            save_and_refresh(fx, Item::Core(id), beat, *owner, data, notice, msg, now);
         }
         Err(err) => {
             crate::sfx::play("close");
@@ -1136,11 +1331,13 @@ fn toggle_core_action(
 }
 
 fn upgrade_core_action(
+    fx: &mut Motion,
     id: u8,
     legacy: &mut Option<((u32, i32), Legacy)>,
     notice: &mut Option<(String, f64)>,
     now: f64,
 ) {
+    fx.pulse = None;
     let Some((owner, data)) = legacy.as_mut() else {
         *notice = Some(("载入角色后才能锻造核心".into(), now));
         return;
@@ -1148,9 +1345,8 @@ fn upgrade_core_action(
     let name = core_by_id(id).map_or("核心", |c| c.name);
     match data.upgrade_core(id) {
         Ok(lv) => {
-            crate::sfx::play("confirm");
             let msg = if lv == 1 { format!("已锻造「{name}」Lv.1") } else { format!("已将「{name}」升至 Lv.{lv}") };
-            save_and_refresh(*owner, data, notice, msg, now);
+            save_and_refresh(fx, Item::Core(id), Beat::Forge, *owner, data, notice, msg, now);
         }
         Err(err) => {
             crate::sfx::play("close");
@@ -1235,9 +1431,9 @@ fn draw_cores_view(
         };
         draw.add_rect(p(cx, cy), p(cx + cw, cy + ch), border).thickness(if selected { 1.6 * s } else { s }).rounding(4.0 * s).build();
         // 镶槽 + 宝石（未锻造时宝石暗淡）+ 等级菱形
-        // 有 GPT 贴图时直接放大显示（贴图自带黄金树根的托座），没有时退回镶槽 + 切面宝石
+        draw.add_line(p(cx + 8.0, cy + 3.0), p(cx + cw - 8.0, cy + 3.0), rgb(c.accent, if selected { 108 } else { 42 })).thickness(s).build();
         if has_core_texture(c.id) {
-            core_art(&draw, p(cx + 44.0, cy + 42.0), 28.0 * s, c.id, c.accent, if lv > 0 { 255 } else { 95 });
+            core_art(&draw, p(cx + 44.0, cy + 42.0), 28.0 * s, c.id, c.accent, if lv > 0 { 255 } else { 145 });
         } else {
             socket(&draw, p(cx + 44.0, cy + 42.0), 30.0 * s, is_overload, false, s);
             core_art(&draw, p(cx + 44.0, cy + 42.0), 18.0 * s, c.id, c.accent, if lv > 0 { 255 } else { 100 });
@@ -1274,35 +1470,20 @@ fn draw_cores_view(
         let next_cost = snapshot.inscriptions.next_core_cost(c.id);
         let would_overload = !equipped && snapshot.inscriptions.equipped_cores.len() >= CORE_SAFE_SLOTS;
 
-        {
-            let draw = ui.get_window_draw_list();
-            draw.add_rect(p(1100.0, 322.0), p(1540.0, 326.0), rgb(c.accent, 235)).filled(true).build();
-            if has_core_texture(c.id) {
-                core_art(&draw, p(1470.0, 384.0), 40.0 * s, c.id, c.accent, if lv > 0 { 255 } else { 95 });
-            } else {
-                socket(&draw, p(1480.0, 384.0), 38.0 * s, false, false, s);
-                core_art(&draw, p(1480.0, 384.0), 23.0 * s, c.id, c.accent, if lv > 0 { 255 } else { 100 });
-            }
-        }
-        text(1128.0, 342.0, &format!("黄金树核心  ·  {}", c.category), GOLD, 0.80, 0.0);
-        text(1128.0, 374.0, c.name, WHITE, 1.36, 0.0);
-        text(
-            1128.0,
-            416.0,
-            &if lv == 0 { "当前未锻造（消耗传承点解锁）".to_owned() } else { format!("当前等级 Lv.{lv} / {CORE_MAX_LEVEL}") },
-            if lv > 0 { SAFE_GREEN } else { MUTED },
-            0.80,
-            0.0,
-        );
+        closeup(ui, &mut state.motion, Item::Core(c.id), p(1200.0, 418.0), 73.0*s, if lv > 0 { 255 } else { 185 }, c.accent);
+        text(1300.0, 357.0, &format!("黄金树核心 · {}", c.category), GOLD, 0.70, 0.0);
+        wrapped(ui, p(1300.0, 386.0), ox + 1520.0*s, c.name, WHITE, 1.06*s);
+        let level = if lv == 0 { "尚未锻造".to_owned() } else { format!("Lv.{lv} / {CORE_MAX_LEVEL}") };
+        text(1300.0, 451.0, &level, if lv > 0 { SAFE_GREEN } else { MUTED }, 0.78, 0.0);
 
         // 3 级成长表
         for tier in 1..=CORE_MAX_LEVEL {
-            let ry = 452.0 + f32::from(tier - 1) * 44.0;
+            let ry = 510.0 + f32::from(tier - 1) * 30.0;
             let active = lv == tier;
             let draw = ui.get_window_draw_list();
             draw.add_rect(
                 p(1126.0, ry),
-                p(1514.0, ry + 36.0),
+                p(1514.0, ry + 28.0),
                 if active { ImColor32::from_rgba(42, 34, 21, 235) } else { ImColor32::from_rgba(20, 17, 13, 200) },
             )
             .filled(true)
@@ -1310,15 +1491,15 @@ fn draw_cores_view(
             .build();
             draw.add_rect(
                 p(1126.0, ry),
-                p(1514.0, ry + 36.0),
+                p(1514.0, ry + 28.0),
                 if active { rgb(c.accent, 210) } else { rgba(WHITE, 0.10) },
             )
             .thickness(s)
             .rounding(3.0 * s)
             .build();
             drop(draw);
-            text(1140.0, ry + 9.0, &format!("Lv.{tier}"), if active { GOLD } else if lv >= tier { WHITE } else { DIM }, 0.80, 0.0);
-            text(1204.0, ry + 9.0, &c.effect_at(tier), if active { BOON } else if lv >= tier { WHITE } else { MUTED }, 0.80, 0.0);
+            text(1140.0, ry + 4.0, &format!("Lv.{tier}"), if active { GOLD } else if lv >= tier { WHITE } else { DIM }, 0.80, 0.0);
+            text(1204.0, ry + 4.0, &c.effect_at(tier), if active { BOON } else if lv >= tier { WHITE } else { MUTED }, 0.80, 0.0);
         }
 
         // 超载风险说明框
@@ -1330,15 +1511,15 @@ fn draw_cores_view(
                 ImColor32::from_rgba(20, 18, 14, 200)
             };
             let box_bd = if would_overload { rgba(OVERLOAD_RED, 0.72) } else { rgba(GOLD, 0.22) };
-            draw.add_rect(p(1126.0, 592.0), p(1514.0, 650.0), box_bg).filled(true).rounding(3.0 * s).build();
-            draw.add_rect(p(1126.0, 592.0), p(1514.0, 650.0), box_bd).thickness(s).rounding(3.0 * s).build();
+            draw.add_rect(p(1126.0, 603.0), p(1514.0, 658.0), box_bg).filled(true).rounding(3.0 * s).build();
+            draw.add_rect(p(1126.0, 603.0), p(1514.0, 658.0), box_bd).thickness(s).rounding(3.0 * s).build();
         }
         let ov_tip = if would_overload {
             format!("安全槽位已满（3/3）：继续装配将进入超载槽，本局自身受到的伤害额外 +{OVERLOAD_DAMAGE_PERCENT}%。")
         } else {
             format!("前 {CORE_SAFE_SLOTS} 格为核心安全槽（无副作用）；第 4、5 格为超载槽，每超载 1 格自身承伤 +{OVERLOAD_DAMAGE_PERCENT}%。")
         };
-        wrapped(ui, p(1138.0, 602.0), ox + 1502.0 * s, &ov_tip, if would_overload { OVERLOAD_RED } else { MUTED }, 0.74 * s);
+        wrapped(ui, p(1138.0, 611.0), ox + 1502.0 * s, &ov_tip, if would_overload { OVERLOAD_RED } else { MUTED }, 0.68 * s);
 
         // 按钮 1：锻造 / 升级
         let u_pos = p(1130.0, 666.0);
@@ -1400,8 +1581,8 @@ fn draw_cores_view(
     }
 
     if let Some(id) = upgrade_id {
-        upgrade_core_action(id, legacy, notice, ui.time());
+        upgrade_core_action(&mut state.motion, id, legacy, notice, ui.time());
     } else if let Some(id) = toggle_id {
-        toggle_core_action(id, legacy, notice, ui.time());
+        toggle_core_action(&mut state.motion, id, legacy, notice, ui.time());
     }
 }

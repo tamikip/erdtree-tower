@@ -15,8 +15,16 @@
     return playerText(text).replace(/(?:[·|｜/-]\s*)?\bv\d+\b(?!\.)/gi, '').trim() || '历史版本';
   }
 
+  function select(text, english, language) {
+    var body = String(text || '');
+    var match = /^#{1,3}[ \t]+English[ \t]*\r?$/im.exec(body);
+    var original = match ? body.slice(0, match.index).trim() : body;
+    var translated = match ? body.slice(match.index + match[0].length).trim() : '';
+    return language === 'en-US' ? String(english || '').trim() || translated || original : original || translated || english || '';
+  }
+
   function playerTokens(text) {
-    var tokens = md.parse(playerText(text), {});
+    var tokens = md.parse(playerText(text).replace(/^•[ \t]+/gm, '- '), {});
     var visible = [], hiddenLevel = 0;
     tokens.forEach(function (token, index) {
       if (token.type === 'heading_open' && token.level === 0) {
@@ -50,5 +58,5 @@
     });
     return rows.filter(Boolean).slice(0, 4);
   }
-  return { render: render, title: title, summary: summary };
+  return { render: render, title: title, summary: summary, select: select };
 });

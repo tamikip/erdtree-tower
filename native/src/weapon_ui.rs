@@ -1,7 +1,7 @@
 // 旅程档案的「武器偏好」页（兵器研习）：只负责画与收集点击，升级、开关偏好由 archive_ui 按返回的动作处理。
 // 左侧分类列表，中间是这一类的武器卡（菱形格表示研习等级、金点表示已启用），右侧是选中武器的详情与升级。
 use hudhook::imgui::{Ui,TextureId};
-use erdtree_tower::{legacy::Legacy,weapon_training::{TYPES,weight_percent}};
+use erdtree_tower::{Class,legacy::Legacy,weapon_training::{TYPES,weight_percent}};
 use crate::{archive_style::{self as style,GOLD,WHITE,MUTED,DIM,RED,Tone},run_screen::wrapped,law_ui::{panel,ornament}};
 
 pub const WEAPON_GROUPS:[&str;8]=["剑与刀","槌与斧","长柄武器","其他近战","盾牌","施法工具","弓弩","幽影武器"];
@@ -12,9 +12,9 @@ pub fn weapon_rows(group:usize)->Vec<usize> {
         4=>(30..=32).contains(kind),5=>(33..=34).contains(kind),6=>(40..=44).contains(kind),_=>(60..=68).contains(kind),
     }).map(|(i,_)|i+1).collect()
 }
-pub enum WeaponAction {Group(usize),Row(usize),Upgrade,Toggle}
+pub enum WeaponAction {Class(usize),Group(usize),Row(usize),Upgrade,Toggle}
 #[allow(clippy::too_many_arguments)]
-pub fn draw(ui:&Ui,data:&Legacy,group:usize,row:usize,notice:Option<&str>,icon:&mut dyn FnMut(u32)->Option<TextureId>,ready:bool,s:f32,ox:f32,oy:f32)->Option<WeaponAction> {
+pub fn draw(ui:&Ui,data:&Legacy,class:Class,group:usize,row:usize,notice:Option<&str>,icon:&mut dyn FnMut(u32)->Option<TextureId>,ready:bool,s:f32,ox:f32,oy:f32)->Option<WeaponAction> {
     let p=|x:f32,y:f32|[ox+x*s,oy+y*s];
     let text=|x:f32,y:f32,value:&str,color:[f32;4],scale:f32| {ui.set_window_font_scale(scale*s);ui.set_cursor_screen_pos(p(x,y));ui.text_colored(color,crate::i18n::t(value));};
     let right_text=|x:f32,y:f32,value:&str,color:[f32;4],scale:f32| {ui.set_window_font_scale(scale*s);let w=ui.calc_text_size(crate::i18n::t(value))[0];ui.set_cursor_screen_pos([ox+x*s-w,oy+y*s]);ui.text_colored(color,crate::i18n::t(value));};
@@ -44,15 +44,28 @@ pub fn draw(ui:&Ui,data:&Legacy,group:usize,row:usize,notice:Option<&str>,icon:&
         right_text(278.0,y+15.0,&weapon_rows(index).len().to_string(),if active{GOLD}else{DIM},0.9);
     }
     ornament(&ui.get_window_draw_list(),p(178.0,736.0),100.0*s,s);
-    let enabled=data.training.preferences().len();
+    let preferences=data.training.preferences_for(class);
+    let enabled=preferences.len();
+    let is_active=|kind|preferences.iter().any(|pref|pref.kind==kind);
     style::centered(ui,&format!("已启用  {enabled}  类偏好"),p(66.0,748.0),p(290.0,786.0),if enabled>0{GOLD}else{MUTED},0.92,s);
     // ── 中：这一类的武器卡 ──
-    text(330.0,184.0,"投资你的打法，让心仪的武器更常出现",MUTED,0.95);
+    let step=732.0/Class::PLAYABLE.len() as f32;
+    for (index,&candidate) in Class::PLAYABLE.iter().enumerate() {
+        let x=330.0+index as f32*step;
+        let tone=if candidate==class{Tone::Primary}else{Tone::Normal};
+        let label=crate::map_ui::class_name(candidate);
+        ui.set_window_font_scale(s);
+        let width=ui.calc_text_size(crate::i18n::t(label))[0].max(1.0);
+        let scale=s*((step-20.0)*s/width).min(1.0);
+        if style::button(ui,&format!("weapon-class-{index}"),label,p(x,170.0),p(x+step-8.0,211.0),tone,scale)&&ready {
+            action=Some(WeaponAction::Class(index));
+        }
+    }
     text(330.0,222.0,WEAPON_GROUPS[group],WHITE,1.3);
     ui.get_window_draw_list().add_circle(p(888.0,236.0),4.0*s,style::rgba(GOLD,1.0)).filled(true).build();
     text(900.0,226.0,"金色圆点表示已启用",MUTED,0.82);
     for (slot,item) in weapon_rows(group).into_iter().enumerate() {
-        let (kind,name)=TYPES[item-1];let level=data.training.level_for(kind);let active=data.training.enabled.contains(&kind)&&level>0;
+        let (kind,name)=TYPES[item-1];let level=data.training.level_for(kind);let active=is_active(kind);
         let (x,y)=(330.0+(slot%3) as f32*246.0,268.0+(slot/3) as f32*130.0);let (min,max)=(p(x,y),p(x+232.0,y+118.0));
         ui.set_cursor_screen_pos(min);ui.set_window_font_scale(s);
         if ui.invisible_button(format!("weapon-pref-{item}"),[max[0]-min[0],max[1]-min[1]])&&ready {action=Some(WeaponAction::Row(item));}
@@ -68,7 +81,7 @@ pub fn draw(ui:&Ui,data:&Legacy,group:usize,row:usize,notice:Option<&str>,icon:&
     }
     // ── 右：详情 ──
     let (kind,name)=TYPES[row.saturating_sub(1).min(TYPES.len()-1)];
-    let level=data.training.level_for(kind);let active=data.training.enabled.contains(&kind);let cost=data.training.cost_for(kind);
+    let level=data.training.level_for(kind);let active=is_active(kind);let cost=data.training.cost_for(kind);
     let (left,right)=(1090.0,1530.0);
     panel(&ui.get_window_draw_list(),p(left,170.0),p(right,800.0),s);
     {let draw=ui.get_window_draw_list();style::coin(&draw,p(1370.0,198.0),11.0*s,s);}
@@ -93,7 +106,7 @@ pub fn draw(ui:&Ui,data:&Legacy,group:usize,row:usize,notice:Option<&str>,icon:&
         draw.add_rect_filled_multicolor(p(bx0,by),p(bx0+(bx1-bx0)*f32::from(level)/5.0,by+6.0),style::rgba([0.6,0.45,0.2,1.0],1.0),style::rgba(GOLD,1.0),style::rgba(GOLD,1.0),style::rgba([0.6,0.45,0.2,1.0],1.0));
         draw.add_rect(p(bx0,by),p(bx1,by+6.0),style::rgba(GOLD,0.35)).thickness(s).build();
     }
-    wrapped(ui,p(1128.0,494.0),ox+1494.0*s,"只影响武器类型的相对出率，不提高金紫品质。每类独立升级，下一局生效。",MUTED,0.9*s);
+    wrapped(ui,p(1128.0,494.0),ox+1494.0*s,"研习等级共享，偏好按职业保存，下一局生效。只影响武器类型出率，不提高品质。",MUTED,0.9*s);
     let can_upgrade=cost.is_some_and(|c|data.training_balance()>=c);
     let label=match cost {None=>"研习已满级".to_string(),Some(c)=>format!("研习升级  ·  {c} 传承点")};
     if style::button_pad(ui,"weapon-training-upgrade",&label,Some(crate::pad::Input::new(crate::pad::Pad::Y,"Space")),p(1128.0,580.0),p(1492.0,634.0),if can_upgrade{Tone::Primary}else{Tone::Disabled},s)&&ready {action=Some(WeaponAction::Upgrade);}

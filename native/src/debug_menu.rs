@@ -17,7 +17,6 @@ pub fn replace_cheats(god:bool,one_shot:bool)->(bool,bool){(GOD.swap(god,Orderin
 static APPLIED:Mutex<Option<(bool,bool)>>=Mutex::new(None);
 /// 攻击立刻爆条（单人调试）：每帧把敌人的韧性压到接近 0，下一下韧性伤害就失衡
 static INSTANT_BREAK:AtomicBool=AtomicBool::new(false);
-static CHEATS_BLOCKED:AtomicBool=AtomicBool::new(false);
 /// 离玩家最近的敌人的韧性：调试菜单打开时游戏任务线程每帧写，菜单里显示
 static NEAREST:Mutex<Option<String>>=Mutex::new(None);
 static SUMMONS:Mutex<Vec<String>>=Mutex::new(Vec::new());
@@ -68,7 +67,7 @@ pub fn tick_enemies(world:&mut eldenring::cs::WorldChrMan) {
     crate::gesture_trace::tick(world);
     crate::deadeye_lab::poll_hits(world);
     if enabled(){trace_custom_spirits(world);}
-    let (open,instant)=(OPEN.load(Ordering::Relaxed),INSTANT_BREAK.load(Ordering::Relaxed));
+    let (open,instant)=(OPEN.load(Ordering::Relaxed),solo()&&INSTANT_BREAK.load(Ordering::Relaxed));
     if !enabled()||!open&&!instant {return;}
     let Some(player)=world.main_player.as_ref() else{return};
     let origin={let p=&player.chr_ins.modules.physics.position;[p.0,p.1,p.2]};
@@ -123,7 +122,6 @@ fn write_cheat_flags(flags:&mut eldenring::cs::WorldChrManDbgFlags,want:(bool,bo
 /// 每帧：把开关写进游戏的调试标志；联机或调试菜单不可用时全部关掉
 pub fn apply_cheats(party:bool) {
     use fromsoftware_shared::FromStatic;
-    CHEATS_BLOCKED.store(party,Ordering::Relaxed);
     if party||!enabled() {GOD.store(false,Ordering::Relaxed);ONE_SHOT.store(false,Ordering::Relaxed);BOUT_PROTECT.store(false,Ordering::Relaxed);INSTANT_BREAK.store(false,Ordering::Relaxed);}
     if let Ok(world)=unsafe {eldenring::cs::WorldChrMan::instance_mut()}{sync_player_hit(world);}
     let want=(GOD.load(Ordering::Relaxed),ONE_SHOT.load(Ordering::Relaxed));
@@ -139,7 +137,7 @@ static ROSTER:Mutex<Option<Vec<Enemy>>>=Mutex::new(None);
 pub fn enabled()->bool {*ENABLED}
 /// HansFix 调试：路线图上任意房间都能直接选（不在可选范围时先按「跳到节点」补好路径，旅程标为调试旅程）。只在单人生效
 static FREE_ROUTE:AtomicBool=AtomicBool::new(false);
-pub fn free_route()->bool {enabled()&&FREE_ROUTE.load(Ordering::Relaxed)&&PARTY_ROLE.load(Ordering::Relaxed)==0}
+pub fn free_route()->bool {enabled()&&FREE_ROUTE.load(Ordering::Relaxed)&&solo()}
 pub fn open()->bool {OPEN.load(Ordering::Relaxed)}
 pub fn toggle() {
     if !enabled() {return;}
@@ -150,7 +148,9 @@ pub fn toggle() {
 fn ime_here(ui:&Ui) {
     if ui.is_item_active() {let min=ui.item_rect_min();let max=ui.item_rect_max();hudhook::set_ime_position(min[0],max[1]);}
 }
-fn send(command:Command) {if let Ok(mut queue)=QUEUE.lock(){queue.push_back(command);}}
+fn send(command:Command) {
+    if let Ok(mut queue)=QUEUE.lock() && role().allows(&command) {queue.push_back(command);}
+}
 /// HansFix：获得物品、加卢恩、回满、复制战技测试武器这几类不改旅程进度的命令，营地、准备区、测伤人偶房里也立刻执行（不必等开战）
 pub fn take_item()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|matches!(c,Command::Item(_)|Command::Runes(_)|Command::Heal|Command::AshProbe))?;queue.remove(index)}
 pub fn take()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|!matches!(c,Command::EventTest(_)|Command::MausoleumTest|Command::BossTest(_)|Command::RadahnTest|Command::EndBossTest|Command::ChainTest(_)))?;queue.remove(index)}
@@ -160,11 +160,57 @@ pub fn take_test()->Option<Command> {
     queue.remove(index)
 }
 static PARTY_ROLE:std::sync::atomic::AtomicU8=std::sync::atomic::AtomicU8::new(0);
-pub fn set_party_role(host:Option<bool>){PARTY_ROLE.store(host.map_or(0,|h|if h{1}else{2}),Ordering::Relaxed);}
+#[derive(Clone,Copy,PartialEq,Eq)]
+#[repr(u8)]
+enum Role {Solo,Host,Guest,Waiting}
+impl Role {
+    fn resolve(host:Option<bool>,online:bool,waiting:bool)->Self {
+        match host {
+            _ if waiting=>Self::Waiting,
+            Some(true)=>Self::Host,
+            Some(false)=>Self::Guest,
+            None if online=>Self::Waiting,
+            None=>Self::Solo,
+        }
+    }
+    fn allows(self,command:&Command)->bool {
+        self==Self::Solo || self==Self::Host && matches!(command,Command::BossTest(_)|Command::EventTest(_)|Command::EndBossTest)
+    }
+    fn label(self)->&'static str {
+        match self {Self::Solo=>"单人",Self::Host=>"联机 · 房主",Self::Guest=>"联机 · 队员",Self::Waiting=>"等待同步"}
+    }
+}
+fn role()->Role {
+    match PARTY_ROLE.load(Ordering::Acquire) {0=>Role::Solo,1=>Role::Host,2=>Role::Guest,_=>Role::Waiting}
+}
+pub fn solo()->bool {role()==Role::Solo}
+static BOSS_READY:AtomicBool=AtomicBool::new(false);
+static EVENT_READY:AtomicBool=AtomicBool::new(false);
+pub fn sync_role(link:Option<&crate::party::Link>,online:bool,waiting:bool) {
+    let next=Role::resolve(link.map(|p|p.host()),online,waiting||link.is_some_and(|p|p.stopped.is_some()));
+    if role()==next {return;}
+    if let Ok(mut queue)=QUEUE.lock() {
+        queue.clear();
+        PARTY_ROLE.store(next as u8,Ordering::Release);
+    }
+    FREE_ROUTE.store(false,Ordering::Relaxed);
+    BOSS_READY.store(false,Ordering::Relaxed);
+    EVENT_READY.store(false,Ordering::Relaxed);
+    clear_roster();
+    if crate::ashes::active() {crate::ashes::set_active(false);}
+    crate::weapon_glow::set_preview(false);
+}
+pub fn sync_test_ready(link:Option<&crate::party::Link>,run:Option<&Run>) {
+    if role()!=Role::Host||!enabled() {return;}
+    let ready=|event|link.zip(run).is_some_and(|(p,r)|p.gate.test_ready(r,event));
+    BOSS_READY.store(ready(false),Ordering::Relaxed);
+    EVENT_READY.store(ready(true),Ordering::Relaxed);
+}
 pub fn close(){OPEN.store(false,Ordering::Relaxed);}
 pub fn clear_roster(){if let Ok(mut roster)=ROSTER.lock(){*roster=None;}if let Ok(mut bout)=BOUT.lock(){*bout=None;}}
 /// 下一场单人战斗改用指定的敌人，生成时取出
-pub fn take_roster()->Option<Vec<Enemy>> {ROSTER.lock().ok()?.take()}
+pub fn take_roster()->Option<Vec<Enemy>> {if !solo(){return None;} ROSTER.lock().ok()?.take()}
+pub fn preview_roster()->Option<String> {if !solo(){return None;} ROSTER.lock().ok()?.as_deref().map(crate::enemies::preview_names)}
 fn pending_roster()->Option<String> {ROSTER.lock().ok()?.as_ref().map(|r|r.iter().map(|e|e.name).collect::<Vec<_>>().join("、"))}
 
 /// 斗蛐蛐实验：下一场生成两只敌人，给它们挂上改阵营的效果（scene-builder bout-patch，9680000+阵营值），
@@ -213,108 +259,238 @@ impl Bout {
     pub fn end(&mut self,world:&mut eldenring::cs::WorldChrMan) {if self.active() {self.release(world);*self=Self::default();}}
 }
 
+#[derive(Default,Clone,Copy,PartialEq,Eq)]
+enum Page {
+    #[default]
+    Overview, Boss, Events, Monsters, Route, Items, Spirits, Build, Tools,
+}
+impl Page {
+    fn visible(self,role:Role)->bool {
+        role==Role::Solo || matches!(self,Self::Overview|Self::Boss|Self::Events)
+    }
+}
 #[derive(Default)]
-pub struct Menu {enemy_filter:String,boss_filter:String,enemy_act:usize,enemy_tier:usize,item_query:String,items:Vec<(u32,String)>,searched:String,count:i32}
+pub struct Menu {
+    page:Page, tool:usize, build_tab:usize, spirit_filter:String, ember_filter:String,
+    enemy_filter:String,boss_filter:String,enemy_act:usize,enemy_tier:usize,
+    item_query:String,items:Vec<(u32,String)>,searched:String,count:i32,
+}
 const LEVELS:[&str;4]=["无","I","II","III"];
+const GOLD:[f32;4]=[0.91,0.79,0.54,1.0];
+
+fn test_status(view:&crate::runtime::View,run:&Run,event:bool)->Option<&'static str> {
+    match role() {
+        Role::Guest=>Some("由房主发起，全队同步进入。"),
+        Role::Waiting=>Some("正在同步队伍，请稍候。"),
+        _ if view.busy||view.travelling||run.phase!=erdtree_tower::Phase::Map=>Some("请结束战斗、传送和领奖，回到路线图。"),
+        Role::Host if !(if event {&EVENT_READY}else{&BOSS_READY}).load(Ordering::Relaxed)=>
+            Some("等待全员开启调试、存活并完成领奖与誓约选择。"),
+        _=>None,
+    }
+}
+
 impl Menu {
     pub fn draw(&mut self,ui:&Ui,view:Option<&crate::runtime::View>) {
         if !open() {return;}
+        use hudhook::imgui::{StyleColor,StyleVar};
         let size=ui.io().display_size;
+        let unit=ui.current_font_size();
+        let width=(unit*39.0).clamp(size[0]*0.44,size[0]*0.94);
         let mut keep=true;
-        ui.window(format!("爬塔调试  [{}]###tower-debug",crate::options::label(erdtree_tower::options::Hotkey::Debug))).opened(&mut keep).position([size[0]*0.55,size[1]*0.06],Condition::FirstUseEver).size([size[0]*0.42,size[1]*0.86],Condition::FirstUseEver).build(|| {
+        let _bg=ui.push_style_color(StyleColor::WindowBg,[0.055,0.062,0.061,0.97]);
+        let _title=ui.push_style_color(StyleColor::TitleBgActive,[0.16,0.15,0.11,1.0]);
+        let _button=ui.push_style_color(StyleColor::Button,[0.23,0.22,0.17,1.0]);
+        let _hover=ui.push_style_color(StyleColor::ButtonHovered,[0.40,0.34,0.21,1.0]);
+        let _active=ui.push_style_color(StyleColor::ButtonActive,[0.51,0.41,0.23,1.0]);
+        let _header=ui.push_style_color(StyleColor::Header,[0.36,0.30,0.18,1.0]);
+        let _highlight=ui.push_style_color(StyleColor::HeaderHovered,[0.41,0.35,0.22,0.88]);
+        let _check=ui.push_style_color(StyleColor::CheckMark,GOLD);
+        let _pad=ui.push_style_var(StyleVar::FramePadding([unit*0.45,unit*0.25]));
+        let _space=ui.push_style_var(StyleVar::ItemSpacing([unit*0.45,unit*0.38]));
+        let role=role();
+        if !self.page.visible(role) {self.page=Page::Overview;}
+        ui.window(format!("爬塔调试台   ·   {}   [{}]###tower-debug-v2",role.label(),crate::options::label(erdtree_tower::options::Hotkey::Debug)))
+            .opened(&mut keep).position([size[0]*0.97-width,size[1]*0.08],Condition::FirstUseEver)
+            .size([width,size[1]*0.84],Condition::FirstUseEver)
+            .size_constraints([(unit*28.0).min(width),size[1]*0.45],[size[0]*0.98,size[1]*0.96]).build(|| {
             let Some(view)=view else {ui.text(crate::i18n::t("运行时尚未就绪"));return;};
-            ui.text_colored([0.9,0.8,0.5,1.0],crate::i18n::t(&view.status));
-            let Some(run)=view.run.as_ref() else {ui.text(crate::i18n::t("尚未开始旅程：在大赐福开始新局后再使用"));return;};
-            ui.text(crate::i18n::t(format!("第 {} 幕 · 已走 {} 层 · {:?}{}",run.act,run.visited.len(),run.phase,if run.debug{" · 调试旅程"}else{""})));
-            if let Some(_bar)=ui.tab_bar("##debug-tabs") {
-                if let Some(_tab)=ui.tab_item(crate::i18n::t("怪物")) {self.monsters(ui);}
-                if let Some(_tab)=ui.tab_item("Boss") {self.boss_tests(ui,view,run);}
-                if let Some(_tab)=ui.tab_item("骨灰") {self.spirit_tests(ui,view,run);}
-                if let Some(_tab)=ui.tab_item("战斗") {self.combat(ui,run);}
-                if let Some(_tab)=ui.tab_item("构筑") {self.build(ui,run);}
-                if let Some(_tab)=ui.tab_item("物品") {self.items(ui);}
-                if let Some(_tab)=ui.tab_item("固有战技测试") {crate::ashes::draw_tab(ui,&mut ||send(Command::AshProbe),&mut |id|send(Command::Item(id)));}
-                if let Some(_tab)=ui.tab_item("状态") {self.state(ui,run);}
-                if let Some(_tab)=ui.tab_item("界面预览") {
-                    ui.text_wrapped(crate::i18n::t("只打开界面看效果，不改变旅程进度。"));
-                    if ui.button(crate::i18n::t("联机无法开始的提示")) {crate::run_screen::party_notice("爬塔握手未完成（队伍 3 人）：\n队员 76561199000000000：尚未收到握手消息\n尚未收到响应不等于版本不匹配；请检查对应队员是否从爬塔入口启动。".into());}
-                    if ui.button(crate::i18n::t("试炼完成：两项护符赐福")) {crate::run_screen::preview_trial("史东薇尔突围",vec![1000,1150]);}
-                    if ui.button(crate::i18n::t("试炼完成：没有新增赐福")) {crate::run_screen::preview_trial("异端魔法师塔·隐形桥",vec![]);}
-                    ui.separator();
-                    ui.text_wrapped(crate::i18n::t("癫火舞会试跳：方向键按箭头，判定点按空格；不发奖励。选择后自动关闭调试菜单。"));
-                    for (index,song) in erdtree_tower::dance::songs().iter().enumerate() {
-                        for (label,difficulty) in [("普通",erdtree_tower::dance::Difficulty::Normal),("困难",erdtree_tower::dance::Difficulty::Hard)] {
-                            if ui.button(format!("{}（{} BPM）· {}##dance-{index}-{label}",song.name,song.bpm,crate::i18n::t(label))) {
-                                let seed=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7,|d|d.as_secs());
-                                crate::dance_ui::start(index,difficulty,seed);close();
-                            }
-                            ui.same_line();
-                        }
-                        ui.new_line();
-                    }
+            let Some(run)=view.run.as_ref() else {
+                ui.text_wrapped(crate::i18n::t(&view.status));
+                ui.text_disabled("在大赐福开始旅程后可使用调试台。");
+                return;
+            };
+            use erdtree_tower::Phase;
+            let phase=match run.phase {
+                Phase::Map=>"路线图",Phase::Combat{..}=>"战斗",Phase::Node{id}=>run.nodes[id].kind.label(),
+                Phase::Reward{..}=>"领奖",Phase::Dead=>"阵亡",Phase::Won=>"通关",
+            };
+            ui.text_colored(GOLD,format!("{}    第 {} 幕   ·   已走 {} 层    |    {}{}",
+                crate::map_ui::class_name(run.class),run.act,run.visited.len(),phase,if run.debug{"   ·   调试旅程"}else{""}));
+            ui.separator();
+            ui.child_window("##debug-nav").size([unit*5.7,0.0]).build(|| {
+                for (page,label) in [(Page::Overview,"概览"),(Page::Boss,"Boss"),(Page::Events,"事件"),
+                    (Page::Monsters,"怪物"),(Page::Route,"路线"),(Page::Items,"物品"),(Page::Spirits,"骨灰"),
+                    (Page::Build,"构筑"),(Page::Tools,"工具")] {
+                    if !page.visible(role) {continue;}
+                    if matches!(page,Page::Boss|Page::Items|Page::Tools) {ui.separator();}
+                    if ui.selectable_config(crate::i18n::t(label)).selected(self.page==page).size([0.0,unit*1.5]).build() {self.page=page;}
                 }
-                if let Some(_tab)=ui.tab_item("事件") {
-                    use erdtree_tower::events::Draw;
-                    ui.text_wrapped(crate::i18n::t("先开始旅程并停在路线图。联机由房主选择事件，全员需更新版本、开启调试并完成领奖。隐形道路在试炼 NPC 菜单里选择；测试旅程不计正式解锁。"));
-                    let _disabled=ui.begin_disabled(PARTY_ROLE.load(Ordering::Relaxed)==2||run.phase!=erdtree_tower::Phase::Map||view.busy||view.travelling);
-                    for (label,draw) in [("余烬熔炉",Draw::EmberFurnace),("骨灰融合炉",Draw::SpiritFurnace),("癫火祭坛",Draw::FrenzyAltar),("坚持30秒大混战",Draw::Survival),("舞会",Draw::Dance),("试炼岔路（含异端塔隐形桥）",Draw::Trial),("恢复泉水",Draw::Spring),("骰子赌徒",Draw::Dice),("盲盒商人",Draw::Mystery),("词条重铸",Draw::Reforge),("重练炉",Draw::Furnace),("粪金龟",Draw::Scarabs),("灵庙引路人",Draw::Mausoleum),("多宝箱",Draw::Chests),("祭坛",Draw::Altar)] {
-                        if ui.button(crate::i18n::t(label)){send(Command::EventTest(draw));}
-                    }
+            });
+            ui.same_line();
+            ui.child_window(format!("##debug-content-{}",self.page as u8)).size([0.0,0.0]).build(|| {
+                let map_only=matches!(self.page,Page::Route|Page::Build)
+                    && (view.busy||view.travelling||run.phase!=Phase::Map);
+                if map_only {ui.text_wrapped("回到路线图后可修改。");}
+                let _guard=ui.begin_disabled(map_only);
+                match self.page {
+                    Page::Overview=>self.overview(ui,view,run),
+                    Page::Boss=>self.boss_tests(ui,view,run),
+                    Page::Events=>self.events(ui,view,run),
+                    Page::Monsters=>self.monsters(ui),
+                    Page::Route=>self.combat(ui,run),
+                    Page::Items=>self.items(ui),
+                    Page::Spirits=>self.spirit_tests(ui,view,run),
+                    Page::Build=>self.build(ui,run),
+                    Page::Tools=>self.tools(ui,run),
                 }
-                if let Some(_tab)=ui.tab_item("场地") {arenas(ui,run);}
-                if let Some(_tab)=ui.tab_item("死瞳实验") {crate::deadeye_lab::draw(ui);}
-            }
+            });
         });
-        if !keep {OPEN.store(false,Ordering::Relaxed);}
+        if !keep {close();}
+    }
+    fn overview(&self,ui:&Ui,view:&crate::runtime::View,run:&Run) {
+        ui.text_wrapped(crate::i18n::t(&view.status));
+        ui.separator();
+        ui.text_colored(GOLD,"旅程");
+        ui.text_wrapped(format!("种子 {}    卢恩 {}    圣杯瓶 {}/{}",run.initial_seed.unwrap_or(run.seed),view.runes,run.flasks,run.flask_limit));
+        ui.text_wrapped(format!("苦难律法 {} 分    余烬 {} 枚",run.law.score(),run.embers.len()));
+        if solo() {
+            ui.separator();
+            ui.text_colored(GOLD,"常用操作");
+            if ui.button("回满生命、专注与圣杯瓶") {send(Command::Heal);}
+            if ui.button("卢恩 +10000") {send(Command::Runes(10000));}
+            ui.same_line();
+            if ui.button("卢恩 +100000") {send(Command::Runes(100000));}
+            let (mut god,mut one_shot)=(GOD.load(Ordering::Relaxed),ONE_SHOT.load(Ordering::Relaxed));
+            let changed=ui.checkbox("无敌",&mut god);
+            ui.same_line();
+            if ui.checkbox("秒杀",&mut one_shot)||changed {
+                GOD.store(god,Ordering::Relaxed);
+                ONE_SHOT.store(one_shot,Ordering::Relaxed);
+                send(Command::Cheats(god,one_shot));
+            }
+            ui.same_line();
+            let mut instant=INSTANT_BREAK.load(Ordering::Relaxed);
+            if ui.checkbox("一击失衡",&mut instant) {
+                INSTANT_BREAK.store(instant,Ordering::Relaxed);
+                send(Command::InstantBreak(instant));
+            }
+        } else {
+            ui.separator();
+            ui.text_colored(GOLD,"队伍");
+            for (i,row) in view.latencies.iter().enumerate() {
+                let name=crate::seamless::player_name(row.player).unwrap_or_else(||format!("玩家 {}",i+1));
+                let me=if crate::seamless::local_player()==Some(row.player) {"（我）"}else{""};
+                ui.text_wrapped(format!("{name}{me}    {}",crate::map_ui::latency_label(&row.status)));
+            }
+            if let Some(reason)=test_status(view,run,false) {ui.text_wrapped(reason);}
+            else {ui.text_colored(GOLD,if EVENT_READY.load(Ordering::Relaxed) {"Boss 和事件测试已就绪"}else{"Boss 测试已就绪"});}
+        }
+        if let Some(text)=NEAREST.lock().ok().and_then(|n|n.clone()) {
+            ui.separator();
+            crate::fancy_text::text_wrapped(ui,text);
+        }
+        if let Ok(rows)=SUMMONS.lock() && !rows.is_empty() {
+            ui.separator();
+            ui.text_colored(GOLD,"本机召唤物");
+            for row in rows.iter() {ui.text_wrapped(crate::i18n::t(row));}
+        }
+        ui.separator();
+        ui.text_wrapped("调试旅程不计入正式成绩与解锁。");
+    }
+    fn events(&self,ui:&Ui,view:&crate::runtime::View,run:&Run) {
+        use erdtree_tower::events::Draw;
+        let reason=test_status(view,run,true);
+        ui.text_wrapped(reason.unwrap_or("选择事件后直接进入测试。"));
+        ui.separator();
+        let _disabled=ui.begin_disabled(reason.is_some());
+        let width=ui.content_region_avail()[0];
+        let columns=if width>=ui.current_font_size()*19.0 {2}else{1};
+        let cell=width/columns as f32-ui.current_font_size()*0.5;
+        for (i,(label,draw)) in [("余烬熔炉",Draw::EmberFurnace),("骨灰融合炉",Draw::SpiritFurnace),("癫火祭坛",Draw::FrenzyAltar),("大混战 · 30 秒",Draw::Survival),("舞会",Draw::Dance),("试炼岔路 · 隐形桥",Draw::Trial),("恢复泉水",Draw::Spring),("骰子赌徒",Draw::Dice),("盲盒商人",Draw::Mystery),("词条重铸",Draw::Reforge),("重练炉",Draw::Furnace),("粪金龟",Draw::Scarabs),("灵庙引路人",Draw::Mausoleum),("多宝箱",Draw::Chests),("祭坛",Draw::Altar)].into_iter().enumerate() {
+            if i%columns!=0 {ui.same_line();}
+            if ui.button_with_size(crate::i18n::t(label),[cell,ui.current_font_size()*1.9]) {send(Command::EventTest(draw));}
+        }
+    }
+    fn tools(&mut self,ui:&Ui,run:&Run) {
+        ui.set_next_item_width(-1.0);
+        ui.combo_simple_string("##debug-tool",&mut self.tool,&["固有战技","死瞳","舞会试跳","场地坐标","武器流光"]);
+        ui.separator();
+        match self.tool {
+            0=>crate::ashes::draw_tab(ui,&mut ||send(Command::AshProbe),&mut |id|send(Command::Item(id))),
+            1=>crate::deadeye_lab::draw(ui),
+            2=>{
+                for (index,song) in erdtree_tower::dance::songs().iter().enumerate() {
+                    ui.text_wrapped(format!("{}   ·   {} BPM",song.name,song.bpm));
+                    for (label,difficulty) in [("普通",erdtree_tower::dance::Difficulty::Normal),("困难",erdtree_tower::dance::Difficulty::Hard)] {
+                        if label=="困难" {ui.same_line();}
+                        if ui.button(format!("{label}##dance-{index}-{label}")) {
+                            crate::dance_ui::start(index,difficulty,run.seed);
+                            close();
+                        }
+                    }
+                }
+            }
+            3=>arenas(ui,run),
+            _=>{
+                let labels:Vec<_>=crate::weapon_glow::Style::ALL.iter().map(|s|s.label()).collect();
+                let mut index=crate::weapon_glow::Style::ALL.iter().position(|s|*s==crate::weapon_glow::style()).unwrap_or(0);
+                if ui.combo_simple_string("流光样式",&mut index,&labels) {crate::weapon_glow::set_style(crate::weapon_glow::Style::ALL[index]);}
+                let mut preview=crate::weapon_glow::preview();
+                if ui.checkbox("预览任意近战武器流光",&mut preview) {crate::weapon_glow::set_preview(preview);}
+            }
+        }
     }
     fn spirit_tests(&mut self,ui:&Ui,view:&crate::runtime::View,run:&Run) {
-        let blocked=PARTY_ROLE.load(Ordering::Relaxed)!=0||view.travelling||!view.ready||matches!(run.phase,erdtree_tower::Phase::Reward{..});
-        ui.text_wrapped(crate::i18n::t("全部自制骨灰（含按怪池补齐的），每次领取 1 份，可重复补充。装备到快捷栏后，在战斗场地手动召唤；检验胜利返还请使用召唤师。"));
-        if PARTY_ROLE.load(Ordering::Relaxed)!=0 {ui.text_disabled(crate::i18n::t("实际组队时禁止发放调试物品；无缝入口独自游玩可用。"));}
-        ui.separator();
-        {
-            let _disabled=ui.begin_disabled(blocked);
-            for (index,level) in [0,10,39].into_iter().enumerate() {
-                if index>0 {ui.same_line();}
-                if ui.button(crate::i18n::t(format!("全部领取 +{level}"))) {for (id,_) in new_spirits(level) {send(Command::SpiritItem(id));}}
-            }
-        }
-        if let Ok(rows)=SUMMONS.lock() {
-            ui.text(crate::i18n::t(format!("当前本机召唤物：{}",rows.len())));
-            for row in rows.iter(){ui.text_wrapped(crate::i18n::t(row));}
-        }
+        let blocked=view.travelling||!view.ready||matches!(run.phase,erdtree_tower::Phase::Reward{..});
+        if blocked {ui.text_wrapped("请在传送和领奖结束后领取骨灰。");}
+        ui.set_next_item_width(-1.0);
+        ui.input_text("##spirit-filter",&mut self.spirit_filter).hint("搜索骨灰").build();ime_here(ui);
         ui.separator();
         ui.child_window("##new-spirit-list").size([0.0,0.0]).build(|| {
             let _disabled=ui.begin_disabled(blocked);
             for (base,name) in new_spirits(0) {
-                ui.text(crate::i18n::t(name));
+                if !crate::i18n::matches(name,&self.spirit_filter) {continue;}
                 for level in [0,10,39] {
-                    ui.same_line();
+                    if level!=0 {ui.same_line();}
                     if ui.small_button(crate::i18n::t(format!("+{level}##spirit-{base}-{level}"))) {send(Command::SpiritItem(base+level));}
                 }
+                ui.same_line();ui.text_wrapped(crate::i18n::t(name));
             }
         });
     }
     fn boss_tests(&mut self,ui:&Ui,view:&crate::runtime::View,run:&Run) {
-        let role=PARTY_ROLE.load(Ordering::Relaxed);let party=role!=0;
-        ui.text_wrapped(crate::i18n::t("选择任意 Boss 组合直接测试，旅程会标记为调试，不计入正式成绩与解锁。"));
-        ui.text_wrapped(crate::i18n::t(if party {"联机需全员开启调试并完成领奖、誓约选择；仅房主可发起或结束测试。"}else{"请在路线图状态发起；试验条目也会列出，可能存在原版场景依赖。"}));
+        let party=!solo();
+        let reason=test_status(view,run,false);
+        if run.boss_test.is_none() {ui.text_wrapped(reason.unwrap_or("选择 Boss 组合后直接进入测试。"));}
         if let Some(test)=run.boss_test {
             let group=crate::enemies::debug_encounters().get(usize::from(test.encounter)).cloned().unwrap_or_default();
             ui.text_wrapped(crate::i18n::t(format!("当前测试 #{}：{}",test.encounter,crate::enemies::debug_group_name(&group))));
             if let Some((hp,max))=view.enemy_hp {ui.text(crate::i18n::t(format!("敌人总生命：{hp}/{max}")));}
-            let _disabled=ui.begin_disabled(role==2);
+            let _disabled=ui.begin_disabled(!role().allows(&Command::EndBossTest));
             if ui.button(crate::i18n::t("结束测试，返回大赐福")) {send(Command::EndBossTest);}
         }
-        ui.separator();ui.input_text(crate::i18n::t("搜索 Boss"),&mut self.boss_filter).build();ime_here(ui);
+        ui.separator();
+        ui.set_next_item_width(-1.0);
+        ui.input_text("##boss-filter",&mut self.boss_filter).hint("搜索 Boss 名称或组合编号").build();ime_here(ui);
         let groups=crate::enemies::debug_encounters();
-        ui.text(crate::i18n::t(format!("共 {} 个 Boss 组合；多实体组合整组测试",groups.len())));
-        let ready=role!=2&&run.phase==erdtree_tower::Phase::Map&&!view.travelling&&!view.busy;
+        ui.text_wrapped(crate::i18n::t(&view.status));
+        let ready=reason.is_none();
         ui.child_window("##boss-tests").size([0.0,0.0]).build(|| {
             for (index,group) in groups.iter().enumerate() {
                 let names=crate::enemies::debug_group_name(group);
-                if !crate::i18n::matches(&names,&self.boss_filter){continue;}
+                if !crate::i18n::matches(&names,&self.boss_filter)&&index.to_string()!=self.boss_filter.trim(){continue;}
                 let available=crate::enemies::boss_test_allowed(group,party,erdtree_tower::dlc::enemies_allowed());
+                if party&&available.is_err() {continue;}
                 let _disabled=ui.begin_disabled(!ready||available.is_err());
                 if ui.button(crate::i18n::t(format!("测试##boss-test-{index}"))){send(Command::BossTest(index as u16));}
                 drop(_disabled);ui.same_line();
@@ -324,11 +500,15 @@ impl Menu {
         });
     }
     fn combat(&mut self,ui:&Ui,run:&Run) {
-        let mut free=FREE_ROUTE.load(Ordering::Relaxed);
-        if ui.checkbox(crate::i18n::t("路线图任意房间可选（点哪去哪，旅程标为调试旅程；仅单人）"),&mut free) {FREE_ROUTE.store(free,Ordering::Relaxed);crate::log(format!("DEBUG_MENU free_route={free}"));}
+        for act in 1..=3u8 {
+            if act>1 {ui.same_line();}
+            if ui.button(format!("第 {act} 幕起点")) {send(Command::Act(act));}
+        }
         ui.separator();
-        ui.text(crate::i18n::t("跳到节点（路线图上会变成可选）"));
-        ui.child_window("##debug-nodes").size([0.0,220.0]).build(|| {
+        let mut free=free_route();
+        if ui.checkbox("路线图可选任意房间",&mut free) {FREE_ROUTE.store(free,Ordering::Relaxed);}
+        ui.text_wrapped("选择节点后，可在路线图上前往该房间。");
+        ui.child_window("##debug-nodes").size([0.0,0.0]).build(|| {
             for layer in 0..run.floors() {
                 ui.text(crate::i18n::t(format!("第 {:>2} 层",layer+1)));
                 for (id,node) in run.nodes.iter().enumerate().filter(|(_,n)|n.layer==layer) {
@@ -340,26 +520,28 @@ impl Menu {
         });
     }
     fn monsters(&mut self,ui:&Ui) {
-        let party=PARTY_ROLE.load(Ordering::Relaxed)!=0;
         let dlc=erdtree_tower::dlc::enemies_allowed();
-        if party {ui.text_wrapped(crate::i18n::t("指定下一场敌人仅限单人。联机 Boss 测试请到 Boss 页。"));}
-        let _single=ui.begin_disabled(party);
-        ui.text(crate::i18n::t(format!("下一场战斗的敌人：{}",pending_roster().unwrap_or_else(||"按路线正常抽取".into()))));
-        if ui.small_button(crate::i18n::t("恢复正常抽取")) {if let Ok(mut roster)=ROSTER.lock(){*roster=None;}if let Ok(mut bout)=BOUT.lock(){*bout=None;}}
+        if let Some(roster)=pending_roster() {
+            ui.text_wrapped(format!("下一场  {roster}"));
+            if ui.small_button("恢复随机抽取") {clear_roster();}
+        } else {ui.text_wrapped("选择敌人，替换下一场战斗的阵容。");}
         if self.count<1 {self.count=1;}
         ui.set_next_item_width(120.0);ui.input_int("数量",&mut self.count).build();self.count=self.count.clamp(1,4);
-        ui.set_next_item_width(240.0);ui.input_text(crate::i18n::t("筛选##enemy"),&mut self.enemy_filter).build();ime_here(ui);
+        ui.set_next_item_width(-1.0);
+        ui.input_text("##enemy-filter",&mut self.enemy_filter).hint("搜索怪物名称或 NPC 编号").build();ime_here(ui);
         let filter=self.enemy_filter.trim().to_owned();
         const TIERS:[&str;5]=["全部类型","弱怪","强敌","精英","Boss"];
-        ui.set_next_item_width(130.0);
+        let half=ui.content_region_avail()[0]*0.47;
+        ui.set_next_item_width(half);
         ui.combo_simple_string("##enemy-act",&mut self.enemy_act,&["全部幕","第一幕","第二幕","第三幕"].map(crate::i18n::t));
-        ui.same_line();ui.set_next_item_width(130.0);
+        ui.same_line();ui.set_next_item_width(half);
         ui.combo_simple_string("##enemy-tier",&mut self.enemy_tier,&TIERS.map(crate::i18n::t));
         ui.child_window("##debug-enemies").size([0.0,0.0]).build(|| {
             ui.text_colored([0.7,0.7,0.7,1.0],crate::i18n::t("怪物池"));
             for &enemy in crate::enemies::debug_pool() {
                 let kind=crate::enemies::debug_tier(&enemy);
-                if self.enemy_act!=0&&self.enemy_act!=usize::from(enemy.act)||self.enemy_tier!=0&&self.enemy_tier!=kind||!crate::i18n::matches(enemy.name,&filter){continue;}
+                if self.enemy_act!=0&&self.enemy_act!=usize::from(enemy.act)||self.enemy_tier!=0&&self.enemy_tier!=kind {continue;}
+                if !crate::i18n::matches(enemy.name,&filter)&&!enemy.npc.to_string().contains(&filter) {continue;}
                 let tier=TIERS[kind];
                 let _dlc=ui.begin_disabled(enemy.dlc&&!dlc);
                 let label=format!("第{}幕 {tier} {}{}##pool-{}-{}",enemy.act,enemy.name,if enemy.dlc{"（DLC）"}else{""},enemy.act,enemy.npc);
@@ -368,7 +550,7 @@ impl Menu {
             if self.enemy_tier!=0&&self.enemy_tier!=4{return;}
             ui.text_colored([0.7,0.7,0.7,1.0],crate::i18n::t("Boss 组（整组生成）"));
             for (index,parts) in crate::enemies::debug_encounters().into_iter().enumerate() {
-                if PARTY_ROLE.load(Ordering::Relaxed)==0&&crate::enemies::party_only_group(&parts){continue;}
+                if crate::enemies::party_only_group(&parts){continue;}
                 if self.enemy_act!=0&&self.enemy_act!=usize::from(parts[0].act){continue;}
                 let _dlc=ui.begin_disabled(!dlc&&parts.iter().any(|e|e.dlc));
                 let name=crate::enemies::debug_group_name(&parts);
@@ -379,88 +561,59 @@ impl Menu {
         });
     }
     fn build(&mut self,ui:&Ui,run:&Run) {
-        ui.text(crate::i18n::t("誓约等级"));
-        for kind in Kind::ALL {
-            let level=run.contract.as_ref().and_then(|c|c.level(kind)).unwrap_or(0);
-            ui.text(crate::i18n::t(format!("{}：{}",kind.name(),LEVELS[usize::from(level.min(3))])));
-            for (target,label) in LEVELS.iter().enumerate() {
-                ui.same_line_with_pos(220.0+target as f32*56.0);
-                if ui.small_button(crate::i18n::t(format!("{label}##oath-{}-{target}",kind.index()))) {send(Command::Oath(kind,target as u8));}
-            }
-        }
-        ui.separator();ui.text(crate::i18n::t("余烬"));
-        if ui.small_button(crate::i18n::t("预览原生余烬获得窗口（不发奖）")) {crate::ember_notice::preview(Ember::SpiritTwin);OPEN.store(false,Ordering::Relaxed);}
-        for (i,ember) in Ember::ALL.into_iter().enumerate().filter(|(_,e)|!e.retired()) {
-            if i%3!=0 {ui.same_line_with_pos(10.0+(i%3) as f32*200.0);}
-            let mut held=run.embers.contains(&ember);
-            if ui.checkbox(crate::i18n::t(format!("{}##ember-{i}",ember.name())),&mut held) {send(Command::Ember(ember,held));}
+        for (i,label) in ["余烬","誓约","苦难律法"].iter().enumerate() {
+            if i>0 {ui.same_line();}
+            if ui.selectable_config(*label).selected(self.build_tab==i).size([ui.current_font_size()*5.0,ui.current_font_size()*1.5]).build() {self.build_tab=i;}
         }
         ui.separator();
-        ui.text(crate::i18n::t(format!("苦难律法：{} 分 · 律法码 {}",run.law.score(),run.law.code())));
-        ui.same_line();if ui.small_button(crate::i18n::t("清空律法")) {send(Command::Law(Law::default()));}
-        // 与律法界面相同：一条路线一行，从左到右依次解锁
-        let mut row=None;
-        for (id,node) in NODES.iter().enumerate().filter(|&(id,_)|Law::listed(id)) {
-            if row==Some(node.row) {ui.same_line_with_pos(10.0+f32::from(node.col-1)*150.0);} else {row=Some(node.row);}
-            let mut has=run.law.has(id);
-            let _disabled=ui.begin_disabled(!run.law.available(id));
-            if ui.checkbox(crate::i18n::t(format!("{}##law-{id}",node.name)),&mut has) {send(Command::Law(run.law.toggle(id)));}
+        let width=ui.content_region_avail()[0];
+        if self.build_tab==0 {
+            ui.set_next_item_width(-1.0);
+            ui.input_text("##ember-filter",&mut self.ember_filter).hint("搜索余烬").build();ime_here(ui);
+            let cols=(width/(ui.current_font_size()*10.0)).floor().clamp(1.0,3.0) as usize;
+            for (i,ember) in Ember::ALL.into_iter().filter(|e|!e.retired()&&crate::i18n::matches(e.name(),&self.ember_filter)).enumerate() {
+                if i%cols!=0 {ui.same_line_with_pos(width*(i%cols) as f32/cols as f32);}
+                let mut held=run.embers.contains(&ember);
+                if ui.checkbox(crate::i18n::t(format!("{}##ember-{}",ember.name(),ember.index())),&mut held) {send(Command::Ember(ember,held));}
+            }
+        } else if self.build_tab==1 {
+            for kind in Kind::ALL {
+                let level=run.contract.as_ref().and_then(|c|c.level(kind)).unwrap_or(0);
+                ui.text(crate::i18n::t(format!("{} · {}",kind.name(),LEVELS[usize::from(level.min(3))])));
+                for (target,label) in LEVELS.iter().enumerate() {
+                    if target>0 {ui.same_line();}
+                    if ui.button_with_size(format!("{label}##oath-{}-{target}",kind.index()),[width*0.2,0.0]) {send(Command::Oath(kind,target as u8));}
+                }
+            }
+        } else {
+            ui.text_wrapped(format!("{} 分 · 律法码 {}",run.law.score(),run.law.code()));
+            if ui.small_button("清空律法") {send(Command::Law(Law::default()));}
+            let mut row=None;
+            for (id,node) in NODES.iter().enumerate().filter(|&(id,_)|Law::listed(id)) {
+                if row==Some(node.row)&&ui.content_region_avail()[0]>ui.current_font_size()*28.0 && node.col<=3 {
+                    ui.same_line_with_pos(width*f32::from(node.col-1)/3.0);
+                }
+                row=Some(node.row);
+                let mut has=run.law.has(id);
+                let _disabled=ui.begin_disabled(!run.law.available(id));
+                if ui.checkbox(crate::i18n::t(format!("{}##law-{id}",node.name)),&mut has) {send(Command::Law(run.law.toggle(id)));}
+            }
         }
     }
     fn items(&mut self,ui:&Ui) {
-        if PARTY_ROLE.load(Ordering::Relaxed)==0 && ui.button(crate::i18n::t("词条对照：领取两把传说匕首和两枚史诗红琥珀链坠")) {
-            for id in [160030000,160030000,537970914,537970914] { send(Command::Item(id)); }
-        }
-        // 传说武器流光：配色只在本次游戏内生效；“预览”让任意近战武器都发光
-        ui.text(crate::i18n::t("传说武器流光"));
-        let labels:Vec<_>=crate::weapon_glow::Style::ALL.iter().map(|s|s.label()).collect();
-        let mut index=crate::weapon_glow::Style::ALL.iter().position(|s|*s==crate::weapon_glow::style()).unwrap_or(0);
-        ui.set_next_item_width(320.0);
-        if ui.combo_simple_string("##glow-style",&mut index,&labels) {crate::weapon_glow::set_style(crate::weapon_glow::Style::ALL[index]);}
-        ui.same_line();
-        let mut preview=crate::weapon_glow::preview();
-        if ui.checkbox(crate::i18n::t("预览：手上任意近战武器都发光"),&mut preview) {crate::weapon_glow::set_preview(preview);}
-        ui.separator();
-        ui.text_wrapped(crate::i18n::t("支持中文、拼音和首字母，例如：长剑 / changjian / cj；也可搜索物品说明。"));
-        ui.set_next_item_width(320.0);
-        let enter=ui.input_text(crate::i18n::t("##item-query"),&mut self.item_query).enter_returns_true(true).build();ime_here(ui);
-        ui.same_line();
-        if (ui.button(crate::i18n::t("搜索"))||enter)||self.searched!=self.item_query {
+        ui.set_next_item_width(-1.0);
+        ui.input_text("##item-query",&mut self.item_query).hint("搜索名称、拼音、首字母或说明").build();ime_here(ui);
+        if self.searched!=self.item_query {
             self.items=crate::reward_ui::search_items(&self.item_query,80);self.searched=self.item_query.clone();
         }
+        if self.item_query.trim().is_empty() {return;}
         ui.text(crate::i18n::t(format!("{} 条结果（最多显示 80 条）",self.items.len())));
         ui.child_window("##debug-items").size([0.0,0.0]).build(|| {
             for (id,text) in &self.items {
                 if ui.small_button(crate::i18n::t(format!("获得##item-{id}"))) {send(Command::Item(*id));}
-                ui.same_line();ui.text(crate::i18n::t(text));
+                ui.same_line();ui.text_wrapped(crate::i18n::t(text));
             }
         });
-    }
-    fn state(&mut self,ui:&Ui,run:&Run) {
-        ui.text(crate::i18n::t("切换幕（回到该幕起点，生命与圣杯瓶回满）"));
-        for act in 1..=3u8 {
-            if act>1 {ui.same_line();}
-            if ui.button(crate::i18n::t(format!("第 {act} 幕"))) {send(Command::Act(act));}
-        }
-        ui.separator();
-        if ui.button(crate::i18n::t("回满生命、专注与圣杯瓶")) {send(Command::Heal);}
-        if ui.button(crate::i18n::t("获得惜别泪滴（HansFix 测试）")) {send(Command::Item(crate::tears::ITEM));}
-        if ui.button(crate::i18n::t("生成大型蓝露滴粪金龟（星辉术士测试）")) {crate::starsurge::request_scarab();}
-        let blocked=CHEATS_BLOCKED.load(Ordering::Relaxed);
-        let disabled=ui.begin_disabled(blocked);
-        let (mut god,mut one_shot)=(GOD.load(Ordering::Relaxed),ONE_SHOT.load(Ordering::Relaxed));
-        let changed=ui.checkbox(crate::i18n::t("无敌（仅玩家免伤，可正常攻击）"),&mut god)|{ui.same_line();ui.checkbox(crate::i18n::t("秒杀（每次命中 9999999 伤害）"),&mut one_shot)};
-        if changed {GOD.store(god,Ordering::Relaxed);ONE_SHOT.store(one_shot,Ordering::Relaxed);send(Command::Cheats(god,one_shot));}
-        let mut instant=INSTANT_BREAK.load(Ordering::Relaxed);
-        if ui.checkbox(crate::i18n::t("攻击立刻爆条（压低敌人架势，下一次削韧命中触发失衡）"),&mut instant) {INSTANT_BREAK.store(instant,Ordering::Relaxed);send(Command::InstantBreak(instant));}
-        drop(disabled);
-        if blocked {ui.text_disabled(crate::i18n::t("组队或无缝会话尚未就绪，暂不可启用；独自游玩可使用。"));}
-        if let Some(text)=NEAREST.lock().ok().and_then(|n|n.clone()) {crate::fancy_text::text_wrapped(ui,text);}
-        if ui.button(crate::i18n::t("卢恩 +10000")) {send(Command::Runes(10000));}
-        ui.same_line();if ui.button(crate::i18n::t("卢恩 +100000")) {send(Command::Runes(100000));}
-        ui.separator();
-        crate::fancy_text::text_wrapped(ui,format!("种子 {}　职业 {}　卢恩 {}　圣杯瓶 {}/{}",run.initial_seed.unwrap_or(run.seed),crate::map_ui::class_name(run.class),run.gold,run.flasks,run.flask_limit));
-        crate::fancy_text::text_wrapped(ui,"使用过调试功能的旅程会标记为调试旅程：不计入苦难律法纪录，结算页会注明。联机时调试命令不会执行。");
     }
 }
 /// 主题幕的战斗场地：查看本幕主题与场地、指定下一战的场地（单人）、记下当前位置（地图块内坐标与朝向）用于调整场地坐标
@@ -490,12 +643,41 @@ fn arenas(ui:&Ui,run:&Run) {
 }
 thread_local! {static POINT:std::cell::RefCell<String>=const {std::cell::RefCell::new(String::new())};}
 fn set_roster(roster:Vec<Enemy>) {
+    if !solo() {return;}
     crate::log(format!("DEBUG_MENU next roster: {}",roster.iter().map(|e|e.name).collect::<Vec<_>>().join(",")));
     if let Ok(mut slot)=ROSTER.lock(){*slot=Some(roster);}
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pending_and_reconnecting_sessions_cannot_fall_back_to_solo() {
+        use super::Role;
+        assert!(Role::resolve(None,false,false)==Role::Solo);
+        assert!(Role::resolve(None,true,false)==Role::Waiting);
+        for host in [None,Some(true),Some(false)] {
+            assert!(Role::resolve(host,false,true)==Role::Waiting);
+        }
+        assert!(Role::resolve(Some(true),true,false)==Role::Host);
+        assert!(Role::resolve(Some(false),true,false)==Role::Guest);
+    }
+    #[test]
+    fn party_roles_expose_only_synchronized_tests() {
+        use super::{Command,Role,Page};
+        for role in [Role::Host,Role::Guest,Role::Waiting] {
+            assert!(!role.allows(&Command::Item(1)));
+            assert!(!role.allows(&Command::Jump(4)));
+            assert!(!role.allows(&Command::Cheats(true,true)));
+            assert!(!role.allows(&Command::ChainTest(3)));
+            assert!(!Page::Items.visible(role));
+            assert!(Page::Overview.visible(role));
+            for command in [Command::BossTest(0),Command::EndBossTest,Command::EventTest(erdtree_tower::events::Draw::Dance)] {
+                assert_eq!(role.allows(&command),role==Role::Host);
+            }
+        }
+        assert!(Role::Solo.allows(&Command::Item(1)));
+        assert!(Page::Items.visible(Role::Solo));
+    }
     #[test]
     fn custom_spirit_test_lists_all_presets_and_matches_live_buddy_ids() {
         for level in [0,10,39] {

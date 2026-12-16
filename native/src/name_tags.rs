@@ -34,6 +34,7 @@ pub fn publish(titles:&[(u64,u8)]) {
 /// 原先在 ChrIns_PostPhysics 里改，游戏随后在菜单阶段用原名重新填一遍，称号一直显示不出来
 pub fn late_tick(_:&eldenring::fd4::FD4TaskData) {
     let Ok(world)=(unsafe {WorldChrMan::instance()}) else{return;};
+    super::boss_bars::fix_capped_bars(world);
     let titles=TITLES.try_lock().map(|t|t.clone()).unwrap_or_default();
     sync(world,&titles);
 }

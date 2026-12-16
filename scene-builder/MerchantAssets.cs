@@ -1,9 +1,10 @@
 using SoulsFormats;
 
 static class MerchantAssets {
-    const int First=9500000,Base=37,Count=363,Bell=1130392;
+    const int First=9500000,Base=37,Count=364,Bell=1130392;
     public static void ExpandPots(string input,string output)=>ExpandSlots(input,output,357,359,45003968);
     public static void ExpandSupplies(string input,string output)=>ExpandSlots(input,output,359,363,45013800);
+    public static void ExpandNoSkill(string input,string output)=>ExpandSlots(input,output,363,Count,45013832);
     static void ExpandSlots(string input,string output,int first,int end,int flagStart) {
         if(Path.GetFullPath(input)==Path.GetFullPath(output))throw new Exception("Separate staging required");
         var reg=SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(Path.Combine(input,"regulation.bin"));
@@ -65,7 +66,7 @@ static class MerchantAssets {
         PARAM Read(string name){var p=PARAM.Read(File_(name).Bytes);p.ApplyParamdef(PARAMDEF.XmlDeserialize($"work/SoulsRandomizers/diste/Defs/{name}.xml"));return p;}
         void Set(PARAM.Row row,string field,int value)=>row[field].Value=Convert.ChangeType(value,row[field].Value.GetType());
         var shops=Read("ShopLineupParam");var custom=Read("EquipParamCustomWeapon");var goods=Read("EquipParamGoods");
-        bool Reserved(uint flag)=>flag>=45005200&&flag<45006000||flag>=45015200&&flag<45016000||flag>=45025200&&flag<45026000||flag>=45002904&&flag<45003000||flag>=45003904&&flag<45003984||flag>=45013800&&flag<45013832;
+        bool Reserved(uint flag)=>flag>=45005200&&flag<45006000||flag>=45015200&&flag<45016000||flag>=45025200&&flag<45026000||flag>=45002904&&flag<45003000||flag>=45003904&&flag<45003984||flag>=45013800&&flag<45013840;
         foreach(var eventPath in Directory.GetFiles(Path.Combine(input,"event"),"*.emevd.dcx")) {
             foreach(var ins in EMEVD.Read(eventPath).Events.SelectMany(e=>e.Instructions).Where(i=>i.Bank==2003||i.Bank==3&&i.ID==0))for(int at=0;at+4<=ins.ArgData.Length;at+=4)
                 if(Reserved(BitConverter.ToUInt32(ins.ArgData,at)))throw new Exception($"Shop stock flag {BitConverter.ToUInt32(ins.ArgData,at)} collides with {ins.Bank}[{ins.ID}] in {eventPath}");

@@ -1,15 +1,32 @@
 // 营地侧边的测伤假人：落地后固定姿态，保留伤害结算；停手时隐藏统计面板。
 // 按它每帧掉的生命统计伤害（出血、中毒等状态伤害也算）：从第一击开始一轮，停手 4 秒后结算；万一一击打空血条，按满血计并在 1 秒后重新生成。
-// 出血、中毒、腐败、冻伤按最大生命的百分比扣血，所以假人的生命取本幕 Boss 的典型生命（health），每帧补满，DPS 与实战一致。
-// 联机时也生成：调试生成的角色只存在于本机，队友看不到、打不到，所以每人各有一个、各算各的。
+// 左侧按本幕 Boss 典型血量结算异常，右侧固定 50 万血并免疫百分比异常。联机时每人各自生成、计伤。
 use eldenring::cs::{ChrDebugSpawnRequest,ChrIns,ChrInsExt,ChrLoadStatus,FieldInsHandle,NpcParam,NpcThinkParam,SoloParamRepository,SpEffectParam,WorldChrMan};
 use fromsoftware_shared::{F32Vector4,FromStatic};
 use std::time::{Duration,Instant};
 
-/// 葛瑞克士兵（模型 4311）在爬塔里的敌人参数
-const MODEL:i32=4311;
-const NPC:i32=900000000+MODEL*10000;
-const THINK:i32=MODEL*10000;
+#[derive(Clone,Copy,Default,PartialEq,Eq)]
+enum Kind {#[default] Standard,Fixed}
+// 中毒、腐败、出血、咒死、冻伤、发狂。
+const IMMUNITIES:[i32;6]=[90000,90010,90020,90030,90040,90060];
+const FIXED_HP:i32=500_000;
+impl Kind {
+    fn model(self)->i32 {match self {Self::Standard=>4311,Self::Fixed=>2140}}
+    fn think(self)->i32 {self.model()*10000}
+    fn npc(self)->i32 {900000000+self.think()}
+    fn health(self,act:u8)->i32 {match self {Self::Standard=>health(act),Self::Fixed=>FIXED_HP}}
+    fn spot(self,block:i32,me:[f32;3],yaw:f32)->([f32;3],f32) {
+        let (mut at,facing)=camp_spot(block,me,yaw);
+        if self==Self::Standard {return (at,facing);}
+        if block==CAMP_BLOCK {
+            at[0]=8.0;
+            at[2]=10.0;
+            return (at,super::enemies::facing(at,CAMP_DUMMY_LOOK));
+        }
+        let other=placement(me,yaw+std::f32::consts::PI);
+        (other,super::enemies::facing(other,me))
+    }
+}
 /// 停手多久结算一轮（秒）
 const IDLE:f64=4.0;
 /// 假人的生命：各幕单体 Boss 打到幕末的典型生命（中位数约 3100 / 8100 / 22800，取宽一些，避免一击打空）
@@ -92,7 +109,8 @@ impl Meter {
 pub struct View {pub active:Option<Round>,pub last_hit:u32,pub overflow:bool,pub health:i32,pub act:u8}
 
 #[derive(Default)]
-pub struct Dummy {
+struct Dummy {
+    kind:Kind,
     bound:Option<(FieldInsHandle,usize)>,
     bound_at:Option<Instant>,
     requested:Option<Instant>,
@@ -111,6 +129,35 @@ pub struct Dummy {
     anchor:Option<[f32;3]>,
     display:Option<(f64,f64,View)>,
 }
+pub struct CampDummies {standard:Dummy,fixed:Dummy}
+impl Default for CampDummies {
+    fn default()->Self {
+        let mut fixed=Dummy::default();
+        fixed.kind=Kind::Fixed;
+        Self{standard:Dummy::default(),fixed}
+    }
+}
+impl CampDummies {
+    pub fn fixed_target(&self,world:&WorldChrMan)->Option<FieldInsHandle> {self.fixed.target(world)}
+    pub fn targets(&self,world:&WorldChrMan)->Vec<(FieldInsHandle,u8,u8)> {
+        self.standard.target(world).map(|h|(h,3,0)).into_iter()
+            .chain(self.fixed_target(world).map(|h|(h,3,1))).collect()
+    }
+    pub fn tick(&mut self,world:&mut WorldChrMan,now:f64,act:u8) {
+        // 两个目标共用一个生成器和 last_created_chr，必须等上一只完成绑定。
+        if let Err(error)=self.standard.tick(world,now,act,self.fixed.requested.is_none()) {
+            super::log_repeating(format!("Damage dummy: {error}"));
+        }
+        if let Err(error)=self.fixed.tick(world,now,act,self.standard.requested.is_none()) {
+            super::log_repeating(format!("Fixed damage dummy: {error}"));
+        }
+    }
+    pub fn view(&mut self,now:f64)->[View;2] {[self.standard.view(now),self.fixed.view(now)]}
+    pub fn retire(&mut self,world:&mut WorldChrMan) {
+        self.standard.retire(world);
+        self.fixed.retire(world);
+    }
+}
 impl Drop for Dummy {
     fn drop(&mut self) {self.restore_npc_soul();}
 }
@@ -118,7 +165,7 @@ impl Dummy {
     fn suppress_npc_soul(&mut self) {
         if self.saved_get_soul.is_some(){return;}
         if let Ok(params)=unsafe {SoloParamRepository::instance_mut()}
-            &&let Some(row)=params.get_mut::<NpcParam>(NPC as u32)
+            &&let Some(row)=params.get_mut::<NpcParam>(self.kind.npc() as u32)
         {
             self.saved_get_soul=Some(row.get_soul());
             row.set_get_soul(0);
@@ -127,7 +174,7 @@ impl Dummy {
     fn restore_npc_soul(&mut self) {
         if let Some(prev)=self.saved_get_soul.take()
             &&let Ok(params)=unsafe {SoloParamRepository::instance_mut()}
-            &&let Some(row)=params.get_mut::<NpcParam>(NPC as u32)
+            &&let Some(row)=params.get_mut::<NpcParam>(self.kind.npc() as u32)
         {
             row.set_get_soul(prev);
         }
@@ -169,10 +216,15 @@ impl Dummy {
         if let Some((start,at,view))=self.display {
             if start==first&&now>=at&&now-at<0.5 {return view;}
         }
-        let view=View{active:self.meter.active(now),last_hit:self.meter.last_hit,overflow:self.overflow,health:health(self.act),act:self.act.clamp(1,3)};
+        let view=View{active:self.meter.active(now),last_hit:self.meter.last_hit,overflow:self.overflow,health:self.kind.health(self.act),act:self.act.clamp(1,3)};
         self.display=Some((first,now,view));view
     }
     fn hold(&mut self,chr:&mut ChrIns,origin:[f32;3]) {
+        if self.kind==Kind::Fixed {
+            for id in IMMUNITIES {
+                if !chr.special_effect.entries().any(|e|e.param_id==id) {chr.apply_speffect(id,false);}
+            }
+        }
         if let Some(effect)=self.no_dead_speffect()
             &&!chr.special_effect.entries().any(|e|e.param_id==effect)
         {
@@ -203,8 +255,9 @@ impl Dummy {
             physics.interpolated_orientation=physics.orientation;
         }
     }
-    pub fn tick(&mut self,world:&mut WorldChrMan,now:f64,act:u8)->Result<(),String> {
-        self.meter.tick(now);self.act=act;let health=health(act);
+    fn tick(&mut self,world:&mut WorldChrMan,now:f64,act:u8,can_spawn:bool)->Result<(),String> {
+        self.meter.tick(now);self.act=act;let health=self.kind.health(act);
+        let npc=self.kind.npc();
         let Some(player)=world.main_player.as_ref() else{return Ok(());};
         let p=player.chr_ins.modules.physics.position;
         let origin=[p.0-player.block_position.x,p.1-player.block_position.y,p.2-player.block_position.z];
@@ -244,19 +297,19 @@ impl Dummy {
             if let Some(created)=world.debug_chr_creator.last_created_chr {
                 let chr=unsafe {created.as_ref()};
                 let (handle,address)=(chr.field_ins_handle,std::ptr::from_ref(chr) as usize);
-                if chr.npc_param_id==NPC&&chr.modules.data.hp>0
+                if chr.npc_param_id==npc&&chr.modules.data.hp>0
                     &&matches!(unsafe {chr.chr_set_entry.as_ref()}.chr_load_status,ChrLoadStatus::Active|ChrLoadStatus::ReadyForActivation)
                     &&let Some(chr)=world.chr_ins_by_handle_mut(&handle).filter(|c|std::ptr::from_ref(*c) as usize==address) {
                     self.bound_at=Some(Instant::now());
                     refill(chr,health);self.last_hp=health;
                     self.hold(chr,origin);
                     self.bound=Some((handle,address));self.requested=None;self.retries=0;world.debug_chr_creator.last_created_chr=None;
-                    super::log(format!("Damage dummy bound: handle={handle}"));
+                    super::log(format!("Damage dummy bound: handle={handle} npc={npc} hp={health}"));
                     return Ok(());
                 }
             }
             if at.elapsed()>Duration::from_secs(15) {
-                if world.debug_chr_creator.init_data.npc_param_id==NPC {world.debug_chr_creator.spawn=false;}
+                if world.debug_chr_creator.init_data.npc_param_id==npc {world.debug_chr_creator.spawn=false;}
                 self.requested=None;self.retries=self.retries.saturating_add(1);
                 if self.retries>=MAX_SPAWN_RETRIES {
                     self.failed=true;self.restore_npc_soul();
@@ -267,9 +320,9 @@ impl Dummy {
             }
             return Ok(());
         }
-        if self.failed||self.respawn_at.is_some_and(|at|Instant::now()<at)||world.debug_chr_creator.spawn {return Ok(());}
+        if !can_spawn||self.failed||self.respawn_at.is_some_and(|at|Instant::now()<at)||world.debug_chr_creator.spawn {return Ok(());}
         let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"敌人参数未加载")?;
-        if params.get::<NpcParam>(NPC as u32).is_none()||params.get::<NpcThinkParam>(THINK as u32).is_none() {self.failed=true;return Err("缺少测伤假人的敌人参数".into());}
+        if params.get::<NpcParam>(npc as u32).is_none()||params.get::<NpcThinkParam>(self.kind.think() as u32).is_none() {self.failed=true;return Err("缺少测伤假人的敌人参数".into());}
         let player=world.main_player.as_ref().ok_or("等待角色加载")?;
         let physics=&player.chr_ins.modules.physics;
         if !physics.standing_on_solid_ground||physics.is_falling {self.grounded_since=None;return Ok(());}
@@ -279,7 +332,7 @@ impl Dummy {
         let me=[player.block_position.x,player.block_position.y,player.block_position.z];
         let origin=[physics.position.0-me[0],physics.position.1-me[1],physics.position.2-me[2]];
         let block=i32::from(player.current_block_id);
-        let (at,yaw)=*self.spot.get_or_insert_with(|| camp_spot(block,me,physics.orientation.to_euler_angles().1));
+        let (at,yaw)=*self.spot.get_or_insert_with(|| self.kind.spot(block,me,physics.orientation.to_euler_angles().1));
         let world_pos=spawn_world_pos(origin,at);
         self.suppress_npc_soul();
         let init=&mut world.debug_chr_creator.init_data;
@@ -289,21 +342,21 @@ impl Dummy {
             bytes.add(0xc8).write(0);
         }
         world.debug_chr_creator.last_created_chr=None;
-        super::spawn_guard::spawn(world,&ChrDebugSpawnRequest{chr_id:MODEL,npc_param_id:NPC,npc_think_param_id:THINK,chara_init_param_id:0,event_entity_id:0,talk_id:-1,
+        super::spawn_guard::spawn(world,&ChrDebugSpawnRequest{chr_id:self.kind.model(),npc_param_id:npc,npc_think_param_id:self.kind.think(),chara_init_param_id:0,event_entity_id:0,talk_id:-1,
             pos_x:world_pos[0],pos_y:world_pos[1],pos_z:world_pos[2]});
         self.requested=Some(Instant::now());self.respawn_at=None;
         Ok(())
     }
     pub fn retire(&mut self,world:&mut WorldChrMan) {
         self.restore_npc_soul();
-        if self.requested.is_some()&&world.debug_chr_creator.init_data.npc_param_id==NPC {world.debug_chr_creator.spawn=false;}
+        if self.requested.is_some()&&world.debug_chr_creator.init_data.npc_param_id==self.kind.npc() {world.debug_chr_creator.spawn=false;}
         if let Some((handle,address))=self.bound
             &&let Some(chr)=world.chr_ins_by_handle_mut(&handle).filter(|c|std::ptr::from_ref(*c) as usize==address) {
             chr.debug_flags.set_character_disabled(true);chr.debug_flags.set_force_unloaded(true);
         }
         if self.requested.is_some()&&let Some(created)=world.debug_chr_creator.last_created_chr {
             let chr=unsafe {created.as_ref()};
-            if chr.npc_param_id==NPC {
+            if chr.npc_param_id==self.kind.npc() {
                 let handle=chr.field_ins_handle;
                 if let Some(chr)=world.chr_ins_by_handle_mut(&handle){chr.debug_flags.set_character_disabled(true);chr.debug_flags.set_force_unloaded(true);}
             }
@@ -312,19 +365,28 @@ impl Dummy {
 }
 
 /// 营地左侧的统计面板（画在前景层，不拦截输入）
-pub fn draw_hud(ui:&hudhook::imgui::Ui,view:&View) {
-    let Some(round)=view.active else{return;};
+pub fn draw_hud(ui:&hudhook::imgui::Ui,views:&[View;2]) {
+    let mut y=ui.io().display_size[1]*0.24;
+    for view in views {
+        if let Some(round)=view.active {y+=draw_meter(ui,view,round,y);}
+    }
+}
+fn draw_meter(ui:&hudhook::imgui::Ui,view:&View,round:Round,y:f32)->f32 {
     use crate::fancy_text::{Effect,Layer,Style,draw,measure};
     use hudhook::imgui::ImColor32;
     let size=ui.io().display_size;let s=(size[1]/1080.0).max(0.6);
-    let (x,y)=(size[0]*0.025,size[1]*0.24);
+    let x=size[0]*0.025;
     let (gold,white,dim,warn)=([232,196,120],[236,228,212],[160,150,132],[232,140,96]);
     let number=|v:u64|{let s=v.to_string();let mut out=String::new();for (i,c) in s.chars().enumerate(){if i>0&&(s.len()-i)%3==0{out.push(',');}out.push(c);}out};
-    let mut lines:Vec<(String,[u8;3],f32)>=vec![("测伤假人".into(),gold,26.0)];
+    let fixed=view.health==FIXED_HP;
+    let title=if fixed {"测伤假人 · 恶兆之子"}else{"测伤假人 · 葛瑞克士兵"};
+    let mut lines:Vec<(String,[u8;3],f32)>=vec![(title.into(),gold,26.0)];
             lines.push((format!("DPS  {:.1}",round.dps()),white,30.0));
             lines.push((format!("本轮 {} 伤害 · {} 击 · {:.1} 秒",number(round.total),round.hits,round.seconds),white,19.0));
             lines.push((format!("最近一击 {} · 最高 {}",number(u64::from(view.last_hit)),number(u64::from(round.biggest))),dim,19.0));
-            lines.push((format!("生命 {}（第 {} 幕 Boss 典型值，出血等按比例结算）",number(view.health as u64),view.act),dim,17.0));
+            let detail=if fixed {"生命 500,000 · 免疫百分比异常".into()}
+                else {format!("生命 {}（第 {} 幕 Boss 典型值，出血等按比例结算）",number(view.health as u64),view.act)};
+            lines.push((detail,dim,17.0));
             lines.push(("停手 4 秒后隐藏".into(),dim,17.0));
     if view.overflow {lines.push(("有一击超过假人生命上限，按满血计".into(),warn,17.0));}
     let height:f32=lines.iter().map(|(_,_,k)|k*s+6.0*s).sum::<f32>()+20.0*s;
@@ -338,10 +400,29 @@ pub fn draw_hud(ui:&hudhook::imgui::Ui,view:&View) {
         draw(Layer::Foreground,[x+16.0*s,line_y],k*s,text,&Style{color:*color,accent:*color,effect:Effect::Plain,glow:false},0.0,1.0);
         line_y+=k*s+6.0*s;
     }
+    height+10.0*s
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn camp_targets_have_distinct_models_health_positions_and_meters() {
+        let mut camp=CampDummies::default();
+        assert_ne!(camp.standard.kind.npc(),camp.fixed.kind.npc());
+        for act in 1..=4 {
+            assert_eq!(camp.fixed.kind.health(act),500_000);
+            assert_eq!(camp.standard.kind.health(act),health(act));
+        }
+        let at=camp.fixed.kind.spot(CAMP_BLOCK,CAMP_DUMMY_LOOK,0.0).0;
+        assert!(at[0].hypot(at[2])<=CAMP_SAFE_RADIUS);
+        assert!(at[0]-CAMP_DUMMY_SPOT[0]>12.0);
+        camp.standard.meter.hit(111,1.0);
+        camp.fixed.meter.hit(234_567,1.0);
+        let [standard,fixed]=camp.view(1.1);
+        assert_eq!(standard.active.unwrap().total,111);
+        assert_eq!(fixed.active.unwrap().total,234_567);
+        assert_eq!(fixed.health,500_000);
+    }
     #[test]
     fn display_refreshes_twice_per_second_without_dropping_damage() {
         let mut dummy=Dummy::default();

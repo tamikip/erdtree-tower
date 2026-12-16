@@ -10,6 +10,7 @@ pub enum Ember {Execution,Bloodlord,Frost,Deathflame,Miquella,Rise,DragonHeart,R
 pub const EXECUTION_SECONDS:u32=10;
 pub const EXECUTION_STAMINA_CUT:u32=50;
 pub const BUILDUP:u32=40;
+pub const FROST_SHACKLE_SECONDS:u64=3;
 pub const DEATHFLAME_RADIUS:f32=4.0;
 pub const DEATHFLAME_PERCENT:u32=8;
 pub const DEATHFLAME_THRESHOLD:i32=30;
@@ -42,7 +43,6 @@ pub const SPIRIT_FEAST_HEAL_PERCENT:u32=20;
 pub const SPIRIT_FEAST_FP_PERCENT:u32=20;
 pub const SPIRIT_COMMAND_PERCENT:u32=30;
 pub const SPIRIT_COMMAND_CUT_PERCENT:u32=20;
-pub const SPIRIT_COMMAND_REGEN_PERCENT:u32=2;
 /// 灵唤师的共鸣：召唤物在场时，玩家自己造成的伤害提高（召唤物的伤害不变）
 pub const SPIRIT_RESONANCE_PERCENT:u32=40;
 // 叠层余烬：层数由战斗中的事件累积，整局保留（Run::ember_stacks），不设上限
@@ -54,9 +54,9 @@ pub const CHAIN_STEP_PERCENT:u32=5;
 pub const CHAIN_ROOM_LIMIT:u8=3;
 pub const SLAYER_HP_PERCENT:u32=5;
 pub const SLAYER_ATTACK_PERCENT:u32=4;
-pub const KEEPER_ATTACK_PERCENT:u32=3;
-/// 灵魂收容的减伤逐层乘算（每层受到的伤害 ×0.98），层数再多也不会到 100%
-pub const KEEPER_CUT_PERCENT:u32=2;
+pub const KEEPER_ATTACK_PERCENT:u32=2;
+/// 灵魂收容的减伤逐层乘算（每层受到的伤害 ×0.99），层数再多也不会到 100%
+pub const KEEPER_CUT_PERCENT:u32=1;
 // 法师余烬（只在身上带着法杖或圣印记时出现）。“施法时”：按住施法键期间，以及松开后 CAST_LINGER_MS 毫秒内（出招动作还没放完）
 pub const CAST_LINGER_MS:u64=1200;
 pub const BARRIER_CUT_PERCENT:u32=50;
@@ -130,8 +130,8 @@ pub fn hunter_mark_restore(max:i32,percent:u32)->i32 {
     if max<=0||percent==0 {return 0;}
     ((i64::from(max)*i64::from(percent)/100) as i32).max(1).min(max)
 }
-/// 百毒淬羽：弓弩命中随机附加 40 点中毒/腐败/出血/冻伤积累（短内置冷却）；目标每存在 1 种异常状态，弓弩伤害 +15%（最多计 4 种即 +60%）
-pub const VENOM_BUILDUP:u32=BUILDUP;
+/// 百毒淬羽：弓弩命中随机附加 25 点中毒/腐败/出血/冻伤积累（短内置冷却）；目标每存在 1 种异常状态，弓弩伤害 +15%（最多计 4 种即 +60%）
+pub const VENOM_BUILDUP:u32=25;
 pub const VENOM_COOLDOWN_MS:u64=800;
 pub const VENOM_STEP_PERCENT:u32=15;
 pub const VENOM_MAX_AILMENTS:u32=4;
@@ -140,13 +140,13 @@ pub const VENOM_BURST_SECONDS:u64=10;
 /// 铁簇的重量：只带物理攻击的箭矢 / 弩箭命中，伤害 +PHYSICAL_ARROW_PERCENT%
 pub const PHYSICAL_ARROW_PERCENT:u32=100;
 /// 交错的箭羽：带属性攻击的箭命中时随机积累一种异常（内置冷却），带异常效果的箭命中时追加这一下伤害的百分比
-pub const CROSS_BUILDUP:u32=BUILDUP;
+pub const CROSS_BUILDUP:u32=VENOM_BUILDUP;
 pub const CROSS_COOLDOWN_MS:u64=800;
 pub const CROSS_ELEMENT_PERCENT:u32=30;
 /// 轻弦：跳跃中、拿着弓弩时精力消耗降低的百分比
 pub const LIGHT_STRING_CUT_PERCENT:u32=50;
 /// 鹰隼跃射：跳射的箭伤害 +HAWK_LEAP_PERCENT%
-pub const HAWK_LEAP_PERCENT:u32=100;
+pub const HAWK_LEAP_PERCENT:u32=40;
 /// 命定之瞳：标记所需点数 ×1.5（千分比）；引爆时炸开黑剑「命定之死」的斩击球（原版效果：最大生命 ×0.9，45 秒）
 pub const DESTINED_MARK_PERMILLE:u32=1500;
 /// 静默之瞳：标记期间存下的伤害在引爆时 ×1.3、到期时 ×0.75 结算
@@ -201,8 +201,8 @@ pub const MIKIRI_SLOW_PERCENT:u32=80;
 pub const MIKIRI_DURATION_MS:u64=2000;
 pub const MIKIRI_COOLDOWN_MS:u64=10_000;
 /// 碎冰裂血：冻伤中的敌人触发出血时追加的最大生命伤害（百分比），Boss 有独立上限
-pub const SHATTER_PERCENT:u32=8;
-pub const SHATTER_BOSS_PERCENT:u32=2;
+pub const SHATTER_PERCENT:u32=25;
+pub const SHATTER_BOSS_PERCENT:u32=10;
 pub fn shatter_damage(max_hp:i32,boss:bool)->i32 {
     let pct=if boss {SHATTER_BOSS_PERCENT} else {SHATTER_PERCENT};
     (i64::from(max_hp.max(0))*i64::from(pct)/100) as i32
@@ -253,11 +253,11 @@ impl Ember {
         Self::Plague=>"破除敌人与 Boss 的异常免疫\n异常反复发作时抗性不再上涨".into(),
         Self::FatalDance=>format!("装备负重越轻，精力消耗越少\n空载时精力消耗减少 {FATAL_DANCE_MAX_PERCENT}%"),
         Self::Mikiri=>format!("翻滚或后撤擦过攻击时，无敌 2 秒\n8 米内敌人减速 {MIKIRI_SLOW_PERCENT}%（2 秒）\n冷却 10 秒"),
-        Self::Shatter=>format!("冻伤中的敌人触发出血时\n追加 {SHATTER_PERCENT}% 生命伤害（Boss {SHATTER_BOSS_PERCENT}%）\n并解除冻伤以便再次叠满"),
+        Self::Shatter=>format!("冻伤中的敌人触发出血时\n追加最大生命 {SHATTER_PERCENT}% 的伤害\n对 Boss 则为 {SHATTER_BOSS_PERCENT}%\n随后解除冻伤，可再次积累"),
         Self::PhysicalArrow=>"物理箭矢与弩箭\n造成的伤害翻倍".into(),
         Self::CrossFletch=>format!("属性箭矢命中时随机附加 {CROSS_BUILDUP} 点异常\n异常箭矢命中时追加 {CROSS_ELEMENT_PERCENT}% 随机属性伤害"),
         Self::LightString=>format!("跳跃与射箭消耗的精力\n降低 {LIGHT_STRING_CUT_PERCENT}%"),
-        Self::HawkLeap=>"跳跃中射出的箭矢与弩箭\n造成的伤害翻倍".into(),
+        Self::HawkLeap=>format!("跳跃中射出的箭矢与弩箭\n造成的伤害提高 {HAWK_LEAP_PERCENT}%"),
         Self::DestinedEye=>format!("死瞳标记更难引爆（所需点数 ×{}）\n引爆时炸开命定之死斩击球\n范围伤害并附加命定之死\n最大生命降低 10%，持续 45 秒",DESTINED_MARK_PERMILLE as f32/1000.0),
         Self::SilentEye=>format!("死瞳标记存在期间敌人不受伤害\n伤害累积到引爆时 ×{} 结算\n到期未引爆则 ×{} 结算",SILENT_DETONATE_PERCENT as f32/100.0,SILENT_EXPIRE_PERCENT as f32/100.0),
         Self::Seeker=>"射出的箭矢与弩箭\n追踪锁定的目标".into(),
@@ -271,7 +271,7 @@ impl Ember {
         Self::Glintblade=>"魔法命中敌人时\n召唤一把魔力辉剑追击它\n每次施法最多一把".into(),
         Self::Capture=>"投掷壶命中残血敌人可捕捉\n视为击杀，并获得其骨灰".into(),
         Self::Tent=>"每个篝火可以免费使用一次\n圣杯瓶补给，不占营地服务次数".into(),
-        Self::FrostShackle=>"敌人触发冻伤后，持续 10 秒\n行动速度 -50%，造成伤害 -20%".into(),
+        Self::FrostShackle=>format!("敌人触发冻伤后，持续 {FROST_SHACKLE_SECONDS} 秒\n行动速度 -100%，造成伤害 -20%"),
         Self::Execution=>format!("致命一击后 {EXECUTION_SECONDS} 秒内\n精力消耗 -{EXECUTION_STAMINA_CUT}%"),
         Self::Bloodlord=>format!("每次命中积累\n{BUILDUP} 点出血"),
         Self::Frost=>format!("每次命中积累\n{BUILDUP} 点冻伤"),
@@ -287,7 +287,7 @@ impl Ember {
         Self::SpiritLink=>format!("召唤物在场时\n你受到伤害的 {SPIRIT_SHARE_PERCENT}%\n改由召唤物承受"),
         Self::SpiritBurst=>format!("召唤物濒死时停止行动\n{SPIRIT_REVIVE_SECONDS} 秒内未再受伤则满血复活\n可重复触发"),
         Self::SpiritFeast=>format!("敌人倒下时\n召唤物回复 {SPIRIT_FEAST_HEAL_PERCENT}% 生命\n你回复 {SPIRIT_FEAST_FP_PERCENT}% 专注"),
-        Self::SpiritCommand=>format!("场上仅有 1 组召唤物时\n召唤物伤害 +{SPIRIT_COMMAND_PERCENT}%，减伤 {SPIRIT_COMMAND_CUT_PERCENT}%\n且每秒回复 {SPIRIT_COMMAND_REGEN_PERCENT}% 最大生命"),
+        Self::SpiritCommand=>format!("场上仅有 1 组召唤物时\n召唤物伤害 +{SPIRIT_COMMAND_PERCENT}%，减伤 {SPIRIT_COMMAND_CUT_PERCENT}%"),
         Self::SpiritTwin=>format!("可同时召唤多组骨灰，受游戏本体限制\n单人最多{SOLO_SUMMON_SOFT_CAP}只，联机全队最多{PARTY_SUMMON_SOFT_CAP}只\n群体骨灰请预留整组空位\n空位不足时可能消耗骨灰却召唤失败"),
         Self::SoulEater=>format!("击倒得魂：小怪{} 精英{} Boss{}\n每层攻击 +{}%",SOUL_KILL[0],SOUL_KILL[1],SOUL_KILL[2],SOUL_STEP_PERMILLE as f32/10.0),
         Self::Chain=>format!("每次致命一击使致命一击伤害 +{CHAIN_STEP_PERCENT}%\n每房间最多 {CHAIN_ROOM_LIMIT} 层"),
@@ -381,7 +381,7 @@ pub enum Strike {
     Capture{slot:u8},
     /// 狩猎印记：弓弩命中累计 4 次后标记猎物（房主施加 12 秒 +30% 易伤）
     Mark{slot:u8},
-    /// 百毒淬羽：弓弩命中随机施加 40 点异常积累（0 中毒、1 猩红腐败、2 出血、3 冻伤）
+    /// 百毒淬羽：弓弩命中随机施加 25 点异常积累（0 中毒、1 猩红腐败、2 出血、3 冻伤）
     Venom{slot:u8,kind:u8},
 }
 /// 荆棘之躯一次反弹按受到的伤害计，超过这个数视为无效请求
@@ -1047,8 +1047,11 @@ mod tests {
         assert_eq!(Ember::SoulEater.stack_bonus(5).unwrap(),"攻击 +3%");
         assert_eq!(Ember::Godslayer.stack_bonus(8).unwrap(),"最大生命 +40%、攻击 +32%");
         assert_eq!(Ember::Chain.stack_bonus(50).unwrap(),"致命一击伤害 +250%");
-        assert_eq!(Ember::SpiritKeeper.stack_bonus(10).unwrap(),"召唤物伤害 +30%、受到的伤害 -18%");
-        let deep=stack_rates(Ember::SpiritKeeper,500).unwrap();assert!(deep.cut>0.0&&deep.cut<0.001,"damage cut never reaches zero");
+        assert_eq!(Ember::SpiritKeeper.stack_bonus(10).unwrap(),"召唤物伤害 +20%、受到的伤害 -10%");
+        let fifty=stack_rates(Ember::SpiritKeeper,50).unwrap();
+        assert_eq!(fifty.attack,2.0);
+        assert!((fifty.cut-0.605006).abs()<0.00001);
+        let deep=stack_rates(Ember::SpiritKeeper,500).unwrap();assert!((deep.cut-0.0065705).abs()<0.00001);
         assert_eq!(stack_rates(Ember::SoulEater,0).unwrap(),Rates{attack:1.0,hp:1.0,cut:1.0});
         let mut full=Stacks{chain:u32::MAX,..Default::default()};assert!(full.gain(&held,Gain::Critical).is_empty(),"saturates instead of overflowing");
     }
@@ -1077,7 +1080,7 @@ mod tests {
     #[test]
     fn card_text_uses_the_tuned_numbers() {
         assert_eq!(Ember::Miquella.effect(),"造成伤害的 6%\n转为生命");
-        assert_eq!(Ember::SpiritKeeper.effect(),"召唤物击倒敌人叠一层\n每层召唤物伤害 +3%\n受到的伤害 -2%（逐层乘算）\n层数不设上限，整局保留");
+        assert_eq!(Ember::SpiritKeeper.effect(),"召唤物击倒敌人叠一层\n每层召唤物伤害 +2%\n受到的伤害 -1%（逐层乘算）\n层数不设上限，整局保留");
         assert_eq!(Ember::Execution.effect(),"致命一击后 10 秒内\n精力消耗 -50%");
         assert_eq!(Ember::Barrier.effect(),"施放法术或祷告时\n受到的伤害降低 50%");
         assert_eq!(Ember::FullMoon.effect(),"专注不低于 70% 时\n造成的伤害提高 30%");
@@ -1093,7 +1096,7 @@ mod tests {
         assert!(Ember::SpiritResonance.needs_spirit()&&Ember::SpiritResonance.quality()==3&&!Ember::SpiritResonance.affects_enemies());
         assert_eq!(Ember::Frenzy.effect(),"每次命中攻击 +2%，最多 +80%\n受伤时清零");
         assert_eq!(Ember::SpiritCommand.name(),"孤王的契约");
-        assert_eq!(Ember::SpiritCommand.effect(),"场上仅有 1 组召唤物时\n召唤物伤害 +30%，减伤 20%\n且每秒回复 2% 最大生命");
+        assert_eq!(Ember::SpiritCommand.effect(),"场上仅有 1 组召唤物时\n召唤物伤害 +30%，减伤 20%");
         assert_eq!(Ember::SpiritLink.effect(),"召唤物在场时\n你受到伤害的 50%\n改由召唤物承受");
         assert!(Ember::ALL.iter().all(|e|e.effect().lines().all(|l|l.chars().count()<=20)),"card lines must fit");
     }

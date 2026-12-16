@@ -44,6 +44,7 @@ pub enum Progress {
 
 pub struct Travel {
     pub node: usize,
+    pub enemy_preview:Option<String>,
     pub spirits:super::spirits::Spirits,
     pub reused_scene:bool,
     pub reuse_ready:bool,
@@ -59,6 +60,7 @@ impl Travel {
     pub fn new(node: usize) -> Self {
         Self {
             node,
+            enemy_preview:None,
             spirits:Default::default(),
             reused_scene:false,
             reuse_ready:false,

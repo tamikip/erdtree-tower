@@ -20,15 +20,14 @@
 //!   而 hks 每帧读的持握方式（GetWeaponSwitchState = ChrAsm.arm_style）是实时的：
 //!   单手拿着匕首 + 另一把武器（匕首在左手时右手空着也算）按下 L2（没按 L1）那一下，在角色行为更新之前（ChrIns_PreBehavior / PreBehaviorSafe）
 //!   把持握方式临时改成「双手持匕首」，hks 就跳过弓的分支、用匕首的战技（碎步）；碎步一开始、或最多 FLIP_MAX 后改回单手；
-//!   冷却中（战技种类是「无战技」）不改持握，直接吞掉这次 L2（不然双持状态下会变成双持重击，单手会去双持弓）；
-//! - 死瞳标记冷却 mark_cooldown_for（从冲刺开始算，按那时手里的瞳：0～4 枚 = 0.5、1、3、3.5、4 秒）：冷却中把 SwordArtsParam 995 的战技种类换成「无战技」（255），L2 放不出来；
+//!   从碎步起手到冷却结束，只拦截当前由死瞳匕首接管的 L2，避免输入转交另一只手。
 //!   万一游戏没按改过的参数走、照样放出了碎步，这一下也不算死瞳标记（不加速、不穿怪、不打伤害、不扣精力）；
 //! - 死瞳标记期间无敌；碰到敌人的伤害、标记、引爆、瞳、第二阶段箭换目标在 deadeye_mark。
 //! 不耗弹药在 shadow_archery（WorldChrManDbgFlags::all_no_arrow_consume，大箭除外）。
-use std::{sync::{Mutex,atomic::{AtomicBool,AtomicI32,AtomicU8,AtomicU32,AtomicU64,Ordering}},time::{Duration,Instant}};
-use eldenring::cs::{AttackElementCorrectParam,ChrAsmArmStyle,ChrAsmHand,ChrInsExt,EquipParamWeapon,BehaviorParam_PC,Bullet,PlayerIns,ReinforceParamWeapon,SoloParamRepository,SwordArtsParam,WorldChrMan};
+use std::{sync::{Mutex,atomic::{AtomicBool,AtomicI32,AtomicU32,AtomicU64,Ordering}},time::{Duration,Instant}};
+use eldenring::cs::{AttackElementCorrectParam,ChrAsmArmStyle,ChrAsmHand,ChrInsExt,EquipParamWeapon,BehaviorParam_PC,Bullet,PlayerIns,ReinforceParamWeapon,SoloParamRepository,WorldChrMan};
 use erdtree_tower::{Class,Phase,Run};
-use super::deadeye_ids::{DAGGER,DEX_AE_OFFSET,MARK_ARTS,RELEASE_EFFECT,STAGE1_EFFECT,STAGE2_EFFECT,STAGE_CLEAR_EFFECT};
+use super::deadeye_ids::{DAGGER,DEX_AE_OFFSET,RELEASE_EFFECT,STAGE1_EFFECT,STAGE2_EFFECT,STAGE_CLEAR_EFFECT};
 use fromsoftware_shared::FromStatic;
 
 /// (武器种类, 换成的动作类别)
@@ -64,8 +63,6 @@ const MARK_COOLDOWNS_MS:[u64;5]=[500,1000,3000,3500,4000];
 fn mark_cooldown_for(eyes:u8)->Duration {Duration::from_millis(MARK_COOLDOWNS_MS[usize::from(eyes.min(4))])}
 /// 这一次冷却的总长（毫秒），界面算进度用
 static COOLDOWN_TOTAL:AtomicU64=AtomicU64::new(5000);
-/// 「无战技」的战技种类
-const NO_SKILL_TYPE:u16=255;
 /// 冷却结束的时间（毫秒，EPOCH 起算；0 = 没在冷却）与死瞳匕首在不在手上：界面画冷却条用
 static COOLDOWN_END:AtomicU64=AtomicU64::new(0);
 static DAGGER_HELD:AtomicBool=AtomicBool::new(false);
@@ -123,10 +120,12 @@ struct State {
     dash:Option<f32>,last_y:Option<f32>,motion:Option<(f32,f32)>,ghost_was:Option<bool>,rescue:Option<(f32,Instant)>,
     /// 冲刺期间无敌：无敌位原来的值
     iframes_was:Option<bool>,
-    /// 死瞳标记冷却到什么时候；冷却中改掉的战技种类（原值）；冷却中按出碎步记过日志
-    cooldown_until:Option<Instant>,mark_type_saved:Option<u16>,blocked_logged:bool,
+    cooldown_until:Option<Instant>,blocked_logged:bool,
 }
 static STATE:Mutex<Option<State>>=Mutex::new(None);
+pub(crate) fn sliding()->bool {
+    STATE.try_lock().is_ok_and(|s|s.as_ref().is_some_and(|state|state.dash.is_some()))
+}
 
 fn in_run(run:Option<&Run>)->bool {run.is_some_and(|r|r.has_class_passive(Class::DeadEye)&&!matches!(r.phase,Phase::Dead|Phase::Won))}
 /// 远程武器补上的灵巧补正（D）
@@ -181,7 +180,10 @@ fn tick_player(mut player:Option<&mut PlayerIns>,run:Option<&Run>)->(bool,bool) 
     let alive=chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag();
     sync_draw(state,chr,&hands,alive,eyes_held,now);
     let dashing=dash(state,chr,alive&&hands.dagger(),now,eyes_held);
-    sync_cooldown(state,dashing,now);
+    if state.cooldown_until.is_some_and(|end|now>=end) {
+        state.cooldown_until=None;
+        COOLDOWN_END.store(0,Ordering::Relaxed);
+    }
     // 不在拉弓、也不在等这一箭：确保没有残留的阶段特效
     if state.draw.is_none()&&state.let_go.is_none() {
         clear_stage(state,chr,true);
@@ -191,20 +193,21 @@ fn tick_player(mut player:Option<&mut PlayerIns>,run:Option<&Run>)->(bool,bool) 
 }
 /// 离开死瞳的旅程（或读图没有玩家）：还原改过的参数与持握，清掉拉弓与冲刺状态
 fn leave(state:&mut State,player:Option<&mut PlayerIns>) {
-    DAGGER_SIDE.store(0,Ordering::Relaxed);SWALLOW_L2.store(false,Ordering::Relaxed);restore_flip(player);
-    restore_remap(state);sync_status_boost(state,None);sync_mark_block(state,false);DAGGER_HELD.store(false,Ordering::Relaxed);
+    restore_flip(player);
+    restore_remap(state);sync_status_boost(state,None);DAGGER_HELD.store(false,Ordering::Relaxed);
     state.draw=None;state.stage=0;state.let_go=None;state.applied=None;state.dash=None;state.rescue=None;
     STAGE2_ARMED.store(false,Ordering::Relaxed);LIGHT_BOW.store(false,Ordering::Relaxed);
 }
-/// 手上两把武器：实际在用的（双持时两只手都是双持的那一把）参数编号与武器种类；单手时左右手各拿着的（战技优先级用）
-struct Hands {left:i32,right:i32,left_family:u32,right_family:u32,held_left:i32,held_right:i32,two_handed:bool}
+/// 双持时两侧均读取实际使用的那把武器。
+struct Hands {left:i32,right:i32,left_family:u32,right_family:u32}
 impl Hands {
+    fn active_ids(player:&PlayerIns)->(i32,i32) {
+        let id=|hand|player.chr_asm.equipment_param_ids[player.chr_asm.equipment.active_weapon_slot(hand) as usize];
+        (id(ChrAsmHand::Left),id(ChrAsmHand::Right))
+    }
     fn of(player:&PlayerIns)->Self {
-        let e=&player.chr_asm.equipment;
-        let id=|slot:eldenring::cs::ChrAsmSlot|player.chr_asm.equipment_param_ids[slot as usize];
-        let (left,right)=(id(e.active_weapon_slot(ChrAsmHand::Left)),id(e.active_weapon_slot(ChrAsmHand::Right)));
-        Self{left,right,left_family:family(left),right_family:family(right),
-            held_left:id(e.active_left_weapon_slot()),held_right:id(e.active_right_weapon_slot()),two_handed:e.is_two_handing()}
+        let (left,right)=Self::active_ids(player);
+        Self{left,right,left_family:family(left),right_family:family(right)}
     }
     fn is_bow(f:u32)->bool {(40..=44).contains(&f)}
     /// 拉弓阶段只给弓、大弓、小弓、弩；弩炮按发自动消耗瞳（弹体钩子里）
@@ -222,16 +225,6 @@ fn sync_weapons(state:&mut State,player:&PlayerIns,hands:&Hands,now:Instant) {
     sync_status_boost(state,light_bow);
     LIGHT_BOW.store(light_bow.is_some(),Ordering::Relaxed);
     DAGGER_HELD.store(hands.dagger(),Ordering::Relaxed);
-    // 战技优先级：单手拿着匕首 + 另一把武器（匕首在左手时右手空着也算），L2 前临时改成双手持匕首的那只手
-    // （持握改着的这几帧不重算，免得把自己改的双持当成真的双持）
-    if !FLIPPING.load(Ordering::Relaxed) {
-        let (dag,real)=(Hands::is_dagger,|id:i32|id>0&&id/100*100!=UNARMED);
-        let (two,l,r)=(hands.two_handed,hands.held_left,hands.held_right);
-        let side=if two||!alive_now(player) {0} else if dag(l)&&!dag(r) {1} else if dag(r)&&real(l)&&!dag(l) {2} else {0};
-        DAGGER_SIDE.store(side,Ordering::Relaxed);
-        // L2 放的是匕首的战技：上面两种、双持匕首、单手时右手匕首
-        DAGGER_ARTS.store(side!=0||two&&dag(hands.right)||!two&&dag(r),Ordering::Relaxed);
-    }
     // 死瞳标记的接触伤害 = 匕首面板 ×2（每秒按身上的匕首与属性重算）
     if state.contact_at.is_none_or(|t|now.saturating_duration_since(t)>=Duration::from_secs(1)) {
         state.contact_at=Some(now);
@@ -289,13 +282,6 @@ fn shot(state:&mut State,chr:&mut eldenring::cs::ChrIns) {
     }
     if state.draw.take().is_some() {state.released=true;}
     state.stage=0;
-}
-/// 死瞳标记冷却：冷却中战技换成「无战技」、L2 吞掉（冲刺途中不改，免得打断正在放的战技）
-fn sync_cooldown(state:&mut State,dashing:bool,now:Instant) {
-    let cooling=state.cooldown_until.is_some_and(|t|now<t);
-    sync_mark_block(state,cooling&&!dashing);
-    SWALLOW_L2.store(cooling&&!dashing&&DAGGER_ARTS.load(Ordering::Relaxed),Ordering::Relaxed);
-    if !cooling {state.cooldown_until=None;COOLDOWN_END.store(0,Ordering::Relaxed);}
 }
 
 /// 摘掉拉弓阶段特效：本机直接摘，再挂同类的空特效（同步给联机的其他人，在他们那里顶掉阶段特效）
@@ -387,15 +373,17 @@ fn swap_behavior(data:&mut [u8;0x110],to:i32)->bool {
 
 /// 空手（拳头）的武器行
 const UNARMED:i32=110000;
-fn alive_now(player:&PlayerIns)->bool {player.chr_ins.modules.data.hp>0}
-/// 战技优先级（见文件头）：0 = 不用改持握；1 = 匕首在左手（改成左手双持）；2 = 匕首在右手（改成右手双持）
-static DAGGER_SIDE:AtomicU8=AtomicU8::new(0);
-/// L2 放的是匕首的战技（冷却中要吞掉 L2）
-static DAGGER_ARTS:AtomicBool=AtomicBool::new(false);
-/// 冷却中：吞掉 L2
-static SWALLOW_L2:AtomicBool=AtomicBool::new(false);
-/// 持握正被临时改着（tick 里不重算 DAGGER_SIDE）
-static FLIPPING:AtomicBool=AtomicBool::new(false);
+#[derive(Debug,PartialEq,Eq)]
+enum MarkInput {Pass,Block,Left,Right}
+
+fn mark_input(left:i32,right:i32,cooling:bool,l1:bool)->MarkInput {
+    let (l,r)=(Hands::is_dagger(left),Hands::is_dagger(right));
+    if cooling&&(l||r) {return MarkInput::Block;}
+    if l1 {return MarkInput::Pass;}
+    if l&&!r {return MarkInput::Left;}
+    if r&&!l&&left>0&&left/100*100!=UNARMED {return MarkInput::Right;}
+    MarkInput::Pass
+}
 /// 临时改的持握：(改成的持握, 什么时候改的)；latched = 这次按住 L2 已经改过 / 吞过（松开再按才再来）；swallowed = 这次按住吞过几帧（日志用）
 struct Flip {active:Option<(ChrAsmArmStyle,Instant)>,latched:bool,swallowed:u32}
 static FLIP:Mutex<Flip>=Mutex::new(Flip{active:None,latched:false,swallowed:0});
@@ -410,7 +398,6 @@ fn set_style(p:&mut PlayerIns,style:ChrAsmArmStyle) {
 /// 改回单手（只在持握还是我们改的那个时；hks 自己换了就不动）
 fn unflip(f:&mut Flip,p:Option<&mut PlayerIns>,why:&str) {
     let Some((want,at))=f.active.take() else{return};
-    FLIPPING.store(false,Ordering::Relaxed);
     let Some(p)=p else{return};
     let now=p.chr_asm.equipment.arm_style;
     if now==want {set_style(p,ChrAsmArmStyle::OneHanded);}
@@ -420,7 +407,7 @@ fn unflip(f:&mut Flip,p:Option<&mut PlayerIns>,why:&str) {
 fn restore_flip(p:Option<&mut PlayerIns>) {if let Ok(mut f)=FLIP.lock() {unflip(&mut f,p,"leave");f.latched=false;}}
 /// 清掉这一帧的 L2 输入
 fn swallow_l2(req:&mut eldenring::cs::CSChrActionRequestModule) {
-    for a in [&mut req.action_requests,&mut req.new_action_presses,&mut req.queued_action_inputs,&mut req.cancel_ready_actions,
+    for a in [&mut req.action_requests,&mut req.new_action_presses,&mut req.released_actions,&mut req.queued_action_inputs,&mut req.cancel_ready_actions,
         &mut req.readback_new_presses,&mut req.readback_cancel_ready,&mut req.readback_queued_inputs] {a.set_l2(false);}
 }
 /// 角色行为更新之前（ChrIns_PreBehavior 与 ChrIns_PreBehaviorSafe 各跑一次）：单手拿匕首 + 另一把武器时按 L2，临时改成双手持匕首（见文件头）
@@ -429,38 +416,41 @@ pub fn pre_behavior_safe(_:&eldenring::fd4::FD4TaskData) {pre_behavior("presafe"
 fn pre_behavior(tag:&str) {
     let Ok(mut f)=FLIP.try_lock() else{return};
     let Ok(world)=(unsafe {WorldChrMan::instance_mut()}) else{return};
-    let Some(p)=world.main_player.as_mut().map(|p|&mut **p) else{f.active=None;FLIPPING.store(false,Ordering::Relaxed);return};
+    let Some(p)=world.main_player.as_mut().map(|p|&mut **p) else{
+        f.active=None;f.latched=false;f.swallowed=0;return;
+    };
     let on=ACTIVE.load(Ordering::Relaxed);
-    let req=&p.chr_ins.modules.action_request;
-    let l2=(req.action_requests.l2()||req.new_action_presses.l2()||req.queued_action_inputs.l2())&&!req.action_requests.l1()&&!req.new_action_presses.l1();
+    let stepping=on&&quickstep(current_anim(p));
     if let Some((_,at))=f.active {
-        let why=if !on {Some("off")} else if quickstep(current_anim(p)) {Some("quickstep")} else if at.elapsed()>=FLIP_MAX {Some("timeout")} else {None};
-        if let Some(why)=why {unflip(&mut f,Some(p),why);}
-        return;
+        let why=if !on {"off"} else if stepping {"quickstep"} else if at.elapsed()>=FLIP_MAX {"timeout"} else {return;};
+        unflip(&mut f,Some(p),why);
     }
-    if !l2 {
+    if !on {return;}
+    let req=&p.chr_ins.modules.action_request;
+    let l2=req.action_requests.l2()||req.new_action_presses.l2()||req.queued_action_inputs.l2();
+    let buffered=req.cancel_ready_actions.l2()||req.readback_new_presses.l2()
+        ||req.readback_cancel_ready.l2()||req.readback_queued_inputs.l2()||req.released_actions.l2();
+    if !l2&&!buffered {
         if f.swallowed>0 {super::log(format!("DEADEYE L2 swallowed during cooldown ({} frames)",f.swallowed));}
         f.latched=false;f.swallowed=0;return;
     }
-    if !on {return;}
-    // 冷却中：吞掉（按住期间每帧都吞）
-    if SWALLOW_L2.load(Ordering::Relaxed) {swallow_l2(&mut p.chr_ins.modules.action_request);f.swallowed+=1;f.latched=true;return;}
-    let side=DAGGER_SIDE.load(Ordering::Relaxed);
-    if side==0||f.latched||p.chr_asm.equipment.arm_style!=ChrAsmArmStyle::OneHanded {return;}
-    let want=if side==1 {ChrAsmArmStyle::LeftBothHands} else {ChrAsmArmStyle::RightBothHands};
+    // 恢复单手的这一帧可能早于 tick 写入冷却时间，仍要清掉缓冲的后续战技。
+    let (left,right)=Hands::active_ids(p);
+    let cooling=stepping||COOLDOWN_END.load(Ordering::Relaxed)>EPOCH.elapsed().as_millis() as u64;
+    let l1=req.action_requests.l1()||req.new_action_presses.l1();
+    let want=match mark_input(left,right,cooling,l1) {
+        MarkInput::Block=>{
+            swallow_l2(&mut p.chr_ins.modules.action_request);
+            f.swallowed+=1;f.latched=true;return;
+        }
+        MarkInput::Pass=>return,
+        MarkInput::Left=>ChrAsmArmStyle::LeftBothHands,
+        MarkInput::Right=>ChrAsmArmStyle::RightBothHands,
+    };
+    if !l2||f.latched||p.chr_ins.modules.data.hp<=0||p.chr_asm.equipment.arm_style!=ChrAsmArmStyle::OneHanded {return;}
     set_style(p,want);
-    f.active=Some((want,Instant::now()));f.latched=true;FLIPPING.store(true,Ordering::Relaxed);
-    super::log(format!("DEADEYE L2 ({tag}): dagger in {} hand, grip -> {want:?} for the skill",if side==1 {"left"} else {"right"}));
-}
-
-/// 冷却中把死瞳标记的战技种类换成「无战技」，冷却好了还原
-fn sync_mark_block(state:&mut State,block:bool) {
-    if block==state.mark_type_saved.is_some() {return;}
-    let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return};
-    let Some(row)=params.get_mut::<SwordArtsParam>(MARK_ARTS) else{return};
-    if block {
-        state.mark_type_saved=Some(row.sword_arts_type_new());row.set_sword_arts_type_new(NO_SKILL_TYPE);
-    } else if let Some(t)=state.mark_type_saved.take() {row.set_sword_arts_type_new(t);}
+    f.active=Some((want,Instant::now()));f.latched=true;
+    super::log(format!("DEADEYE L2 ({tag}): grip -> {want:?} for the skill"));
 }
 
 /// 弩炮的一发：手里有瞳就消耗 1 枚，换成瞳箭（穿透、一直追踪、绕着目标反复命中）
@@ -583,6 +573,21 @@ pub fn tune_stage2(stop:f32,rehit:f32)->usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mark_cooldown_blocks_followups_only_when_dagger_is_active() {
+        use MarkInput::*;
+        let sword=2000000;
+        for (left,right) in [(DAGGER,sword),(sword,DAGGER+1),(DAGGER,DAGGER),(UNARMED,DAGGER)] {
+            for l1 in [false,true] {
+                assert_eq!(mark_input(left,right,true,l1),Block);
+            }
+        }
+        assert_eq!(mark_input(sword,sword,true,false),Pass);
+        assert_eq!(mark_input(DAGGER,sword,false,false),Left);
+        assert_eq!(mark_input(sword,DAGGER,false,false),Right);
+        assert_eq!(mark_input(DAGGER,sword,false,true),Pass);
+        assert_eq!(mark_input(UNARMED,DAGGER,false,false),Pass);
+    }
     #[test]
     fn stages_need_eyes_and_draw_time() {
         assert_eq!(stage_for(0,10.0,99),0);

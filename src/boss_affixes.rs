@@ -190,7 +190,7 @@ mod tests {
     }
     #[test]
     fn elite_pool_titles_are_unique_and_do_not_overlap_boss_titles() {
-        let builder=include_str!("../scene-builder/AffixTextFix.cs");
+        let builder=include_str!("../scene-builder/BossBarNames.cs");
         assert!(builder.contains(&format!("PoolBarNameFirst={POOL_BAR_NAME_FIRST}")));
         assert!(builder.contains(&format!("PoolBarNameStride={POOL_BAR_NAME_STRIDE}")));
         assert!(builder.contains(&format!("PoolBarNameSecond={POOL_BAR_NAME_SECOND}")));

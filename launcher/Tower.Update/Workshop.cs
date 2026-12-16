@@ -69,6 +69,8 @@ namespace Tower.Update
 
         public sealed class InstalledRecord
         {
+            public string Name { get; set; } = "";
+            public string Author { get; set; } = "";
             public string Repo { get; set; } = "";
             public string Version { get; set; } = "";
             public List<string> Paths { get; set; } = new List<string>();
@@ -178,18 +180,73 @@ namespace Tower.Update
             return (tag, chosen.name, chosen.url);
         }
 
-        public Dictionary<string, InstalledRecord> LoadInstalled()
+        static string LegacyName(string repo) => repo.ToLowerInvariant() switch
+        {
+            "tamikip/erdtree-tower-mod-template" => "黄金火花示例扩展",
+            "tyh050828/erdtree-tower-gambler" => "赌徒职业扩展",
+            _ => repo.Split('/').Last()
+        };
+
+        Manifest? LocalManifest(string path)
+        {
+            var parts = path.Replace('\\','/').Split('/');
+            if (parts.Length != 3 || parts[0] != Plugins.Folder || parts[1].Length == 0 ||
+                parts[1] == "." || parts[1] == ".." || parts[1].IndexOf(':') >= 0) return null;
+            try
+            {
+                var file = new FileInfo(Path.Combine(plugins.Dir, parts[1], ManifestFile));
+                return file.Exists && file.Length <= 65536 ? ParseManifest(File.ReadAllText(file.FullName)) : null;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException) { return null; }
+        }
+
+        public List<Plugins.Entry> PluginList()
+        {
+            var entries = plugins.List();
+            var records = ReadRecords();
+            foreach (var entry in entries)
+            {
+                var record = records.Values.FirstOrDefault(r => r.Paths.Contains(entry.Path, StringComparer.OrdinalIgnoreCase));
+                var local = string.IsNullOrWhiteSpace(record?.Name) ? LocalManifest(entry.Path) : null;
+                entry.Repo = record?.Repo ?? "";
+                entry.Version = record?.Version ?? local?.Version ?? "";
+                entry.Author = record?.Author ?? local?.Author ?? "";
+                if (!string.IsNullOrWhiteSpace(record?.Name)) entry.Name = record!.Name;
+                else if (!string.IsNullOrWhiteSpace(local?.Name)) entry.Name = local!.Name;
+                else if (record != null) entry.Name = LegacyName(record.Repo);
+            }
+            return entries;
+        }
+
+        public bool CacheMetadata(IEnumerable<ModInfo> mods)
+        {
+            var records = ReadRecords();
+            var changed = false;
+            foreach (var mod in mods)
+            {
+                if (!mod.HasManifest || !records.TryGetValue(mod.Repo, out var record)) continue;
+                if (record.Name == mod.Name && record.Author == mod.Author) continue;
+                record.Name = mod.Name;
+                record.Author = mod.Author;
+                changed = true;
+            }
+            if (changed) SaveInstalled(records);
+            return changed;
+        }
+
+        public Dictionary<string, InstalledRecord> LoadInstalled() => ReadRecords(plugins.List());
+        Dictionary<string, InstalledRecord> ReadRecords(List<Plugins.Entry>? entries = null)
         {
             if (!File.Exists(StateFile)) return new Dictionary<string, InstalledRecord>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 var list = JsonSerializer.Deserialize<List<InstalledRecord>>(File.ReadAllText(StateFile)) ?? new List<InstalledRecord>();
-                var active = new HashSet<string>(plugins.List().Where(p => p.Exists).Select(p => p.Path), StringComparer.OrdinalIgnoreCase);
+                var active = entries == null ? null : new HashSet<string>(entries.Where(p => p.Exists).Select(p => p.Path), StringComparer.OrdinalIgnoreCase);
                 var map = new Dictionary<string, InstalledRecord>(StringComparer.OrdinalIgnoreCase);
                 foreach (var rec in list)
                 {
                     if (string.IsNullOrWhiteSpace(rec.Repo)) continue;
-                    rec.Paths = rec.Paths.Where(p => active.Contains(p)).ToList();
+                    if (active != null) rec.Paths = rec.Paths.Where(p => active.Contains(p)).ToList();
                     if (rec.Paths.Count > 0) map[rec.Repo] = rec;
                 }
                 return map;
@@ -283,7 +340,7 @@ namespace Tower.Update
                 if (string.IsNullOrWhiteSpace(safeName)) safeName = "mod.zip";
                 var filePath = Path.Combine(tempRoot, safeName);
                 await DownloadFileAsync(http, mod.DownloadUrl, filePath, ct).ConfigureAwait(false);
-                return InstallLocalAsset(mod.Repo, mod.Version, filePath);
+                return InstallLocalAsset(mod.Repo, mod.Version, filePath, mod.Name, mod.Author);
             }
             finally
             {
@@ -291,7 +348,7 @@ namespace Tower.Update
             }
         }
 
-        public List<string> InstallLocalAsset(string repo, string version, string assetFilePath)
+        public List<string> InstallLocalAsset(string repo, string version, string assetFilePath, string name = "", string author = "")
         {
             var records = LoadInstalled();
             if (records.TryGetValue(repo, out var prev))
@@ -318,7 +375,7 @@ namespace Tower.Update
                 throw new InvalidOperationException("仅支持 .dll 或 .zip 格式的工坊发布包");
             }
 
-            records[repo] = new InstalledRecord { Repo = repo, Version = version ?? "", Paths = added };
+            records[repo] = new InstalledRecord { Repo = repo, Version = version ?? "", Paths = added, Name = name, Author = author };
             SaveInstalled(records);
             return added;
         }

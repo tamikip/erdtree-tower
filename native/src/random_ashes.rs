@@ -28,7 +28,7 @@ static WEAPONS:LazyLock<HashSet<u32>>=LazyLock::new(||include_str!("../../scene-
 static PROTECTED:LazyLock<std::collections::HashMap<u32,Vec<i32>>>=LazyLock::new(||include_str!("../../scene-assets/protected-ash-pools.tsv").lines().map(|line|{
     let p:Vec<_>=line.split('\t').collect();(p[0].parse().unwrap(),p[2].split(',').filter(|s|!s.is_empty()).map(|s|s.parse().unwrap()).filter(|gem:&i32|rollable(*gem)).collect())
 }).collect());
-/// HansFix 死瞳：在死瞳的旅程里（deadeye::tick 每帧设），拿到时本来不随机战灰的远程武器（专用弓、弩、弩炮）也随机一个远程战技
+/// 死瞳旅程中专用弓也能随机同类弓技。
 static DEADEYE:AtomicBool=AtomicBool::new(false);
 pub fn set_deadeye(on:bool) {DEADEYE.store(on,Ordering::Relaxed);}
 /// 远程武器行（含词条变体）→ 武器类型（50 小弓、51 弓、53 大弓、55 弩、56 弩炮）
@@ -36,8 +36,7 @@ static RANGED:LazyLock<std::collections::HashMap<u32,u32>>=LazyLock::new(||inclu
     let p:Vec<_>=line.split('\t').collect();let kind:u32=p[1].parse().ok()?;
     if matches!(kind,50|51|53|55|56) {Some((p[0].parse().ok()?,kind))} else {None}
 }).collect());
-/// 死瞳给专用弓、弩、弩炮随机的远程战技：小弓、弓、大弓用作者给同类普通弓的战灰池（射击战灰与三种弓类专用战技）；
-/// 弩、弩炮原版不能装战灰，用全部射击战灰加连射弩的射击
+/// 只从同一武器类型借用战技池；弩、弩炮没有可用池时保留原战技。
 fn deadeye_pool(kind:u32)->Vec<i32> {
     static SHARED:LazyLock<std::collections::HashMap<u32,Vec<i32>>>=LazyLock::new(||{
         let mut m=std::collections::HashMap::new();
@@ -46,10 +45,7 @@ fn deadeye_pool(kind:u32)->Vec<i32> {
         for (row,pool) in rows {if let Some(kind)=RANGED.get(row) && !pool.is_empty() {m.entry(*kind).or_insert_with(||pool.clone());}}
         m
     });
-    match kind {
-        50|51|53=>SHARED.get(&kind).cloned().unwrap_or_default(),
-        _=>[40000,40100,40200,40400,40500,40600,548000,905340].into_iter().filter(|gem|rollable(*gem)).collect(),
-    }
+    SHARED.get(&kind).cloned().unwrap_or_default()
 }
 /// 死瞳的起手黑弓（基础编号本身，奖励与商店里的黑弓都是词条变体）保留原本的连续射击
 fn deadeye_extra(id:u32,deadeye:bool)->Option<Vec<i32>> {
@@ -151,12 +147,34 @@ mod tests {
         for gem in POOL.iter() {assert!(description(*gem).is_some_and(|(n,d)|!n.is_empty()&&!d.is_empty()),"no text for {gem}");}
     }
     #[test]
-    fn deadeye_rolls_ranged_skills_for_fixed_skill_bows_and_crossbows() {
+    fn bow_and_crossbow_skills_never_cross_in_previews_or_grants() {
+        let run=erdtree_tower::Run::new(42,erdtree_tower::Class::DeadEye);
+        let bow_skills=[40000,40100,40200,40400,40500,40600,548000,905360,905600];
+        for (&row,&kind) in RANGED.iter() {
+            let allowed=|gem|match kind {
+                50|51|53=>gem==-1||bow_skills.contains(&gem),
+                55|56=>gem==-1||gem==905340,
+                _=>false,
+            };
+            for n in 0..12 {
+                assert!(allowed(choose_with(row+1,n,true)),"grant row={row} kind={kind}");
+                assert!(allowed(preview(&run,n as usize,0,row)),"preview row={row} kind={kind}");
+            }
+        }
+    }
+    #[test]
+    fn deadeye_rolls_fixed_bows_but_keeps_native_crossbow_and_ballista_skills() {
         let deadeye=erdtree_tower::Run::new(42,erdtree_tower::Class::DeadEye);
         let other=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
-        let shots=[40000,40100,40200,40400,40500,40600,548000,91169,905360,905600,905340];
-        // 黄金树大弓（词条变体）、骸骨弓、弩、弩炮：别的职业保留原战技，死瞳随机射击战灰
-        for (weapon,kind) in [(189160000,53),(196010000,50),(43000000,55),(44000000,56),(188940000,51)] {
+        let shots=[40000,40100,40200,40400,40500,40600,548000,905360,905600];
+        for (&weapon,&kind) in RANGED.iter().filter(|(_,kind)|matches!(**kind,55|56)) {
+            assert!(deadeye_pool(kind).is_empty());
+            for run in [&deadeye,&other] {
+                assert_eq!(preview(run,3,0,weapon),-1);
+                assert_eq!(choose_with(weapon+1,42,run.has_class_passive(erdtree_tower::Class::DeadEye)),-1);
+            }
+        }
+        for (weapon,kind) in [(189160000,53),(196010000,50),(188940000,51)] {
             assert!(!eligible_with(weapon,false));assert!(eligible_with(weapon,true),"{weapon}");
             for node in 0..30 {
                 assert_eq!(preview(&other,node,0,weapon),-1);

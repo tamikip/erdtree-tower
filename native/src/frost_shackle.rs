@@ -3,7 +3,7 @@ use eldenring::cs::{ChrInsExt,FieldInsHandle,SoloParamRepository,WorldChrMan};
 use fromsoftware_shared::FromStatic;
 
 pub const EFFECT:i32=9670028;
-const DURATION:Duration=Duration::from_secs(10);
+pub const DURATION:Duration=Duration::from_secs(erdtree_tower::embers::FROST_SHACKLE_SECONDS);
 type Key=(u64,u8,usize);
 #[derive(Default)]
 struct Edge {previous:Option<Vec<(i32,f32)>>}
@@ -25,7 +25,7 @@ fn restore(current:&mut f32,written:&mut Option<(f32,f32)>) {
 }
 fn slow(current:&mut f32)->Option<(f32,f32)> {
     if !current.is_finite()||*current<=0.0{return None;}
-    let base=*current;*current=base*0.5;Some((base,*current))
+    let base=*current;*current=0.0;Some((base,*current))
 }
 // Restore our previous frame before other speed modifiers run; apply once after them.
 pub fn begin_frame(world:&mut WorldChrMan) {
@@ -79,13 +79,13 @@ pub fn observe(world:&mut WorldChrMan,key:Key,foes:&[(FieldInsHandle,u8,u8)],ena
         if target.edge.observe(effects)&&enabled {
             refresh(&mut target.until,Instant::now());
             chr.remove_speffect(EFFECT);chr.apply_speffect(EFFECT,false);
-            super::log(format!("FROST_SHACKLE slot={slot} speed=0.5 attack=0.8 duration=10s"));
+            super::log(format!("FROST_SHACKLE slot={slot} speed=0 attack=0.8 duration={DURATION:?}"));
         }
     }
 }
 pub fn snapshot()->Vec<(u8,u16)> {
     let now=Instant::now();STATE.lock().map(|s|s.targets.iter().filter_map(|t|{
-        let left=t.until?.checked_duration_since(now)?.as_millis().min(10000) as u16;
+        let left=t.until?.checked_duration_since(now)?.as_millis().min(DURATION.as_millis()) as u16;
         (left>0).then_some((t.slot,left))
     }).collect()).unwrap_or_default()
 }
@@ -114,7 +114,7 @@ mod tests {
     fn slowdown_composes_without_compounding_and_restores() {
         for base in [1.0,1.1,1.3] {
             let mut speed=base;let mut written=None;
-            for _ in 0..1000 {restore(&mut speed,&mut written);written=slow(&mut speed);assert!((speed-base*0.5).abs()<0.0001);}
+            for _ in 0..1000 {restore(&mut speed,&mut written);written=slow(&mut speed);assert_eq!(speed,0.0);}
             restore(&mut speed,&mut written);assert!((speed-base).abs()<0.0001);
         }
     }
@@ -122,16 +122,16 @@ mod tests {
     fn external_speed_changes_are_not_overwritten() {
         let mut speed=1.0;let mut written=slow(&mut speed);speed=1.3;
         restore(&mut speed,&mut written);assert_eq!(speed,1.3);
-        written=slow(&mut speed);assert!((speed-0.65).abs()<0.0001);
+        written=slow(&mut speed);assert_eq!(speed,0.0);
         restore(&mut speed,&mut written);assert_eq!(speed,1.3);
     }
     #[test]
-    fn duration_is_ten_seconds_and_refresh_does_not_stack() {
+    fn duration_is_three_seconds_and_refresh_does_not_stack() {
         let start=Instant::now();let mut until=None;assert!(!active(until,start));
-        refresh(&mut until,start);assert!(active(until,start+Duration::from_millis(9999)));
-        assert!(!active(until,start+Duration::from_secs(10)));
-        refresh(&mut until,start+Duration::from_secs(4));
-        assert!(active(until,start+Duration::from_secs(10)));
-        assert!(!active(until,start+Duration::from_secs(14)));
+        refresh(&mut until,start);assert!(active(until,start+Duration::from_millis(2999)));
+        assert!(!active(until,start+Duration::from_secs(3)));
+        refresh(&mut until,start+Duration::from_secs(2));
+        assert!(active(until,start+Duration::from_secs(3)));
+        assert!(!active(until,start+Duration::from_secs(5)));
     }
 }

@@ -109,6 +109,10 @@ fn stats(ui: &Ui, s: f32, summary: &crate::stats::Summary) {
     }
     ui.set_cursor_screen_pos([left, y + 6.0 * s]);ui.dummy([0.0, 0.0]);
 }
+fn flask_caps(run:&Run)->Option<String>{
+    let [red,blue]=crate::flasks::capacity(run.class,run.flask_bonus,run.total_flask_cut()).ok()?;
+    Some(format!("{}  {red}     {}  {blue}",crate::i18n::t("红圣杯瓶上限"),crate::i18n::t("蓝圣杯瓶上限")))
+}
 fn empty(ui: &Ui, s: f32, text: &str) {
     let pos = ui.cursor_screen_pos();let right = content_right(ui);
     let y = wrapped(ui, pos, right, text, MUTED, 0.84 * s);
@@ -145,7 +149,9 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
         let _grab_hover = ui.push_style_color(StyleColor::ScrollbarGrabHovered, [0.62, 0.5, 0.3, 0.9]);
         ui.child_window("build-content").size([width - 36.0 * s, extent[1] - 104.0 * s]).build(|| {
             let start=ui.cursor_screen_pos();let right=content_right(ui);
-            let mut y=wrapped(ui,start,right,&format!("灵药储备：{} 瓶（喝完手中一瓶后自动补充）",run.physick_supply.reserve),BOON,0.84*s);
+            let mut y=start[1];
+            if let Some(caps)=flask_caps(run){y=wrapped(ui,start,right,&caps,WHITE,0.9*s)+5.0*s;}
+            y=wrapped(ui,[start[0],y],right,&format!("灵药储备：{} 瓶（喝完手中一瓶后自动补充）",run.physick_supply.reserve),BOON,0.84*s);
             if run.physick_supply.issued {y=wrapped(ui,[start[0],y+4.0*s],right,"灵药补充待确认；未确认前不会重复发放。",MUTED,0.84*s);}
             ui.set_cursor_screen_pos([start[0],y+6.0*s]);ui.dummy([0.0,0.0]);
             // 手柄右摇杆与鼠标滚轮：指针不在面板上时也滚动面板
@@ -281,6 +287,13 @@ thread_local! {static STAT_ROWS:std::cell::RefCell<Vec<([f32;4],[f32;4],f32)>>=c
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn build_shows_flask_caps_instead_of_remaining_charges(){
+        let mut run=erdtree_tower::Run::new(32,erdtree_tower::Class::Hero);
+        run.flasks=1;run.flask_bonus=2;run.frenzy_flask_cut=3;
+        let text=super::flask_caps(&run).unwrap();
+        assert!(text.contains('4')&&text.contains('7'));
+    }
     use super::*;
     use erdtree_tower::localization::{self,Language};
     use hudhook::imgui::{Context,FontConfig,FontGlyphRanges,FontSource};
