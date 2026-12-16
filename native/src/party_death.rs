@@ -13,6 +13,10 @@ pub enum Action {None,Waiting,RequestRevival(Position),FinishRevival}
 pub struct Death {epoch:Option<u64>,position:Option<Position>,requested:bool,finished:bool}
 impl Death {
     pub fn awaiting_revival(&self)->bool {self.position.is_some()&&!self.finished}
+    pub fn redirect_bridge(&mut self,destination:Position) {
+        if self.awaiting_revival()&&destination.block==super::bridge_rescue::BLOCK
+            &&destination.xyz.iter().all(|v|v.is_finite()){self.position=Some(destination);}
+    }
     pub fn redirect(&mut self,destination:Position) {
         if !self.finished&&self.position.is_some_and(|p|p.block==destination.block)
             &&destination.xyz.iter().all(|n|n.is_finite()){self.position=Some(destination);}
@@ -46,6 +50,18 @@ impl Death {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bridge_streaming_waits_for_safe_target_after_death_in_another_block() {
+        let mut death=Death::default();
+        let fall=Position{block:12,xyz:[1.,-500.,0.]};
+        let goal=Position{block:crate::bridge_rescue::BLOCK,xyz:[68.,1683.,-48.]};
+        let epoch=Some(8);
+        assert_eq!(death.observe(epoch,Some((fall,true)),false,false),Action::Waiting);
+        death.redirect_bridge(goal);
+        assert_eq!(death.observe(epoch,Some((goal,true)),true,false),Action::RequestRevival(goal));
+        assert_eq!(death.observe_confirmed(epoch,Some((goal,false)),true,false,false),Action::Waiting);
+        assert_eq!(death.observe_confirmed(epoch,Some((goal,false)),true,false,true),Action::FinishRevival);
+    }
     #[test]
     fn another_death_in_the_same_mausoleum_visit_can_recover_again() {
         let mut death=Death::default();let epoch=Some(7);

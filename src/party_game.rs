@@ -70,6 +70,7 @@ pub struct Report {
     #[serde(default)] pub embers:Vec<crate::embers::Ember>,
     /// 成员算出的敌人侧余烬效果（最近 STRIKE_WINDOW 条，带序号），由房主执行没执行过的
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub star_bursts:Vec<StarBurst>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")] pub plague_hits:Vec<PlagueHit>,
     #[serde(default)] pub strikes:Vec<crate::embers::StrikeRequest>,
     /// 成员最近丢下的动态词条装备（带序号与词条身份），房主汇总后用 Order::Drops 发给全队，捡到的人沿用原词条
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub drops:Vec<DroppedItem>,
@@ -83,6 +84,16 @@ pub struct DroppedItem {pub sequence:u32,pub item:u32,pub identity:(u32,u32)}
 pub const MAX_REPORTED_DROPS:usize=16;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct StarBurst {pub sequence:u32,pub slot:u8,pub amount:i32}
+/// 客机只报告命中，目标异常、剩余时间及伤害均由房主读取。
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub struct PlagueHit {pub sequence:u32,pub slot:u8,pub tier:u8}
+impl PlagueHit {
+    pub fn take_new(self,last:&mut u32)->bool {
+        if self.sequence<=*last||self.tier>3 {return false;}
+        *last=self.sequence;
+        true
+    }
+}
 impl StarBurst {
     pub fn take_new(self,last:&mut u32)->bool {
         if self.sequence<=*last || self.amount<=0 {return false;}
@@ -97,10 +108,10 @@ impl ScarabClaim {
 }
 impl Report {
     pub fn new(run:&Run,epoch:u64,arrived:bool,bound:bool,alive:bool)->Self {
-        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:run.law,endless:run.endless,flask_uses:0,drawing:None,trial:run.regional_event.trial,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:true,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:run.regional_event.chariot,stormveil:run.regional_event.stormveil,storm_choice:None,storm_finish:false,embers:run.embers.clone(),star_bursts:vec![],strikes:vec![],drops:vec![],epoch,seed:run.seed,act:run.act,visited:run.visited.clone(),map_ready:run.phase==Phase::Map&&!run.contract_pending(),arrived,bound,alive}
+        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:run.law,endless:run.endless,flask_uses:0,drawing:None,trial:run.regional_event.trial,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:true,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:run.regional_event.chariot,stormveil:run.regional_event.stormveil,storm_choice:None,storm_finish:false,embers:run.embers.clone(),star_bursts:vec![],plague_hits:vec![],strikes:vec![],drops:vec![],epoch,seed:run.seed,act:run.act,visited:run.visited.clone(),map_ready:run.phase==Phase::Map&&!run.contract_pending(),arrived,bound,alive}
     }
     pub fn unavailable(epoch:u64)->Self {
-        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:Default::default(),endless:false,flask_uses:0,drawing:None,trial:false,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:false,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:false,stormveil:None,storm_choice:None,storm_finish:false,embers:vec![],star_bursts:vec![],strikes:vec![],drops:vec![],epoch,seed:0,act:1,visited:vec![],map_ready:false,arrived:false,bound:false,alive:false}
+        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:Default::default(),endless:false,flask_uses:0,drawing:None,trial:false,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:false,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:false,stormveil:None,storm_choice:None,storm_finish:false,embers:vec![],star_bursts:vec![],plague_hits:vec![],strikes:vec![],drops:vec![],epoch,seed:0,act:1,visited:vec![],map_ready:false,arrived:false,bound:false,alive:false}
     }
     pub fn at_hub(epoch:u64)->Self {Self{present:true,at_hub:true,alive:true,..Self::unavailable(epoch)}}
 }
@@ -327,6 +338,11 @@ impl Gate {
         self.peers.push((id,None));true
     }
     pub fn report(&mut self,id:u64,report:Report)->RuleResult<()> {
+        if report.plague_hits.len()>crate::embers::STRIKE_WINDOW
+            || report.plague_hits.iter().any(|h|h.sequence==0||h.tier>3)
+            || report.plague_hits.windows(2).any(|w|w[0].sequence>=w[1].sequence) {
+            return Err("瘟疫爆发同步记录无效".into());
+        }
         if report.leech_hits.as_ref().is_some_and(|h|h.counts.len()>32||h.key.0!=report.seed||h.key.1!=report.act){return Err("队员吸血命中汇报无效".into());}
         if report.resume.as_ref().is_some_and(|p|p.visited.len()>64||!(1..=crate::MAX_ENDLESS_ACT).contains(&p.act)||p.law.len()>16){return Err("暂存旅程信息无效".into());}
         if report.visited.len()>64||report.act==0||report.act>crate::MAX_ENDLESS_ACT||report.epoch!=self.epoch||!report.law.valid(){return Err("队员旅程进度或律法不匹配".into());}
@@ -416,6 +432,12 @@ impl Gate {
     /// 本场在场队员持有的余烬（房主据此代为执行只作用在敌人身上、又不走汇报的余烬，如鲜血骑士的破势）
     pub fn held_embers(&self)->Vec<crate::embers::Ember> {
         self.peers.iter().filter_map(|(_,r)|r.as_ref().filter(|r|r.present&&r.epoch==self.epoch)).flat_map(|r|r.embers.iter().copied()).collect()
+    }
+    pub fn plague_hits<'a>(&'a self,run:&'a Run)->impl Iterator<Item=(u64,PlagueHit)>+'a {
+        self.peers.iter().filter_map(move |(id,r)|{
+            r.as_ref().filter(|r|r.present&&r.bound&&r.epoch==self.epoch&&r.seed==run.seed
+                &&r.act==run.act&&r.visited==run.visited).map(|r|(*id,r))
+        }).flat_map(|(id,r)|r.plague_hits.iter().copied().map(move |hit|(id,hit)))
     }
     pub fn star_bursts<'a>(&'a self,seed:u64,visited:&'a [usize])->impl Iterator<Item=(u64,StarBurst)>+'a {
         self.peers.iter().filter_map(move |(id,r)| {
@@ -589,6 +611,31 @@ mod tests {
         assert!(matches!(gate.boss_test(&run,test).unwrap(),Order::BossTest{epoch:1,seed:42,test:t} if t==test));
         assert_eq!(gate.stage,Stage::Travel);
         assert!(gate.boss_test(&run,test).is_err());assert_eq!(gate.epoch,1);
+    }
+    #[test]
+    fn plague_hits_are_scoped_validated_and_deduplicated() {
+        let run=Run::new(91,crate::Class::Samurai);
+        let mut gate=Gate::new(vec![1,2]);
+        let mut report=Report::new(&run,0,true,true,true);
+        let hit=PlagueHit{sequence:1,slot:3,tier:3};
+        report.plague_hits.push(hit);
+        gate.report(2,report.clone()).unwrap();
+        assert_eq!(gate.plague_hits(&run).collect::<Vec<_>>(),vec![(2,hit)]);
+        let mut seen=0;
+        assert!(hit.take_new(&mut seen));
+        assert!(!hit.take_new(&mut seen));
+        let mut other=run.clone();
+        other.act+=1;
+        assert_eq!(gate.plague_hits(&other).count(),0);
+        other=run.clone();
+        other.visited.push(1);
+        assert_eq!(gate.plague_hits(&other).count(),0);
+        report.plague_hits[0].tier=4;
+        assert!(gate.report(2,report.clone()).is_err());
+        report.plague_hits=vec![hit,hit];
+        assert!(gate.report(2,report).is_err());
+        gate.epoch+=1;
+        assert_eq!(gate.plague_hits(&run).count(),0);
     }
     #[test]
     fn star_bursts_require_current_route_and_apply_once_per_member() {

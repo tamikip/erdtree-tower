@@ -32,7 +32,7 @@ static class RegulationMerge {
     /// 有对应的 paramdef 就按字段合并（报告里有字段名）；没有就按行大小生成「每 4 字节一格」的通用结构：
     /// 同一个 4 字节里两边都改了算冲突（保守，只会多报冲突不会拼出半个数值），发给玩家的工具不带 paramdef 也能用
     static readonly Dictionary<(string,long),PARAMDEF> Generic=new();
-    static PARAMDEF WordDef(PARAM p) {
+    internal static PARAMDEF WordDef(PARAM p) {
         lock(Generic) {
             if(Generic.TryGetValue((p.ParamType,p.DetectedSize),out var cached))return cached;
             var def=new PARAMDEF{ParamType=p.ParamType,DataVersion=p.ParamdefDataVersion,BigEndian=p.BigEndian,Unicode=true,FormatVersion=203,Fields=new()};

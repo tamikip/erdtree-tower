@@ -2,7 +2,7 @@ using SoulsFormats;
 using SoulsFormats.Cryptography;
 
 /// HansFix 死瞳（职业出身 3）需要的参数行与文本：
-/// - EquipParamWeapon 1095000「死瞳匕首」：复制单刃小刀 1090000，保留出血，不能安装战灰、不能改质、不能强化（同陨石杖）、不能出售，补正力量 D 59 / 敏捷 A 174；名字用蓝色（品质 1）；
+/// - EquipParamWeapon 1095000「死瞳匕首」：复制单刃小刀 1090000，保留出血，不能安装战灰、不能改质、不能强化（同陨石杖）、不能出售，补正力量 D 59 / 敏捷 A 174；
 /// - 死瞳标记：SwordArtsParam 995（碎步复制，不消耗专注值，名称「死瞳标记」，左手拿着也用自己的战技，同盾）；接触伤害 行为 100109990 → 弹体 10950000 → 攻击 109990（冲击力「中」，削韧照匕首轻攻击；伤害由 DLL 每秒改成固定攻击力 = 匕首面板 ×2，见 deadeye_mark.rs sync_contact_power）；
 ///   引爆 行为 100109991 → 弹体 10950001 → 攻击 109991（大硬直、高削韧、几乎不掉血）；SpEffectParam 9810063 标记（受到的伤害 ×1.10，35 秒）、9810064～9810070 打满异常条；
 /// - SpEffectParam / SpEffectVfxParam 9810060～9810062：拉弓第一阶段、第二阶段（持续，射出才摘）与第二阶段射出（一次性）。
@@ -59,9 +59,9 @@ static class DeadEyeAssets {
     static bool OwnIcons=>Environment.GetEnvironmentVariable("DEADEYE_OWN_ICONS")=="1";
     static (int index,int icon,string zh,string tw,string en,string zhInfo,string twInfo,string enInfo)[] EmberTexts=>[
         (51,25,"铁簇的重量","鐵簇的重量","Weight of the Iron Head","物理箭矢与弩箭\n造成的伤害翻倍","物理箭矢與弩箭\n造成的傷害翻倍","Physical arrows and bolts\ndeal double damage"),
-        (52,1,"交错的箭羽","交錯的箭羽","Crossed Fletching","属性箭矢命中时随机附加 40 点异常\n异常箭矢命中时追加 30% 随机属性伤害","屬性箭矢命中時隨機附加 40 點異常\n異常箭矢命中時追加 30% 隨機屬性傷害","Elemental arrows inflict 40 random ailment buildup on hit;\nailment arrows add 30% random elemental damage"),
+        (52,1,"交错的箭羽","交錯的箭羽","Crossed Fletching","属性箭矢命中时随机附加 25 点异常\n异常箭矢命中时追加 30% 随机属性伤害","屬性箭矢命中時隨機附加 25 點異常\n異常箭矢命中時追加 30% 隨機屬性傷害","Elemental arrows inflict 25 random ailment buildup on hit;\nailment arrows add 30% random elemental damage"),
         (53,25,"轻弦","輕弦","Light String","跳跃与射箭消耗的精力\n降低 50%","跳躍與射箭消耗的精力\n降低 50%","Stamina spent jumping and shooting\nis reduced by 50%"),
-        (54,25,"鹰隼跃射","鷹隼躍射","Hawk's Leaping Shot","跳跃中射出的箭矢与弩箭\n造成的伤害翻倍","跳躍中射出的箭矢與弩箭\n造成的傷害翻倍","Arrows and bolts shot while jumping\ndeal double damage"),
+        (54,25,"鹰隼跃射","鷹隼躍射","Hawk's Leaping Shot","跳跃中射出的箭矢与弩箭\n造成的伤害提高 40%","跳躍中射出的箭矢與弩箭\n造成的傷害提高 40%","Arrows and bolts shot while jumping\ndeal 40% more damage"),
         (55,25,"命定之瞳","命定之瞳","Eye of Destined Death","死瞳标记更难引爆（所需点数 ×1.5）\n引爆时炸开命定之死斩击球\n范围伤害并附加命定之死\n最大生命降低 10%，持续 45 秒","死瞳標記更難引爆（所需點數 ×1.5）\n引爆時炸開命定之死斬擊球\n範圍傷害並附加命定之死\n最大生命降低 10%，持續 45 秒","Death Marks are harder to detonate (points needed ×1.5);\ndetonating bursts the Black Blade's Destined Death slash sphere (area damage),\ninflicting Destined Death: max HP −10% for 45 seconds"),
         (56,25,"静默之瞳","靜默之瞳","Silent Eye","死瞳标记存在期间敌人不受伤害\n伤害累积到引爆时 ×1.3 结算\n到期未引爆则 ×0.75 结算","死瞳標記存在期間敵人不受傷害\n傷害累積到引爆時 ×1.3 結算\n到期未引爆則 ×0.75 結算","While Death Marked, enemies take no damage;\nthe damage is stored and dealt ×1.3 on detonation,\nor ×0.75 if the mark expires"),
         (57,25,"循迹箭羽","循跡箭羽","Seeking Fletching","射出的箭矢与弩箭\n追踪锁定的目标","射出的箭矢與弩箭\n追蹤鎖定的目標","Your arrows and bolts\nhome in on the locked-on target"),
@@ -73,6 +73,8 @@ static class DeadEyeAssets {
     static (int id,string zh,string tw,string en)[] EventTexts=>[
         // 梅琳娜对话菜单的储物箱选项（native/src/native_talk.rs STORAGE_OPTION）
         (9500122,"储物箱","儲物箱","Storage Chest"),
+        (9500123,"保存并退出","儲存並退出","Save and Leave"),
+        (9500124,"旅程存档管理","旅程存檔管理","Journey Slots"),
         (30000151,"铁簇的重量","鐵簇的重量","Weight of the Iron Head"),
         (30000152,"交错的箭羽","交錯的箭羽","Crossed Fletching"),
         (30000153,"轻弦","輕弦","Light String"),
@@ -83,27 +85,27 @@ static class DeadEyeAssets {
         (30000158,"羽落之身","羽落之身","Featherfall"),
         (30000159,"无尽箭筒","無盡箭筒","Endless Quiver"),
         (30000251,"[传说] 铁簇的重量\n物理箭矢与弩箭\n造成的伤害翻倍\n销毁已选的余烬，换取这一枚？","[傳說] 鐵簇的重量\n物理箭矢與弩箭\n造成的傷害翻倍\n銷燬已選的餘燼，換取這一枚？","[Legendary] Weight of the Iron Head\nPhysical arrows and bolts\ndeal double damage\nBurn your selected ember to receive this one?"),
-        (30000252,"[史诗] 交错的箭羽\n属性箭矢命中时随机附加 40 点异常\n异常箭矢命中时追加 30% 随机属性伤害\n销毁已选的余烬，换取这一枚？","[史詩] 交錯的箭羽\n屬性箭矢命中時隨機附加 40 點異常\n異常箭矢命中時追加 30% 隨機屬性傷害\n銷燬已選的餘燼，換取這一枚？","[Epic] Crossed Fletching\nElemental arrows inflict 40 random ailment buildup on hit;\nailment arrows add 30% random elemental damage\nBurn your selected ember to receive this one?"),
+        (30000252,"[史诗] 交错的箭羽\n属性箭矢命中时随机附加 25 点异常\n异常箭矢命中时追加 30% 随机属性伤害\n销毁已选的余烬，换取这一枚？","[史詩] 交錯的箭羽\n屬性箭矢命中時隨機附加 25 點異常\n異常箭矢命中時追加 30% 隨機屬性傷害\n銷燬已選的餘燼，換取這一枚？","[Epic] Crossed Fletching\nElemental arrows inflict 25 random ailment buildup on hit;\nailment arrows add 30% random elemental damage\nBurn your selected ember to receive this one?"),
         (30000253,"[史诗] 轻弦\n跳跃与射箭消耗的精力\n降低 50%\n销毁已选的余烬，换取这一枚？","[史詩] 輕弦\n跳躍與射箭消耗的精力\n降低 50%\n銷燬已選的餘燼，換取這一枚？","[Epic] Light String\nStamina spent jumping and shooting\nis reduced by 50%\nBurn your selected ember to receive this one?"),
-        (30000254,"[史诗] 鹰隼跃射\n跳跃中射出的箭矢与弩箭\n造成的伤害翻倍\n销毁已选的余烬，换取这一枚？","[史詩] 鷹隼躍射\n跳躍中射出的箭矢與弩箭\n造成的傷害翻倍\n銷燬已選的餘燼，換取這一枚？","[Epic] Hawk's Leaping Shot\nArrows and bolts shot while jumping\ndeal double damage\nBurn your selected ember to receive this one?"),
+        (30000254,"[史诗] 鹰隼跃射\n跳跃中射出的箭矢与弩箭\n造成的伤害提高 40%\n销毁已选的余烬，换取这一枚？","[史詩] 鷹隼躍射\n跳躍中射出的箭矢與弩箭\n造成的傷害提高 40%\n銷燬已選的餘燼，換取這一枚？","[Epic] Hawk's Leaping Shot\nArrows and bolts shot while jumping\ndeal 40% more damage\nBurn your selected ember to receive this one?"),
         (30000255,"[传说] 命定之瞳\n死瞳标记更难引爆（所需点数 ×1.5）\n引爆时炸开命定之死斩击球\n范围伤害并附加命定之死\n最大生命降低 10%，持续 45 秒\n销毁已选的余烬，换取这一枚？","[傳說] 命定之瞳\n死瞳標記更難引爆（所需點數 ×1.5）\n引爆時炸開命定之死斬擊球\n範圍傷害並附加命定之死\n最大生命降低 10%，持續 45 秒\n銷燬已選的餘燼，換取這一枚？","[Legendary] Eye of Destined Death\nDeath Marks are harder to detonate (points needed ×1.5);\ndetonating bursts the Black Blade's Destined Death slash sphere (area damage),\ninflicting Destined Death: max HP −10% for 45 seconds\nBurn your selected ember to receive this one?"),
         (30000256,"[传说] 静默之瞳\n死瞳标记存在期间敌人不受伤害\n伤害累积到引爆时 ×1.3 结算\n到期未引爆则 ×0.75 结算\n销毁已选的余烬，换取这一枚？","[傳說] 靜默之瞳\n死瞳標記存在期間敵人不受傷害\n傷害累積到引爆時 ×1.3 結算\n到期未引爆則 ×0.75 結算\n銷燬已選的餘燼，換取這一枚？","[Legendary] Silent Eye\nWhile Death Marked, enemies take no damage;\nthe damage is stored and dealt ×1.3 on detonation,\nor ×0.75 if the mark expires\nBurn your selected ember to receive this one?"),
         (30000257,"[史诗] 循迹箭羽\n射出的箭矢与弩箭\n追踪锁定的目标\n销毁已选的余烬，换取这一枚？","[史詩] 循跡箭羽\n射出的箭矢與弩箭\n追蹤鎖定的目標\n銷燬已選的餘燼，換取這一枚？","[Epic] Seeking Fletching\nYour arrows and bolts\nhome in on the locked-on target\nBurn your selected ember to receive this one?"),
         (30000258,"[史诗] 羽落之身\n翻滚动作永远轻一档\n（中→轻、重→中、过重→重）\n销毁已选的余烬，换取这一枚？","[史詩] 羽落之身\n翻滾動作永遠輕一檔\n（中→輕、重→中、過重→重）\n銷燬已選的餘燼，換取這一枚？","[Epic] Featherfall\nYour rolls are always one weight class lighter\n(medium→light, heavy→medium, overloaded→heavy)\nBurn your selected ember to receive this one?"),
         (30000259,"[史诗] 无尽箭筒\n大箭不再消耗\n销毁已选的余烬，换取这一枚？","[史詩] 無盡箭筒\n大箭不再消耗\n銷燬已選的餘燼，換取這一枚？","[Epic] Endless Quiver\nGreat arrows are no longer consumed\nBurn your selected ember to receive this one?"),
         (30000351,"[传说] 铁簇的重量\n物理箭矢与弩箭\n造成的伤害翻倍\n花费 2000 卢恩领取？","[傳說] 鐵簇的重量\n物理箭矢與弩箭\n造成的傷害翻倍\n花費 2000 盧恩領取？","[Legendary] Weight of the Iron Head\nPhysical arrows and bolts\ndeal double damage\nSpend 2,000 runes to receive this ember?"),
-        (30000352,"[史诗] 交错的箭羽\n属性箭矢命中时随机附加 40 点异常\n异常箭矢命中时追加 30% 随机属性伤害\n花费 2000 卢恩领取？","[史詩] 交錯的箭羽\n屬性箭矢命中時隨機附加 40 點異常\n異常箭矢命中時追加 30% 隨機屬性傷害\n花費 2000 盧恩領取？","[Epic] Crossed Fletching\nElemental arrows inflict 40 random ailment buildup on hit;\nailment arrows add 30% random elemental damage\nSpend 2,000 runes to receive this ember?"),
+        (30000352,"[史诗] 交错的箭羽\n属性箭矢命中时随机附加 25 点异常\n异常箭矢命中时追加 30% 随机属性伤害\n花费 2000 卢恩领取？","[史詩] 交錯的箭羽\n屬性箭矢命中時隨機附加 25 點異常\n異常箭矢命中時追加 30% 隨機屬性傷害\n花費 2000 盧恩領取？","[Epic] Crossed Fletching\nElemental arrows inflict 25 random ailment buildup on hit;\nailment arrows add 30% random elemental damage\nSpend 2,000 runes to receive this ember?"),
         (30000353,"[史诗] 轻弦\n跳跃与射箭消耗的精力\n降低 50%\n花费 2000 卢恩领取？","[史詩] 輕弦\n跳躍與射箭消耗的精力\n降低 50%\n花費 2000 盧恩領取？","[Epic] Light String\nStamina spent jumping and shooting\nis reduced by 50%\nSpend 2,000 runes to receive this ember?"),
-        (30000354,"[史诗] 鹰隼跃射\n跳跃中射出的箭矢与弩箭\n造成的伤害翻倍\n花费 2000 卢恩领取？","[史詩] 鷹隼躍射\n跳躍中射出的箭矢與弩箭\n造成的傷害翻倍\n花費 2000 盧恩領取？","[Epic] Hawk's Leaping Shot\nArrows and bolts shot while jumping\ndeal double damage\nSpend 2,000 runes to receive this ember?"),
+        (30000354,"[史诗] 鹰隼跃射\n跳跃中射出的箭矢与弩箭\n造成的伤害提高 40%\n花费 2000 卢恩领取？","[史詩] 鷹隼躍射\n跳躍中射出的箭矢與弩箭\n造成的傷害提高 40%\n花費 2000 盧恩領取？","[Epic] Hawk's Leaping Shot\nArrows and bolts shot while jumping\ndeal 40% more damage\nSpend 2,000 runes to receive this ember?"),
         (30000355,"[传说] 命定之瞳\n死瞳标记更难引爆（所需点数 ×1.5）\n引爆时炸开命定之死斩击球\n范围伤害并附加命定之死\n最大生命降低 10%，持续 45 秒\n花费 2000 卢恩领取？","[傳說] 命定之瞳\n死瞳標記更難引爆（所需點數 ×1.5）\n引爆時炸開命定之死斬擊球\n範圍傷害並附加命定之死\n最大生命降低 10%，持續 45 秒\n花費 2000 盧恩領取？","[Legendary] Eye of Destined Death\nDeath Marks are harder to detonate (points needed ×1.5);\ndetonating bursts the Black Blade's Destined Death slash sphere (area damage),\ninflicting Destined Death: max HP −10% for 45 seconds\nSpend 2,000 runes to receive this ember?"),
         (30000356,"[传说] 静默之瞳\n死瞳标记存在期间敌人不受伤害\n伤害累积到引爆时 ×1.3 结算\n到期未引爆则 ×0.75 结算\n花费 2000 卢恩领取？","[傳說] 靜默之瞳\n死瞳標記存在期間敵人不受傷害\n傷害累積到引爆時 ×1.3 結算\n到期未引爆則 ×0.75 結算\n花費 2000 盧恩領取？","[Legendary] Silent Eye\nWhile Death Marked, enemies take no damage;\nthe damage is stored and dealt ×1.3 on detonation,\nor ×0.75 if the mark expires\nSpend 2,000 runes to receive this ember?"),
         (30000357,"[史诗] 循迹箭羽\n射出的箭矢与弩箭\n追踪锁定的目标\n花费 2000 卢恩领取？","[史詩] 循跡箭羽\n射出的箭矢與弩箭\n追蹤鎖定的目標\n花費 2000 盧恩領取？","[Epic] Seeking Fletching\nYour arrows and bolts\nhome in on the locked-on target\nSpend 2,000 runes to receive this ember?"),
         (30000358,"[史诗] 羽落之身\n翻滚动作永远轻一档\n（中→轻、重→中、过重→重）\n花费 2000 卢恩领取？","[史詩] 羽落之身\n翻滾動作永遠輕一檔\n（中→輕、重→中、過重→重）\n花費 2000 盧恩領取？","[Epic] Featherfall\nYour rolls are always one weight class lighter\n(medium→light, heavy→medium, overloaded→heavy)\nSpend 2,000 runes to receive this ember?"),
         (30000359,"[史诗] 无尽箭筒\n大箭不再消耗\n花费 2000 卢恩领取？","[史詩] 無盡箭筒\n大箭不再消耗\n花費 2000 盧恩領取？","[Epic] Endless Quiver\nGreat arrows are no longer consumed\nSpend 2,000 runes to receive this ember?"),
         (30000451,"[传说] 铁簇的重量\n物理箭矢与弩箭\n造成的伤害翻倍\n失去当前生命的 80%（至少保留 1 点），领取这枚余烬和 2000 卢恩？","[傳說] 鐵簇的重量\n物理箭矢與弩箭\n造成的傷害翻倍\n失去當前生命的 80%（至少保留 1 點），領取這枚餘燼和 2000 盧恩？","[Legendary] Weight of the Iron Head\nPhysical arrows and bolts\ndeal double damage\nLose 80% of current HP (retaining at least 1 HP) for this ember and 2,000 runes?"),
-        (30000452,"[史诗] 交错的箭羽\n属性箭矢命中时随机附加 40 点异常\n异常箭矢命中时追加 30% 随机属性伤害\n失去当前生命的 80%（至少保留 1 点），领取这枚余烬和 2000 卢恩？","[史詩] 交錯的箭羽\n屬性箭矢命中時隨機附加 40 點異常\n異常箭矢命中時追加 30% 隨機屬性傷害\n失去當前生命的 80%（至少保留 1 點），領取這枚餘燼和 2000 盧恩？","[Epic] Crossed Fletching\nElemental arrows inflict 40 random ailment buildup on hit;\nailment arrows add 30% random elemental damage\nLose 80% of current HP (retaining at least 1 HP) for this ember and 2,000 runes?"),
+        (30000452,"[史诗] 交错的箭羽\n属性箭矢命中时随机附加 25 点异常\n异常箭矢命中时追加 30% 随机属性伤害\n失去当前生命的 80%（至少保留 1 点），领取这枚余烬和 2000 卢恩？","[史詩] 交錯的箭羽\n屬性箭矢命中時隨機附加 25 點異常\n異常箭矢命中時追加 30% 隨機屬性傷害\n失去當前生命的 80%（至少保留 1 點），領取這枚餘燼和 2000 盧恩？","[Epic] Crossed Fletching\nElemental arrows inflict 25 random ailment buildup on hit;\nailment arrows add 30% random elemental damage\nLose 80% of current HP (retaining at least 1 HP) for this ember and 2,000 runes?"),
         (30000453,"[史诗] 轻弦\n跳跃与射箭消耗的精力\n降低 50%\n失去当前生命的 80%（至少保留 1 点），领取这枚余烬和 2000 卢恩？","[史詩] 輕弦\n跳躍與射箭消耗的精力\n降低 50%\n失去當前生命的 80%（至少保留 1 點），領取這枚餘燼和 2000 盧恩？","[Epic] Light String\nStamina spent jumping and shooting\nis reduced by 50%\nLose 80% of current HP (retaining at least 1 HP) for this ember and 2,000 runes?"),
-        (30000454,"[史诗] 鹰隼跃射\n跳跃中射出的箭矢与弩箭\n造成的伤害翻倍\n失去当前生命的 80%（至少保留 1 点），领取这枚余烬和 2000 卢恩？","[史詩] 鷹隼躍射\n跳躍中射出的箭矢與弩箭\n造成的傷害翻倍\n失去當前生命的 80%（至少保留 1 點），領取這枚餘燼和 2000 盧恩？","[Epic] Hawk's Leaping Shot\nArrows and bolts shot while jumping\ndeal double damage\nLose 80% of current HP (retaining at least 1 HP) for this ember and 2,000 runes?"),
+        (30000454,"[史诗] 鹰隼跃射\n跳跃中射出的箭矢与弩箭\n造成的伤害提高 40%\n失去当前生命的 80%（至少保留 1 点），领取这枚余烬和 2000 卢恩？","[史詩] 鷹隼躍射\n跳躍中射出的箭矢與弩箭\n造成的傷害提高 40%\n失去當前生命的 80%（至少保留 1 點），領取這枚餘燼和 2000 盧恩？","[Epic] Hawk's Leaping Shot\nArrows and bolts shot while jumping\ndeal 40% more damage\nLose 80% of current HP (retaining at least 1 HP) for this ember and 2,000 runes?"),
         (30000455,"[传说] 命定之瞳\n死瞳标记更难引爆（所需点数 ×1.5）\n引爆时炸开命定之死斩击球\n范围伤害并附加命定之死\n最大生命降低 10%，持续 45 秒\n失去当前生命的 80%（至少保留 1 点），领取这枚余烬和 2000 卢恩？","[傳說] 命定之瞳\n死瞳標記更難引爆（所需點數 ×1.5）\n引爆時炸開命定之死斬擊球\n範圍傷害並附加命定之死\n最大生命降低 10%，持續 45 秒\n失去當前生命的 80%（至少保留 1 點），領取這枚餘燼和 2000 盧恩？","[Legendary] Eye of Destined Death\nDeath Marks are harder to detonate (points needed ×1.5);\ndetonating bursts the Black Blade's Destined Death slash sphere (area damage),\ninflicting Destined Death: max HP −10% for 45 seconds\nLose 80% of current HP (retaining at least 1 HP) for this ember and 2,000 runes?"),
         (30000456,"[传说] 静默之瞳\n死瞳标记存在期间敌人不受伤害\n伤害累积到引爆时 ×1.3 结算\n到期未引爆则 ×0.75 结算\n失去当前生命的 80%（至少保留 1 点），领取这枚余烬和 2000 卢恩？","[傳說] 靜默之瞳\n死瞳標記存在期間敵人不受傷害\n傷害累積到引爆時 ×1.3 結算\n到期未引爆則 ×0.75 結算\n失去當前生命的 80%（至少保留 1 點），領取這枚餘燼和 2000 盧恩？","[Legendary] Silent Eye\nWhile Death Marked, enemies take no damage;\nthe damage is stored and dealt ×1.3 on detonation,\nor ×0.75 if the mark expires\nLose 80% of current HP (retaining at least 1 HP) for this ember and 2,000 runes?"),
         (30000457,"[史诗] 循迹箭羽\n射出的箭矢与弩箭\n追踪锁定的目标\n失去当前生命的 80%（至少保留 1 点），领取这枚余烬和 2000 卢恩？","[史詩] 循跡箭羽\n射出的箭矢與弩箭\n追蹤鎖定的目標\n失去當前生命的 80%（至少保留 1 點），領取這枚餘燼和 2000 盧恩？","[Epic] Seeking Fletching\nYour arrows and bolts\nhome in on the locked-on target\nLose 80% of current HP (retaining at least 1 HP) for this ember and 2,000 runes?"),
@@ -443,7 +445,6 @@ static class DeadEyeAssets {
         var oodle=Path.Combine(game,"oo2core_6_win64.dll");
         if(!File.Exists(oodle)){Console.WriteLine("DeadEyeAssets: oo2core_6_win64.dll not found; text skipped (run on Windows with the game directory).");return;}
         Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(oodle);
-        const string Blue="85BFFF";
         foreach(var lang in new[]{"zhocn","zhotw","engus"}) {
             var relative=$"msg/{lang}/item_dlc02.msgbnd.dcx";var source=Path.Combine(input,relative);
             if(!File.Exists(source)){Console.WriteLine($"DeadEyeAssets: {relative} missing; skipped");continue;}
@@ -452,7 +453,6 @@ static class DeadEyeAssets {
                 var files=msg.Files.Where(f=>Path.GetFileNameWithoutExtension(f.Name.Replace('\\','/')).Split("_dlc")[0]==table).ToArray();
                 if(files.Length==0)throw new Exception($"{lang}: {table} missing");
                 var text=lang switch {"zhocn"=>zh,"zhotw"=>tw,_=>en};
-                if(table=="WeaponName")text=$"<font color=\"#{Blue}\">{text}</font>";
                 foreach(var file in files){var fmg=FMG.Read(file.Bytes);fmg.Entries.RemoveAll(e=>e.ID==id);fmg.Entries.Add(new FMG.Entry(id,text));file.Bytes=fmg.Write();}
             }
             var dest=Path.Combine(output,relative);Directory.CreateDirectory(Path.GetDirectoryName(dest)!);msg.Write(dest);
@@ -460,7 +460,9 @@ static class DeadEyeAssets {
             foreach(var f in msg.Files)if(!f.Bytes.SequenceEqual(roundtrip.Files.Single(x=>x.ID==f.ID).Bytes))throw new Exception("Text roundtrip mismatch");
             Console.WriteLine($"DeadEyeAssets: {relative} written.");
         }
-        // 事件房对话菜单里的死瞳余烬（余烬熔炉的「余烬重铸」等）：原来这几行是空的
+        PatchMenus(input,output);
+    }
+    public static void PatchMenus(string input,string output) {
         foreach(var (lang,index) in new[]{("zhocn",0),("zhotw",1),("engus",2)}) {
             var relative=$"msg/{lang}/menu_dlc02.msgbnd.dcx";var source=Path.Combine(input,relative);
             if(!File.Exists(source)){Console.WriteLine($"DeadEyeAssets: {relative} missing; skipped");continue;}
@@ -468,7 +470,7 @@ static class DeadEyeAssets {
             foreach(var (id,zh,tw,en) in EventTexts) {
                 var text=index switch {0=>zh,1=>tw,_=>en};
                 var old=fmg.Entries.SingleOrDefault(e=>e.ID==id);
-                if(old!=null&&!string.IsNullOrEmpty(old.Text)&&old.Text!=text)throw new Exception($"{relative}: dialogue text {id} already used");
+                if(old!=null&&!string.IsNullOrEmpty(old.Text)&&old.Text!=text&&!(id==9500123&&old.Text==text+(index==2?" (F6)":"（F6）")))throw new Exception($"{relative}: dialogue text {id} already used");
                 fmg.Entries.RemoveAll(e=>e.ID==id);fmg.Entries.Add(new FMG.Entry(id,text));
             }
             fmg.Entries.Sort((a,b)=>a.ID.CompareTo(b.ID));file.Bytes=fmg.Write();

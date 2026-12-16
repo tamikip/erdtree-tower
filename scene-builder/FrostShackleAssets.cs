@@ -43,6 +43,6 @@ static class FrostShackleAssets {
             var roundtrip=BND4.Read(dest);
             foreach(var f in msg.Files)if(!f.Bytes.SequenceEqual(roundtrip.Files.Single(x=>x.ID==f.ID).Bytes))throw new Exception("Text roundtrip mismatch");
         }
-        Console.WriteLine("Frost Shackles: effect 9670028, 10 seconds, five outgoing attack rates 0.8; display goods 9900037 reuses frost icon 65002. Existing rows preserved.");
+        Console.WriteLine("Frost Shackles: effect 9670028, 3 seconds, five outgoing attack rates 0.8; display goods 9900037 reuses frost icon 65002. Existing rows preserved.");
     }
 }

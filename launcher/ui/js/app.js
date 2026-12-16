@@ -173,19 +173,11 @@
       'stroke-width="1.7" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/>' +
       '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33A1.65 1.65 0 0 0 14 20.83V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15 1.65 1.65 0 0 0 3.17 14H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68 1.65 1.65 0 0 0 10 3.17V3a2 2 0 0 1 4 0v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.32 9 1.65 1.65 0 0 0 20.83 10H21a2 2 0 0 1 0 4h-.09A1.65 1.65 0 0 0 19.4 15Z"/></svg>',
     minimize: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
-      'stroke-width="2.4" stroke-linecap="round"><path d="M4 12h16"/></svg>',
+      'stroke-width="2" stroke-linecap="round"><path d="M4 12h16"/></svg>',
     maximize: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
       'stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>',
     close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
-      'stroke-width="2.2" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg>',
-  };
-
-  /* 窗口控制图标：使用从官方截图 1:1 抠出的 PNG，原始尺寸显示 */
-  var CONTROL_ICON = {
-    settings: 'win-settings',
-    minimize: 'win-minimize',
-    maximize: 'win-minimize',
-    close: 'win-close',
+      'stroke-width="2" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg>',
   };
 
   function renderWindowControls() {
@@ -195,8 +187,8 @@
       var b = el('button', name === 'close' ? 'is-close' : '');
       b.setAttribute('data-action', name);
       b.title = { settings: '设置', minimize: '最小化', maximize: '最大化', close: '关闭' }[name] || name;
-      b.innerHTML = name === 'settings' ? CONTROL_SVG.settings :
-        '<img src="assets/icons/' + (CONTROL_ICON[name] || 'win-close') + '.png" alt="' + (b.title) + '">';
+      b.setAttribute('aria-label', b.title);
+      b.innerHTML = CONTROL_SVG[name];
       /* 齿轮：除了让 bridge 通知宿主，本地也把设置弹窗打开（假设宿主不接管） */
       if (name === 'settings') {
         b.addEventListener('click', function () {
@@ -281,12 +273,10 @@
   ------------------------------------------------ */
   var SOCIAL_ICONS = {
     'social-wiki': '<path d="M12 5v16M12 5C9 3 5 3 2 4v15c3-1 7-1 10 2 3-3 7-3 10-2V4c-3-1-7-1-10 1Z"/>',
-    'social-home': '<path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/>',
+    'social-github': '<path fill="currentColor" stroke="none" d="M12 .3a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.24c-3.34.73-4.04-1.41-4.04-1.41-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.21.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.5.99.11-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22v3.3c0 .32.22.7.83.58A12 12 0 0 0 12 .3Z"/>',
     'social-lobby': '<circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6M21 21v-3a6 6 0 0 0-4-5.65"/>',
     'social-workshop': '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/>',
-    'social-feedback': '<path d="M5 3h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8l-5 3V5a2 2 0 0 1 2-2Z"/><path d="M12 7v5M12 15h.01"/>',
     'social-history': '<path d="M3 4v5h5M3 9a9 9 0 1 1 0 6"/><path d="M12 7v5l3 2"/>',
-    'social-folder': '<path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18"/>',
     /* 爱发电：心形里一道闪电 */
     'social-afdian': '<path d="M12 20.5s-8-4.6-8-10.6A4.4 4.4 0 0 1 12 7.3a4.4 4.4 0 0 1 8 2.6c0 6-8 10.6-8 10.6Z"/><path d="m12.8 9.2-2.3 3.6h3l-2.3 3.6"/>',
   };
@@ -297,6 +287,7 @@
     (CFG.social || []).forEach(function (item) {
       var b = el('button', 'social-item');
       b.setAttribute('data-tip', item.label || '');
+      if (item.action === 'workshop') b.id = 'workshopTrigger';
       b.setAttribute('data-tip-place', 'left');
       b.setAttribute('aria-label', item.label || '');
       b.innerHTML =
@@ -631,6 +622,15 @@
     var host = document.getElementById('news');
     if (!host) return;
     var game = gameOf(state.game);
+    if (game && game.announcement && state.tab === 'notice') {
+      var release = game.announcement;
+      var body = localizedRelease(release);
+      var points = window.towerReleaseNotes.summary(body);
+      if (!points.length) points = ['查看本次更新内容'];
+      game.news.notice = points.map(function (point, i) {
+        return { title: point, date: i ? '' : versionText(release.version), action: 'announcement' };
+      });
+    }
     var list = (game && game.news && game.news[state.tab]) || [];
     host.innerHTML = '';
     list.forEach(function (n) {
@@ -639,7 +639,8 @@
       li.innerHTML = '<span class="news-title">' + esc(title) + '</span>' +
         '<span class="news-date">' + esc(n.date) + '</span>';
       li.addEventListener('click', function () {
-        if (n.action === 'releaseHistory') bridge.settings.action('releaseHistory');
+        if (n.action === 'announcement') showAnnouncement(game.announcement);
+        else if (n.action === 'releaseHistory') bridge.settings.action('releaseHistory');
         else if (n.href && n.href !== '#') bridge.openExternal(n.href);
         else openModal(title, '<p>' + esc(title) + '</p>' +
           '<p style="color:rgba(255,255,255,.45)">这里可以放公告正文，或者改成用宿主打开真实网页。</p>');
@@ -829,6 +830,64 @@
     document.getElementById('app').appendChild(mask);
   }
 
+  var announced = new Set();
+  function versionText(label) {
+    if (document.documentElement.lang !== 'en-US') return label;
+    return String(label || '').replace('黄金树爬塔整合包','Erdtree Tower').replace('黄金树爬塔','Erdtree Tower')
+      .replace('抢先测试版','Beta').replace('正式版','Stable').replace('启动器','Launcher')
+      .replace('高 DPI 布局修复','High DPI fix').replace(/（/g,' (').replace(/）/g,')');
+  }
+  function localizedRelease(item) {
+    var notes = window.towerReleaseNotes;
+    var lang = document.documentElement.lang;
+    var text = notes.select(item.notes, item.notesEn, lang);
+    if (lang === 'en-US' && !item.notesEn && /[\u3400-\u9fff]/.test(text) && text === notes.select(item.notes, '', 'zh-CN')) {
+      return window.towerEnglishReleases[item.tag] || text;
+    }
+    return text;
+  }
+  function releaseHtml(item) {
+    var text = localizedRelease(item);
+    var html = window.towerReleaseNotes.render(text);
+    if (!html.trim()) return '<p>此版本未提供更新说明。</p>';
+    if (document.documentElement.lang === 'en-US' && /[\u3400-\u9fff]/.test(text) && !item.notesEn &&
+        text === window.towerReleaseNotes.select(item.notes, '', 'zh-CN')) {
+      html = '<p>暂无英文说明，以下为发布原文。</p>' + html;
+    }
+    return html;
+  }
+  function showAnnouncement(item) {
+    var game = gameOf(item.game);
+    var update = game.installed && game.updateTo && game.updateTo === item.version;
+    var previous = document.getElementById('updateAnnouncement');
+    if (previous) previous.remove();
+    var dlg = el('dialog', 'update-announcement');
+    dlg.id = 'updateAnnouncement';
+    dlg.setAttribute('aria-labelledby', 'announcementTitle');
+    dlg.innerHTML = '<header><div><span>更新公告</span><h2 id="announcementTitle">' +
+      (update ? '<span>发现新版本</span> · ' : '') + esc(versionText(item.version)) + '</h2></div>' +
+      '<button class="modal-close" aria-label="关闭">' + CONTROL_SVG.close + '</button></header>' +
+      '<div class="release-notes scroll" tabindex="0">' + releaseHtml(item) + '</div>' +
+      '<footer>' + (update ? '<span>仅下载有变化的文件，更新前请先退出游戏。</span>' : '') +
+      '<button class="btn-ghost later" autofocus>' + (update ? '等一下' : '关闭') + '</button>' +
+      (update ? '<button class="btn-ghost primary now">立即更新</button>' : '') + '</footer>';
+    dlg.addEventListener('close', function () { dlg.remove(); });
+    dlg.addEventListener('click', function (event) {
+      var link = event.target.closest('a');
+      if (link) {
+        event.preventDefault();
+        if (/^https?:\/\//i.test(link.href)) bridge.openExternal(link.href);
+      } else if (event.target.closest('.now')) {
+        dlg.close();
+        if (game.updateTo === item.version && game.announcement && game.announcement.tag === item.tag) {
+          closeModal(); closeWorkshop(); taskStart(item.game, 'update');
+        }
+      } else if (event.target.closest('.later,.modal-close')) dlg.close();
+    });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+
   function showReleaseHistory(data) {
     var previous = document.getElementById('releaseHistory');
     if (!data.loading && !previous) return;
@@ -839,9 +898,9 @@
     items.forEach(function (item, index) {
       var published = item.date ? new Date(item.date) : null;
       var date = published && !isNaN(published.getTime()) ? published.toLocaleDateString(document.documentElement.lang) : '';
-      var notes = window.towerReleaseNotes.render(item.notes || '此版本未提供更新说明。');
+      var notes = releaseHtml(item);
       html += '<details class="history-entry"' + (index === 0 ? ' open' : '') + '><summary>' +
-        '<span class="history-title">' + esc(window.towerReleaseNotes.title(item.title)) + '</span>' +
+        '<span class="history-title">' + esc(versionText(window.towerReleaseNotes.title(item.title))) + '</span>' +
         '<span class="history-meta">' +
         (date ? '<time>' + esc(date) + '</time>' : '') +
         (index === 0 ? '<span class="history-latest">最新记录</span>' : '') + '</span></summary>' +
@@ -938,26 +997,42 @@
     if (document.getElementById('workshopDialog')) return;
     workshopState = { loading: true, error: '', mods: [], query: '', scope: 'all', busyRepo: '', topic: 'erdtree-tower-mod' };
     closeModal();
-    var dlg = el('section', 'ws-page');
+    var mask = el('div', 'modal-mask ws-mask');
+    var dlg = el('section', 'set-dialog lobby-dialog ws-page');
     dlg.id = 'workshopDialog';
+    dlg.setAttribute('role', 'dialog');
+    dlg.setAttribute('aria-modal', 'true');
     dlg.setAttribute('aria-labelledby', 'wsTitle');
-    dlg.innerHTML = '<header class="ws-hero"><button class="ws-back" data-ws="close">' + lobbyIcon('back') + '返回主页</button>' +
-      '<h2 id="wsTitle">创意工坊</h2><button class="ws-button ws-local" data-ws="plugins">' + lobbyIcon('package') + '本地插件</button></header>' +
+    dlg.innerHTML = '<button class="set-close" data-ws="close" aria-label="关闭">' +
+      '<svg viewBox="0 0 14 14"><path d="M1 1l12 12M13 1L1 13" stroke="currentColor" stroke-width="1.6"/></svg></button>' +
+      '<div class="lobby-body"><header class="lobby-head"><div class="lobby-title"><h2 id="wsTitle">创意工坊</h2>' +
+      '<span class="lobby-en">MOD WORKSHOP</span><span class="lobby-rule"></span></div></header>' +
       '<div class="ws-tools"><div class="ws-filters" role="group" aria-label="扩展分类">' +
       ['全部扩展','玩法扩展','纯客户端'].map(function (name,i) {
         return '<button data-ws="filter" data-scope="' + ['all','gameplay','client'][i] + '">' + lobbyIcon(['grid','sword','screen'][i]) + name + '</button>';
-      }).join('') + '</div><label class="ws-search">' + lobbyIcon('search') +
+      }).join('') + '</div><button class="ws-button ws-local" data-ws="plugins">' + lobbyIcon('package') + '本地插件</button><label class="ws-search">' + lobbyIcon('search') +
       '<input id="wsSearch" aria-label="搜索扩展" placeholder="搜索名称、作者或简介…"></label>' +
       '<button class="ws-button ws-refresh" data-ws="refresh" title="刷新工坊" aria-label="刷新工坊">' + lobbyIcon('refresh') + '</button></div>' +
-      '<div class="ws-results"></div>';
-    document.getElementById('app').appendChild(dlg);
-    dlg.querySelector('.ws-back').focus();
+      '<div class="ws-results"></div></div><dialog class="ws-detail" aria-labelledby="wsDetailTitle"></dialog>';
+    mask.appendChild(dlg);
+    mask.addEventListener('click', function (e) { if (e.target === mask) closeWorkshop(); });
+    document.getElementById('app').appendChild(mask);
+    dlg.querySelector('.set-close').focus();
     dlg.querySelector('#wsSearch').addEventListener('input', function () {
       workshopState.query = this.value;
+      dlg.querySelector('.ws-results').scrollTop = 0;
       renderWorkshop();
     });
     renderWorkshop();
     bridge.workshop.list('');
+  }
+
+  function closeWorkshop() {
+    var mask = document.querySelector('.ws-mask');
+    if (!mask) return;
+    mask.remove();
+    var trigger = document.getElementById('workshopTrigger');
+    if (trigger) trigger.focus();
   }
 
   function renderWorkshop() {
@@ -996,16 +1071,20 @@
         } else {
           actionBtn = '<button class="ws-button" disabled title="该仓库尚未发布包含 .dll 或 .zip 的 Release">暂无发布包</button>';
         }
-        html += '<article class="ws-card"><div class="ws-cover' + (m.scope === 'client' ? ' ws-client' : '') + '"><span class="ws-scope" title="' +
-          (m.scope === 'client' ? '只在本机生效' : '联机时全队需使用相同版本') + '">' + scopeTag + '</span><span class="ws-emblem">' +
-          lobbyIcon(m.scope === 'client' ? 'screen' : 'sword') + (m.iconUrl ? '<img alt="" src="' + esc(m.iconUrl) + '">' : '') +
-          '</span></div><div class="ws-copy"><div class="ws-name"><strong>' + esc(m.name || m.repo) + '</strong></div>' +
-          (m.description ? '<p>' + esc(m.description) + '</p>' : '') +
-          '<small>' + [m.author, ver, m.stars ? '★ ' + m.stars : ''].filter(Boolean).map(esc).join(' · ') + '</small></div>' +
-          '<div class="ws-actions">' + actionBtn + (m.htmlUrl ? '<button class="ws-link" data-ws="open" data-url="' + esc(m.htmlUrl) + '">主页 ↗</button>' : '') + '</div></article>';
+        var art = W.mods.indexOf(m) % 6 + 1;
+        html += '<article class="ws-card"><div class="ws-cover" style="background-image:url(assets/img/tower-banner-' + art + '-art.webp)">' +
+          (m.iconUrl ? '<img alt="" src="' + esc(m.iconUrl) + '">' : '') +
+          '<span class="ws-scope" title="' + (m.scope === 'client' ? '只在本机生效' : '联机时全队需使用相同版本') + '">' +
+          lobbyIcon(m.scope === 'client' ? 'screen' : 'sword') + scopeTag + '</span></div>' +
+          '<div class="ws-copy"><button class="ws-name" data-ws="details">' + esc(m.name || m.repo) + '</button>' +
+          '<small>' + [m.author, ver, m.stars ? '★ ' + m.stars : ''].filter(Boolean).map(esc).join(' · ') + '</small>' +
+          '<p>' + esc(m.description || '') + '</p></div>' +
+          '<div class="ws-actions"><button class="ws-link" data-ws="details">详情</button>' +
+          (m.htmlUrl ? '<button class="ws-link" data-ws="open" data-url="' + esc(m.htmlUrl) + '">主页 ↗</button>' : '') +
+          '<span class="ws-spacer"></span>' + actionBtn + '</div></article>';
     });
     dlg.querySelector('.ws-results').innerHTML = html;
-    dlg.querySelectorAll('.ws-emblem img').forEach(function (img) {
+    dlg.querySelectorAll('.ws-cover img').forEach(function (img) {
       img.onerror = function () { img.remove(); };
       if (img.complete && !img.naturalWidth) img.remove();
     });
@@ -1015,13 +1094,20 @@
     var btn = e.target.closest('[data-ws]');
     if (!btn) return;
     var act = btn.getAttribute('data-ws');
-    if (act === 'close') {
-      document.getElementById('workshopDialog').remove();
-      var trigger = document.querySelector('#social .social-workshop, #social [aria-label="创意工坊"]');
-      if (trigger) trigger.focus();
+    if (act === 'close') { closeWorkshop(); return; }
+    if (act === 'details') {
+      var card = btn.closest('.ws-card');
+      var detail = document.querySelector('#workshopDialog .ws-detail');
+      detail.innerHTML = '<button class="ws-button" data-ws="dismiss">关闭</button><h3 id="wsDetailTitle"></h3><small></small><p></p>';
+      detail.querySelector('h3').textContent = card.querySelector('.ws-name').textContent;
+      detail.querySelector('small').textContent = card.querySelector('small').textContent + ' · ' + card.querySelector('.ws-scope').title;
+      detail.querySelector('p').textContent = card.querySelector('p').textContent;
+      detail.showModal();
+      detail.scrollTop = 0;
       return;
     }
-    if (act === 'filter') { workshopState.scope = btn.dataset.scope; renderWorkshop(); return; }
+    if (act === 'dismiss') { btn.closest('dialog').close(); return; }
+    if (act === 'filter') { workshopState.scope = btn.dataset.scope; btn.closest('.ws-page').querySelector('.ws-results').scrollTop = 0; renderWorkshop(); return; }
     if (act === 'refresh') { workshopState.loading = true; workshopState.error = ''; renderWorkshop(); bridge.workshop.list(workshopState.query || ''); return; }
     if (act === 'plugins') { openSettings('plugins'); return; }
     if (act === 'install') { bridge.workshop.install(btn.getAttribute('data-repo')); return; }
@@ -1307,8 +1393,9 @@
 
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
+      if (document.querySelector('.ws-detail[open],#updateAnnouncement[open]')) return;
       if (document.getElementById('modalMask')) closeModal();
-      else { var back = document.querySelector('.ws-back'); if (back) back.click(); }
+      else closeWorkshop();
     }
   });
 
@@ -1509,14 +1596,22 @@
       return;
     }
     list.forEach(function (p) {
-      var row = el('div', 'set-row');
-      row.appendChild(el('div', 'label', '<span translate="no">' + esc(p.name) + '</span><span class="hint"><span translate="no">' +
-        esc(p.path) + '</span>' + (p.exists ? '' : '（文件不见了，启动时会跳过）') + '</span>'));
+      var row = el('div', 'set-row plugin-row');
+      var file = p.path.split(/[\\/]/).pop();
+      var name = p.name || file;
+      var meta = [p.author || (p.repo && p.repo.split('/')[0]), p.version && 'v' + p.version.replace(/^v/i, '')].filter(Boolean);
+      var label = el('div', 'label', '<strong translate="no">' + esc(name) + '</strong>' +
+        '<span class="plugin-meta"><span>' + (p.repo ? '创意工坊' : '本地添加') + '</span>' +
+        (meta.length ? '<span translate="no"> · ' + esc(meta.join(' · ')) + '</span>' : '') + '</span>' +
+        (name !== file ? '<span class="plugin-file" translate="no">' + esc(file) + '</span>' : '') +
+        (p.exists ? '' : '<span class="plugin-missing">（文件不见了，启动时会跳过）</span>'));
+      label.title = [p.repo, p.path].filter(Boolean).join('\n');
+      row.appendChild(label);
       var box = el('div', 'ctrl');
       var sw = el('button', 'sw' + (p.enabled ? ' on' : ''));
       sw.setAttribute('role', 'switch');
       sw.setAttribute('aria-checked', p.enabled ? 'true' : 'false');
-      sw.setAttribute('aria-label', '启用 ' + p.name);
+      sw.setAttribute('aria-label', '启用 ' + name);
       sw.addEventListener('click', function () {
         p.enabled = !p.enabled;
         sw.classList.toggle('on', p.enabled);
@@ -1649,9 +1744,29 @@
       ['职业选择 / 地图无法操作', '先尝试切出再切回游戏，检查是否有原生菜单或弹窗未关闭。Home 默认是快速结算，会结束本局返回大赐福，不是确认或开局键；检查按键映射是否误触。仍无响应时记录所在页面和操作过程。', [['Mod 日志', 'openModLogs']]],
       ['传送卡加载 / 复活掉虚空 / 商店异常', '请保留发生问题的日志，说明场地、房主或客机、双方版本和触发操作。此类问题需要对应日志定位，校验文件不保证修复。不要反复触发结算或传送来尝试恢复。', [['Mod 日志', 'openModLogs']]]
     ];
-    cases.forEach(function (item) {
+    var fixes = {
+      log: [['启动器日志', 'openLogs']],
+      mod: [['导出反馈包', 'exportFeedback'], ['Mod 日志', 'openModLogs']],
+      verify: [['启动器日志', 'openLogs'], ['校验并修复文件', 'verify']],
+      update: [['检查更新', 'checkUpdate'], ['启动器日志', 'openLogs']],
+      none: []
+    };
+    var tools = el('div', 'repair-tools');
+    tools.appendChild(el('h3', '', '报错与问题解答'));
+    var search = el('input', 'repair-search');
+    search.type = 'search';
+    search.placeholder = '搜索报错、文件名、现象或原编号';
+    search.setAttribute('aria-label', search.placeholder);
+    var feedback = el('button', 'btn-ghost', '导出反馈包');
+    feedback.onclick = function () { bridge.settings.action('exportFeedback'); };
+    tools.appendChild(search); tools.appendChild(feedback);
+    var filters = el('div', 'repair-filters');
+    tools.appendChild(filters); box.appendChild(tools);
+    var cards = [], group = 0;
+    function add(item, chapter, origin, aliases) {
       var card = el('details', 'repair-card');
-      card.appendChild(el('summary', '', esc(item[0])));
+      if (origin) card.dataset.origin = origin;
+      card.appendChild(el('summary', '', (origin ? '<span class="repair-id">#' + origin + '</span>' : '') + esc(item[0])));
       card.appendChild(el('p', '', esc(item[1])));
       var actions = el('div', 'repair-actions');
       item[2].forEach(function (action) {
@@ -1659,8 +1774,43 @@
         button.addEventListener('click', function () { bridge.settings.action(action[1]); });
         actions.appendChild(button);
       });
-      card.appendChild(actions); box.appendChild(card);
+      if (actions.childElementCount) card.appendChild(actions);
+      box.appendChild(card);
+      cards.push({ card: card, chapter: chapter, keywords: [origin, aliases, item[0], item[1]].join(' ') });
+    }
+    var used = new Set([4]); // 首次加载问题已并入原编号 12
+    window.towerTroubleshooting.forEach(function (row, index) {
+      var item = typeof row[2] === 'number' ? cases[row[2]] : [row[2], row[3], fixes[row[6]]];
+      if (typeof row[2] === 'number') used.add(row[2]);
+      add(item, index < 10 ? 1 : 2, row[0], row[1]);
     });
+    cases.forEach(function (item, index) { if (!used.has(index)) add(item, 3); });
+    var empty = el('p', 'repair-empty', '没有匹配的问题，请尝试文件名或较短的关键词。');
+    box.appendChild(empty);
+    function normalize(text) { return text.toLowerCase().replace(/\s+/g, ''); }
+    function filter() {
+      var term = normalize(search.value).replace(/^#/, '');
+      var byId = /^\d{2}$/.test(term) && cards.some(function (entry) { return entry.card.dataset.origin === term; });
+      var counts = [0,0,0,0];
+      cards.forEach(function (entry) {
+        var hit = !term || (byId ? entry.card.dataset.origin === term :
+          normalize(entry.keywords + ' ' + entry.card.textContent).includes(term));
+        if (hit) { counts[0]++; counts[entry.chapter]++; }
+        entry.card.hidden = !hit || (group !== 0 && group !== entry.chapter);
+      });
+      empty.hidden = counts[group] > 0;
+      Array.from(filters.children).forEach(function (button,i) {
+        button.setAttribute('aria-pressed', String(group === i));
+        button.lastChild.textContent = counts[i];
+      });
+    }
+    ['全部','学习版相关','其他问题','专项修复'].forEach(function (label,i) {
+      var button = el('button', '', label + '<small></small>');
+      button.onclick = function () { group = i; filter(); };
+      filters.appendChild(button);
+    });
+    search.oninput = function () { group = 0; filter(); };
+    filter();
     var link = el('a', 'repair-feedback', '仍未解决？提交问题反馈 ↗');
     link.href = 'https://github.com/tamikip/erdtree-tower/issues';
     box.appendChild(link);
@@ -1756,7 +1906,7 @@
     var g = gameOf(key) || {};
     if (g.installed) {
       if (g.updateTo) {
-        return '新版本 ' + esc(g.updateTo) + ' · <a href="#" data-act="update">立即更新</a>';
+        return '<span>新版本</span> ' + esc(versionText(g.updateTo)) + ' · <a href="#" data-act="update">立即更新</a>';
       }
       return '';
     }
@@ -2416,12 +2566,16 @@
         if (ng) {
           ng.news = ng.news || {};
           if (typeof p.notes === 'string') {
-            var points = window.towerReleaseNotes.summary(p.notes);
-            if (!points.length) points = ['查看本次更新内容'];
-            ng.news[p.tab] = points.map(function (point, index) {
-              return { title: point, date: index === 0 ? p.version || '' : '', action: 'releaseHistory' };
-            });
-          } else ng.news[p.tab] = p.items || [];
+            var id = p.game + '/' + (p.tag || p.version);
+            ng.announcement = p;
+            if (p.offer && ng.installed && ng.updateTo === p.version && !announced.has(id)) {
+              announced.add(id);
+              showAnnouncement(p);
+            }
+          } else {
+            if (p.tab === 'notice') ng.announcement = null;
+            ng.news[p.tab] = p.items || [];
+          }
           if (state.route === 'launcher' && state.game === p.game) renderNews();
         }
         return;
@@ -2448,6 +2602,8 @@
           if (p.version) g.version = p.version;
           if (p.note != null) g.note = p.note;
           g.updateTo = p.updateTo || null;
+          var announcement = document.getElementById('updateAnnouncement');
+          if (announcement && g.announcement && g.updateTo !== g.announcement.version) announcement.close();
           if (state.route === 'launcher' && state.game === p.game) renderLauncher(p.game);
         }
         return;
@@ -2470,6 +2626,11 @@
     /* 设置持久化：启动时就要把存过的值读进 setState。
        否则「限速」「同时下载任务数」这类只在打开设置弹窗后才生效。 */
     initSetState();
+    new MutationObserver(function () {
+      renderNews();
+      var g = gameOf(state.game);
+      if (g && g.announcement && document.querySelector('#updateAnnouncement[open]')) showAnnouncement(g.announcement);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
     loadRuntime();
     applyLocalSettings();
     /* 视口比 1280x720 小时整体等比缩放，避免溢出 */

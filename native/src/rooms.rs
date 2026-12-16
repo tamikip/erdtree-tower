@@ -133,7 +133,6 @@ impl Room {
         for talk in &mut self.talks {talk.suspend()?;}
         Ok(())
     }
-    pub fn set_enemies(&mut self,enemies:&[i32]) {for talk in &mut self.talks {talk.set_enemies(enemies);}}
     pub fn hub(hp: i32, fp: i32) -> Result<Self, String> {
         Self::create(0,NodeKind::Camp,hp,fp,None,true)
     }

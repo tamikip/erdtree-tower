@@ -13,11 +13,19 @@ static LAW_START:Mutex<Option<(Option<u64>,Law,Class,bool)>>=Mutex::new(None);
 /// 客机开局：选完职业后等待房主的苦难律法同步。
 static CLASS_START:Mutex<Option<Class>>=Mutex::new(None);
 static ACTIVE:AtomicBool=AtomicBool::new(false);
+mod slots;
+static SLOT:Mutex<Option<((u32,i32),u8)>>=Mutex::new(None);
+pub fn take_slot(owner:(u32,i32))->Option<u8>{
+    SLOT.lock().ok()?.take().filter(|(id,_)|*id==owner).map(|(_,slot)|slot)
+}
+pub fn journey_slots(owner:(u32,i32)) {
+    show(Screen::Slots(Box::new(slots::Manager::new(owner,crate::hub::journey::active(owner)))));
+}
 enum Screen {Summary{record:Record,gain:Option<Gain>,from_archive:bool,focus:usize,opened:Option<f64>,
     /// 往期最好的一局（不含这一局，先比评级再比评分）：新纪录提示用；从档案打开时为 None
     best:Option<erdtree_tower::score::Score>,cues:Cues},Archive(Box<crate::archive_ui::Archive>),Notice{message:String,opened:Option<f64>,restart:Option<(f64,u64)>},TrialRewards{route:String,items:Vec<u32>,opened:Option<f64>},Seed{input:String,error:String,digit:u8,opened:Option<f64>},Law{screen:crate::law_ui::LawScreen,seed:Option<u64>,record:Option<(u32,String)>,class:Class},
     /// 选择职业；law 为 false 时（客机）选完直接开局
-    Class{screen:crate::class_ui::ClassScreen,seed:Option<u64>,law:bool}}
+    Slots(Box<slots::Manager>),Class{screen:crate::class_ui::ClassScreen,seed:Option<u64>,law:bool}}
 fn show(next:Screen) {
     let Ok(mut screens)=SCREEN.lock() else{return;};
     if screens.iter().any(|s|match (s,&next) {(Screen::Notice{message:a,..},Screen::Notice{message:b,..})=>a==b,(Screen::Seed{..},Screen::Seed{..})|(Screen::Law{..},Screen::Law{..})|(Screen::Class{..},Screen::Class{..})=>true,_=>false}) {return;}
@@ -120,6 +128,7 @@ pub fn draw(ui:&Ui,icon:&mut dyn FnMut(u32)->Option<TextureId>)->bool {
     true
 }
 fn render(ui:&Ui,current:&mut Screen,icon:&mut dyn FnMut(u32)->Option<TextureId>)->bool {
+    if let Screen::Slots(manager)=current{return manager.draw(ui);}
     if let Screen::Summary{record,gain,from_archive,focus,opened,best,cues}=current {
         let opened=opened.get_or_insert(ui.time());let elapsed=ui.time()-*opened;
         // 入场动画中按确认或点一下：直接跳到动画结束（这一帧不算关闭）
@@ -154,6 +163,9 @@ pub fn test_frames(context:&mut hudhook::imgui::Context) {
     SCREEN.lock().unwrap().clear();ACTIVE.store(false,Ordering::Relaxed);
     for size in [[1280.0,720.0],[1920.0,1080.0],[3440.0,1440.0]] {
         context.io_mut().display_size=size;
+        let mut slots=Screen::Slots(Box::new(slots::Manager::new((42,1),10)));
+        render(context.frame(),&mut slots,&mut |_|None);
+        assert!(context.render().total_vtx_count>0);
         for mut screen in [Screen::Notice{message:"爬塔协议版本不匹配：本机 23，对方 22。\n请所有玩家更新同一版爬塔补丁。".into(),opened:None,restart:None},Screen::Summary{record:Record::new(&run,vec![erdtree_tower::journal::Fight{act:1,layer:9,kind:"精英".into(),won:false,enemies:vec!["黑骑士".into()]}],vec![],0),gain:Some(Gain{class:erdtree_tower::Class::Samurai,xp:320,before:4,after:5}),from_archive:false,focus:0,opened:None,best:None,cues:Cues::default()},Screen::TrialRewards{route:"史东薇尔突围".into(),items:vec![1000,1150],opened:None},Screen::TrialRewards{route:"异端魔法师塔·隐形桥".into(),items:vec![],opened:None},Screen::Seed{input:u64::MAX.to_string(),error:String::new(),digit:9,opened:None}] {
             render(context.frame(),&mut screen,&mut |_|None);
             let data=context.render();assert!(data.total_vtx_count>0);

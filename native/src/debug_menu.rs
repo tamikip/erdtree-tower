@@ -210,6 +210,7 @@ pub fn close(){OPEN.store(false,Ordering::Relaxed);}
 pub fn clear_roster(){if let Ok(mut roster)=ROSTER.lock(){*roster=None;}if let Ok(mut bout)=BOUT.lock(){*bout=None;}}
 /// 下一场单人战斗改用指定的敌人，生成时取出
 pub fn take_roster()->Option<Vec<Enemy>> {if !solo(){return None;} ROSTER.lock().ok()?.take()}
+pub fn preview_roster()->Option<String> {if !solo(){return None;} ROSTER.lock().ok()?.as_deref().map(crate::enemies::preview_names)}
 fn pending_roster()->Option<String> {ROSTER.lock().ok()?.as_ref().map(|r|r.iter().map(|e|e.name).collect::<Vec<_>>().join("、"))}
 
 /// 斗蛐蛐实验：下一场生成两只敌人，给它们挂上改阵营的效果（scene-builder bout-patch，9680000+阵营值），

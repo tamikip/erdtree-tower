@@ -10,6 +10,8 @@ name = "erdtree_tower_preview"
 crate-type = ["cdylib"]
 
 [dependencies]
+serde = {version="=1.0.228",features=["derive"]}
+serde_json = "=1.0.149"
 windows = { version = "0.62", features = ["Win32_Graphics_DirectComposition", "Win32_Media_Audio_XAudio2", "Win32_System_Com"] }
 pinyin = { version = "=0.11.0", default-features = false, features = ["plain","heteronym"] }
 erdtree-tower = { path = ".." }

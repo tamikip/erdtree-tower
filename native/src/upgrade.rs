@@ -51,6 +51,7 @@ fn archive(save:&Path)->io::Result<Option<std::path::PathBuf>> {
 }
 
 pub fn prepare(owner:(u32,i32))->io::Result<()> {
+    super::hub::journey::bind(owner)?;
     if let Some(folder)=archive(&super::hub::path(owner,"json"))? {
         super::log(format!("TOWER_UPGRADE 2.6.0 owner={owner:?} backup={}",folder.display()));
         super::suspension::notice("已保留局外养成，旧版旅程已归档，请从大赐福开启新旅程。");

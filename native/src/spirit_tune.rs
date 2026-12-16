@@ -17,7 +17,9 @@ pub fn inventory_peak(data:&PlayerGameData)->u8 {
         .filter_map(|e|spirit_level(0x40000000|e.item_id.param_id())).max().unwrap_or(0)
 }
 fn peak(data:&PlayerGameData)->u8 {
-    let weapon=unsafe {SoloParamRepository::instance()}.map_or(0,|params|(super::smith::effective_peak(data,params)/5) as u8);
+    let weapon=unsafe {SoloParamRepository::instance()}.map_or(0,|params|{
+        erdtree_tower::rewards::spirit_level_from_peak(super::smith::effective_peak(data,params) as u8)
+    });
     PEAK.load(Ordering::Relaxed).max(inventory_peak(data)).max(weapon).min(SPIRIT_MAX)
 }
 fn choices(owned:&[u32],peak:u8)->Vec<Offer> {

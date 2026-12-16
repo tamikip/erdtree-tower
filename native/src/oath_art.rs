@@ -1,10 +1,12 @@
 use std::sync::atomic::{AtomicUsize,Ordering};
 use hudhook::{RenderContext,imgui::{DrawListMut,ImColor32,TextureId}};
-static TEXTURES:[AtomicUsize;5]=[AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX),AtomicUsize::new(usize::MAX)];
+static TEXTURES:[AtomicUsize;ASSETS.len()]=[const {AtomicUsize::new(usize::MAX)};ASSETS.len()];
 fn texture(index:usize)->Option<TextureId> {Some(TEXTURES[index].load(Ordering::Relaxed)).filter(|&id|id!=usize::MAX).map(TextureId::new)}
 /// scene-assets 下的贴图（不含扩展名）与尺寸；职业插画放在 class-art，其余在 oath-art
 /// HansFix 死瞳：第 7 个职业的插画单独一张（class-art/deadeye，512 × 512，和图集里每格一样大）
-pub const ASSETS:[(&str,u32,u32);5]=[("oath-art/cards",1254,1254),("oath-art/background",1672,941),("oath-art/button",2172,724),("class-art/classes",1536,1024),("class-art/deadeye",512,512)];
+pub const ASSETS:[(&str,u32,u32);7]=[("oath-art/cards",1254,1254),("oath-art/background",1672,941),("oath-art/button",2172,724),("class-art/classes",1536,1024),("class-art/deadeye",512,512),
+    ("inscription-art/reliquary",1672,941),("inscription-art/amber",380,363)];
+pub fn reliquary()->Option<(TextureId,TextureId)> { Some((texture(5)?,texture(6)?)) }
 pub fn initialize(renderer:&mut dyn RenderContext) {
     for (index,(name,w,h)) in ASSETS.into_iter().enumerate() {
         TEXTURES[index].store(usize::MAX,Ordering::Relaxed);
@@ -54,7 +56,7 @@ pub fn button_alpha(draw:&DrawListMut<'_>,min:[f32;2],max:[f32;2],light:u8,alpha
     image_alpha(draw,2,min,max,([0.0,0.20],[1.0,0.80]),light,alpha);
 }
 #[cfg(test)]
-pub fn preview(){for (i,t) in TEXTURES.iter().enumerate(){t.store(200000+i,Ordering::Relaxed);}}
+pub fn preview(){for (i,t) in TEXTURES.iter().enumerate(){t.store(if i<5 {200000+i}else{200010+i},Ordering::Relaxed);}}
 #[test]
 fn generated_texture_dimensions_are_valid() {
     for (name,w,h) in ASSETS {

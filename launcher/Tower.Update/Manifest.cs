@@ -20,6 +20,7 @@ namespace Tower.Update
         [JsonPropertyName("updateKind")] public string UpdateKind { get; set; } = "package";
         [JsonPropertyName("tag")] public string Tag { get; set; } = "";
         [JsonPropertyName("notes")] public string Notes { get; set; } = "";
+        [JsonPropertyName("notesEn")] public string NotesEn { get; set; } = "";
         /// <summary>发布通道：空为正式版，"beta" 为抢先测试版（只由 download/beta/ 指针发布，正式版 latest 不指向它）</summary>
         [JsonPropertyName("channel")] public string Channel { get; set; } = "";
         public bool Beta => Channel == Channels.Beta;

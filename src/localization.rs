@@ -287,7 +287,7 @@ mod tests {
     fn every_inscription_text_is_translated() {
         use crate::inscription::{TRAITS,CORES,TraitKind};
         let check=|text:&str|{let en=translate_en(text);assert!(!cjk(&en),"untranslated: {text} -> {en}");};
-        for t in TRAITS {check(t.name);check(t.flavor);check(&t.summary());}
+        for t in TRAITS {check(t.name);check(t.trigger.label());check(&t.summary());}
         for k in TraitKind::ALL {check(k.label());}
         for c in CORES {check(c.name);check(c.category);for lv in 1..=3 {check(&c.effect_at(lv));check(&format!("Lv.1：{}",c.effect_at(lv)));}}
         // 界面上拼出来的句子（与 native/src/inscription_ui.rs 的 format! 一致）

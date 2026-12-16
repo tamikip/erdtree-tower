@@ -16,6 +16,17 @@ public sealed class SaveRecoveryTests : IDisposable
         File.WriteAllText(path, content); return path;
     }
     [Fact]
+    public void RecoveryIsBoundToTheChosenJourneySlot()
+    {
+        var original=Save();
+        var folder=Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(original)!,"journey-slots","10"));
+        var selected=Path.Combine(folder.FullName,Path.GetFileName(original));
+        File.Copy(original,selected);
+        SaveRecovery.Prepare(root,selected,()=>false);
+        Assert.True(File.Exists(Path.ChangeExtension(selected,"paused")));
+        Assert.False(File.Exists(Path.ChangeExtension(original,"paused")));
+    }
+    [Fact]
     public void CreatesOwnerBoundSnapshotAfterBackupWithoutChangingOriginal()
     {
         var path = Save();

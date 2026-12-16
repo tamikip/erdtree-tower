@@ -100,6 +100,8 @@ struct Steam {
 pub struct EventSync {
     pub star_requests:std::collections::VecDeque<erdtree_tower::party_game::StarBurst>,
     pub star_seen:std::collections::HashMap<u64,u32>,
+    pub plague_requests:std::collections::VecDeque<erdtree_tower::party_game::PlagueHit>,
+    pub plague_seen:std::collections::HashMap<u64,u32>,
     pub shop_departure:Option<super::runtime::ShopDeparture>,
     pub dance:Option<erdtree_tower::dance_party::Report>,
     pub dance_prepare:Option<(u8,Vec<u64>)>,
@@ -756,7 +758,7 @@ impl Link {
         if self.event.forced_skip.is_some()&&!matches!(order,Order::SkipNode{..}|Order::Enter{..}|Order::BossTest{..}|Order::EventTest{..}|Order::NewRun{..}|Order::Votes{..}|Order::Law{..}|Order::Stop(_)|Order::Titles(_)) {return Ok(false);}
         if let Order::Titles(list)=order {if !self.host(){self.titles=list.iter().take(erdtree_tower::party_roster::MAX_PLAYERS).copied().collect();}return Ok(false);}
         if let Order::FrostShackles{epoch,remaining}=order {
-            if !self.host()&&*epoch==self.epoch&&remaining.len()<=64&&remaining.iter().all(|(_,ms)|*ms<=10000) {
+            if !self.host()&&*epoch==self.epoch&&remaining.len()<=64&&remaining.iter().all(|(_,ms)|u128::from(*ms)<=super::frost_shackle::DURATION.as_millis()) {
                 let now=Instant::now();self.event.frost_shackles=remaining.iter().map(|(slot,ms)|(*slot,now+Duration::from_millis(u64::from(*ms)))).collect();
             }
             return Ok(false);
@@ -1011,6 +1013,9 @@ impl Link {
             if let Some(run)=run {
                 let mut report=Report::new(run,self.epoch,self.arrived,self.bound,alive);
                 report.dance=self.event.dance;
+                if !self.host() && matches!(run.phase,erdtree_tower::Phase::Combat{..}) {
+                    report.plague_hits=self.event.plague_requests.iter().copied().collect();
+                }
                 if !self.host() && matches!(run.class,erdtree_tower::Class::Astrologer|erdtree_tower::Class::DeadEye) && matches!(run.phase,erdtree_tower::Phase::Combat{..}) {
                     report.star_bursts=self.event.star_requests.iter().copied().collect();
                 }
@@ -1366,12 +1371,12 @@ mod tests {
     fn frost_shackles_sync_without_local_ownership_and_clear_on_new_room() {
         use super::*;
         let (mut guest,_,_)=test_link(2);let epoch=guest.epoch;
-        guest.accept(&Order::FrostShackles{epoch,remaining:vec![(2,10000)]}).unwrap();
+        guest.accept(&Order::FrostShackles{epoch,remaining:vec![(2,3000)]}).unwrap();
         assert_eq!(guest.event.frost_shackles.len(),1);
         assert_eq!(guest.event.frost_shackles[0].0,2);
         guest.accept(&Order::FrostShackles{epoch:epoch+1,remaining:vec![]}).unwrap();
         assert_eq!(guest.event.frost_shackles.len(),1);
-        guest.accept(&Order::FrostShackles{epoch,remaining:vec![(3,10001)]}).unwrap();
+        guest.accept(&Order::FrostShackles{epoch,remaining:vec![(3,3001)]}).unwrap();
         assert_eq!(guest.event.frost_shackles[0].0,2);
         guest.accept(&Order::FrostShackles{epoch,remaining:vec![]}).unwrap();
         assert!(guest.event.frost_shackles.is_empty());

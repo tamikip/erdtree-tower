@@ -11,7 +11,8 @@ namespace Tower.Launcher
         public static string[] Folders(string root) => new[] { root,
             Path.Combine(root, "seamless-entry", "runtime"),
             Path.Combine(root, "seamless-entry", "onlinefix-runtime"),
-            Path.Combine(root, "seamless-entry", "party-runtime") }.Select(Path.GetFullPath).ToArray();
+            Path.Combine(root, "seamless-entry", "party-runtime"),
+            Path.Combine(root, "seamless-entry", "onlinefix-party-runtime") }.Select(Path.GetFullPath).ToArray();
 
         static void Regular(string path)
         {
@@ -25,7 +26,9 @@ namespace Tower.Launcher
         {
             root = Path.GetFullPath(root); selected = Path.GetFullPath(selected);
             var folder = Path.GetDirectoryName(selected)!;
-            if (!Folders(root).Contains(folder, StringComparer.OrdinalIgnoreCase))
+            var folders = Folders(root);
+            var slots = folders.Skip(1).SelectMany(dir => Enumerable.Range(2,9).Select(n => Path.Combine(dir,"journey-slots",n.ToString())));
+            if (!folders.Concat(slots).Contains(folder, StringComparer.OrdinalIgnoreCase))
                 throw new IOException("请选择当前整合包内的角色记录。");
             var match = Regex.Match(Path.GetFileName(selected), @"^tower-(\d+)-(\d+)\.json$");
             if (!match.Success || !int.TryParse(match.Groups[1].Value, out var slot) || slot > 9 ||

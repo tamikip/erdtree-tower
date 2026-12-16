@@ -45,10 +45,47 @@ pub struct LinkState {
     pub resume:Option<Point>,pub resume_ready:bool,
 }
 #[derive(Default)]
-pub struct Flow {pub requested:bool,pub prepared:Option<Run>,pub returning:bool,pub leave:bool,pub committed:Option<Instant>}
-fn atomic_write(path:&Path,text:&str)->Result<(),String> {
+pub struct Flow {
+    pub requested:bool,pub prepared:Option<Run>,pub returning:bool,pub leave:bool,pub committed:Option<Instant>,
+    summons:Option<(bool,Instant)>,
+    dismiss_sent:bool,
+}
+
+#[derive(Debug,PartialEq,Eq)]
+pub enum SummonStep {Wait,Dismiss,Ready}
+
+impl Flow {
+    pub fn reset_summons(&mut self) {
+        self.summons=None;
+        self.dismiss_sent=false;
+    }
+
+    // 召唤组刚创建或刚移除时，角色和动画仍可能在更新。
+    pub fn summon_step(&mut self,now:Instant,loading:bool,groups:bool)->SummonStep {
+        if loading {
+            self.reset_summons();
+            return SummonStep::Wait;
+        }
+        if self.summons.is_none_or(|(previous,_)|previous!=groups) {
+            self.summons=Some((groups,now));
+            self.dismiss_sent=false;
+            return SummonStep::Wait;
+        }
+        if self.dismiss_sent || self.summons.is_some_and(|(_,since)|now.duration_since(since)<std::time::Duration::from_millis(300)) {
+            return SummonStep::Wait;
+        }
+        if groups {
+            self.dismiss_sent=true;
+            return SummonStep::Dismiss;
+        }
+        SummonStep::Ready
+    }
+}
+pub(crate) fn atomic_write(path:&Path,text:&str)->Result<(),String> {
     use std::io::Write;
-    let tmp=path.with_extension("pause-tmp");
+    let tmp=path.with_extension(match path.extension().and_then(|e|e.to_str()){
+        Some("journey")=>"journey-tmp",Some("kit")=>"kit-tmp",_=>"pause-tmp",
+    });
     let mut file=std::fs::File::create(&tmp).map_err(|e|e.to_string())?;
     file.write_all(text.as_bytes()).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;drop(file);
     std::fs::rename(tmp,path).map_err(|e|e.to_string())
@@ -152,6 +189,24 @@ pub fn draw(ui:&hudhook::imgui::Ui,view:Option<&super::runtime::View>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn suspend_waits_for_spawning_then_native_retirement_and_a_quiet_window() {
+        use SummonStep::*;
+        let start=Instant::now();
+        let mut flow=Flow::default();
+        let mut step=|ms,loading,groups|flow.summon_step(start+std::time::Duration::from_millis(ms),loading,groups);
+        assert_eq!(step(0,true,true),Wait);
+        assert_eq!(step(15,false,true),Wait);
+        assert_eq!(step(16,true,false),Wait);
+        assert_eq!(step(100,false,true),Wait);
+        assert_eq!(step(500,false,true),Dismiss);
+        assert_eq!(step(4500,false,true),Wait);
+        assert_eq!(step(4501,false,false),Wait);
+        assert_eq!(step(4520,false,true),Wait);
+        assert_eq!(step(4900,false,true),Dismiss);
+        assert_eq!(step(5000,false,false),Wait);
+        assert_eq!(step(5400,false,false),Ready);
+    }
     #[test]
     fn suspension_disk_roundtrip_preserves_backup_and_rejects_corruption() {
         let dir=std::env::temp_dir().join(format!("tower-pause-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

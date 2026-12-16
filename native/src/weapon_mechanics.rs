@@ -236,8 +236,44 @@ fn ailment(repo: Option<&SoloParamRepository>, id: i32) -> Option<Ailment> {
     }
 }
 
-/// 战斗观察（房主与队员都调）：我的命中触发渴血回血、瘟疫爆发、惊醒、积蓄；扣敌人血只在房主（`authority`）上做
-pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], authority: bool) {
+fn plague_damage(tier:u8,boss:bool,max_hp:i32,remaining:i32,ailments:&[Ailment])->i32 {
+    let (poison,rot)=weapon_rolls::plague_burst_percent(tier);
+    let percent=if ailments.contains(&Ailment::Rot) {rot}
+        else if ailments.contains(&Ailment::Poison) {poison}
+        else {return 0};
+    let bonus=(max_hp as f32*percent/if boss {200.0}else{100.0}) as i32;
+    remaining.saturating_add(bonus.max(1))
+}
+
+/// 单机、房主共用同一结算，客机不扣血、不移除异常。
+pub fn detonate(chr:&mut ChrIns,tier:u8,boss:bool) {
+    let max=chr.modules.data.max_hp;
+    if max<=0 || chr.modules.data.hp<=0 || chr.chr_flags1c5.death_flag() || chr.chr_flags1c5.is_invincible() {return;}
+    let Ok(repo)=(unsafe {SoloParamRepository::instance()}) else{return};
+    let mut ids=Vec::new();
+    let mut kinds=Vec::new();
+    let mut remaining=0i32;
+    for entry in chr.special_effect.entries() {
+        let id=entry.param_id;
+        let Some(kind)=ailment(Some(repo),id) else {continue};
+        if kind==Ailment::Sleep || ids.contains(&id) {continue;}
+        let Some(row)=repo.get::<SpEffectParam>(id as u32) else {continue};
+        let timer=entry.removal_timer;
+        let left=if timer.is_finite() && timer>=0.0 {timer}else{row.effect_endurance()};
+        remaining=remaining.saturating_add(weapon_rolls::ailment_remaining_damage(
+            max,left,row.motion_interval(),row.change_hp_rate(),row.change_hp_point()));
+        ids.push(id);
+        kinds.push(kind);
+    }
+    let damage=plague_damage(tier,boss,max,remaining,&kinds);
+    if damage==0 {return;}
+    for id in ids {chr.remove_speffect(id);}
+    chr.modules.data.hp=chr.modules.data.hp.saturating_sub(damage).max(0);
+    super::log(format!("WEAPON_MECHANIC plague burst damage={damage} remaining_dot={remaining} bonus={} max_hp={max} boss={boss}",damage-remaining));
+}
+
+/// 客机只上报本人的命中；是否能引爆以及引爆的异常由房主判定。
+pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut plague_hit:impl FnMut(&mut ChrIns,u8,u8)) {
     let Some(player) = world.main_player.as_ref() else { return };
     let me = player.chr_ins.field_ins_handle;
     let tier = |kind| super::dark_mechanics::weapon_trait_tier(player, kind);
@@ -252,7 +288,7 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
     let mut heal = 0i32;
     with(|s| {
         let mut seen = Vec::new();
-        for &(handle, rank, _) in foes {
+        for &(handle, _, slot) in foes {
             let Some(chr) = world.chr_ins_by_handle_mut(&handle) else { continue };
             let addr = chr as *const ChrIns as usize;
             let (hp, max_hp) = (chr.modules.data.hp, chr.modules.data.max_hp);
@@ -283,7 +319,6 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
                 continue;
             }
             foe.hit_at = Some(now);
-            let boss = rank >= 2;
 
             if let Some(t) = thirst
                 && s.thirst_until.is_some_and(|u| now < u)
@@ -291,51 +326,19 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
                 heal += (player_max as f32 * weapon_rolls::thirst_percent(t) / 100.0).max(1.0) as i32;
             }
 
-            let ailments: Vec<(i32, Ailment, f32)> = chr
-                .special_effect
-                .entries()
-                .filter_map(|e| ailment(repo, e.param_id).map(|a| (e.param_id, a, e.removal_timer)))
-                .collect();
-            let mut buildups: Vec<u32> = Vec::new();
-
-            // 瘟疫爆发：引爆中毒 / 腐败——剩余的持续伤害一次结清，再追加最大血量百分比（追加部分首领减半）
-            if let Some(t) = plague {
-                let (poison, rot) = weapon_rolls::plague_burst_percent(t);
-                let percent = ailments.iter().map(|(_, a, _)| match a {
-                    Ailment::Poison => poison,
-                    Ailment::Rot => rot,
-                    Ailment::Sleep => 0.0,
-                }).fold(0.0f32, f32::max);
-                if percent > 0.0 {
-                    let mut remaining = 0i32;
-                    for (id, a, timer) in &ailments {
-                        if *a == Ailment::Sleep {
-                            continue;
-                        }
-                        if let Some(row) = repo.and_then(|p| p.get::<SpEffectParam>(*id as u32)) {
-                            // removal_timer 是剩余秒数；读不到（非有限值）时按整段持续时间算
-                            let left = if timer.is_finite() && *timer >= 0.0 { *timer } else { row.effect_endurance() };
-                            remaining = remaining.saturating_add(weapon_rolls::ailment_remaining_damage(
-                                max_hp, left, row.motion_interval(), row.change_hp_rate(), row.change_hp_point()));
-                        }
-                        chr.remove_speffect(*id);
-                    }
-                    let bonus_percent = if boss { percent / 2.0 } else { percent };
-                    let damage = remaining.saturating_add(((max_hp as f32 * bonus_percent / 100.0) as i32).max(1));
-                    if authority {
-                        chr.modules.data.hp = (chr.modules.data.hp - damage).max(0);
-                        foe.hp = chr.modules.data.hp;
-                    }
-                    super::log(format!("WEAPON_MECHANIC plague burst damage={damage} remaining_dot={remaining} bonus={bonus_percent}% max_hp={max_hp} boss={boss}"));
-                }
+            if let Some(tier) = plague {
+                plague_hit(chr,slot,tier);
+                foe.hp=chr.modules.data.hp;
+                if foe.hp<=0 {continue;}
             }
+            let mut buildups: Vec<u32> = Vec::new();
             // 惊醒：叫醒睡着的敌人并附加随机异常
-            if awaken.is_some() && ailments.iter().any(|(_, a, _)| *a == Ailment::Sleep) {
-                for (id, a, _) in &ailments {
-                    if *a == Ailment::Sleep {
-                        chr.remove_speffect(*id);
-                    }
-                }
+            let sleeps:Vec<_>=if awaken.is_some() {
+                chr.special_effect.entries().filter(|e|ailment(repo,e.param_id)==Some(Ailment::Sleep))
+                    .map(|e|e.param_id).collect()
+            } else {Vec::new()};
+            if !sleeps.is_empty() {
+                for id in sleeps {chr.remove_speffect(id);}
                 let status = s.random_status(false);
                 buildups.extend(weapon_rolls::buildup_row(status, AWAKEN_BUILDUP));
                 super::log(format!("WEAPON_MECHANIC awaken -> {status:?}"));
@@ -371,6 +374,15 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
 mod tests {
     use erdtree_tower::weapon_rolls::{self, HitStatus, BUILDUP_AMOUNTS};
 
+    #[test]
+    fn plague_only_halves_the_extra_damage_against_bosses() {
+        use super::{Ailment::*,plague_damage};
+        assert_eq!(plague_damage(3,false,10000,800,&[Poison]),1400);
+        assert_eq!(plague_damage(3,true,10000,800,&[Poison]),1100);
+        assert_eq!(plague_damage(3,true,10000,800,&[Rot]),1250);
+        assert_eq!(plague_damage(3,false,10000,800,&[Poison,Rot]),1700);
+        assert_eq!(plague_damage(3,false,10000,0,&[Sleep]),0);
+    }
     #[test]
     fn row_ids_match_the_generated_manifest() {
         let manifest = include_str!("../../scene-assets/weapon-mechanic-rows.tsv");

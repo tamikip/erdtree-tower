@@ -131,17 +131,6 @@ pub fn prepare_warp(world:&mut WorldChrMan,reason:&str) {
     let manager: *mut u8 = std::ptr::from_mut(&mut *world.summon_buddy_manager).cast();
     unsafe {dismissal::clear_local_now(manager,owner,REPLACE_ORIGINAL.load(Ordering::Acquire));}
 }
-/// F6 暂退请求时自动遣返场上本机骨灰，避免 `has_local_groups` 一直阻塞暂退。
-pub fn dismiss_local_for_suspend(world:&mut WorldChrMan)->bool {
-    if !has_local_groups(world) {return false;}
-    world.summon_buddy_manager.disappear_requested=true;
-    if REPLACE_READY.load(Ordering::Acquire)
-        &&let Some(owner)=world.main_player.as_ref().map(|p|unsafe {p.player_game_data.as_ref()}.character_event_id as i32) {
-        let manager:*mut u8=std::ptr::from_mut(&mut *world.summon_buddy_manager).cast();
-        unsafe {dismissal::clear_local_now(manager,owner,REPLACE_ORIGINAL.load(Ordering::Acquire));}
-    }
-    true
-}
 fn reset_twin() {
     TWIN_ARMED.store(false,Ordering::Release);
     CAP_NOTICED.store(false,Ordering::Release);

@@ -1,6 +1,47 @@
 use erdtree_tower::{Class,Run,legacy::Legacy,weapon_training::{Training,Preference,pick}};
 
 #[test]
+fn class_overrides_preserve_old_defaults_and_running_snapshot() {
+    let mut data=Legacy::decode(r#"{"training":{"selected":9,"level":3}}"#);
+    let mut run=Run::new(42,Class::Hero);
+    run.weapon_preferences=data.training.preferences_for(run.class);
+    assert_eq!(run.weapon_preferences,vec![Preference{kind:9,level:3}]);
+    data.training.toggle_for(Class::Hero,9).unwrap();
+    let saved=Legacy::decode(&data.encode());
+    assert!(saved.training.preferences_for(Class::Hero).is_empty());
+    assert_eq!(saved.training.preferences_for(Class::Samurai),run.weapon_preferences);
+    assert_eq!(saved.training.spent(),650);
+}
+
+#[test]
+fn stale_class_rows_do_not_reset_shared_training() {
+    let data=Legacy::decode(r#"{"training":{"levels":[{"kind":9,"level":2}],"enabled":[9],
+        "by_class":[["Removed",[9]],["Hero",[]],["Hero",[9]],["Samurai",[9,9,99]]]}}"#);
+    assert_eq!(data.training.spent(),300);
+    assert!(data.training.enabled_for(Class::Hero).is_empty());
+    assert_eq!(data.training.enabled_for(Class::Samurai),&[9]);
+    assert_eq!(data.training.preferences_for(Class::Astrologer),vec![Preference{kind:9,level:2}]);
+}
+
+#[test]
+fn training_is_shared_but_auto_enable_is_local() {
+    let mut data=Legacy::default();
+    data.get_mut(Class::Hero).xp=300;
+    data.upgrade_training_for(Class::Astrologer,33).unwrap();
+    assert!(data.training.preferences_for(Class::Hero).is_empty());
+    data.training.toggle_for(Class::Hero,33).unwrap();
+    data.upgrade_training_for(Class::Astrologer,33).unwrap();
+    for class in [Class::Hero,Class::Astrologer] {
+        assert_eq!(data.training.preferences_for(class),vec![Preference{kind:33,level:2}]);
+    }
+    assert_eq!(data.training_balance(),0);
+    let saved=Legacy::decode(&data.encode());
+    assert!(data.upgrade_training_for(Class::Samurai,33).is_err());
+    assert!(data.training.toggle_for(Class::Samurai,9).is_err());
+    assert_eq!(data,saved);
+}
+
+#[test]
 fn training_spends_points_without_removing_class_experience() {
     let mut legacy=Legacy::default();
     legacy.get_mut(Class::Hero).xp=300;

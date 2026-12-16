@@ -1,6 +1,6 @@
 //! HansFix 试验：星辉术士新天赋（替换原来的「进入战斗回一半专注；魔力伤害 +15%」）
 //! 交替魔法命中叠层增伤。
-//!    打满上限（用过的不同法术数 × 3）的那一发，它的每一次伤害判定都在敌人身上引发海摩大炮的爆炸，伤害为那一下的 2 倍（BURST_FACTOR）。
+//!    打满上限（用过的不同法术数 × 3）的那一发，每次命中按当次伤害追加海摩大炮爆炸。
 //!    叠层期间身上有魔法之境的蓝色上升线条；屏幕左上（图标栏下方一行）显示「图标 当前层/上限」。
 //!    命中识别：生成弹体时（作者 star_stream 的钩子）记下施法者与魔法；敌人掉血时，0.7 秒内落在 6 米内的自己的弹体算命中。
 use std::sync::Mutex;
@@ -69,16 +69,18 @@ pub fn debug_tick(world:&mut WorldChrMan) {
 }
 /// 海摩大炮的飞行弹体：在敌人头顶朝下发射，立刻命中，播放原版命中特效并分裂出爆炸弹体
 const HAIMA_SHOT:i32=10408000;
-/// 爆炸伤害 = 最后一发法术伤害 × BURST_FACTOR
-const BURST_FACTOR:i32=2;
+const BURST_PERCENT:i32=150;
+fn burst_bonus(damage:i32)->i32 {
+    (i64::from(damage)*i64::from(BURST_PERCENT)/100).clamp(0,i64::from(i32::MAX)) as i32
+}
 
 /// 原版「只对魔法有效」的增伤护符行，叠层增伤从它复制（保留攻击类型过滤）
 const SORCERY_TEMPLATE:u32=330010;
 /// 海摩大炮命中时的爆炸弹体（原版；塔里的魔法用的是 8000xxxx 的复制行，这一行没人用）
 const HAIMA_BURST:i32=10408001;
-/// 第 1、2 层每层 ×1.20；第 k 层（k≥3）×(1.05 + 0.15 × 0.85^(k-2))，越往后越接近 ×1.05
-const FIRST_LAYERS:f32=1.2;
-const LAYER_FLOOR:f32=1.05;
+/// 前两层每层 +15%，之后逐层衰减至 +4%，再按高层阈值折算。
+const FIRST_LAYERS:f32=1.15;
+const LAYER_FLOOR:f32=1.04;
 const LAYER_DECAY:f32=0.85;
 /// 诊断日志（弹体、漏认、增伤核对、爆炸坐标）；测试时改成 true
 const DIAG:bool=false;
@@ -149,7 +151,7 @@ impl Cycle {
 /// 软上限：第 31–48 层每层的加成减半，第 49 层起只剩四分之一；总倍率硬封顶防止无尽/联机单发溢出失效
 const SOFT_CAP:u32=30;
 const HARD_CAP:u32=48;
-const MAX_MULTIPLIER:f32=8.0;
+const MAX_MULTIPLIER:f32=6.0;
 pub fn layer_factor(layer:u32)->f32 {
     let base=if layer<=2 {FIRST_LAYERS}else{LAYER_FLOOR+(FIRST_LAYERS-LAYER_FLOOR)*LAYER_DECAY.powi(layer as i32-2)};
     let scale=if layer>HARD_CAP {0.25}else if layer>SOFT_CAP {0.5}else{1.0};
@@ -175,6 +177,10 @@ struct Combat {cycle:Cycle,live:Vec<Live>,hp:Vec<(FieldInsHandle,i32)>,counted:V
     row:Option<i32>,verify:Option<(i32,u32)>,applied_at:Option<Instant>,lost_since:Option<Instant>,burst_check:Option<(FieldInsHandle,i32,Instant)>,}
 /// 叠层显示：高 32 位为当前层数，低 32 位为上限
 static HUD:AtomicU64=AtomicU64::new(0);
+pub(crate) fn layers_and_cap()->(u32,u32) {
+    let bits=HUD.load(Ordering::Relaxed);
+    ((bits>>32) as u32,bits as u32)
+}
 fn publish_hud(layers:u32,cap:u32) {HUD.store((u64::from(layers)<<32)|u64::from(cap),Ordering::Relaxed);}
 static RUN_SEED:Mutex<Option<u64>>=Mutex::new(None);
 /// 叠层存盘：退出游戏、读档继续同一局（包括进入下一大层）时接着用。按存档槽、角色分开（和其它存档一样用 hub::path），一行「种子 叠层」；
@@ -247,7 +253,7 @@ static TEMPLATE:Mutex<Option<[u8;0x110]>>=Mutex::new(None);
 
 fn handle_bits(handle:&FieldInsHandle)->u64 {unsafe {std::ptr::read_unaligned((handle as *const FieldInsHandle).cast::<u64>())}}
 /// 物品编号是不是魔法（含品质变体），是则返回基础编号
-fn sorcery(goods:i32)->Option<u32> {
+pub(crate) fn sorcery(goods:i32)->Option<u32> {
     if goods<=0 {return None;}
     let base=erdtree_tower::spell_affixes::base(0x40000000|goods as u32);
     if erdtree_tower::rewards::lookup(base).is_some_and(|i|i.kind==erdtree_tower::rewards::ItemKind::Sorcery) {return Some(base);}
@@ -465,7 +471,7 @@ pub fn draw_hud(ui:&hudhook::imgui::Ui,icon:&mut dyn FnMut(u32)->Option<hudhook:
 /// 爆炸伤害直接扣在敌人的生命上，并同步记下的生命值：这一下不会被当成新的伤害判定（不会一帧接一帧地自己引爆）
 fn apply_burst(world:&mut WorldChrMan,combat:&mut Combat,handle:FieldInsHandle,damage:i32,now:Instant,
     forward:&mut Option<&mut dyn FnMut(FieldInsHandle,i32)>) {
-    let amount=damage.saturating_mul(BURST_FACTOR);
+    let amount=burst_bonus(damage);
     if let Some(chr)=world.chr_ins_by_handle_mut(&handle){burst_fx(chr);}
     if UNSYNCED.load(Ordering::Relaxed) {
         // 只出特效（见 fight_unsynced）
@@ -687,7 +693,7 @@ mod tests {
         assert!((layer_factor(31)-1.0)*2.0-(layer_factor(30)-1.0)<0.01);
         assert!((layer_factor(31)-1.0-(LAYER_FLOOR+(FIRST_LAYERS-LAYER_FLOOR)*LAYER_DECAY.powi(29)-1.0)*0.5).abs()<1e-6);
         assert!((layer_factor(49)-1.0-(LAYER_FLOOR+(FIRST_LAYERS-LAYER_FLOOR)*LAYER_DECAY.powi(47)-1.0)*0.25).abs()<1e-6);
-        for (layers,expected) in [(0,1.0),(1,FIRST_LAYERS),(30,8.0),(48,8.0),(60,8.0)] {
+        for (layers,expected) in [(0,1.0),(1,FIRST_LAYERS),(30,6.0),(48,6.0),(60,6.0)] {
             assert!((multiplier(layers)-expected).abs()<0.05,"{layers}: {}",multiplier(layers));
         }
     }
@@ -766,12 +772,18 @@ mod tests {
     #[test]
     fn multiplier_compounds() {
         assert_eq!(multiplier(0),1.0);
-        assert!((multiplier(1)-1.2).abs()<0.0001);
-        assert!((multiplier(2)-1.44).abs()<0.0001);
-        assert!((layer_factor(3)-1.1775).abs()<0.0001);
-        // 模拟表：5 层 2.24，8 层 3.13，11 层 4.06，14 层 5.05
-        for (layers,expected) in [(5,2.24),(8,3.13),(11,4.06),(14,5.05)] {assert!((multiplier(layers)-expected).abs()<0.01,"{layers}: {}",multiplier(layers));}
-        assert!((2..80).all(|k|layer_factor(k+1)<=layer_factor(k))&&layer_factor(60)>1.012&&layer_factor(60)<1.013,"soft cap: 49+ keeps a quarter of the 1.05 floor");
+        assert!((multiplier(1)-1.15).abs()<0.0001);
+        assert!((multiplier(2)-1.3225).abs()<0.0001);
+        assert!((layer_factor(3)-1.1335).abs()<0.0001);
+        for (layers,expected) in [(5,1.8586),(8,2.4018),(11,2.9442),(14,3.4924)] {assert!((multiplier(layers)-expected).abs()<0.001,"{layers}: {}",multiplier(layers));}
+        assert!((2..80).all(|k|layer_factor(k+1)<=layer_factor(k))&&(layer_factor(60)-1.01).abs()<0.0001);
         assert_eq!(multiplier(200),MAX_MULTIPLIER,"hard cap prevents endless/coop damage overflow");
+    }
+    #[test]
+    fn burst_bonus_scales_each_hit_and_saturates_after_scaling() {
+        assert_eq!(burst_bonus(1000),1500);
+        assert_eq!(burst_bonus(101),151);
+        assert_eq!(burst_bonus(0),0);
+        assert_eq!(burst_bonus(i32::MAX),i32::MAX);
     }
 }

@@ -300,12 +300,6 @@ html:is([lang="en-US"], [lang="zh-TW"]) #bgTitle[src] + .localized-tower-title {
   transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
 
-.winctl button img {
-  width: auto;
-  height: auto;
-  display: block;
-}
-
 .winctl button svg {
   width: 18px;
   height: 18px;

@@ -83,6 +83,9 @@ def build(stage, version, output, previous=None, notes='', display_version='', l
             blobs[sha] = {'tag': tag, 'asset': pack.name, 'offset': offset, 'length': len(payload), 'method': method, 'size': entry['size']}
             offset += len(payload)
     pack_bytes = pack.read_bytes()
+    # A bilingual Markdown release keeps the default notes readable by older launchers.
+    parts = re.split(r'(?im)^#{1,3}[ \t]+English[ \t]*\r?$', notes, maxsplit=1)
+    bilingual = len(parts) == 2 and parts[0].strip() and parts[1].strip()
     manifest = {
         'schema': SCHEMA,
         'version': int(version),
@@ -90,7 +93,8 @@ def build(stage, version, output, previous=None, notes='', display_version='', l
         'launcherVersion': launcher_version,
         'updateKind': 'package',
         'tag': tag,
-        'notes': notes,
+        'notes': parts[0].rstrip() if bilingual else notes,
+        **({'notesEn': parts[1].strip()} if bilingual else {}),
         **({'channel': channel} if channel else {}),
         'files': [{'path': e['path'], 'size': e['size'], 'sha256': e['sha256']} for e in files],
         'blobs': dict(sorted(blobs.items())),

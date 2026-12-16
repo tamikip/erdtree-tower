@@ -6,15 +6,15 @@ static class ShopEmberReceipts {
         ("zhocn",9900042)=>("余烬：卡利亚剑阵","普攻命中敌人时\n回复 5% 最大专注（至少 4 点）\n30% 概率召唤卡利亚剑阵\n冷却 12 秒"),
         ("zhocn",9900043)=>("余烬：重咏之威","施放魔法或祷告时\n基础消耗每有 1 点专注\n伤害提高 1.5%"),
         ("zhocn",9900044)=>("余烬：狩猎印记","弓弩命中同一目标 4 次标记猎物\n持续 12 秒，猎物受伤 +30%\n击杀被标记目标回复 15% 生命\n与 20% 专注"),
-        ("zhocn",9900045)=>("余烬：百毒淬羽","弓弩命中随机附加 40 点异常\n目标每存在 1 种异常状态\n弓弩伤害 +15%"),
+        ("zhocn",9900045)=>("余烬：百毒淬羽","弓弩命中随机附加 25 点异常\n目标每存在 1 种异常状态\n弓弩伤害 +15%"),
         ("zhotw",9900042)=>("餘燼：卡利亞劍陣","普攻命中敵人時\n回覆 5% 最大專注（至少 4 點）\n30% 機率召喚卡利亞劍陣\n冷卻 12 秒"),
         ("zhotw",9900043)=>("餘燼：重詠之威","施放魔法或禱告時\n基礎消耗每有 1 點專注\n傷害提高 1.5%"),
         ("zhotw",9900044)=>("餘燼：狩獵印記","弓弩命中同一目標 4 次標記獵物\n持續 12 秒，獵物受傷 +30%\n擊殺被標記目標回覆 15% 生命\n與 20% 專注"),
-        ("zhotw",9900045)=>("餘燼：百毒淬羽","弓弩命中隨機附加 40 點異常\n目標每存在 1 種異常狀態\n弓弩傷害 +15%"),
+        ("zhotw",9900045)=>("餘燼：百毒淬羽","弓弩命中隨機附加 25 點異常\n目標每存在 1 種異常狀態\n弓弩傷害 +15%"),
         ("engus",9900042)=>("Ember: Carian Phalanx","On light melee hit:\nrestore 5% max FP (min 4),\n30% chance to summon Carian Phalanx\n(12s cooldown)."),
         ("engus",9900043)=>("Ember: Weight of Casting","Sorceries and incantations gain\n+1.5% damage per 1 base FP cost."),
         ("engus",9900044)=>("Ember: Hunter's Mark","4 bow/crossbow hits on the same target\nmark it as Prey for 12s (+30% damage taken).\nKilling a marked target restores\n15% max HP and 20% max FP."),
-        ("engus",9900045)=>("Ember: Venomed Fletching","Bow/crossbow hits randomly inflict 40 buildup;\ngain +15% bow/crossbow damage per active\nailment on the target."),
+        ("engus",9900045)=>("Ember: Venomed Fletching","Bow/crossbow hits randomly inflict 25 buildup;\ngain +15% bow/crossbow damage per active\nailment on the target."),
         _=>throw new ArgumentOutOfRangeException(nameof(id)),
     };
 

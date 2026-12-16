@@ -39,6 +39,7 @@ mod starsurge;
 mod stance_trace;
 mod stance_floor;
 mod retry_rescue;
+mod bridge_rescue;
 mod options;
 mod gpu_engine;
 mod overlay_gpu;
@@ -817,6 +818,10 @@ impl ImguiRenderLoop for TowerPreview {
                         })
                         .unwrap_or_default();
                     if run.contract.as_ref().is_some_and(|c|c.selection_pending()) {
+                        if !view.ready {
+                            draw_top_status_banner(ui,top_y,&view.status,1.0);
+                            return;
+                        }
                         menu_input.show();
                         self.rewards.draw_contract(ui,run,view);
                     } else if run.contract_pending()||matches!(run.phase,Phase::Reward{..}) {

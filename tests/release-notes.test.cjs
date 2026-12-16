@@ -2,6 +2,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const notes = require('../launcher/ui/js/release-notes.js');
 
+test('localizes the announcement and supports older bullet lists', () => {
+  const body = '更新内容\n• 修复商店\n• 新职业\n\n## English\n- Shop fix\n- New class';
+  assert.deepEqual(notes.summary(notes.select(body, '', 'zh-CN')), ['修复商店','新职业']);
+  assert.deepEqual(notes.summary(notes.select(body, '', 'en-US')), ['Shop fix','New class']);
+  assert.equal(notes.select(body, '- Latest', 'en-US'), '- Latest');
+  assert.equal(notes.select('只有原文', '', 'en-US'), '只有原文');
+  assert.match(notes.select('## English\n- English only', '', 'zh-TW'), /English only/);
+});
+
 test('renders player changes as Markdown and removes developer sections', () => {
   const html = notes.render('## 更新内容\n- 修复**商店**\n- 支持 `拼音`\n\n## 更新须知\n- Steam 69 / TCP 46\n### 迁移\n- 开发提示\n## 验证\n- 433 项测试\n## 修复\n1. 加载更快');
   assert.match(html, /<h2>更新内容<\/h2>/);

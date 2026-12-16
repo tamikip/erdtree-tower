@@ -10,7 +10,7 @@ using SoulsFormats;
 // 编为 SB_Icon_TowerWeapons_00..NN（每张 4096×2048，24×12 = 288 个 160×160 图标，164px 间距留 4px 防溢边）。
 // - weapon-bg-menu：写入 menu/hi、low 的 01_common.tpf.dcx / 01_common.sblytbnd.dcx（需要 Oodle，Windows），
 //   并写出 weapon-bg/menu-ready.txt 供原生 DLL 确认菜单图集已就绪。
-// - weapon-bg-patch：可选静态改写 regulation.bin 里全部词条与奖励武器的 iconId（原生 DLL 检测到 menu-ready.txt 也会在运行时自动切换）。
+// - weapon-bg-patch：只为词缀装备写入品质图标，原版装备不使用奖励稀有度。
 static class WeaponBgAssets {
     public const int IconBase = 50000;
     const string AtlasPrefix = "SB_Icon_TowerWeapons_";
@@ -415,7 +415,7 @@ static class WeaponBgAssets {
         var weaponRarity = new Dictionary<int, int>();
         var armorRarity = new Dictionary<int, int>();
         var talismanRarity = new Dictionary<int, int>();
-        foreach (var name in new[] { "reward-rarities.tsv", "affix-rarities.tsv", "affix-v2-rarities.tsv", "talisman-rarities.tsv", "talisman-passive-rarities.tsv" }) {
+        foreach (var name in new[] { "affix-rarities.tsv", "affix-v2-rarities.tsv", "talisman-rarities.tsv", "talisman-passive-rarities.tsv" }) {
             var p = Path.Combine(input, name);
             if (!File.Exists(p)) continue;
             foreach (var line in File.ReadAllLines(p)) {

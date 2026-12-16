@@ -18,6 +18,11 @@ def write(root, files):
 
 
 class ReleasePack(unittest.TestCase):
+    def test_bilingual_announcement(self):
+        write(self.root / 'stage', {'mod.dll': b'mod'})
+        m = pack.build(self.root / 'stage', 146, self.root / 'out', notes='更新\r\n\r\n## English\r\n- New class')
+        self.assertEqual((m['notes'],m['notesEn']), ('更新','- New class'))
+        self.assertNotIn('notesEn',pack.build(self.root / 'stage',147,self.root / 'next',notes='旧格式'))
     def test_private_seamless_config_and_runtime_are_rejected(self):
         for relative in ('config/SeamlessCoop/ersc_settings.ini', 'seamless-entry/runtime/SeamlessCoop/ersc_settings.ini'):
             with self.subTest(relative=relative), tempfile.TemporaryDirectory() as tmp:

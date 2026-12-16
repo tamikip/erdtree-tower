@@ -21,6 +21,8 @@ pub const TRAITS_PER_CLASS: usize = 12;
 /// 轻量局外数值修饰：全部采用温和、可控幅度，避免冲垮肉鸽数值曲线
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Modifiers {
+    /// 仅给本机召唤物施加，独立于玩家常驻效果。
+    pub spirit_traits:u16,
     pub max_hp_rate: f32,
     pub max_mp_rate: f32,
     pub max_stamina_rate: f32,
@@ -52,6 +54,7 @@ pub struct Modifiers {
     pub arts_cost_rate: f32,
     /// 魔法/祷告专注消耗倍率
     pub spell_cost_rate: f32,
+    pub prayer_cost_rate: f32,
     /// 全部异常抗性固定加值
     pub resist_point: i32,
     pub rune_gain_rate: f32,
@@ -66,6 +69,7 @@ pub struct Modifiers {
 
 impl Modifiers {
     pub const NEUTRAL: Self = Self {
+        spirit_traits:0,
         max_hp_rate: 1.0,
         max_mp_rate: 1.0,
         max_stamina_rate: 1.0,
@@ -84,6 +88,7 @@ impl Modifiers {
         stamina_cost_rate: 1.0,
         arts_cost_rate: 1.0,
         spell_cost_rate: 1.0,
+        prayer_cost_rate: 1.0,
         resist_point: 0,
         rune_gain_rate: 1.0,
         start_runes: 0,
@@ -114,6 +119,7 @@ impl Modifiers {
             && one(self.stamina_cost_rate)
             && one(self.arts_cost_rate)
             && one(self.spell_cost_rate)
+            && one(self.prayer_cost_rate)
             && self.resist_point == 0
             && one(self.rune_gain_rate)
     }
@@ -153,12 +159,34 @@ impl TraitKind {
     }
 }
 
-/// 配装槽位总数（进攻 2 + 防御 2 + 通用 1 + 升华 1）
+/// 每职业配装槽位总数（进攻 2 + 防御 2 + 通用 1 + 升华 1）
 pub const TRAIT_SLOTS: usize = 6;
+
+pub const FIRST_SPIRIT_TRAIT:u8=61;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum SpiritBonus {
+    Attack(u8), PhysicalGuard(u8), ElementGuard(u8), Guard(u8), Break(u8), Poise(u8),
+    /// 每秒回复的最大生命千分比。
+    Regen(u8),
+}
+impl SpiritBonus {
+    fn describe(self)->String {
+        match self {
+            Self::Attack(v)=>format!("召唤物伤害 +{v}%"),
+            Self::PhysicalGuard(v)=>format!("召唤物物理承伤 -{v}%"),
+            Self::ElementGuard(v)=>format!("召唤物元素承伤 -{v}%"),
+            Self::Guard(v)=>format!("召唤物承伤 -{v}%"),
+            Self::Break(v)=>format!("召唤物攻击削韧 +{v}%"),
+            Self::Poise(v)=>format!("召唤物受到的削韧 -{v}%"),
+            Self::Regen(v)=>format!("召唤物每秒回复 {:.1}% 最大生命",f32::from(v)/10.0),
+        }
+    }
+}
 
 /// 单条特质效果。百分比字段表示所描述数值的变化，例如 `PhysTaken(-3)` 为物理承伤 -3%。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fx {
+    Spirit(SpiritBonus),
     PhysAtk(i8),
     MagicAtk(i8),
     ElemAtk(i8),
@@ -176,6 +204,7 @@ pub enum Fx {
     StCost(i8),
     ArtsCost(i8),
     SpellCost(i8),
+    PrayerCost(i8),
     Weight(i8),
     Flask(i8),
     FpFlask(i8),
@@ -192,6 +221,7 @@ impl Fx {
         let pct = |label: &str, v: i8| format!("{label} {v:+}%");
         match self {
             Self::PhysAtk(v) => pct("物理攻击力", v),
+            Self::Spirit(bonus) => bonus.describe(),
             Self::MagicAtk(v) => pct("魔力攻击力", v),
             Self::ElemAtk(v) => pct("火/雷/圣攻击力", v),
             Self::AllAtk(v) => pct("全属性攻击力", v),
@@ -208,6 +238,7 @@ impl Fx {
             Self::StCost(v) => pct("动作精力消耗", v),
             Self::ArtsCost(v) => pct("战技专注消耗", v),
             Self::SpellCost(v) => pct("魔法与祷告专注消耗", v),
+            Self::PrayerCost(v) => pct("祷告专注消耗", v),
             Self::Weight(v) => pct("装备负重上限", v),
             Self::Flask(v) => pct("红色圣杯瓶回复量", v),
             Self::FpFlask(v) => pct("蓝色圣杯瓶回复量", v),
@@ -224,19 +255,20 @@ impl Fx {
     pub fn is_drawback(self) -> bool {
         match self {
             Self::PhysTaken(v) | Self::ElemTaken(v) | Self::AllTaken(v) | Self::Poise(v) | Self::Guard(v)
-            | Self::StCost(v) | Self::ArtsCost(v) | Self::SpellCost(v) => v > 0,
+            | Self::StCost(v) | Self::ArtsCost(v) | Self::SpellCost(v) | Self::PrayerCost(v) => v > 0,
             Self::PhysAtk(v) | Self::MagicAtk(v) | Self::ElemAtk(v) | Self::AllAtk(v) | Self::Break(v) | Self::MaxHp(v)
             | Self::MaxFp(v) | Self::MaxSt(v) | Self::StRecover(v) | Self::Weight(v) | Self::Flask(v) | Self::FpFlask(v)
             | Self::RuneGain(v) => v < 0,
             Self::Resist(v) => v < 0,
-            Self::StartRunes(_) | Self::StartMemory(_) | Self::StartArcs(_) | Self::Shop(_) => false,
+            Self::Spirit(_) | Self::StartRunes(_) | Self::StartMemory(_) | Self::StartArcs(_) | Self::Shop(_) => false,
         }
     }
 
-    fn apply(self, m: &mut Modifiers) {
+    fn apply(self, id:u8, m: &mut Modifiers) {
         let r = |v: i8| 1.0 + f32::from(v) / 100.0;
         match self {
             Self::PhysAtk(v) => m.phys_attack_rate *= r(v),
+            Self::Spirit(_) => m.spirit_traits |= 1 << (id-FIRST_SPIRIT_TRAIT),
             Self::MagicAtk(v) => m.magic_attack_rate *= r(v),
             Self::ElemAtk(v) => m.elem_attack_rate *= r(v),
             Self::AllAtk(v) => {
@@ -260,6 +292,7 @@ impl Fx {
             Self::StCost(v) => m.stamina_cost_rate *= r(v),
             Self::ArtsCost(v) => m.arts_cost_rate *= r(v),
             Self::SpellCost(v) => m.spell_cost_rate *= r(v),
+            Self::PrayerCost(v) => m.prayer_cost_rate *= r(v),
             Self::Weight(v) => m.equip_weight_rate *= r(v),
             Self::Flask(v) => m.flask_heal_rate *= r(v),
             Self::FpFlask(v) => m.fp_flask_rate *= r(v),
@@ -273,7 +306,7 @@ impl Fx {
     }
 }
 
-/// 职业特质：在某职业的特质树里花传承点学习，学会后全职业通用、按类别装进配装槽
+/// 职业特质：在某职业的特质树里花传承点学习，各职业独立配装，触发条件满足时生效
 #[derive(Clone, Copy, Debug)]
 pub struct ClassTrait {
     pub id: u8,
@@ -282,7 +315,7 @@ pub struct ClassTrait {
     pub tier: u8,
     pub kind: TraitKind,
     pub name: &'static str,
-    pub flavor: &'static str,
+    pub trigger: Trigger,
     pub fx: &'static [Fx],
 }
 
@@ -294,110 +327,156 @@ impl ClassTrait {
         TIER_COSTS[usize::from(self.tier.clamp(1, 4) - 1)]
     }
     pub fn summary(&self) -> String {
-        self.fx.iter().map(|f| f.describe()).collect::<Vec<_>>().join(" · ")
+        format!("{}\n{}",self.trigger.label(),self.fx[0].describe())
+    }
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Trigger {
+    Guard, Block, Counter, LastGuard, Riposte,
+    TwoHeavy, Charge, BloodGrip, JumpSmash, BloodHeavy,
+    Dodge, Shadow, Critical, AfterCrit, Draw,
+    Sorcery, Orbit, SwapStar, LowStar, FullStar,
+    Prayer, Vow, RepeatPrayer, LastPrayer, HighPrayer, LowPrayer,
+    SoloSpirit, Call, Many, Farewell, Bond,
+    Bow, EyeShot, Slide, SpentEye, Stage,
+}
+impl Trigger {
+    pub fn label(self)->&'static str {
+        match self {
+            Self::Guard => "格挡时",
+            Self::Block => "格挡受击后 3 秒内",
+            Self::Counter => "防御反击时",
+            Self::LastGuard => "精力低于一半时格挡",
+            Self::Riposte => "防御反击后 3 秒内",
+            Self::TwoHeavy => "双手握持并使用重攻击时",
+            Self::Charge => "蓄力期间及松开后 1 秒内",
+            Self::BloodGrip => "生命低于一半且双手握持时",
+            Self::JumpSmash => "跳跃攻击期间",
+            Self::BloodHeavy => "生命低于一半时使用重攻击",
+            Self::Dodge => "翻滚或后撤步期间",
+            Self::Shadow => "翻滚或后撤步后 2 秒内",
+            Self::Critical => "发动致命一击时",
+            Self::AfterCrit => "致命一击结束后 10 秒内",
+            Self::Draw => "闪避后 2 秒内施放战技",
+            Self::Sorcery => "施放魔法期间及其后 2 秒内",
+            Self::Orbit => "星涌交替层数达到 3 层时",
+            Self::SwapStar => "星涌层数增加后 4 秒内",
+            Self::LowStar => "专注低于一半时施放魔法",
+            Self::FullStar => "星涌层数达到上限一半时",
+            Self::Prayer => "施放祷告期间及其后 2 秒内",
+            Self::Vow => "祷告消耗专注后 5 秒内",
+            Self::RepeatPrayer => "祷告消耗专注后 3 秒内再次施放同一祷告",
+            Self::LastPrayer => "生命低于一半时施放祷告",
+            Self::HighPrayer => "专注不低于七成时施放祷告",
+            Self::LowPrayer => "专注低于三成时施放祷告",
+            Self::SoloSpirit => "仅有一组自己的骨灰在场时",
+            Self::Call => "本机召唤组数增加后 6 秒内",
+            Self::Many => "至少两组自己的骨灰在场时",
+            Self::Farewell => "本机召唤组数减少后 6 秒内",
+            Self::Bond => "自身生命低于一半且有骨灰在场时",
+            Self::Bow => "弓弩动作期间及其后 2 秒内",
+            Self::EyeShot => "持有至少 2 瞳时使用弓弩及其后 2 秒",
+            Self::Slide => "死瞳滑铲后 3 秒内",
+            Self::SpentEye => "消耗瞳数后 5 秒内",
+            Self::Stage => "蓄力箭离弦后 3 秒内",
+        }
     }
 }
 
 macro_rules! tr {
-    ($id:expr, $class:ident, $tier:expr, $kind:ident, $name:expr, $flavor:expr, [$($fx:expr),+ $(,)?]) => {
-        ClassTrait { id: $id, class: Class::$class, tier: $tier, kind: TraitKind::$kind, name: $name, flavor: $flavor, fx: &[$($fx),+] }
+    ($id:expr, $class:ident, $tier:expr, $kind:ident, $name:expr, $trigger:ident, $fx:expr) => {
+        ClassTrait { id: $id, class: Class::$class, tier: $tier, kind: TraitKind::$kind, name: $name, trigger: Trigger::$trigger, fx: &[$fx] }
     };
 }
 
 use Fx::*;
 
 pub const TRAITS: [ClassTrait; Class::PLAYABLE.len() * TRAITS_PER_CLASS] = [
-    // ── 守誓骑士：举盾、防反、重甲 ──
-    tr!(1, Vagabond, 1, Offense, "盾击余劲", "盾缘撞上敌甲的那一下，比剑刃更沉。", [Break(6)]),
-    tr!(2, Vagabond, 1, Defense, "铁壁誓约", "在漫长的守城岁月中学会卸去利刃的锋芒。", [PhysTaken(-3)]),
-    tr!(3, Vagabond, 1, Utility, "行军口粮", "老兵总把圣杯瓶的露滴省着喝。", [Flask(6)]),
-    tr!(4, Vagabond, 2, Offense, "防反架势", "挡下一击，再还以更重的一击。", [PhysAtk(4)]),
-    tr!(5, Vagabond, 2, Defense, "稳固架势", "盾面微斜三分，便能省去半数气力。", [Guard(-10)]),
-    tr!(6, Vagabond, 2, Utility, "重甲行军", "百战骑士的肩甲早已与筋骨融为一体。", [Weight(10)]),
-    tr!(7, Vagabond, 3, Offense, "骑士冲锋", "披甲冲阵，连人带盾撞开敌阵。", [PhysAtk(6), Break(5)]),
-    tr!(8, Vagabond, 3, Defense, "不屈脊梁", "只要旗帜未倒，便绝不后退半步。", [Poise(-12)]),
-    tr!(9, Vagabond, 3, Utility, "誓约之盾", "誓言化作看不见的护盾，挡下异界的火与雷。", [ElemTaken(-4)]),
-    tr!(10, Vagabond, 4, Ascension, "坩埚铁壁", "以坩埚之力硬化全身，刀剑难入。", [AllTaken(-6)]),
-    tr!(11, Vagabond, 4, Ascension, "守城宿将", "守住城门比攻破城门更需要血肉。", [MaxHp(12)]),
-    tr!(12, Vagabond, 4, Ascension, "盾誓长存", "盾不离手，甲不离身。", [Guard(-25), MaxSt(8)]),
-    // ── 狂战士：重武器、硬抗、狂血 ──
-    tr!(13, Hero, 1, Offense, "蛮力挥砍", "不需要技巧，只需要更用力。", [PhysAtk(3)]),
-    tr!(14, Hero, 1, Defense, "厚皮", "荒野的风霜早已把皮肤磨成了铠甲。", [MaxHp(4)]),
-    tr!(15, Hero, 1, Utility, "战吼呼吸", "一声怒吼，气息重新灌满胸膛。", [MaxSt(5)]),
-    tr!(16, Hero, 2, Offense, "碎甲猛击", "无需花哨招式，一击便足以震裂铁盾。", [Break(10)]),
-    tr!(17, Hero, 2, Defense, "战痕", "每一道伤疤都让下一次挨打更容易承受。", [Poise(-8)]),
-    tr!(18, Hero, 2, Utility, "掠夺本能", "战斗结束后，总能多翻出几枚卢恩。", [RuneGain(6)]),
-    tr!(19, Hero, 3, Offense, "战嚎余韵", "每次挥砍都带着撼动山岩的余势。", [PhysAtk(6)]),
-    tr!(20, Hero, 3, Defense, "野性血脉", "荒地战士的血管里奔涌着滚烫的战意。", [MaxHp(7)]),
-    tr!(21, Hero, 3, Utility, "狂岚体魄", "呼吸如风箱般沉稳，连斩不止。", [StCost(-6)]),
-    tr!(22, Hero, 4, Ascension, "狂血沸腾", "让痛楚化作力量。", [PhysAtk(10)]),
-    tr!(23, Hero, 4, Ascension, "不倒巨人", "身躯如山，屹立不倒。", [MaxHp(12)]),
-    tr!(24, Hero, 4, Ascension, "撼山之力", "每一击都倾尽全力。", [Break(16)]),
-    // ── 影刃：敏捷、致命一击、弓 ──
-    tr!(25, Samurai, 1, Offense, "迅刃", "出刀比念头更快。", [PhysAtk(3)]),
-    tr!(26, Samurai, 1, Defense, "轻身", "脚步轻了，气息也就跟得上。", [StRecover(3)]),
-    tr!(27, Samurai, 1, Utility, "暗袋盘缠", "游侠总会在暗袋里留好救急的盘缠。", [StartRunes(250)]),
-    tr!(28, Samurai, 2, Offense, "居合精研", "刀未出鞘，战技已在心中成形。", [ArtsCost(-10)]),
-    tr!(29, Samurai, 2, Defense, "疾风步履", "收刀入鞘的一瞬，气息已然归位。", [StCost(-5)]),
-    tr!(30, Samurai, 2, Utility, "猎手直觉", "洞悉猎物要害，也熟知战利品的去处。", [RuneGain(6)]),
-    tr!(31, Samurai, 3, Offense, "无形锋刃", "快到肉眼难辨的斩击，兼顾迅捷与致命。", [PhysAtk(6), StRecover(2)]),
-    tr!(32, Samurai, 3, Defense, "残影", "敌人砍中的，往往只是你留下的影子。", [PhysTaken(-4)]),
-    tr!(33, Samurai, 3, Utility, "暗影行囊", "多一个暗袋，就多一分退路。", [StartRunes(500)]),
-    tr!(34, Samurai, 4, Ascension, "一闪", "一刀定胜负，没有第二次机会。", [PhysAtk(10)]),
-    tr!(35, Samurai, 4, Ascension, "疾风之影", "轻装如风，气息绵长。", [StRecover(8)]),
-    tr!(36, Samurai, 4, Ascension, "黑市门路", "认识对的人，价钱自然好商量。", [Shop(10), StartRunes(400)]),
-    // ── 星辉术士：辉石魔法、专注 ──
-    tr!(37, Astrologer, 1, Offense, "辉石共鸣", "让每一缕辉石魔力都精准聚焦于杖尖。", [MagicAtk(3)]),
-    tr!(38, Astrologer, 1, Defense, "星光护幕", "以微弱的星光织成常驻护幕。", [ElemTaken(-3)]),
-    tr!(39, Astrologer, 1, Utility, "星辰泉源", "仰望群星之人，心湖比常人更加深邃。", [MaxFp(6)]),
-    tr!(40, Astrologer, 2, Offense, "星轨聚焦", "沿着星轨引导魔力，弹道便不再发散。", [MagicAtk(5)]),
-    tr!(41, Astrologer, 2, Defense, "奥术屏障", "抵御异界元素的护幕又厚了一层。", [ElemTaken(-5)]),
-    tr!(42, Astrologer, 2, Utility, "冥想吐纳", "咏唱时放缓呼吸，魔力便流失得更少。", [SpellCost(-6)]),
-    tr!(43, Astrologer, 3, Offense, "群星涌动", "群星的余辉也落在火与雷之上。", [MagicAtk(6), ElemAtk(6)]),
-    tr!(44, Astrologer, 3, Defense, "辉石皮肤", "辉石粉尘渗进肌理，刀剑也难以深入。", [PhysTaken(-4)]),
-    tr!(45, Astrologer, 3, Utility, "星象识海", "多铭记一道星轨，便多出一重破局之法。", [StartMemory(1)]),
-    tr!(46, Astrologer, 4, Ascension, "满月之力", "借满月之力倾泻魔力。", [MagicAtk(10)]),
-    tr!(47, Astrologer, 4, Ascension, "识海无涯", "心湖深不见底，能记住的咒文也更多。", [StartMemory(1), MaxFp(12)]),
-    tr!(48, Astrologer, 4, Ascension, "卡利亚秘法", "王室秘传的咏唱法，事半功倍。", [SpellCost(-12)]),
-    // ── 祷誓者：祷告、治疗、圣杯 ──
-    tr!(49, Prophet, 1, Offense, "圣火颂歌", "双指的低语化作灼热的圣焰与雷霆。", [ElemAtk(3)]),
-    tr!(50, Prophet, 1, Defense, "虔信庇佑", "黄金树的微光悄然笼罩在誓言守望者身侧。", [AllTaken(-2)]),
-    tr!(51, Prophet, 1, Utility, "赐福甘露", "虔诚祈祷过的露滴，总能多抚平几分伤痛。", [Flask(6)]),
-    tr!(52, Prophet, 2, Offense, "雷霆祷言", "古龙的雷霆回应了你的祷词。", [ElemAtk(5)]),
-    tr!(53, Prophet, 2, Defense, "律法之盾", "黄金律法拒斥一切污秽与诅咒。", [Resist(40)]),
-    tr!(54, Prophet, 2, Utility, "祷文简诵", "熟极而流的祷文，无需多费心神。", [SpellCost(-6)]),
-    tr!(55, Prophet, 3, Offense, "双指之怒", "神谕的怒火也灼烧着你的兵刃。", [ElemAtk(6), PhysAtk(6)]),
-    tr!(56, Prophet, 3, Defense, "圣树庇护", "圣树的根须在血脉中扎下了生机。", [MaxHp(7)]),
-    tr!(57, Prophet, 3, Utility, "黄金弯弧", "随身珍藏一缕黄金律法的余光，随时唤醒大卢恩。", [StartArcs(1)]),
-    tr!(58, Prophet, 4, Ascension, "癫火之誓", "癫火在掌心燃烧，却听从你的意志。", [ElemAtk(10)]),
-    tr!(59, Prophet, 4, Ascension, "圣杯满溢", "每一口圣杯瓶都饱含赐福。", [Flask(15), FpFlask(15)]),
-    tr!(60, Prophet, 4, Ascension, "黄金树荫", "圣树的荫蔽替你挡下灾厄。", [AllTaken(-6)]),
-    // ── 召唤师：骨灰、交易、均衡 ──
-    tr!(61, Confessor, 1, Offense, "灵契之力", "与骨灰立约后，力量在灵与肉之间流转。", [AllAtk(2)]),
-    tr!(62, Confessor, 1, Defense, "冥河微光", "借幽魂之息减缓异象侵蚀。", [ElemTaken(-3)]),
-    tr!(63, Confessor, 1, Utility, "招魂市集", "行走在幽冥与尘世之间的行商总愿给几分薄面。", [Shop(4)]),
-    tr!(64, Confessor, 2, Offense, "群灵同心", "与召来的英灵并肩作战，每一击都更加凌厉。", [AllAtk(3)]),
-    tr!(65, Confessor, 2, Defense, "灵界契约", "精神与体魄在契约中更加协调。", [MaxFp(6), MaxSt(4)]),
-    tr!(66, Confessor, 2, Utility, "墓地行商", "亡者的遗物，总有人愿意出价。", [RuneGain(6)]),
-    tr!(67, Confessor, 3, Offense, "英灵引导", "英灵在耳边低语，指引战技的时机。", [ArtsCost(-8), AllAtk(2)]),
-    tr!(68, Confessor, 3, Defense, "亡者之息", "与亡魂共处久了，生死的界线也变得模糊。", [MaxHp(7), ElemTaken(-4)]),
-    tr!(69, Confessor, 3, Utility, "灵灰行囊", "熟客总能拿到更好的价钱。", [Shop(6)]),
-    tr!(70, Confessor, 4, Ascension, "唤魂者", "英灵与你同呼吸、共进退。", [AllAtk(6)]),
-    tr!(71, Confessor, 4, Ascension, "冥商之友", "冥界的商人认得你的脸。", [Shop(10), StartRunes(400)]),
-    tr!(72, Confessor, 4, Ascension, "魂火庇护", "魂火护身，邪祟难近。", [AllTaken(-6)]),
-    // 死瞳：保留前六个职业的存档编号。
-    tr!(73, DeadEye, 1, Offense, "穿甲箭", "箭尖穿过甲片之间的细缝。", [PhysAtk(3)]),
-    tr!(74, DeadEye, 1, Defense, "轻羽步", "落地时，羽毛还在空中。", [StRecover(3)]),
-    tr!(75, DeadEye, 1, Utility, "凝神", "拉满弓前，先静下心来。", [MaxFp(6)]),
-    tr!(76, DeadEye, 2, Offense, "破盾重矢", "一支重箭，足以震开盾牌。", [Break(10)]),
-    tr!(77, DeadEye, 2, Defense, "省力弓弦", "弓弦的力道，恰好握在手中。", [StCost(-5)]),
-    tr!(78, DeadEye, 2, Utility, "猎人赏金", "猎物留下的足迹，指向藏金之处。", [RuneGain(6)]),
-    tr!(79, DeadEye, 3, Offense, "连射呼吸", "旧箭落地时，新箭已在弦上。", [PhysAtk(6), StRecover(2)]),
-    tr!(80, DeadEye, 3, Defense, "猎手披风", "披风下藏着一层细密的锁甲。", [PhysTaken(-4)]),
-    tr!(81, DeadEye, 3, Utility, "远行箭囊", "箭囊底下，还有一袋卢恩。", [StartRunes(500)]),
-    tr!(82, DeadEye, 4, Ascension, "鹰眼穿心", "鹰眼所见，箭锋必至。", [PhysAtk(10)]),
-    tr!(83, DeadEye, 4, Ascension, "不灭之瞳", "最后一线光亮，仍在眼中。", [MaxHp(12)]),
-    tr!(84, DeadEye, 4, Ascension, "猎风", "追风而行，呼吸不乱。", [StRecover(8)]),
+    tr!(1, Vagabond, 1, Offense, "盾击余劲", Block, Break(2)),
+    tr!(2, Vagabond, 1, Defense, "铁壁誓约", Guard, PhysTaken(-2)),
+    tr!(3, Vagabond, 1, Utility, "持盾呼吸", Guard, Guard(-2)),
+    tr!(4, Vagabond, 2, Offense, "防反架势", Counter, PhysAtk(3)),
+    tr!(5, Vagabond, 2, Defense, "稳固架势", Block, Poise(-3)),
+    tr!(6, Vagabond, 2, Utility, "卸力回气", Block, StRecover(2)),
+    tr!(7, Vagabond, 3, Offense, "反戈", Counter, Break(4)),
+    tr!(8, Vagabond, 3, Defense, "余盾", LastGuard, ElemTaken(-4)),
+    tr!(9, Vagabond, 3, Utility, "借势追击", Riposte, StCost(-3)),
+    tr!(10, Vagabond, 4, Ascension, "坩埚铁壁", LastGuard, Guard(-5)),
+    tr!(11, Vagabond, 4, Ascension, "守城宿将", Riposte, PhysTaken(-4)),
+    tr!(12, Vagabond, 4, Ascension, "盾誓长存", Counter, Poise(-5)),
+    tr!(13, Hero, 1, Offense, "蛮力挥砍", TwoHeavy, PhysAtk(2)),
+    tr!(14, Hero, 1, Defense, "蓄势硬皮", Charge, PhysTaken(-2)),
+    tr!(15, Hero, 1, Utility, "战吼呼吸", BloodGrip, StRecover(1)),
+    tr!(16, Hero, 2, Offense, "碎甲猛击", Charge, Break(3)),
+    tr!(17, Hero, 2, Defense, "战痕", BloodGrip, Poise(-3)),
+    tr!(18, Hero, 2, Utility, "落斧", JumpSmash, StCost(-3)),
+    tr!(19, Hero, 3, Offense, "裂地跃击", JumpSmash, PhysAtk(4)),
+    tr!(20, Hero, 3, Defense, "沉肩", TwoHeavy, PhysTaken(-3)),
+    tr!(21, Hero, 3, Utility, "蓄力吐纳", Charge, StCost(-4)),
+    tr!(22, Hero, 4, Ascension, "狂血沸腾", BloodHeavy, PhysAtk(5)),
+    tr!(23, Hero, 4, Ascension, "不倒巨人", BloodGrip, PhysTaken(-4)),
+    tr!(24, Hero, 4, Ascension, "撼山之力", BloodHeavy, Break(5)),
+    tr!(25, Samurai, 1, Offense, "迅刃", Shadow, PhysAtk(2)),
+    tr!(26, Samurai, 1, Defense, "残影护身", Shadow, PhysTaken(-2)),
+    tr!(27, Samurai, 1, Utility, "轻身", Dodge, StCost(-2)),
+    tr!(28, Samurai, 2, Offense, "要害穿刺", Critical, PhysAtk(3)),
+    tr!(29, Samurai, 2, Defense, "血雾", AfterCrit, AllTaken(-3)),
+    tr!(30, Samurai, 2, Utility, "疾风步履", Shadow, StRecover(2)),
+    tr!(31, Samurai, 3, Offense, "居合追斩", Draw, PhysAtk(4)),
+    tr!(32, Samurai, 3, Defense, "脱身", AfterCrit, PhysTaken(-4)),
+    tr!(33, Samurai, 3, Utility, "暗影回锋", AfterCrit, StRecover(2)),
+    tr!(34, Samurai, 4, Ascension, "一闪", Draw, Break(5)),
+    tr!(35, Samurai, 4, Ascension, "疾风之影", AfterCrit, StCost(-5)),
+    tr!(36, Samurai, 4, Ascension, "无形锋刃", AfterCrit, PhysAtk(4)),
+    tr!(37, Astrologer, 1, Offense, "辉石共鸣", Sorcery, MagicAtk(2)),
+    tr!(38, Astrologer, 1, Defense, "星光护幕", Sorcery, PhysTaken(-2)),
+    tr!(39, Astrologer, 1, Utility, "星辰泉源", Orbit, SpellCost(-2)),
+    tr!(40, Astrologer, 2, Offense, "星轨聚焦", SwapStar, MagicAtk(3)),
+    tr!(41, Astrologer, 2, Defense, "奥术屏障", Orbit, ElemTaken(-3)),
+    tr!(42, Astrologer, 2, Utility, "冥想吐纳", SwapStar, StRecover(2)),
+    tr!(43, Astrologer, 3, Offense, "群星涌动", FullStar, MagicAtk(3)),
+    tr!(44, Astrologer, 3, Defense, "辉石皮肤", LowStar, Poise(-4)),
+    tr!(45, Astrologer, 3, Utility, "识海回流", LowStar, SpellCost(-4)),
+    tr!(46, Astrologer, 4, Ascension, "满月之力", FullStar, Break(5)),
+    tr!(47, Astrologer, 4, Ascension, "星轨守望", SwapStar, AllTaken(-4)),
+    tr!(48, Astrologer, 4, Ascension, "卡利亚秘法", FullStar, SpellCost(-4)),
+    tr!(49, Prophet, 1, Offense, "圣火颂歌", Prayer, ElemAtk(2)),
+    tr!(50, Prophet, 1, Defense, "虔信庇佑", Prayer, Poise(-2)),
+    tr!(51, Prophet, 1, Utility, "赐福甘露", Vow, Flask(2)),
+    tr!(52, Prophet, 2, Offense, "雷霆祷言", HighPrayer, ElemAtk(3)),
+    tr!(53, Prophet, 2, Defense, "律法之盾", Vow, ElemTaken(-3)),
+    tr!(54, Prophet, 2, Utility, "祷文简诵", RepeatPrayer, PrayerCost(-5)),
+    tr!(55, Prophet, 3, Offense, "双指之怒", Vow, Break(4)),
+    tr!(56, Prophet, 3, Defense, "圣树庇护", LastPrayer, AllTaken(-4)),
+    tr!(57, Prophet, 3, Utility, "余火再燃", LowPrayer, SpellCost(-4)),
+    tr!(58, Prophet, 4, Ascension, "绝境祈愿", LastPrayer, ElemAtk(5)),
+    tr!(59, Prophet, 4, Ascension, "圣杯满溢", Vow, FpFlask(5)),
+    tr!(60, Prophet, 4, Ascension, "黄金树荫", Vow, PhysTaken(-4)),
+    tr!(61, Confessor, 1, Offense, "灵契之力", SoloSpirit, Spirit(SpiritBonus::Attack(2))),
+    tr!(62, Confessor, 1, Defense, "冥河微光", Call, Spirit(SpiritBonus::PhysicalGuard(2))),
+    tr!(63, Confessor, 1, Utility, "招魂余韵", Call, Spirit(SpiritBonus::Regen(3))),
+    tr!(64, Confessor, 2, Offense, "群灵同心", Many, Spirit(SpiritBonus::Break(3))),
+    tr!(65, Confessor, 2, Defense, "灵界契约", SoloSpirit, Spirit(SpiritBonus::ElementGuard(3))),
+    tr!(66, Confessor, 2, Utility, "墓地挽歌", Farewell, Spirit(SpiritBonus::Regen(5))),
+    tr!(67, Confessor, 3, Offense, "英灵引导", Call, Spirit(SpiritBonus::Attack(4))),
+    tr!(68, Confessor, 3, Defense, "亡者之息", Farewell, Spirit(SpiritBonus::Guard(4))),
+    tr!(69, Confessor, 3, Utility, "群灵呼应", Many, Spirit(SpiritBonus::Poise(3))),
+    tr!(70, Confessor, 4, Ascension, "唤魂者", Farewell, Spirit(SpiritBonus::Attack(5))),
+    tr!(71, Confessor, 4, Ascension, "灵火续命", Bond, Spirit(SpiritBonus::Regen(8))),
+    tr!(72, Confessor, 4, Ascension, "魂火庇护", Bond, Spirit(SpiritBonus::Guard(5))),
+    tr!(73, DeadEye, 1, Offense, "穿甲箭", Bow, Break(2)),
+    tr!(74, DeadEye, 1, Defense, "轻羽步", Slide, PhysTaken(-2)),
+    tr!(75, DeadEye, 1, Utility, "凝神", Bow, StCost(-2)),
+    tr!(76, DeadEye, 2, Offense, "破盾重矢", Stage, Break(3)),
+    tr!(77, DeadEye, 2, Defense, "省力弓弦", EyeShot, Poise(-3)),
+    tr!(78, DeadEye, 2, Utility, "猎人换气", Slide, StRecover(2)),
+    tr!(79, DeadEye, 3, Offense, "连射呼吸", EyeShot, PhysAtk(3)),
+    tr!(80, DeadEye, 3, Defense, "猎手披风", Bow, PhysTaken(-3)),
+    tr!(81, DeadEye, 3, Utility, "回瞳", SpentEye, StCost(-4)),
+    tr!(82, DeadEye, 4, Ascension, "鹰眼穿心", Stage, PhysAtk(5)),
+    tr!(83, DeadEye, 4, Ascension, "不灭之瞳", SpentEye, AllTaken(-4)),
+    tr!(84, DeadEye, 4, Ascension, "猎风", Slide, PhysAtk(4)),
 ];
 
 pub fn trait_by_id(id: u8) -> Option<&'static ClassTrait> {
@@ -469,7 +548,7 @@ pub struct Inscriptions {
     /// 已花传承点学会的职业特质 ID
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub learned_traits: Vec<u8>,
-    /// 已装配的职业特质 ID（按类别受槽位限制：进攻 2 / 防御 2 / 通用 1 / 升华 1）
+    /// 已装配的职业特质 ID（每个职业按类别受槽位限制：进攻 2 / 防御 2 / 通用 1 / 升华 1）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub equipped_traits: Vec<u8>,
     /// 已锻造/升级的黄金树核心等级
@@ -515,11 +594,11 @@ impl Inscriptions {
     }
 
     /// 某类别已装配的特质（按装配顺序）
-    pub fn equipped_of(&self, kind: TraitKind) -> Vec<&'static ClassTrait> {
+    pub fn equipped_of(&self, class: Class, kind: TraitKind) -> Vec<&'static ClassTrait> {
         self.equipped_traits
             .iter()
             .filter_map(|&id| trait_by_id(id))
-            .filter(|t| t.kind == kind)
+            .filter(|t| t.class == class && t.kind == kind)
             .collect()
     }
 
@@ -540,7 +619,7 @@ impl Inscriptions {
             return Err("传承点不足");
         }
         self.learned_traits.push(id);
-        if self.equipped_of(t.kind).len() < t.kind.slots() {
+        if self.equipped_of(t.class,t.kind).len() < t.kind.slots() {
             self.equipped_traits.push(id);
         }
         Ok(())
@@ -556,7 +635,7 @@ impl Inscriptions {
         if !self.learned(id) {
             return Err("尚未学会该特质");
         }
-        if self.equipped_of(t.kind).len() >= t.kind.slots() {
+        if self.equipped_of(t.class,t.kind).len() >= t.kind.slots() {
             return Err(match t.kind {
                 TraitKind::Offense => "进攻槽已满（2 个），请先卸下一个",
                 TraitKind::Defense => "防御槽已满（2 个），请先卸下一个",
@@ -616,7 +695,7 @@ impl Inscriptions {
         let mut equipped: Vec<u8> = Vec::new();
         for &id in &self.equipped_traits {
             let Some(t) = trait_by_id(id) else { continue };
-            let used = equipped.iter().filter_map(|&e| trait_by_id(e)).filter(|e| e.kind == t.kind).count();
+            let used = equipped.iter().filter_map(|&e| trait_by_id(e)).filter(|e| e.class == t.class && e.kind == t.kind).count();
             if self.learned_traits.contains(&id) && !equipped.contains(&id) && used < t.kind.slots() {
                 equipped.push(id);
             }
@@ -647,18 +726,19 @@ impl Inscriptions {
         });
     }
 
-    /// 汇总已装配的职业特质 + 黄金树核心 + 超载风险，产出最终局外轻量修饰
-    pub fn modifiers(&self) -> Modifiers {
-        let mut m = Modifiers::NEUTRAL;
+    /// 仅结算当前职业已装配且满足触发条件的特质。
+    pub fn apply_traits(&self, class: Class, active: impl Fn(Trigger)->bool, m: &mut Modifiers) {
         for &id in &self.equipped_traits {
-            let Some(t) = trait_by_id(id) else { continue };
-            if !self.learned(id) {
-                continue;
-            }
-            for fx in t.fx {
-                fx.apply(&mut m);
+            let Some(t)=trait_by_id(id) else { continue };
+            if t.class==class && self.learned(id) && active(t.trigger) {
+                for fx in t.fx { fx.apply(id,m); }
             }
         }
+    }
+
+    /// 跨职业共用的核心和超载效果，职业特质由运行时单独叠加。
+    pub fn modifiers(&self) -> Modifiers {
+        let mut m = Modifiers::NEUTRAL;
         for &id in &self.equipped_cores {
             let lv = self.core_level(id);
             if lv == 0 {
@@ -711,24 +791,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn same_tier_effects_match_across_classes() {
-        let mut seen = std::collections::HashMap::new();
+    fn trait_bonuses_are_small_and_never_economic_or_permanent_caps() {
         for t in &TRAITS {
-            for &fx in t.fx {
-                let key = (t.tier, std::mem::discriminant(&fx));
-                if let Some((name, value)) = seen.insert(key, (t.name, fx)) {
-                    assert_eq!(value, fx, "tier {}: {name} / {}", t.tier, t.name);
+            if t.class==Class::Confessor {
+                use SpiritBonus::*;
+                assert!(matches!(t.fx,[Spirit(Attack(1..=5)|PhysicalGuard(1..=5)|ElementGuard(1..=5)|Guard(1..=5)|Break(1..=5)|Poise(1..=5)|Regen(1..=8))]));
+                continue;
+            }
+            assert!(matches!(t.fx, [PhysAtk(1..=5)|MagicAtk(1..=5)|ElemAtk(1..=5)|Break(1..=5)
+                |PhysTaken(-5..=-1)|ElemTaken(-5..=-1)|AllTaken(-5..=-1)|Poise(-5..=-1)
+                |Guard(-5..=-1)|StRecover(1..=2)|StCost(-5..=-1)|ArtsCost(-5..=-1)
+                |SpellCost(-5..=-1)|PrayerCost(-5..=-1)|Flask(1..=5)|FpFlask(1..=5)]),"{}",t.name);
+        }
+    }
+    #[test]
+    fn independent_loadouts_survive_save_and_switch() {
+        let mut ins=Inscriptions::default();
+        for id in 1..=84 {ins.learn_trait(id,10,100000).unwrap();}
+        assert_eq!(ins.equipped_traits.len(),7*TRAIT_SLOTS);
+        let mut restored:Inscriptions=serde_json::from_str(&serde_json::to_string(&ins).unwrap()).unwrap();
+        restored.sanitize();
+        assert_eq!(restored,ins);
+        for class in Class::PLAYABLE {
+            for kind in TraitKind::ALL {
+                assert_eq!(restored.equipped_of(class,kind).len(),kind.slots());
+            }
+        }
+        assert!(!restored.toggle_trait(1).unwrap());
+        assert!(restored.toggle_trait(7).unwrap());
+        assert!(restored.equipped(13));
+        assert!(restored.toggle_trait(19).is_err());
+    }
+    #[test]
+    fn traits_require_both_their_owner_and_trigger() {
+        for t in TRAITS.iter(){
+            let ins=Inscriptions{learned_traits:vec![t.id],equipped_traits:vec![t.id],..Default::default()};
+            assert!(ins.modifiers().is_neutral());
+            for class in Class::PLAYABLE {
+                for active in [false,true] {
+                    let mut m=ins.modifiers();
+                    ins.apply_traits(class,|when|active&&when==t.trigger,&mut m);
+                    assert_eq!(m!=Modifiers::NEUTRAL,active&&class==t.class,"{}",t.name);
+                    assert_eq!(m.spirit_traits!=0,active&&class==t.class&&class==Class::Confessor);
                 }
             }
         }
-        for id in [18, 30, 66] {
-            let ins = Inscriptions {
-                learned_traits: vec![id], equipped_traits: vec![id], ..Default::default()
-            };
-            assert!((ins.modifiers().rune_gain_rate - 1.06).abs() < 1e-5);
-        }
     }
-
     #[test]
     fn every_class_has_a_full_four_tier_tree() {
         let count = Class::PLAYABLE.len() * TRAITS_PER_CLASS;
@@ -767,7 +875,7 @@ mod tests {
         assert_eq!(saved.equipped_traits, [73, 74, 75, 76, 77, 82]);
         assert_eq!(saved.spent_points(), 1860);
         assert_eq!(trait_by_id(72).unwrap().name, "魂火庇护");
-        assert_eq!(trait_by_id(78).unwrap().fx, &[RuneGain(6)]);
+        assert_eq!(trait_by_id(78).unwrap().trigger, Trigger::Slide);
     }
 
     #[test]
@@ -786,7 +894,7 @@ mod tests {
         for id in [1, 4, 7] {
             ins.learn_trait(id, 10, 10_000).unwrap();
         }
-        assert_eq!(ins.equipped_of(TraitKind::Offense).len(), 2);
+        assert_eq!(ins.equipped_of(Class::Vagabond,TraitKind::Offense).len(), 2);
         assert!(!ins.equipped(7));
         assert!(ins.toggle_trait(7).is_err(), "offense slots full");
         assert_eq!(ins.toggle_trait(1), Ok(false));
@@ -798,9 +906,9 @@ mod tests {
     #[test]
     fn traits_and_core_overload_compute_modifiers() {
         let mut ins = Inscriptions::default();
-        ins.learn_trait(2, 10, 10_000).unwrap(); // 物理承伤 -3%
-        ins.learn_trait(40, 10, 10_000).unwrap(); // 魔攻 +5%
-        ins.learn_trait(57, 10, 10_000).unwrap(); // 弯弧 ×1
+        ins.learn_trait(2, 10, 10_000).unwrap();
+        ins.learn_trait(40, 10, 10_000).unwrap();
+        ins.learn_trait(57, 10, 10_000).unwrap();
         for id in [1, 2, 5, 10] {
             assert_eq!(ins.upgrade_core(id, 10_000), Ok(1));
         }
@@ -810,10 +918,10 @@ mod tests {
 
         let m = ins.modifiers();
         assert!((m.max_hp_rate - 1.04).abs() < 1e-4);
-        assert!((m.magic_attack_rate - 1.05).abs() < 1e-4);
+        assert!((m.magic_attack_rate - 1.0).abs() < 1e-4);
         assert_eq!(m.start_runes, 350);
-        assert_eq!(m.start_rune_arcs, 1);
-        assert!((m.phys_taken_rate - 0.97 * 1.12).abs() < 1e-4);
+        assert_eq!(m.start_rune_arcs, 0);
+        assert!((m.phys_taken_rate - 1.12).abs() < 1e-4);
     }
 
     #[test]
