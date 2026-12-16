@@ -1,10 +1,10 @@
 use eldenring::cs::{CSEventFlagMan,PlayerIns};
 use fromsoftware_shared::FromStatic;
 
-// Vanilla ItemLotParam_map acquisition flags and common event 1450's derived affinity flags.
+// 砥石刀持有标记与质变解锁标记，含扩展的 13–19 号质变。
 const UNLOCKS:&[(u32,&[u32])]=&[
-    (8970,&[65610,65620,65630]),(8971,&[65640,65650]),
-    (8972,&[65660,65670]),(8973,&[65680,65690]),(8974,&[65720,65700,65710]),
+    (8970,&[65610,65620,65630]),(8971,&[65640,65650,65780]),
+    (8972,&[65660,65670,65750,65760,65790]),(8973,&[65680,65690,65730]),(8974,&[65720,65700,65710,65740,65770]),
 ];
 /// 质变解锁要和身上的砥石刀一致：有哪把就开哪几种质变，没有的关掉。
 /// 解锁标记存在存档里，而每局开始会清空背包（砥石刀也一起清掉），只补不清会让拿过一次砥石刀的角色以后每局都能随意质变
@@ -38,8 +38,11 @@ pub fn sync_owned()->Result<(),String> {
 mod tests {
     use super::*;
     #[test]
-    fn black_whetblade_unlocks_only_its_three_affinities() {
-        assert_eq!(missing_flags(|id|id==8974, |_|false),vec![65720,65700,65710]);
+    fn affinity_flags_match_mod_event_slots() {
+        assert_eq!(missing_flags(|id|id==8974, |_|false),vec![65720,65700,65710,65740,65770]);
+        assert_eq!(missing_flags(|id|id==8973, |_|false),vec![65680,65690,65730]);
+        assert_eq!(missing_flags(|id|id==8972, |_|false),vec![65660,65670,65750,65760,65790]);
+        assert_eq!(missing_flags(|id|id==8971, |_|false),vec![65640,65650,65780]);
     }
     #[test]
     fn no_whetblade_or_only_basic_knife_does_not_unlock_affinities() {
@@ -48,12 +51,15 @@ mod tests {
     }
     #[test]
     fn repairs_partial_unlock_without_rewriting_existing_flags() {
-        assert_eq!(missing_flags(|id|id==8974, |id|id==65720),vec![65700,65710]);
+        assert_eq!(missing_flags(|id|id==8974, |id|id==65720),vec![65700,65710,65740,65770]);
         assert!(missing_flags(|_|true, |_|true).is_empty());
     }
     #[test]
-    fn all_five_whetblades_match_vanilla_event_1450() {
-        assert_eq!(missing_flags(|_|true, |_|false),vec![65610,65620,65630,65640,65650,65660,65670,65680,65690,65720,65700,65710]);
+    fn all_five_whetblades_match_more_affinities_event_1450() {
+        let mut flags=missing_flags(|_|true, |_|false);
+        flags.sort_unstable();
+        assert_eq!(flags,(65610..=65790).step_by(10).collect::<Vec<u32>>());
+        assert_eq!(plan(|_|false,|_|true).1.len(),19);
     }
     #[test]
     fn affinities_without_the_whetblade_are_revoked() {

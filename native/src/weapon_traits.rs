@@ -154,6 +154,7 @@ mod tests {
     fn reinforced_and_infused_variants_keep_their_trait() {
         for (&id, &kind) in TRAITS.iter() {
             assert_eq!(weapon_trait(id + 1200 + 25), Some(kind));
+            assert_eq!(weapon_trait(id + 1900 + 99), Some(kind));
             assert!(kind.0 < (1 << 9) && kind.1 < 4);
         }
         assert!((0..=RECOVERY).all(|k| (0..4).all(|tier|TRAITS.values().any(|&v| rank(Some(v),k)==Some(tier)))));

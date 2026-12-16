@@ -12,7 +12,7 @@ static class AffinityNameAssets {
             int id=int.Parse(p[1]),baseId=int.Parse(p[2]),tier=int.Parse(p[3]);
             string basic=names[baseId],canonical=p[4];int start=canonical.LastIndexOf(basic,StringComparison.Ordinal);
             if(start<0||canonical[(start+basic.Length)..].Trim(' ','★')!="")throw new Exception($"Cannot identify weapon name in variant {id}");
-            for(int affinity=1;affinity<=12;affinity++) {
+            for(int affinity=1;affinity<=19;affinity++) {
                 int offset=affinity*100;if(!rows.Contains(id+offset))continue;
                 if(!names.TryGetValue(baseId+offset,out var original)||string.IsNullOrWhiteSpace(original))throw new Exception($"Missing source affinity name: {baseId+offset}");
                 string name=canonical[..start]+original+canonical[(start+basic.Length)..];
@@ -95,7 +95,7 @@ static class AffinityNameAssets {
         int checkedRows=0;
         foreach(var p in new[]{"affix-catalog.txt","affix-v2-catalog.txt"}.SelectMany(f=>File.ReadAllLines(Path.Combine(input,f))).Select(l=>l.Split('|')).Where(p=>p[0]=="weapon")) {
             int id=int.Parse(p[1]);var effects=Effects(rows[id]);
-            for(int affinity=1;affinity<=12;affinity++)if(rows.TryGetValue(id+affinity*100,out var row)) {
+            for(int affinity=1;affinity<=19;affinity++)if(rows.TryGetValue(id+affinity*100,out var row)) {
                 if(!Effects(row).SequenceEqual(effects))throw new Exception($"Affinity affix effects changed: {row.ID}");checkedRows++;
             }
         }

@@ -113,6 +113,20 @@ pub fn shop_weapon(params:&mut SoloParamRepository,slot:u32,weapon:u32)->Result<
 mod tests {
     use super::*;
     #[test]
+    fn extra_affinities_keep_the_base_ash_pool() {
+        for offset in 13..=19 {
+            let mut count=0;
+            for &row in WEAPONS.iter().filter(|&&id|id%10000==offset*100) {
+                let base=row-offset*100;
+                assert!(WEAPONS.contains(&base));
+                assert_eq!(PROTECTED.get(&row),PROTECTED.get(&base));
+                assert_eq!(choose_with(row+99,42,false),choose_with(base,42,false));
+                count+=1;
+            }
+            assert_eq!(count,if matches!(offset,17|18){2142}else{2106});
+        }
+    }
+    #[test]
     fn ordinary_weapons_never_roll_bow_skills_but_bows_keep_them() {
         let bows=[40000,40100,40200,40400,40500,40600,548000];
         assert!(POOL.iter().all(|gem|!bows.contains(gem)),"ordinary weapons still draw bow-only skills");

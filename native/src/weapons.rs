@@ -267,7 +267,7 @@ mod tests {
         let run=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
         for variant in [100000000,160000000] {
             assert_eq!(erdtree_tower::affixes::tier(variant),Some(0));
-            for affinity in 0..=12 {for level in [0,10,25,39,99] {
+            for affinity in 0..=19 {for level in [0,10,25,39,99] {
                 let (target,kept)=reforge_plan(&run,5,variant+affinity*100+level,true).unwrap();
                 assert_eq!(target%10000,affinity*100);assert_eq!(kept,level);
                 assert_eq!(erdtree_tower::affixes::tier(target/10000*10000),Some(1));

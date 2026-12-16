@@ -284,7 +284,7 @@ pub fn affix_summary(id:u32)->Option<Gear> {
 fn infused_weapon_keeps_build_summary_at_every_reinforcement_level() {
     for item in erdtree_tower::affixes::CATALOG.iter().filter(|i|i.id>>28==0) {
         let expected=affix_summary(item.id).unwrap();
-        for affinity in 0..=12 {for level in [0,1,10,25] {
+        for affinity in 0..=19 {for level in [0,1,10,25,39,99] {
             assert_eq!(affix_summary(item.id+affinity*100+level),Some(expected.clone()),"weapon={} affinity={affinity} level={level}",item.id);
         }}
     }
