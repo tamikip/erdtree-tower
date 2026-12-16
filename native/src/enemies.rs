@@ -144,7 +144,23 @@ pub const BOSS_NAME_FIRST:i32=9600000;
 static POOL_NAMES:LazyLock<Vec<&'static str>>=LazyLock::new(||{let mut names=Vec::new();for e in POOLS.iter(){if !names.contains(&e.name){names.push(e.name);}}names});
 pub fn pool_name_count()->usize {POOL_NAMES.len()}
 pub fn boss_name_count()->usize {BOSSES.len()}
+pub const ERTE_NAME_FIRST:i32=9670000;
+pub static ERTE:LazyLock<Vec<Enemy>>=LazyLock::new(||include_str!("erte-debug.txt").lines().map(|line|{
+    let v:Vec<_>=line.split('|').collect();
+    let act=v[3].parse().unwrap();
+    let kind=if act==3 {NodeKind::Boss}else{NodeKind::Elite};
+    Enemy{npc:v[1].parse().unwrap(),think:v[2].parse().unwrap(),solo:true,bar:u32::from(kind==NodeKind::Boss),
+        ..enemy(v[4],v[0].parse().unwrap(),act,kind)}
+}).collect());
+pub fn erte_matches(e:&Enemy,query:&str)->bool {
+    let q=query.trim().to_ascii_lowercase();
+    q=="erte"||format!("c{}",e.model).contains(&q)||e.npc.to_string().contains(&q)||crate::i18n::matches(e.name,&q)
+}
+pub fn erte_text(id:i32)->bool {
+    (ERTE_NAME_FIRST..ERTE_NAME_FIRST+10000).contains(&id)&&ERTE.iter().any(|e|ERTE_NAME_FIRST+e.model==id)
+}
 pub fn bar_text(spec:&Enemy)->Option<i32> {
+    if spec.solo && ERTE.iter().any(|e|e.npc==spec.npc && e.model==spec.model) {return Some(ERTE_NAME_FIRST+spec.model);}
     if spec.bar>0 {return Some(BOSS_NAME_FIRST+spec.bar as i32-1);}
     if boss_npc(spec.npc) {return Some(BOSS_NAME_FIRST+(spec.npc-950000000)/2);}
     POOL_NAMES.iter().position(|n|*n==spec.name).map(|i|POOL_NAME_FIRST+i as i32)
@@ -1772,5 +1788,42 @@ mod tests {
             }
         }
         assert_eq!(seen_acts,[1,2,3].into_iter().collect());
+    }
+}
+
+#[test]
+fn erte_is_debug_only_and_preserves_all_regular_encounters() {
+    let mut models=ERTE.iter().map(|e|e.model).collect::<Vec<_>>();
+    models.sort_unstable();
+    assert_eq!(models,[4901,7500,7511,7520,7521,7530,7561,7580,7600,7610,7620,7650,7651,7660,8132]);
+    for e in ERTE.iter() {
+        assert!(e.solo && e.think>1 && e.npc/10000==e.model);
+        assert!(!POOLS.iter().chain(BOSSES.iter().map(|v|&v.1)).any(|o|o.model==e.model));
+        assert!(!debug_encounters().iter().flatten().any(|o|o.model==e.model));
+        assert!(boss_test_allowed(&[*e],true,true).is_err());
+        let name=bar_text(e).unwrap();
+        assert_eq!(name,ERTE_NAME_FIRST+e.model);
+        assert!(!erdtree_tower::boss_affixes::bar_name_range().contains(&name));
+        assert!(!erdtree_tower::boss_affixes::is_pool_bar_name(name));
+        assert!(erte_matches(e,&format!("c{}",e.model)));
+    }
+    assert!(ERTE.iter().any(|e|erte_matches(e,"夜王")&&erte_matches(e,"heolstor")&&erte_matches(e,"75802010")));
+    assert!(ERTE.iter().all(|e|e.npc!=75200099));
+}
+
+#[test]
+fn erte_debug_assets_are_complete() {
+    let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scene-assets");
+    for e in ERTE.iter() {
+        for file in ["chr/c#.chrbnd.dcx","chr/c#.behbnd.dcx","chr/c#.anibnd.dcx",
+                     "chr/c#_h.texbnd.dcx","chr/c#_l.texbnd.dcx","action/script/c#.hks"] {
+            let path=root.join(file.replace('#',&e.model.to_string()));
+            assert!(path.is_file(),"{}",path.display());
+        }
+        if e.model!=8132 {
+            let family=match e.model {7521=>7520,other=>other/10*10};
+            assert!(root.join(format!("script/{family}00_battle.luabnd.dcx")).is_file());
+            assert!(root.join(format!("sfx/sfxbnd_c{family}.ffxbnd.dcx")).is_file());
+        }
     }
 }

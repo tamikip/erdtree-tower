@@ -530,13 +530,21 @@ impl Menu {
         ui.set_next_item_width(-1.0);
         ui.input_text("##enemy-filter",&mut self.enemy_filter).hint("搜索怪物名称或 NPC 编号").build();ime_here(ui);
         let filter=self.enemy_filter.trim().to_owned();
-        const TIERS:[&str;5]=["全部类型","弱怪","强敌","精英","Boss"];
+        const TIERS:[&str;6]=["全部类型","弱怪","强敌","精英","Boss","ERTE"];
         let half=ui.content_region_avail()[0]*0.47;
         ui.set_next_item_width(half);
         ui.combo_simple_string("##enemy-act",&mut self.enemy_act,&["全部幕","第一幕","第二幕","第三幕"].map(crate::i18n::t));
         ui.same_line();ui.set_next_item_width(half);
         ui.combo_simple_string("##enemy-tier",&mut self.enemy_tier,&TIERS.map(crate::i18n::t));
         ui.child_window("##debug-enemies").size([0.0,0.0]).build(|| {
+            if self.enemy_tier==5 || (self.enemy_tier==0&&!filter.is_empty()) {
+                ui.text_colored(GOLD,crate::i18n::t("ERTE 单机测试 · 每次生成一只"));
+                for e in crate::enemies::ERTE.iter() {
+                    if (self.enemy_act!=0 && self.enemy_act!=e.act as usize) || !crate::enemies::erte_matches(e,&filter) {continue;}
+                    if ui.selectable(format!("c{}  {}  ·  {}##erte-{}",e.model,crate::i18n::t(e.name),e.npc,e.model)) {clear_roster();set_roster(vec![*e]);}
+                }
+                if self.enemy_tier==5 {return;}
+            }
             ui.text_colored([0.7,0.7,0.7,1.0],crate::i18n::t("怪物池"));
             for &enemy in crate::enemies::debug_pool() {
                 let kind=crate::enemies::debug_tier(&enemy);

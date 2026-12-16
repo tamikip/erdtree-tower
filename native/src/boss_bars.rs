@@ -28,6 +28,7 @@ fn ours(name:i32)->bool {
         ||(crate::enemies::POOL_NAME_FIRST..crate::enemies::POOL_NAME_FIRST+crate::enemies::pool_name_count() as i32).contains(&name)
         ||erdtree_tower::boss_affixes::bar_name_range().contains(&name)
         ||erdtree_tower::boss_affixes::is_pool_bar_name(name)
+        ||crate::enemies::erte_text(name)
         ||name==crate::boss_affixes::BAR_TAG_TEST_NAME
 }
 pub fn sync(active:Vec<(usize,i32,eldenring::cs::FieldInsHandle)>) {
@@ -139,6 +140,13 @@ mod tests {
         let script=include_str!("../../scene-builder/BossAssets.cs");
         assert!(!script.contains("45020971"));
         assert!(script.contains(&format!("{}u",super::ACTIVE_FLAG)));
+    }
+    #[test]
+    fn erte_bars_use_only_registered_debug_names() {
+        for e in crate::enemies::ERTE.iter() {
+            assert!(super::ours(crate::enemies::bar_text(e).unwrap()));
+        }
+        assert!(!super::ours(crate::enemies::ERTE_NAME_FIRST+7501));
     }
     #[test]
     fn affixed_pool_elites_are_accepted_as_tower_bars() {
