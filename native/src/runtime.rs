@@ -462,7 +462,7 @@ struct Runtime {
     drawing:erdtree_tower::map_drawing::Sync,
     drawing_owner:Option<(u32,i32)>,
     rest_end:super::rest_end::RestEnd,
-    arc_room:Option<((u32,i32),u64,u8,usize)>,
+    arc_act:Option<((u32,i32),(u64,u8))>,
     diagnostics:super::diagnostics::Changes,
     diagnostic_probe:Option<Instant>,
     host_death:HostDeath,
@@ -563,7 +563,7 @@ fn fresh_runtime()->Runtime {
         radahn_probe:None,
         drawing:Default::default(),drawing_owner:None,
         rest_end:Default::default(),
-        arc_room:None,
+        arc_act:None,
         diagnostics:Default::default(),
         diagnostic_probe:None,
         host_death:Default::default(),
@@ -1992,6 +1992,10 @@ fn current_fight(state:&Runtime,run:&Run)->Option<(usize,u64)> {
         state.room.as_ref().filter(|r|r.hunter_defeated_at.is_none()&&r.hunter.as_ref().is_some_and(|g|g.spawn_requested())).map(|r|(r.node,4))
     }
 }
+fn arc_scope(run:&Run)->Option<(u64,u8)> {
+    (!matches!(run.phase,Phase::Dead|Phase::Won)).then_some((run.seed,run.act))
+}
+
 fn tick_locked() {
     super::star_stream::clear();
     super::spirits::begin_frame();
@@ -2003,7 +2007,9 @@ fn tick_locked() {
     let in_party=state.party.is_some()||!solo_session();
     // 界面线程读：选职业时联机提示召唤师的风险
     IN_PARTY.store(in_party,std::sync::atomic::Ordering::Relaxed);
-    super::debug_menu::apply_cheats(in_party);
+    let debug_waiting=state.party_pending.is_some()||state.reconnect.is_some()||state.party_error.is_some();
+    super::debug_menu::sync_role(state.party.as_ref(),in_party||debug_waiting,debug_waiting);
+    super::debug_menu::apply_cheats(in_party||debug_waiting);
     let lobby=state.view.run.is_none();
     if state.party.as_mut().is_some_and(|link|link.poll_force_end(lobby)) {
         super::log("HOME_SYNC received host force end before room processing");
@@ -2062,26 +2068,18 @@ fn tick_locked() {
         if !game.warp_requested && game.save_slot >= 0 && let Some(player)=world.main_player.as_mut() {
             let data=unsafe {player.player_game_data.as_mut()};
             let owner=(data.character_id,game.save_slot);
-            if runtime.arc_room.is_some_and(|(old,..)|old!=owner) {runtime.arc_room=None;}
-            if runtime.identity==Some(owner) && (runtime.view.run.is_some() || runtime.arc_room.is_some()) {
-                let scope=runtime.view.run.as_ref().and_then(|run|{
-                    let node=match &run.phase {
-                        Phase::Combat{id}|Phase::Node{id}=>Some(*id),
-                        Phase::Map=>run.preparing_combat.or_else(||runtime.travel.as_ref().map(|t|t.0.node))
-                            .or_else(||runtime.room.as_ref().map(|r|r.node)).filter(|id|!run.visited.contains(id)),
-                        Phase::Reward{..}|Phase::Dead|Phase::Won=>None,
-                    };
-                    node.map(|id|(owner,run.seed,run.act,id))
-                });
-                if data.rune_arc_active && (scope.is_none() || runtime.arc_room.is_some() && runtime.arc_room!=scope) {
+            if runtime.arc_act.is_some_and(|(old,_)|old!=owner) {runtime.arc_act=None;}
+            if runtime.identity==Some(owner) && (runtime.view.run.is_some() || runtime.arc_act.is_some()) {
+                let scope=runtime.view.run.as_ref().and_then(arc_scope).map(|act|(owner,act));
+                if data.rune_arc_active && (scope.is_none() || runtime.arc_act.is_some() && runtime.arc_act!=scope) {
                     data.rune_arc_active=false;
                     data.frontend_flags.set_rune_arc_active(false);
                     let effects:Vec<_>=player.chr_ins.special_effect.entries().map(|e|e.param_id)
                         .filter(|id|matches!(id,600|602|603|610|612|613|620|630|640|649|650|651|790)).collect();
                     for id in effects {player.chr_ins.remove_speffect(id);}
-                    super::log("RUNE_ARC expired at room boundary");
+                    super::log("RUNE_ARC expired at act or journey end");
                 }
-                runtime.arc_room=if data.rune_arc_active {scope} else {None};
+                runtime.arc_act=if data.rune_arc_active {scope} else {None};
             }
         }
         // HansFix 死瞳：射击动作替换、拉弓阶段、大弓战技行开关（旅程外也要跑一次，用来还原）
@@ -2368,7 +2366,8 @@ fn tick_locked() {
             state.view.ready=false;state.view.busy=false;state.command=None;report(&mut state,error);poll_blocked_hub(&mut state,world,game);return;
         }
     }
-    super::debug_menu::set_party_role(state.party.as_ref().map(|p|p.host()));
+    super::debug_menu::sync_role(state.party.as_ref(),in_party,party_waiting||state.party_pending.is_some());
+    super::debug_menu::sync_test_ready(state.party.as_ref(),state.view.run.as_ref());
     if let Some(command)=super::debug_menu::take_test() {
         let result=debug_boss_command(&mut state,world,game,command);
         if let Err(error)=result {super::log(format!("BOSS_TEST rejected: {error}"));report(&mut state,error);}
@@ -6671,6 +6670,23 @@ mod tests {
         assert_eq!(guard,Some(earned));
         guard=None;
         assert!(!super::ash_refund_ready(None,true,&mut guard),"living summons alone do not authorize a refund");
+    }
+    #[test]
+    fn rune_arc_survives_rooms_and_rewards_until_act_end() {
+        use erdtree_tower::{Run,Class,Phase};
+        let mut run=Run::new(88,Class::Samurai);
+        let first=super::arc_scope(&run);
+        assert!(first.is_some());
+        for phase in [Phase::Combat{id:0},Phase::Reward{id:0,offers:vec![]},Phase::Map,Phase::Node{id:1}] {
+            run.phase=phase;
+            assert_eq!(super::arc_scope(&run),first);
+        }
+        run.act+=1;
+        assert_ne!(super::arc_scope(&run),first);
+        for phase in [Phase::Dead,Phase::Won] {
+            run.phase=phase;
+            assert_eq!(super::arc_scope(&run),None);
+        }
     }
     #[test]
     fn ash_tracking_includes_preparation_and_does_not_restart_at_combat() {

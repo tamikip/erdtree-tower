@@ -3,7 +3,6 @@
 use std::{collections::HashMap,sync::{LazyLock,atomic::{AtomicUsize,Ordering}},time::{Duration,Instant}};
 
 #[repr(C)] struct WaveFormat {tag:u16,channels:u16,rate:u32,bytes_per_second:u32,block_align:u16,bits:u16,extra:u16}
-#[repr(C)] struct MmTime {kind:u32,value:u32,pad:u32}
 #[repr(C)] struct WaveHeader {data:*mut u8,length:u32,recorded:u32,user:usize,flags:u32,loops:u32,next:*mut WaveHeader,reserved:usize}
 #[link(name="winmm",kind="raw-dylib")]
 unsafe extern "system" {
@@ -12,10 +11,7 @@ unsafe extern "system" {
     fn waveOutWrite(handle:isize,header:*mut WaveHeader,size:u32)->u32;
     fn waveOutUnprepareHeader(handle:isize,header:*mut WaveHeader,size:u32)->u32;
     fn waveOutReset(handle:isize)->u32;
-    fn waveOutPause(handle:isize)->u32;
-    fn waveOutRestart(handle:isize)->u32;
     fn waveOutClose(handle:isize)->u32;
-    fn waveOutGetPosition(handle:isize,time:*mut MmTime,size:u32)->u32;
 }
 const WAVE_MAPPER:u32=u32::MAX;const WHDR_DONE:u32=1;
 /// 同时播放的上限（超过的直接丢掉，免得连点时开太多句柄）
@@ -76,55 +72,173 @@ pub fn play(name:&'static str) {
     });
 }
 
-/// 一整首舞曲（癫火舞会）：一次写进声卡，播放位置用 waveOutGetPosition 读，判定以它为准（比墙钟更贴近实际听到的声音）。
-/// 只在界面线程里持有；drop 时停止并释放。音量沿用 tower-options.ini 的 sfx。
-pub struct Music {handle:isize,header:Box<WaveHeader>,_bytes:Vec<u8>,bytes_per_second:u32,block_align:u16,started:Instant,length:f64,pub fingerprint:u64}
+use windows::Win32::Media::Audio::{AudioCategory_GameMedia, WAVEFORMATEX, XAudio2::{
+    IXAudio2, IXAudio2MasteringVoice, IXAudio2SourceVoice, XAUDIO2_BUFFER,
+    XAUDIO2_DEFAULT_PROCESSOR, XAUDIO2_VOICE_STATE,
+}};
+
+#[link(name="xaudio2_9",kind="raw-dylib")]
+unsafe extern "system" {
+    fn XAudio2Create(engine:*mut Option<IXAudio2>,flags:u32,processor:u32)->windows::core::HRESULT;
+}
+
+struct AudioCom { initialized:bool }
+impl AudioCom {
+    fn enter()->Option<Self> {
+        use windows::Win32::System::Com::{CoInitializeEx,COINIT_MULTITHREADED};
+        let result=unsafe {CoInitializeEx(None,COINIT_MULTITHREADED)};
+        // 游戏线程可能已经以 STA 初始化，此时沿用已有环境。
+        if result.is_err() && result!=windows::Win32::Foundation::RPC_E_CHANGED_MODE {return None;}
+        Some(Self{initialized:result.is_ok()})
+    }
+}
+impl Drop for AudioCom {
+    fn drop(&mut self) {
+        if self.initialized {unsafe {windows::Win32::System::Com::CoUninitialize();}}
+    }
+}
+
+fn dance_gain(bgm:u8,master:u8)->f32 {
+    0.45 * f32::from(bgm.min(10)) * f32::from(master.min(10)) / 100.0
+}
+
+fn game_gain()->Option<f32> {
+    use fromsoftware_shared::FromStatic;
+    let game=unsafe {eldenring::cs::GameDataMan::instance()}.ok()?;
+    let settings=&game.game_settings;
+    Some(dance_gain(settings.music_volume,settings.master_volume))
+}
+
+/// 舞曲单独调节音量，播放进度始终按声源消耗的采样帧计算。
+pub struct Music {
+    _engine:IXAudio2,
+    _com:AudioCom,
+    output:IXAudio2MasteringVoice,
+    voice:IXAudio2SourceVoice,
+    _samples:Vec<i16>,
+    rate:u32,
+    length:f64,
+    gain:f32,
+    pub fingerprint:u64,
+}
+
 impl Music {
-    /// 预载 16 位 PCM 并暂停，全部队员就绪后再开始输出。
     pub fn prepare(relative:&str)->Option<Music> {
         use std::hash::{Hash,Hasher};
         let path=crate::LOG_PATH.with_file_name("scene-assets").join(relative);
-        let file=std::fs::read(&path).ok()?;let mut hash=std::collections::hash_map::DefaultHasher::new();file.hash(&mut hash);let fingerprint=hash.finish();
-        let mut sound=parse(&file);
-        if sound.is_none() {crate::log(format!("Dance music missing or unsupported: {}",path.display()));return None;}
-        let sound=sound.as_mut().unwrap();
-        let volume=f32::from(crate::options::get().sfx)/100.0;
-        for s in &mut sound.samples {*s=(f32::from(*s)*volume) as i16;}
-        let mut bytes:Vec<u8>=sound.samples.iter().flat_map(|s|s.to_le_bytes()).collect();
-        let format=WaveFormat{tag:1,channels:sound.channels,rate:sound.rate,bytes_per_second:sound.rate*u32::from(sound.channels)*2,block_align:sound.channels*2,bits:16,extra:0};
-        let mut handle:isize=0;
-        if unsafe {waveOutOpen(&mut handle,WAVE_MAPPER,&format,0,0,0)}!=0 {crate::log("Dance music: waveOutOpen failed");return None;}
-        let mut header=Box::new(WaveHeader{data:bytes.as_mut_ptr(),length:bytes.len() as u32,recorded:0,user:0,flags:0,loops:0,next:std::ptr::null_mut(),reserved:0});
-        let size=std::mem::size_of::<WaveHeader>() as u32;
-        if unsafe {waveOutPrepareHeader(handle,&mut *header,size)}!=0 {unsafe {waveOutClose(handle);}return None;}
-        let started=Instant::now();
-        if unsafe{waveOutPause(handle)}!=0{unsafe{waveOutUnprepareHeader(handle,&mut *header,size);waveOutClose(handle);}return None;}
-        if unsafe {waveOutWrite(handle,&mut *header,size)}!=0 {unsafe {waveOutUnprepareHeader(handle,&mut *header,size);waveOutClose(handle);}return None;}
-        let length=bytes.len() as f64/f64::from(format.bytes_per_second);
-        Some(Music{handle,header,_bytes:bytes,bytes_per_second:format.bytes_per_second,block_align:format.block_align,started,length,fingerprint})
+        let file=std::fs::read(&path).ok()?;
+        let mut hash=std::collections::hash_map::DefaultHasher::new();
+        file.hash(&mut hash);
+        let music=parse(&file).and_then(|sound|Self::preload(sound,hash.finish()));
+        if music.is_none() {crate::log(format!("Dance music failed to load: {}",path.display()));}
+        music
     }
-    pub fn resume(&mut self)->bool{self.started=Instant::now();unsafe{waveOutRestart(self.handle)==0}}
-    /// 已经播出的秒数；声卡不报告位置时退回墙钟
-    pub fn position(&self)->f64 {
-        let mut time=MmTime{kind:4,value:0,pad:0};
-        let ok=unsafe {waveOutGetPosition(self.handle,&mut time,std::mem::size_of::<MmTime>() as u32)}==0;
-        match (ok,time.kind) {
-            (true,4)=>f64::from(time.value)/f64::from(self.bytes_per_second),
-            (true,2)=>f64::from(time.value)*f64::from(self.block_align)/f64::from(self.bytes_per_second),
-            _=>self.started.elapsed().as_secs_f64(),
-        }.min(self.length)
+
+    fn preload(sound:Sound,fingerprint:u64)->Option<Self> {
+        let align=sound.channels.checked_mul(2)?;
+        let bytes=u32::try_from(sound.samples.len()).ok()?.checked_mul(2)?;
+        if sound.rate==0 || bytes==0 || bytes%u32::from(align)!=0 {return None;}
+        let format=WAVEFORMATEX{
+            wFormatTag:1,nChannels:sound.channels,nSamplesPerSec:sound.rate,
+            nAvgBytesPerSec:sound.rate.checked_mul(u32::from(align))?,
+            nBlockAlign:align,wBitsPerSample:16,cbSize:0,
+        };
+        let buffer=XAUDIO2_BUFFER{AudioBytes:bytes,pAudioData:sound.samples.as_ptr().cast(),..Default::default()};
+        let com=AudioCom::enter()?;
+        let (mut engine,mut output,mut voice)=(None,None,None);
+        unsafe {
+            XAudio2Create(&mut engine,0,XAUDIO2_DEFAULT_PROCESSOR).ok().ok()?;
+            let engine=engine?;
+            engine.CreateMasteringVoice(&mut output,0,0,0,None,None,AudioCategory_GameMedia).ok()?;
+            let output=output?;
+            if engine.CreateSourceVoice(&mut voice,&format,0,1.0,None,None,None).is_err() {
+                output.DestroyVoice();
+                return None;
+            }
+            let music=Self{
+                _engine:engine,_com:com,output,voice:voice?,_samples:sound.samples,rate:sound.rate,
+                length:f64::from(bytes)/f64::from(format.nAvgBytesPerSec),gain:-1.0,fingerprint,
+            };
+            music.voice.SubmitSourceBuffer(&buffer,None).ok()?;
+            Some(music)
+        }
     }
+
+    fn update_gain(&mut self,gain:f32) {
+        if self.gain!=gain && unsafe {self.voice.SetVolume(gain,0)}.is_ok() {
+            self.gain=gain;
+        }
+    }
+
+    pub fn resume(&mut self)->bool {
+        self.update_gain(game_gain().unwrap_or(0.0));
+        self.gain>=0.0 && unsafe {self.voice.Start(0,0)}.is_ok()
+    }
+
+    pub fn position(&mut self)->f64 {
+        if let Some(gain)=game_gain() {self.update_gain(gain);}
+        self.played_seconds()
+    }
+
+    fn played_seconds(&self)->f64 {
+        let mut state=XAUDIO2_VOICE_STATE::default();
+        unsafe {self.voice.GetState(&mut state,0);}
+        if state.BuffersQueued==0 {self.length} else {state.SamplesPlayed as f64/f64::from(self.rate)}
+    }
+
     pub fn length(&self)->f64 {self.length}
 }
+
 impl Drop for Music {
     fn drop(&mut self) {
-        let size=std::mem::size_of::<WaveHeader>() as u32;
-        unsafe {waveOutReset(self.handle);waveOutUnprepareHeader(self.handle,&mut *self.header,size);waveOutClose(self.handle);}
+        unsafe {
+            self.voice.DestroyVoice();
+            self.output.DestroyVoice();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires an audio output device"]
+    fn dance_clock_continues_through_volume_changes() {
+        let sound=super::Sound{channels:2,rate:48000,samples:vec![0;48000]};
+        let mut track=super::Music::preload(sound,42).unwrap();
+        assert_eq!(track.played_seconds(),0.0);
+        track.update_gain(0.0);
+        unsafe {track.voice.Start(0,0).unwrap();}
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(3);
+        let mut changed=false;
+        let mut previous=0.0;
+        while previous<track.length() {
+            assert!(std::time::Instant::now()<deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let now=track.played_seconds();
+            assert!(now>=previous);
+            if !changed && now>0.05 && now<track.length() {
+                track.update_gain(0.225);
+                assert_eq!(unsafe {track.voice.GetVolume()},0.225);
+                track.update_gain(0.0);
+                changed=true;
+            }
+            previous=now;
+        }
+        assert!(changed);
+        assert_eq!(previous,0.5);
+    }
+
+    #[test]
+    fn dance_volume_tracks_bgm_and_master_independently() {
+        for level in 0..=10 {
+            assert_eq!(super::dance_gain(level,0),0.0);
+            assert_eq!(super::dance_gain(0,level),0.0);
+            assert!((super::dance_gain(level,10)-0.045*f32::from(level)).abs()<0.00001);
+        }
+        assert!((super::dance_gain(5,5)-0.1125).abs()<0.00001);
+        assert_eq!(super::dance_gain(255,255),super::dance_gain(10,10));
+    }
+
     #[test]
     fn reads_16_bit_pcm_and_rejects_other_files() {
         let mut wav=b"RIFF\0\0\0\0WAVEfmt ".to_vec();

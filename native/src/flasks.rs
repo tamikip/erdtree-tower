@@ -181,6 +181,10 @@ fn write_targets(data:&mut PlayerGameData,targets:[(ItemId,u32);2])->Result<bool
     Ok(true)
 }
 
+fn usable_flask_entry(target:ItemId,actual:ItemId,quantity:u32)->bool {
+    target==actual && quantity>0
+}
+
 fn finalize_targets(data:&mut PlayerGameData,targets:[(ItemId,u32);2])->Result<(),String> {
     let stones_before=super::smith::remaining(data);
     let quick_layout=data.equipment.equip_item_data.quick_slots.each_ref().map(flask_color);
@@ -195,18 +199,25 @@ fn finalize_targets(data:&mut PlayerGameData,targets:[(ItemId,u32);2])->Result<(
         for slot in obsolete.into_iter().rev(){unsafe{remove(inventory,slot,1);}}
     }
     let items = &mut data.equipment.equip_inventory_data.items_data;
-    for entry in items.items_mut() {
-        for (id,quantity) in targets {
-            if entry.item_id == id {
-                entry.quantity = quantity;
-            }
-        }
-    }
-    let mut slots=Vec::new();
+    let mut slots=Vec::with_capacity(2);
     for (id,_) in targets {
-        let entry=items.items().find(|e|e.item_id==id).ok_or("圣杯瓶条目尚未就绪")?;
-        let index=items.find_item_idx(id).ok_or("圣杯瓶快捷栏索引未就绪")? as i32;
-        slots.push(EquipDataItem{gaitem_handle:entry.gaitem_handle,index});
+        let mapped=items.find_item_idx(id);
+        let entry=mapped.and_then(|i|items.entry_at_slot(i)?.as_option().map(|e|(i,e)));
+        let (index,entry)=if let Some(pair)=entry.filter(|(_,e)|usable_flask_entry(id,e.item_id,e.quantity)) {
+            pair
+        } else {
+            let actual=entry.map(|(_,e)|e.item_id.into_inner());
+            super::log_repeating(format!("FLASK_SLOT mismatch target={} mapped={mapped:?} actual={actual:?}",id.param_id()));
+            items.current_key_entries().iter().enumerate().map(|(i,e)|(i as u32,e))
+                .chain(items.normal_entries().iter().enumerate().map(|(i,e)|(items.key_items_capacity+i as u32,e)))
+                .find_map(|(i,e)|e.as_option().filter(|e|usable_flask_entry(id,e.item_id,e.quantity)).map(|e|(i,e)))
+                .ok_or("圣杯瓶条目尚未就绪")?
+        };
+        slots.push(EquipDataItem{gaitem_handle:entry.gaitem_handle,index:index as i32});
+    }
+    for (slot,(_,quantity)) in slots.iter().zip(targets) {
+        let entry=items.entry_at_slot_mut(slot.index as u32).and_then(|e|e.as_option_mut()).ok_or("圣杯瓶条目尚未就绪")?;
+        entry.quantity=quantity;
     }
     restore_flask_slots(&mut data.equipment.equip_item_data.quick_slots,&quick_layout,&slots);
     restore_flask_slots(&mut data.equipment.equip_item_data.pouch_slots,&pouch_layout,&slots);
@@ -414,6 +425,14 @@ mod tests {
         assert_eq!(camp_supply([1,2],[5,5],[0,3]),[1,5]);
         assert_eq!(camp_supply([4,4],[5,5],[3,0]),[5,4]);
         assert_eq!(camp_supply([4,4],[5,5],[0,3]),[4,5]);
+    }
+    #[test]
+    fn flask_slot_rejects_a_glass_shard_or_an_empty_stack() {
+        for id in [1000,1001,1025,1050,1051,1075] {
+            assert!(!usable_flask_entry(goods(id),goods(10000),1));
+            assert!(!usable_flask_entry(goods(id),goods(id),0));
+            assert!(usable_flask_entry(goods(id),goods(id),1));
+        }
     }
     #[test]
     fn removed_flasks_do_not_survive_in_equipment_display_ids() {

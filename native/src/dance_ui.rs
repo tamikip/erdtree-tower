@@ -86,7 +86,7 @@ pub fn draw(ui:&Ui)->bool {
                 window(ui,"##dance-ready",||{let c=Canvas::new(ui);let label=session.begins.map_or_else(||"等待全员就绪…".to_string(),|at|format!("{}",at.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u32));c.text(800.0,300.0,&label,WHITE,42.0,0.5);});return true;
             }
         }
-        let t=session.music.as_ref().map_or_else(||session.clock.elapsed().as_secs_f64(),|m|m.position());
+        let t=session.music.as_mut().map_or_else(||session.clock.elapsed().as_secs_f64(),|m|m.position());
         TIMELINE.store(t.to_bits(),Ordering::Relaxed);
         if session.result.is_none() {
             if !session.motion_started&&t>=session.play.song.phrase_start(0) {

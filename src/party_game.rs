@@ -157,9 +157,14 @@ impl Gate {
     }
     pub fn merchant_present(&self)->bool {self.stage==Stage::Service&&self.all(|r|r.arrived&&!r.map_ready)}
     pub fn merchant_ready(&self)->bool {self.merchant_present()&&self.all(|r|!r.alive||r.merchant_bound)&&self.peers.iter().any(|(_,r)|r.as_ref().is_some_and(|r|r.alive))}
+    pub fn test_ready(&self,run:&Run,event:bool)->bool {
+        !self.events_unsettled() && matches!(self.stage,Stage::Map|Stage::Reward|Stage::Service)
+            && run.phase==Phase::Map && self.all(|r|r.testing && (!event||r.event_testing)
+                && r.alive && r.map_ready && r.law==run.law && r.seed==run.seed
+                && r.act==run.act && r.visited==run.visited)
+    }
     pub fn boss_test(&mut self,run:&Run,test:crate::debug::BossTest)->RuleResult<Order> {
-        if self.events_unsettled()||!matches!(self.stage,Stage::Map|Stage::Reward|Stage::Service)
-            ||run.phase!=Phase::Map||!self.all(|r|r.testing&&r.alive&&r.map_ready&&r.law==run.law&&r.seed==run.seed&&r.act==run.act&&r.visited==run.visited) {
+        if !self.test_ready(run,false) {
             return Err("Boss 测试需全员开启调试、存活，并完成领奖与誓约选择后回到路线图".into());
         }
         let mut next=run.clone();next.debug_boss_test(test.encounter,test.act)?;
@@ -169,8 +174,7 @@ impl Gate {
         Ok(Order::BossTest{epoch:self.epoch,seed:run.seed,test})
     }
     pub fn event_test(&mut self,run:&Run,draw:crate::events::Draw)->RuleResult<Order> {
-        if self.events_unsettled()||!matches!(self.stage,Stage::Map|Stage::Reward|Stage::Service)
-            ||run.phase!=Phase::Map||!self.all(|r|r.event_testing&&r.testing&&r.alive&&r.map_ready&&r.law==run.law&&r.seed==run.seed&&r.act==run.act&&r.visited==run.visited) {
+        if !self.test_ready(run,true) {
             return Err("事件测试需全员更新版本、开启调试、存活，并完成领奖与誓约选择后回到路线图".into());
         }
         let mut next=run.clone();next.debug_event_test(draw)?;
@@ -575,10 +579,13 @@ mod tests {
         let mut gate=Gate::new(vec![1,2]);
         let mut ready=Report::new(&run,0,false,false,true);ready.testing=true;
         gate.report(1,ready.clone()).unwrap();
+        assert!(!gate.test_ready(&run,false));
         assert!(gate.boss_test(&run,test).is_err());assert_eq!(gate.epoch,0);
         let mut other=ready.clone();other.testing=false;gate.report(2,other).unwrap();
         assert!(gate.boss_test(&run,test).is_err());assert_eq!(gate.epoch,0);
         gate.report(2,ready).unwrap();
+        assert!(gate.test_ready(&run,false));
+        assert!(!gate.test_ready(&run,true));
         assert!(matches!(gate.boss_test(&run,test).unwrap(),Order::BossTest{epoch:1,seed:42,test:t} if t==test));
         assert_eq!(gate.stage,Stage::Travel);
         assert!(gate.boss_test(&run,test).is_err());assert_eq!(gate.epoch,1);

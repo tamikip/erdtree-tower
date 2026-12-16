@@ -431,7 +431,7 @@ fn legend_line(index:usize,name:Option<String>,local:bool,voted:bool,preparing:b
     format!("{}  {}{}  ·  {}",index+1,name.unwrap_or_else(||crate::i18n::t(format!("队员 {}",index+1))),crate::i18n::t(if local{"（你）"}else{""}),crate::i18n::t(status))
 }
 /// 联机时路线图右上角的队员图例：投票标记上的序号对应谁
-fn latency_label(status:&erdtree_tower::party_latency::Status)->String {
+pub(crate) fn latency_label(status:&erdtree_tower::party_latency::Status)->String {
     use erdtree_tower::party_latency::Status;
     match status {Status::Host=>"房主".into(),Status::Measured(ms)=>format!("{ms} ms"),Status::Waiting=>"检测中".into(),Status::Unavailable=>"暂无响应".into(),Status::Unsupported=>"暂不支持".into()}
 }
