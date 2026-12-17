@@ -1,0 +1,16 @@
+{
+  "menu/hi/01_common.tpf.dcx": {
+    "sha256": "6b5dda139a686f1c6e6f6eb13876ee4ef48223193e5a972a21748b263e4fe316",
+    "parts": [
+      "5031ef6a0889aea3427b976e681f32843bc0bde720106302250518e9aa7c813a",
+      "e29229db0cbafeb47b545913040fea88cddce9e0a5a01794f1a914bd3d682c0d"
+    ]
+  },
+  "locales/en-US/menu/hi/01_common.tpf.dcx": {
+    "sha256": "b47a36335cd85d84f55d2bcdc73450bc905254a5711d3815e4192920a8c1c5b9",
+    "parts": [
+      "1f25e65d849afdf5691c25be897cc0bd8346620673155b1e3468869ec79a7f80",
+      "0761b7be79b00aea3032e124331c1c5c24879538221a6dcacb55b556f95bb497"
+    ]
+  }
+}

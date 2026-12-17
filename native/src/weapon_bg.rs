@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn weapon_bg_map_is_complete_and_collision_free() {
-        assert_eq!(ICON_MAP.len(), 1667);
+        assert_eq!(ICON_MAP.len(), 1800);
         assert!(framed_icon_id(10000, 0).is_some()); // weapon
         assert!(framed_icon_id(13000, 2).is_some()); // armor
         for line in include_str!("../../scene-assets/spell-affix-details.tsv").lines() {
@@ -218,7 +218,8 @@ mod tests {
             let spell=erdtree_tower::spell_affixes::variant(cols.next().unwrap().parse().unwrap()).unwrap();
             let icon=cols.next().unwrap().parse().unwrap();
             assert!(packed_framed_icon_id(icon,spell.tier,55876).is_none());
-            assert!(packed_framed_icon_id(icon,spell.tier,56668).is_some());
+            assert_eq!(packed_framed_icon_id(icon,spell.tier,56668).is_some(), !(46000..46133).contains(&icon));
+            assert!(packed_framed_icon_id(icon,spell.tier,57200).is_some());
         }
         assert!(framed_icon_id(18000, 3).is_some()); // talisman
         assert!(framed_icon_id(65100, 3).is_some()); // custom trigger talisman

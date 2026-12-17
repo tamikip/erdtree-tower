@@ -35,6 +35,16 @@ pub fn roll(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32> {
 mod tests {
     use super::*;
     #[test]
+    fn imported_spell_affixes_cover_split_casts_and_weapon_buffs() {
+        for (raw,kind) in [(6902,4),(7331,4),(4821,0),(7231,7),(7231,5),(5041,5),(6323,5)] {
+            let rows=&BY_BASE[&(0x40000000|raw)];
+            for tier in 0..4 {
+                assert!(rows.iter().any(|&i|VARIANTS[i].kind==kind&&VARIANTS[i].tier==tier),
+                    "missing spell {raw} kind {kind} tier {tier}");
+            }
+        }
+    }
+    #[test]
     fn every_spell_has_four_tiers_without_duplicate_ids() {
         assert_eq!(BY_ID.len(),VARIANTS.len());
         // HansFix 惜别泪滴（6990）是后加的祷告，没有法术词条变体

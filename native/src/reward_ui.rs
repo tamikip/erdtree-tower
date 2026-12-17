@@ -373,6 +373,22 @@ pub fn search_items(query:&str,limit:usize)->Vec<(u32,String)> {
     hits.sort_by_key(|(id,_)|*id);hits.truncate(limit);hits
 }
 #[test]
+fn debug_search_includes_imported_spells_and_their_affixes() {
+    for (raw,query) in [(6002,"闷燃吧"),(4699,"脉冲星"),(2007303,"癫火登神"),
+        (6215,"黑焰火花"),(6922,"苍穹之歌"),(2007504,"母亲的苦痛连祷"),
+        (2007801,"骑士蛇巢"),(2007802,"双生蛇"),(2007806,"梅瑟莫火焰武装"),
+        (7333,"悲恸摇篮"),(7522,"熔炉百相之根"),(2006760,"丰饶殿堂"),
+        (2007505,"消逝虚空"),(6912,"古龙威临"),(2007811,"蛇形蜕变")] {
+        let base=0x40000000|raw;
+        let hits=search_items(query,80);
+        assert!(hits.iter().any(|(id,_)|*id==base),"{query}");
+        for tier in 0..4 {
+            assert!(hits.iter().any(|(id,_)|erdtree_tower::spell_affixes::variant(*id)
+                .is_some_and(|v|v.base==base&&v.tier==tier)),"{query} {tier}");
+        }
+    }
+}
+#[test]
 fn debug_search_includes_upgrade_stone() {
     for query in ["强化石","qianghuashi","qhs","Upgrade Stone"] {
         let hits=search_items(query,80);

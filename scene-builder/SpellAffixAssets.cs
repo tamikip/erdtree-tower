@@ -61,11 +61,18 @@ static class SpellAffixAssets {
             int basis=int.Parse(entry[1]);var magic=original["Magic"][basis];var goods=original["EquipParamGoods"][basis];
             if(I(magic,"replaceMagicId")>0)throw new Exception($"Spell replacement needs explicit handling: {basis}");
             var refs=References("Magic",magic).ToArray();
+            int Consume(string field)=>I(magic,"consumeType"+field[5..]);
+            bool charged=refs.Any(r=>Consume(r.field)==0)&&refs.Any(r=>Consume(r.field)==1);
+            bool timedBuff=basis is 6323 or 7231 or 5041;
             var graph=new Dictionary<(string table,int id),PARAM.Row>();
             bool complete=true;
             void Visit(string table,int id) {
                 var key=(table,id);if(graph.ContainsKey(key))return;
-                if(!original[table].TryGetValue(id,out var row)){complete=false;return;}
+                if(!original[table].TryGetValue(id,out var row)){
+                    // The Great Jar helper has no player attack row. Keep its original link untouched.
+                    if(!(basis==4821&&table=="AtkParam_Pc"&&id==4490183))complete=false;
+                    return;
+                }
                 graph[key]=row;foreach(var child in References(table,row))Visit(child.table,child.id);
             }
             foreach(var r in refs)Visit(r.table,r.id);
@@ -77,16 +84,22 @@ static class SpellAffixAssets {
             for(int kind=0;kind<8;kind++) {
                 if(!complete&&kind is not 1 and not 2)continue;
                 bool eligible=kind switch {1=>I(magic,"mp")>1||I(magic,"mp_charge")>1,2=>I(magic,"stamina")>1||I(magic,"stamina_charge")>1,
-                    4=>refs.Length==2&&I(magic,"consumeType1")==0&&I(magic,"consumeType2")==1&&Has(0),5=>!Raw(0)&&!Raw(7)&&Has(5),_=>Has(kind)};
+                    4=>charged&&Has(0),5=>!Raw(0)&&(timedBuff||!Raw(7))&&Has(5),_=>Has(kind)};
                 if(!eligible)continue;
                 IEnumerable<(string field,string table,int id)> Links(string table,PARAM.Row row)=>References(table,row).Where(r=>kind!=7||r.field!="spEffectIDForShooter");
                 var applicable=graph.Keys.ToHashSet();
                 if(kind is 4 or 7) {
                     applicable.Clear();
-                    void Reach(string table,int id) {if(!applicable.Add((table,id)))return;foreach(var child in Links(table,graph[(table,id)]))Reach(child.table,child.id);}
-                    if(kind==4)Reach(refs[1].table,refs[1].id);
+                    void Reach(string table,int id) {if(!graph.ContainsKey((table,id))||!applicable.Add((table,id)))return;foreach(var child in Links(table,graph[(table,id)]))Reach(child.table,child.id);}
+                    if(kind==4) {
+                        foreach(var r in refs.Where(r=>Consume(r.field)==1))Reach(r.table,r.id);
+                    }else if(basis==7231) {
+                        // Scarlet Armament builds rot on the struck enemy, via the weapon buff.
+                        Reach("SpEffectParam",1723100);
+                    }
                     else foreach(var r in refs.Where(r=>r.table!="SpEffectParam"))Reach(r.table,r.id);
                 }
+                if(kind==5&&timedBuff)applicable.RemoveWhere(k=>k.table!="SpEffectParam"||k.id is not (1632301 or 1632302 or 1632303 or 1632304 or 1632305 or 1632306 or 1723100 or 1505000));
                 var affected=graph.Where(p=>applicable.Contains(p.Key)&&Effective(p.Key.table,p.Value,kind)).Select(p=>p.Key).ToHashSet();
                 if(kind is not 1 and not 2&&affected.Count==0)continue;
                 bool grew;do {grew=false;foreach(var p in graph)if(applicable.Contains(p.Key)&&Links(p.Key.table,p.Value).Any(r=>affected.Contains((r.table,r.id))))grew|=affected.Add(p.Key);}while(grew);
@@ -104,7 +117,7 @@ static class SpellAffixAssets {
                         foreach(var r in Links(key.table,graph[key]))if(ids.TryGetValue((r.table,r.id),out int target))Set(row,r.field,target);
                         tables[key.table].Rows.Add(row);
                     }
-                    foreach(var r in refs)if((kind!=4||r.field==refs[1].field)&&(kind!=7||r.table!="SpEffectParam")&&ids.TryGetValue((r.table,r.id),out int target))Set(m,r.field,target);
+                    foreach(var r in refs)if((kind!=4||Consume(r.field)==1)&&(kind!=7||basis==7231||r.table!="SpEffectParam")&&ids.TryGetValue((r.table,r.id),out int target))Set(m,r.field,target);
                     if(kind is 1 or 2)foreach(var field in kind==1?new[]{"mp","mp_charge"}:new[]{"stamina","stamina_charge"})if(I(m,field)>0)Set(m,field,Math.Max(1,Math.Floor(I(m,field)*(1-Values[kind][tier]/100.0))));
                     Set(g,"rarity",tier);tables["Magic"].Rows.Add(m);tables["EquipParamGoods"].Rows.Add(g);
                     string name=$"{new[]{"普通","稀有","史诗","传说"}[tier]}·{Names[kind]}·{entry[2]}";

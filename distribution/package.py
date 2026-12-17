@@ -23,6 +23,7 @@ import zipfile
 import re
 import os
 import xml.etree.ElementTree as ET
+from atlas_parts import restore as restore_atlases
 from native_build import build_native
 from release_pack import build as build_release
 from resource_filter import include_scene_asset
@@ -75,6 +76,7 @@ if args.build_number is not None:
 stage = dist / f'ErdtreeTower-v{version}'
 if stage.exists():
     raise SystemExit('Staging directory already exists; preserve it or choose a new release directory.')
+restore_atlases(project)
 if args.slim_game:
     subprocess.run(['dotnet', 'run', '--project', str(project / 'scene-builder'), '--',
                     str(args.slim_game), str(dist / f'audit-v{version}'),

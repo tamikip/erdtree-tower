@@ -6,6 +6,7 @@ import zipfile
 import subprocess
 import os
 import argparse
+from atlas_parts import restore as restore_atlases
 from native_build import build_native
 
 project = Path(__file__).resolve().parents[1]
@@ -34,6 +35,7 @@ with zipfile.ZipFile(seamless) as original:
     assert original.testzip() is None
 if target.exists() or archive.exists():
     raise SystemExit('Package already exists; do not overwrite.')
+restore_atlases(project)
 built_native = build_native(project)
 target.mkdir(parents=True)
 shutil.copy2(built_native, target/'erdtree_tower_party_test.dll')

@@ -60,7 +60,23 @@ fn hash_tree(path:&Path,hash:&mut u64) {
         }
     }
 }
+fn restore_atlases() {
+    for path in ["../distribution/atlas_parts.py", "../atlas-parts",
+                 "../scene-assets/menu/hi/01_common.tpf.dcx",
+                 "../scene-assets/locales/en-US/menu/hi/01_common.tpf.dcx"] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    println!("cargo:rerun-if-env-changed=PYTHON");
+    let python = std::env::var_os("PYTHON")
+        .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+    let status = std::process::Command::new(python)
+        .args(["../distribution/atlas_parts.py", "restore"])
+        .status().expect("Python 3 is required to restore HD atlases");
+    assert!(status.success(), "HD atlas verification failed");
+}
+
 fn main() {
+    restore_atlases();
     let version=windows_version_resource();
     let mut hash=0xcbf29ce484222325;
     for byte in version.bytes(){hash=(hash^u64::from(byte)).wrapping_mul(0x100000001b3);}

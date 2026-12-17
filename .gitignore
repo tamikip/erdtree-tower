@@ -43,3 +43,8 @@ preview.launch.me3
 scene-assets/dance/*.wav
 !scene-assets/dance/song1.wav
 !scene-assets/dance/song2.wav
+
+# HD atlases are reconstructed from atlas-parts before builds.
+/scene-assets/menu/hi/01_common.tpf.dcx
+/scene-assets/locales/en-US/menu/hi/01_common.tpf.dcx
+/.atlas-backups/

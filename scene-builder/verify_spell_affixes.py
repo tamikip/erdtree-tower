@@ -55,7 +55,7 @@ for line in catalog.read_text(encoding='utf-8-sig').splitlines():
         links = refs(table,a)
         if kind == 7 and table == 'Bullet':
             assert a['spEffectIDForShooter'] == b['spEffectIDForShooter'], ('caster buildup changed',name)
-        if kind == 7 and table == 'Magic':
+        if kind == 7 and table == 'Magic' and base != '7231':
             for field, target in links.items():
                 if target == 'SpEffectParam':
                     assert a[field] == b[field], ('caster spell effect changed',name)
@@ -85,7 +85,9 @@ for line in catalog.read_text(encoding='utf-8-sig').splitlines():
     audit('Magic',base,id)
     assert changes, ('no effective changes',name)
     if kind == 4:
-        assert new['Magic'][id]['refId1'] == old['Magic'][base]['refId1'], ('uncharged changed',name)
+        for field in refs('Magic',old['Magic'][base]):
+            if old['Magic'][base]['consumeType'+field[5:]] != 1:
+                assert new['Magic'][id][field] == old['Magic'][base][field], ('uncharged changed',name,field)
     count += 1
 (catalog.parent / 'spell-affix-bullets.tsv').write_text(''.join(f'{id}\t{bullet_origins[id]}\n' for id in sorted(bullet_origins,key=int)),encoding='utf-8')
 print(f'PASS: {count} variants; all original rows unchanged; exact multipliers and isolated references verified')
