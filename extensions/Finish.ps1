@@ -26,8 +26,12 @@ dotnet "$PSScriptRoot/pools/bin/Release/net10.0/Pools.dll" $Pack $stage "$Main/s
 if($LASTEXITCODE){throw 'Challenge switch generation failed'}
 robocopy $switchOut "$stage/scene-assets" /E /IS /IT /MOV /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
 if($LASTEXITCODE -ge 8){throw 'Copying challenge switch failed'}
-& "$PSScriptRoot/BuildNative.ps1" $stage $Main
+& "$PSScriptRoot/InstallGoals.ps1" -Stage $stage -Pack $Pack
+& "$PSScriptRoot/BuildNative.ps1" $stage $Main $Pack
 Copy-Item -LiteralPath "$target/release/erdtree_tower_preview.dll" -Destination "$stage/erdtree_tower_preview_v146.dll"
+$transmog=Join-Path (Split-Path $PSScriptRoot) 'tower_transmog.dll'
+if((Get-FileHash -LiteralPath $transmog).Hash -ne '20877807518274BD8A3CDAE6748BC7E4C9405849591E46FD8AF30E401CE90DCB'){throw 'Unexpected v146 transmog engine'}
+Copy-Item -LiteralPath $transmog -Destination "$stage/tower_transmog.dll"
 if($Pack -ne 'shs'){
  python -X utf8 "$PSScriptRoot/pools/Check.py" $Pack $stage
  if($LASTEXITCODE){throw "Pool runtime verification failed: $Pack"}

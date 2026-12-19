@@ -50,7 +50,64 @@ static class ChallengeSwitch
     }
     static bool Same(EMEVD.Event a,EMEVD.Event b)=>a.RestBehavior==b.RestBehavior&&a.Instructions.Count==b.Instructions.Count&&
         a.Instructions.Zip(b.Instructions).All(p=>p.First.Bank==p.Second.Bank&&p.First.ID==p.Second.ID&&p.First.ArgData.SequenceEqual(p.Second.ArgData));
-    public static void Build(string input,string defs,string output){
+    static void TrainingServices(string campPath,string mapPath,string eventsPath) {
+        var camp=MSBE.Read(campPath);
+        var map=MSBE.Read(mapPath);
+        var events=EMEVD.Read(eventsPath);
+        var entry=map.Regions.GetEntries().Single(e=>e.EntityID==45022951).Position;
+        var guide=map.Parts.Enemies.Single(e=>e.EntityID==45021810);
+        var init=events.Events.Single(e=>e.ID==0);
+        var beforeMap=map.Write();
+        var beforeEvents=events.Write();
+        bool ready=map.Parts.Enemies.Any(e=>e.EntityID==45021811);
+        for(int i=0;i<2;i++){
+            uint id=45021811u+(uint)i;
+            var donor=camp.Parts.Enemies.Single(e=>e.EntityID==45001800+i);
+            var pos=entry+(i==0?new Vector3(3.5f,.3f,0):new Vector3(-.8f,.3f,4.4f));
+            if(ready){
+                var current=map.Parts.Enemies.Single(e=>e.EntityID==id);
+                Require(current.ModelName==donor.ModelName&&current.NPCParamID==donor.NPCParamID&&
+                    current.Name==$"tower_training_{id}"&&Vector3.Distance(current.Position,pos)<0.01f,"Unexpected training actor");
+                continue;
+            }
+            Require(!map.Parts.GetEntries().Any(p=>p.EntityID==id)&&!map.Regions.GetEntries().Any(r=>r.EntityID==id)&&
+                !events.Events.Any(e=>e.ID==id||e.Instructions.Any(ins=>ins.ArgData.AsSpan().IndexOf(BitConverter.GetBytes(id+70))>=0)),"Training slot occupied");
+            var actor=(MSBE.Part.Enemy)donor.DeepCopy();
+            actor.Name=$"tower_training_{id}";
+            actor.EntityID=id;
+            actor.InstanceID=map.Parts.Enemies.Where(e=>e.ModelName==actor.ModelName).Select(e=>e.InstanceID).Append(9799).Max()+1;
+            actor.CollisionPartName=guide.CollisionPartName;
+            actor.Position=pos;
+            actor.Rotation=new(0,MathF.Atan2(pos.X-entry.X,pos.Z-entry.Z)*180/MathF.PI,0);
+            PartyPlacement.Verify(actor);
+            map.Parts.Enemies.Add(actor);
+            events.Events.Add(PartyServiceAssets.Visibility(id));
+            init.Instructions.Insert(0,new(2000,0,new object[]{0,id,0u}));
+            init.Instructions.Insert(0,new(2003,66,new object[]{(byte)0,id+70,(byte)0}));
+        }
+        if(!ready){
+            map.Write(mapPath);events.Write(eventsPath);
+            map=MSBE.Read(mapPath);events=EMEVD.Read(eventsPath);
+            init=events.Events.Single(e=>e.ID==0);
+        }
+        var actors=map.Parts.Enemies.Where(a=>a.EntityID is >=45021810 and <=45021812).ToArray();
+        Require(actors.Length==3,"Missing training services");
+        foreach(var actor in actors){
+            uint id=actor.EntityID;
+            Require(actor.TalkID==-1&&actor.CollisionPartName==guide.CollisionPartName&&
+                actors.All(other=>actor==other||Vector3.Distance(actor.Position,other.Position)>=3),"Training placement");
+            if(id==45021810)continue;
+            var ev=events.Events.Single(e=>e.ID==id);
+            PersonalEvents.Verify(ev);
+            Require(Same(ev,PartyServiceAssets.Visibility(id))&&
+                init.Instructions.Count(i=>i.Bank==2000&&i.ID==0&&BitConverter.ToUInt32(i.ArgData,4)==id)==1,"Training activation");
+            if(!ready){events.Events.Remove(ev);map.Parts.Enemies.Remove(actor);}
+        }
+        if(!ready)init.Instructions.RemoveRange(0,4);
+        Require(map.Write().SequenceEqual(beforeMap)&&events.Write().SequenceEqual(beforeEvents),"Unrelated training content changed");
+        Console.WriteLine("Training: verified three native services and activation bindings.");
+    }
+    public static void Build(string input,string defs,string output,bool training){
         Require(!Path.GetFullPath(input).Equals(Path.GetFullPath(output),StringComparison.OrdinalIgnoreCase),"Use a separate stage");
         string Src(string rel)=>Path.Combine(input,rel);
         string Dest(string rel){
@@ -125,6 +182,7 @@ static class ChallengeSwitch
             var sheet=FMG.Read(BND4.Read(Dest(path)).Files.Single(f=>f.ID==32).Bytes);
             Require(sheet.Entries.Single(e=>e.ID==Text).Text==label,"Action text readback");
         }
+        if(training)TrainingServices(Src("map/mapstudio/m45_00_00_00.msb.dcx"),Dest(Map),Dest(Events));
         MusicAssets.RefreshArenaManifest(input,output);
         Console.WriteLine($"Challenge switch at {portal.Position}, action {Action}, three languages; unrelated arena data unchanged.");
     }

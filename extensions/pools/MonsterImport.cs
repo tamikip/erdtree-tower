@@ -66,6 +66,7 @@ sealed partial class Pools
             if(!ai.Rows.ContainsKey(x.Think))ai.Add(original,x.Think);
             Require(Number(ai[x.Think],"battleGoalID")==goal&&Number(ai[x.Think],"logicId")==10000,"Incompatible AI "+x.Cn);
             if(!nativeGoals.Contains(goal))CopyActorAsset($"script/{goal:D6}_battle.luabnd.dcx");
+            CopyActorAsset($"action/script/{x.Label}.hks");
             foreach(string file in Directory.GetFiles(Path.Combine(conv,"chr"),x.Label+"*")
                 .Where(f=>Path.GetFileName(f)[x.Label.Length] is '.' or '_')){
                 string name=Path.GetFileName(file);

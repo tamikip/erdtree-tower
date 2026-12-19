@@ -43,7 +43,10 @@ def verify(pack, folder):
     check([int(r[5]) for r in slots] == list(range(48040000, 48040000 + len(slots))), 'Slot overlap')
     start = 540
     for row, actor in zip(expected, actors):
-        _, act, role, model, source, ai, _, dlc, zh, tw, en = row
+        origin, act, role, model, source, ai, _, dlc, zh, tw, en = row
+        if origin == 'convergence':
+            script = scene / 'action' / 'script' / f'c{int(model):04d}.hks'
+            check(script.is_file() and script.stat().st_size > 0, f'Missing actor script: {script.name} ({zh})')
         npc = actor[1]
         check(actor == [model, npc, role, zh, en, tw] and model != '8132', 'Wrong actor: ' + zh)
         if role == 'boss':

@@ -1,0 +1,1565 @@
+diff --git a/native/src/ember_notice.rs b/native/src/ember_notice.rs
+index 77223ab..1199c68 100644
+--- a/native/src/ember_notice.rs
++++ b/native/src/ember_notice.rs
+@@ -2,24 +2,81 @@ use erdtree_tower::embers::Ember;
+ static PREVIEW:std::sync::Mutex<Option<Ember>>=std::sync::Mutex::new(None);
+ pub fn preview(ember:Ember) {if let Ok(mut request)=PREVIEW.lock(){*request=Some(ember);}}
+ 
++use std::time::{Duration,Instant};
++
+ #[derive(Default)]
+-pub struct Notice { pending:Option<((u64,u8),Ember)>, last_error:Option<String> }
++pub struct Notice {
++    pending:Option<((u64,u8),Ember)>,
++    last_error:Option<String>,
++    party_node:Option<usize>,
++    last_claim:Option<(u64,u8,usize)>,
++    stable:Option<(Instant,Instant)>,
++    trace:Option<(usize,Instant,u64)>,
++}
+ 
+ impl Notice {
+-    pub fn queue(&mut self,seed:u64,act:u8,ember:Ember) {self.pending=Some(((seed,act),ember));}
+-    pub fn tick(&mut self,scope:Option<(u64,u8)>,ready:bool) {
++    pub fn queue(&mut self,seed:u64,act:u8,ember:Ember) {
++        self.pending=Some(((seed,act),ember));
++        self.party_node=None;
++        self.stable=None;
++        self.last_error=None;
++    }
++    pub fn queue_party(&mut self,seed:u64,act:u8,node:usize,ember:Ember) {
++        if self.last_claim==Some((seed,act,node)){return;}
++        self.queue(seed,act,ember);
++        self.last_claim=Some((seed,act,node));
++        self.party_node=Some(node);
++        super::log(format!("CHEST_EMBER pending act={act} node={node} ember={ember:?}"));
++    }
++    pub fn tick(&mut self,scope:Option<(u64,u8)>,ready:bool,room:Option<&super::rooms::Room>,party_ready:bool) {
++        let now=Instant::now();
++        if scope.is_none(){self.last_claim=None;}
++        if let Some((node,at,sec))=self.trace && now.duration_since(at)>=Duration::from_secs(sec) {
++            super::log(format!("CHEST_EMBER post node={node} ms={} ready={ready} party_ready={party_ready} room={:?}",now.duration_since(at).as_millis(),room.map(|r|(r.block,r.node,r.view.loading,r.dialog_active()))));
++            self.trace=if sec<5{Some((node,at,sec+2))}else{None};
++        }
+         if ready&&self.pending.is_none()&&let Some((seed,act))=scope&&let Some(ember)=PREVIEW.lock().ok().and_then(|mut r|r.take()) {self.queue(seed,act,ember);}
+-        let mut error=None;
+-        self.deliver(scope,ready,|ember|match popup(ember){Ok(shown)=>shown,Err(e)=>{error=Some(e);false}});
+-        if error!=self.last_error {if let Some(e)=&error {super::log(format!("CHEST_EMBER native pickup waiting: {e}"));}self.last_error=error;}
++        if self.pending.is_none(){return;}
++        let party=self.party_node.is_some();
++        let chest=room.filter(|r|r.kind==erdtree_tower::NodeKind::Chest);
++        let stable=ready&&(!party||party_ready&&chest.is_some_and(|r|r.pickup_ready())&&menu_ready());
++        self.advance(scope,chest.map(|r|r.node),stable,now,|ember|popup(ember,party));
+     }
+-    fn deliver(&mut self,scope:Option<(u64,u8)>,ready:bool,mut show:impl FnMut(Ember)->bool) {
++    fn advance(&mut self,scope:Option<(u64,u8)>,node:Option<usize>,ready:bool,now:Instant,show:impl FnOnce(Ember)->Result<bool,String>){
+         let Some((owner,ember))=self.pending else{return;};
+-        if scope!=Some(owner) {self.pending=None;return;}
+-        if ready&&show(ember) {self.pending=None;}
++        if scope!=Some(owner)||self.party_node.is_some()&&node!=self.party_node{
++            if let Some(id)=self.party_node.take(){super::log(format!("CHEST_EMBER expired node={id} room={node:?}"));}
++            self.pending=None;self.stable=None;return;
++        }
++        if !ready{self.stable=None;return;}
++        if self.party_node.is_some(){
++            // A loading stall must not count as consecutive ready frames.
++            let (start,last)=self.stable.get_or_insert((now,now));
++            if now.duration_since(*last)>Duration::from_millis(250){*start=now;}
++            *last=now;
++            if now.duration_since(*start)<Duration::from_secs(1){return;}
++        }
++        let error=match show(ember){
++            Ok(true)=>{
++                self.pending=None;
++                if let Some(id)=self.party_node.take(){self.trace=Some((id,now,1));}
++                None
++            },
++            Ok(false)=>Some("物品显示队列忙".to_owned()),
++            Err(e)=>Some(e)
++        };
++        if error!=self.last_error {if let Some(e)=&error {super::log(format!("CHEST_EMBER native pickup waiting: {e}"));}self.last_error=error;}
+     }
+ }
+ 
++fn menu_ready()->bool{
++    use eldenring::cs::{CSMenuManImp,GameMan};
++    use fromsoftware_shared::FromStatic;
++    unsafe{GameMan::instance()}.is_ok_and(|g|!g.warp_requested&&g.save_slot>=0)
++        &&unsafe{CSMenuManImp::instance()}.is_ok_and(|menu|menu.ui_states.iter().all(|s|!s.visible()||s.created()))
++        &&!super::native_talk::owned_menu_open()
++}
++
+ pub const GOODS_BASE:u32=9900000;
+ /// 商店卖的余烬收据物品编号（显示物品编号 & 0x7FFFFF），文本复制自显示物品
+ const RECEIPT_BASE:u32=GOODS_BASE&0x7fffff;
+@@ -88,7 +145,7 @@ impl Acquisition {
+     fn ember(ember:Ember)->Self {Self {item:0x40000000|GOODS_BASE+ember.index() as u32,quantity:1,gem:-1,storage:0,new_item:1,silent:0,padding:0}}
+ }
+ 
+-fn popup(ember:Ember)->Result<bool,String> {
++fn popup(ember:Ember,party:bool)->Result<bool,String> {
+     use eldenring::cs::{MapItemMan,SoloParamRepository,EquipParamGoods,CSMenuManImp};
+     use fromsoftware_shared::FromStatic;
+     // The verified game's acquisition queue is separate from inventory insertion.
+@@ -103,16 +160,48 @@ fn popup(ember:Ember)->Result<bool,String> {
+     let manager=unsafe {MapItemMan::instance_mut()}.map_err(|_|"物品显示队列尚未就绪")? as *mut MapItemMan as *mut u8;
+     let count=unsafe {manager.add(0x148).cast::<u64>().read()};
+     if count>10 {return Err("物品显示队列布局不匹配".into());}
+-    if count==10 {return Ok(false);}
++    if count==10||party&&count!=0 {return Ok(false);}
+     let record=Acquisition::ember(ember);
+     let append:unsafe extern "C" fn(*mut u8,*const Acquisition)=unsafe {std::mem::transmute(append)};
+     unsafe {append(manager.add(0xa0),&record);}
+-    super::log(format!("CHEST_EMBER native acquisition queued: {ember:?} item={} inventory_grant=false",record.item));
++    super::log(format!("CHEST_EMBER native acquisition queued: {ember:?} item={} inventory_grant=false party={party} queue_before={count}",record.item));
+     Ok(true)
+ }
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn coop_waits_for_a_continuous_quiet_window(){
++        let mut n=Notice::default();
++        n.queue_party(7,3,11,Ember::Phalanx);
++        let start=Instant::now();
++        let mut shown=0;
++        for ms in (0..=3000).step_by(100){
++            n.advance(Some((7,3)),Some(11),ms!=700,start+Duration::from_millis(ms),|e|{
++                assert_eq!(e,Ember::Phalanx);assert!(ms>=1800);
++                if ms==1800{return Ok(false);}
++                shown+=1;Ok(true)
++            });
++            if ms==1000||ms==2300{n.queue_party(7,3,11,Ember::Phalanx);}
++        }
++        assert_eq!(shown,1);
++        assert!(n.pending.is_none());
++    }
++    #[test]
++    fn coop_discards_stale_room_and_restarts_after_loading(){
++        let mut n=Notice::default();
++        let now=Instant::now();
++        n.queue_party(1,3,13,Ember::Battlemage);
++        for ms in [0,100,2500]{
++            n.advance(Some((1,3)),Some(13),true,now+Duration::from_millis(ms),|_|panic!("not stable"));
++        }
++        n.advance(Some((1,3)),Some(14),true,now+Duration::from_secs(3),|_|panic!("wrong room"));
++        assert!(n.pending.is_none());
++        n.queue_party(1,3,14,Ember::Battlemage);
++        assert!(n.pending.is_some());
++        n.advance(None,None,false,now+Duration::from_secs(4),|_|panic!("wrong run"));
++        assert!(n.pending.is_none());
++    }
+     use super::*;
+     #[test]
+     fn records_match_verified_native_layout_and_use_distinct_display_goods() {
+@@ -125,18 +214,18 @@ mod tests {
+     fn waits_for_menu_and_delivers_once_without_granting_again() {
+         let mut notice=Notice::default();notice.queue(7,1,Ember::Chain);
+         let scope=Some((7,1));
+-        notice.deliver(scope,false,|_|panic!("loading must not open a popup"));
+-        notice.deliver(scope,true,|_|false);
++        notice.advance(scope,None,false,Instant::now(),|_|panic!("loading must not open a popup"));
++        notice.advance(scope,None,true,Instant::now(),|_|Ok(false));
+         assert!(notice.pending.is_some());
+         let mut calls=0;
+-        for _ in 0..3 {notice.deliver(scope,true,|ember|{assert_eq!(ember,Ember::Chain);calls+=1;true});}
++        for _ in 0..3 {notice.advance(scope,None,true,Instant::now(),|ember|{assert_eq!(ember,Ember::Chain);calls+=1;Ok(true)});}
+         assert_eq!(calls,1);
+     }
+     #[test]
+     fn stale_reward_does_not_show_in_another_run() {
+         for scope in [None,Some((8,1)),Some((7,2))] {
+             let mut notice=Notice::default();notice.queue(7,1,Ember::Chain);
+-            notice.deliver(scope,true,|_|panic!("stale notice"));
++            notice.advance(scope,None,true,Instant::now(),|_|panic!("stale notice"));
+             assert!(notice.pending.is_none());
+         }
+     }
+diff --git a/native/src/hub.rs b/native/src/hub.rs
+index c971fc9..87ef8e1 100644
+--- a/native/src/hub.rs
++++ b/native/src/hub.rs
+@@ -220,6 +220,8 @@ mod tests {
+     }
+ }
+ pub struct Hub {
++    pub training:Option<super::training::Session>,
++    entering_training:bool,
+     pub active: bool,
+     pub paused: bool,
+     pub owner: (u32,i32),
+@@ -304,7 +306,16 @@ impl Hub {
+         let reset=resume.as_ref().is_none_or(|r| matches!(r.phase,Phase::Dead|Phase::Won)) || path(owner,"reset").exists();
+         let paused=!reset&&(path(owner,"paused").exists()||used_auto||used_tmp);
+         let settled=resume.as_ref().is_some_and(|r|matches!(r.phase,Phase::Dead|Phase::Won));
+-        Ok(Self {active:true,paused,owner,room:None,clock:Instant::now(),warp:WarpGate::default(),reset,start:false,chosen,custom:None,resume,seed:None,fixed_seed:None,law:Default::default(),endless:false,settled,recovery_return:false})
++        Ok(Self {training:None,entering_training:false,active:true,paused,owner,room:None,clock:Instant::now(),warp:WarpGate::default(),reset,start:false,chosen,custom:None,resume,seed:None,fixed_seed:None,law:Default::default(),endless:false,settled,recovery_return:false})
++    }
++    pub fn back_to_training(&mut self){
++        self.active=true;self.paused=false;self.settled=false;self.reset=false;self.start=false;
++        self.warp=WarpGate::default();self.clock=Instant::now();self.resume=None;
++    }
++    pub fn leave_training(&mut self,world:&mut WorldChrMan){
++        self.entering_training=false;self.training=None;
++        if let Some(room)=self.room.take(){room.retire(world);}
++        self.back_to_training();self.reset=true;
+     }
+     pub fn finish(&mut self) { self.active=true;self.paused=false;self.settled=true;self.reset=true;self.start=false;self.resume=None;self.seed=None;self.law=Default::default();self.endless=false;self.warp=WarpGate::default();self.recovery_return=false; }
+     pub fn suspended_run(&self)->Option<&Run> {self.resume.as_ref().filter(|_|self.paused)}
+@@ -337,6 +348,9 @@ impl Hub {
+     }
+     pub fn poll(&mut self,world:&mut WorldChrMan,game:&mut GameMan,blocked:Option<&str>,guard:PartyChoiceGuard)->Result<Option<Run>,String> {
+         let party_ready=blocked.is_none();
++        if (self.entering_training||self.training.is_some())&&guard!=PartyChoiceGuard::Solo{
++            self.leave_training(world);return Ok(None);
++        }
+         let player=world.main_player.as_ref().ok_or("等待角色加载")?;
+         let guest=follows_host(game.event_world_type==eldenring::cs::EventWorldType::Remote&&super::seamless::active(),self.paused,self.settled);
+         if guest&&(i32::from(player.current_block_id)!=BLOCK||game.warp_requested){return Ok(None);}
+@@ -424,6 +438,13 @@ impl Hub {
+             WarpStep::Ready=>{self.settled=false;if was_loading {super::log("Hub warp completed; player grounded");}},
+         }
+         super::run_screen::hub_ready();
++        if self.start&&self.entering_training&&party_ready{
++            let class=self.current_class();
++            let seed=super::party::random_entropy()?;
++            self.training=Some(super::training::Session::new(Run::new_personal(seed,class,seed)));
++            self.start=false;self.entering_training=false;self.custom=None;
++            super::log("TRAINING ready at Roderika");
++        }
+         if self.start && party_ready {
+             // 开局护符：若选用了插件自定义职业且配置了开局护符，优先使用；否则取职业传承选用的护符
+             let base_class=super::class_from_archetype(self.chosen).unwrap_or(Class::Vagabond);
+@@ -488,6 +509,7 @@ impl Hub {
+                 super::log(format!("TOWER_INSCRIPTION start runes=+{} mem=+{} arcs=+{} overload={}",ins.start_runes,ins.start_memory_slots,ins.start_rune_arcs,ins.overload_slots));
+             }
+             run.weapon_preferences=super::legacy::load(self.owner).training.preferences_for(run.class);
++
+             return Ok(Some(run));
+         }
+         if self.room.is_none() {
+@@ -516,8 +538,46 @@ impl Hub {
+             }
+             return Ok(None);
+         }
++        let solo=party_ready&&guard==PartyChoiceGuard::Solo&&!journey::pending(self.owner);
++        let available=solo&&(!self.paused&&self.resume.as_ref().is_none_or(|r|matches!(r.phase,Phase::Dead|Phase::Won))||
++            std::env::var("ERDTREE_TOWER_TRAINING").as_deref()==Ok("1")&&self.resume.as_ref().is_some_and(|r|r.debug));
++        if let Some(talk)=room.host(){talk.training_mode=if self.training.is_some(){2}else if solo{1}else{0};}
+         room.poll(world,game)?;
+         if let Some((npc,choice))=room.hub_choice() {
++            if let Some(session)=&mut self.training {
++                use super::training::Step;
++                if npc!=0||!solo{return Ok(None);}
++                let player=world.main_player.as_mut().unwrap();
++                let data=unsafe{player.player_game_data.as_mut()};
++                let action=if choice==5{session.root();Ok(Step::Menu)}else{session.select(choice,data)};
++                match action{
++                    Ok(Step::Menu)=>if let Some(talk)=room.host(){talk.training_list(&session.choices())?;},
++                    Ok(Step::Start)=>{
++                        session.opponent(erdtree_tower::dlc::enemies_allowed())?;
++                        let (mut run,id)=super::training::prepare(&session.base,session.act)?;
++                        let mut flasks=super::flasks::Flasks::bind_bonus(data,run.class,run.flask_bonus,run.total_flask_cut())?;
++                        flasks.fill(data)?;flasks.stamp(&mut run);
++                        run.preparing_combat=Some(id);
++                        let vitals=&mut player.chr_ins.modules.data;
++                        vitals.hp=vitals.max_hp;vitals.fp=vitals.max_fp;
++                        room.retire(world);self.room=None;self.active=false;
++                        return Ok(Some(run));
++                    },
++                    Ok(Step::Exit)=>self.leave_training(world),
++                    Ok(Step::Close)=>{},
++                    Err(e)=>{super::log(format!("TRAINING {e}"));room.notice(super::training::register("领取失败，请检查背包或装备状态。"))?;}
++                }
++                return Ok(None);
++            }
++            if npc==0&&(choice==5||(20..27).contains(&choice)){
++                if !available {room.notice(super::training::register("请先结束当前旅程，再进入训练场。"))?;}
++                else if choice==5 {if let Some(talk)=room.host(){talk.training_list(&super::training::classes())?;}}
++                else {
++                    self.entering_training=true;
++                    self.begin(Class::PLAYABLE[(choice-20) as usize],None,Default::default(),false);
++                }
++                return Ok(None);
++            }
+             if npc==0 && matches!(choice,1..=3) && journey::pending(self.owner) {
+                 super::run_screen::party_notice("已选择其他存档位。请正常退出并重启游戏，或在旅程存档管理中重新选择当前槽位。".into());
+                 return Ok(None);
+diff --git a/native/src/instance_description.rs b/native/src/instance_description.rs
+index 6809b9b..3fba66d 100644
+--- a/native/src/instance_description.rs
++++ b/native/src/instance_description.rs
+@@ -529,6 +529,7 @@ fn legacy_defense(raw: *const u16, id: u32) -> *const u16 {
+ }
+ 
+ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
++    if let Some(label)=super::training::text(query){return label;}
+     let original: Lookup = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
+     let raw = unsafe { original(table, query) };
+     // HansFix 固有战技测试战灰（ashes.rs）：名字和说明跟着当前战技走
+diff --git a/native/src/lib.rs b/native/src/lib.rs
+index 93ab30d..14f4a47 100644
+--- a/native/src/lib.rs
++++ b/native/src/lib.rs
+@@ -81,6 +81,7 @@ mod scaling;
+ mod law;
+ mod embers;
+ mod debug_menu;
++mod training;
+ mod gesture_trace;
+ mod run_log;
+ mod run_clock;
+@@ -510,7 +511,7 @@ fn draw_resource_alert(ui:&hudhook::imgui::Ui,files:&[String]) {
+ }
+ 
+ fn map_preview_available(view:&runtime::View)->bool {
+-    view.ready&&!view.travelling&&view.run.as_ref().is_some_and(|run|run.retry_node.is_none()&&!matches!(run.phase,Phase::Dead|Phase::Won))
++    view.ready&&!view.travelling&&view.run.as_ref().is_some_and(|run|!run.training&&run.retry_node.is_none()&&!matches!(run.phase,Phase::Dead|Phase::Won))
+ }
+ 
+ impl TowerPreview {
+@@ -701,7 +702,7 @@ impl ImguiRenderLoop for TowerPreview {
+         if let Some(view)=&view {
+             if self.last_prompt!=view.prompt {
+                 self.last_prompt=view.prompt;
+-                self.visible=!view.run.as_ref().is_some_and(|run|matches!(run.phase,Phase::Combat{..}));
++                self.visible=!view.run.as_ref().is_some_and(|run|run.training||matches!(run.phase,Phase::Combat{..}));
+                 self.map_preview=false;
+                 self.status_banner=(!view.status.trim().is_empty()).then_some((view.prompt,std::time::Instant::now()));
+             }
+diff --git a/native/src/native_talk.rs b/native/src/native_talk.rs
+index 0f25a0c..b03b25a 100644
+--- a/native/src/native_talk.rs
++++ b/native/src/native_talk.rs
+@@ -17,6 +17,7 @@ fn sync_inventory_before_menu_close(shop:bool,sell:bool) {
+ }
+ 
+ pub struct NativeTalk {
++    pub training_mode:u8,
+     script: TalkScript,
+     service: u32,
+     state: u8,
+@@ -167,7 +168,7 @@ impl NativeTalk {
+         if service == 1 {
+             tighten_smith_talk_range();
+         }
+-        Self { script: TalkScript::new(BlockId::from(block), 950000000 + service as i32, handle), service, state: 0, menu_kind: 0, choice: None, flask_upgrade: None, camp: CampInteraction::default(),revival_offers:vec![],revival_selected:None,revival_request:None,event_menu:Default::default(),event_request:None,event_confirmation:None,talismans:Vec::new(),talisman:None,spirit_session:None }
++        Self { training_mode:0,script: TalkScript::new(BlockId::from(block), 950000000 + service as i32, handle), service, state: 0, menu_kind: 0, choice: None, flask_upgrade: None, camp: CampInteraction::default(),revival_offers:vec![],revival_selected:None,revival_request:None,event_menu:Default::default(),event_request:None,event_confirmation:None,talismans:Vec::new(),talisman:None,spirit_session:None }
+     }
+     fn event(&mut self, id: i32, args: &[i32]) -> Result<(), String> {
+         if id==48 {super::whetblades::sync_owned()?;}
+@@ -179,6 +180,11 @@ impl NativeTalk {
+         self.script.env((id, args)).map(i32::from).map_err(|e| e.to_string())
+     }
+     /// 营地小红帽一级菜单（补瓶二级菜单的“返回”也回到这里）
++    pub fn training_list(&mut self,rows:&[(i32,i32)])->Result<(),String>{
++        self.event(20,&[])?;
++        for &(choice,label) in rows{self.event(19,&[choice,label,-1])?;}
++        self.event(10,&[1])?;self.state=1;Ok(())
++    }
+     fn camp_main_menu(&mut self)->Result<(),String> {
+         self.event(110,&[])?;self.event(20,&[])?;
+         for (choice,message) in [(1,CAMP_REFILL_MENU),(5,TUNE_OPTION),(6,REVIVE_OPTION),(99,9500003)] {self.event(19,&[choice,message,-1])?;}
+@@ -323,9 +329,13 @@ impl NativeTalk {
+                     self.event(19,&[3,9500052,-1])?;
+                     self.event(19,&[99,9500003,-1])?;
+                 } else if self.service == 3 {
++                    if self.training_mode==2 {
++                        return self.training_list(&[(5,super::training::register("训练场 · 调整与挑战")),(99,9500003)]);
++                    }
+                     let messages: &[i32] = &[9500020,9500021,9500104];
+                     for (i,&message) in messages.iter().enumerate() { self.event(19,&[i as i32+1,message,-1])?; }
+                     self.event(19,&[4,9500124,-1])?;
++                    if self.training_mode==1{self.event(19,&[5,super::training::register("进入训练场"),-1])?;}
+                     self.event(19,&[99,9500003,-1])?;
+                 } else if self.service==0 {
+                     // 一级菜单：补充圣杯瓶（进二级菜单选分配）、升级骨灰、复活骨灰；与 camp_main_menu 相同
+@@ -343,8 +353,10 @@ impl NativeTalk {
+                     for (i,message) in [9500040,9500042,9500043,9500045,9500046,9500071].into_iter().enumerate() {self.event(19,&[i as i32+1,message,-1])?;}
+                     // HansFix：储物箱（选项 10，原版赐福的 OpenRepository）
+                     self.event(19,&[STORAGE_CHOICE,STORAGE_OPTION,-1])?;
+-                    if SAVE_ALLOWED.load(Ordering::Acquire){self.event(19,&[11,9500123,-1])?;}
+-                    self.event(19,&[9,9500108,-1])?;
++                    if self.training_mode!=2 {
++                        if SAVE_ALLOWED.load(Ordering::Acquire){self.event(19,&[11,9500123,-1])?;}
++                        self.event(19,&[9,9500108,-1])?;
++                    }
+                     self.event(19,&[99,9500003,-1])?;
+                 } else if self.service==2 {
+                     // 商店：查看货物、出售武器、强化武器（消耗一块强化石，与营地铁匠相同）
+diff --git a/native/src/rooms.rs b/native/src/rooms.rs
+index 8650248..f167521 100644
+--- a/native/src/rooms.rs
++++ b/native/src/rooms.rs
+@@ -63,6 +63,17 @@ fn conditional_services(block:i32,kind:NodeKind)->&'static [Service] {
+     let block=if super::arenas::is_built(block) {0x2d020000}else{block};
+     SERVICES.get(&(block,kind)).map_or(&[],Vec::as_slice)
+ }
++fn arena_services(block:i32,training:bool)->&'static [Service] {
++    if training && block==0x0d000000 {
++        static SLOTS:std::sync::LazyLock<Vec<Service>>=std::sync::LazyLock::new(||{
++            let mut slots=vec![(45021811,0,523200079,3),(45021812,3451,34510179,1)];
++            slots.extend_from_slice(conditional_services(0x0d000000,NodeKind::Monster));
++            slots
++        });
++        return &SLOTS;
++    }
++    conditional_services(block,NodeKind::Monster)
++}
+ fn camp_service_matches(slot:usize,entity:u32,model:i32,param:i32,status:ChrLoadStatus,hp:i32)->bool {
+     let expected=match slot {0=>(0,523200079),1=>(3451,34510179),2=>(2180,21800000),_=>return false};
+     entity==45001800+slot as u32&&(model,param)==expected&&loaded(status)&&hp>0
+@@ -88,6 +99,7 @@ pub struct Room {
+     pub hunter:Option<super::map_guards::Guards>,
+     pub hunter_defeated_at:Option<Instant>,
+     hub: bool,
++    training: bool,
+     event_host:usize,
+     dance_host:Option<(FieldInsHandle,usize,f32,f32)>,
+     /// 三重宝匣不放引导 NPC：直接开箱，房间里只有三个箱子
+@@ -133,6 +145,10 @@ impl Room {
+     }
+     fn map_backed(&self)->bool {self.hub||self.kind==NodeKind::Camp||!conditional_services(self.block,self.kind).is_empty()}
+     pub fn dialog_active(&self)->bool {self.talks.iter().any(|t|t.active())}
++    pub fn pickup_ready(&self)->bool {
++        self.view.completed&&!self.view.loading&&!self.dialog_active()&&!self.handles.is_empty()
++            &&self.settled.is_some_and(|at|at.elapsed()>=SPAWN_SETTLE)
++    }
+     pub fn suspend_dialogues(&mut self)->Result<(),String> {
+         for talk in &mut self.talks {talk.suspend()?;}
+         Ok(())
+@@ -140,6 +156,7 @@ impl Room {
+     pub fn hub(hp: i32, fp: i32) -> Result<Self, String> {
+         Self::create(0,NodeKind::Camp,hp,fp,None,true)
+     }
++    pub fn host(&mut self)->Option<&mut super::native_talk::NativeTalk>{self.talks.first_mut()}
+     pub fn hub_choice(&mut self) -> Option<(usize,i32)> {
+         self.talks.iter_mut().enumerate().find_map(|(i,t)|t.choice.take().map(|c|(i,c)))
+     }
+@@ -202,6 +219,11 @@ impl Room {
+         let arena=super::arenas::for_block(block).ok_or("未知竞技场")?;
+         Self::create(0,NodeKind::Monster,0,0,Some(arena),false)
+     }
++    pub fn training_attendants(block:i32)->Result<Self,String> {
++        let mut room=Self::attendant(block)?;
++        room.training=block==0x0d000000;
++        Ok(room)
++    }
+     fn create(node:usize,kind:NodeKind,hp:i32,fp:i32,attendant:Option<super::arenas::Arena>,hub:bool)->Result<Self,String> {
+         let (block, entry, title) = if hub {(super::hub::BLOCK,11102691,"大赐福")} else if let Some(arena)=attendant {(arena.block,arena.entry,"场边引导者")} else {destination(kind).ok_or("此节点没有房间")?};
+         let params = unsafe { SoloParamRepository::instance() }.map_err(|_| "NPC 参数未就绪")?;
+@@ -245,7 +267,7 @@ impl Room {
+             merchant_down:false,shop_refresh_pending:false,shop_counters:None,hunter:None,hunter_defeated_at:None,merchant_hit_logged:false,merchant_hidden_after:None,
+             scarabs:Default::default(),
+             chest_attempt:None,
+-            hub,event_host:0,dance_host:None,event_hostless:false,pending_blasts:Vec::new(),patches_angry:false,patches_dead:false,patches_hp:None,
++            hub,training:false,event_host:0,dance_host:None,event_hostless:false,pending_blasts:Vec::new(),patches_angry:false,patches_dead:false,patches_hp:None,
+             node,
+             kind,
+             block,
+@@ -348,6 +370,7 @@ impl Room {
+             }
+         }
+         let specs = if self.hub {HUB_NPCS} else if self.kind==NodeKind::Event&&self.event_hostless {&[]} else {npcs(self.kind)};
++        let slots=if self.training {3}else{specs.len()};
+         if let Some(index)=first_stale(&self.handles,|handle|world.chr_ins_by_handle(handle)
+             .filter(|c|(self.kind==NodeKind::Shop&&self.handles.first().is_some_and(|(h,_)|h==handle))||(!c.debug_flags.character_disabled()&&c.modules.data.hp>0&&!c.chr_flags1c5.death_flag()))
+             .map(|c|std::ptr::from_ref(c) as usize)) {
+@@ -367,8 +390,8 @@ impl Room {
+                 super::log(format!("Native NPC unloaded; rebuilding service slots from {index}"));
+             }
+         }
+-        if self.handles.len()<specs.len() && !grounded {return Ok(());}
+-        let conditional=if self.kind==NodeKind::Event&&self.event_hostless {&[]} else if self.kind==NodeKind::Event {super::event_hosts::service(self.event_host)}else{conditional_services(self.block,self.kind)};
++        if self.handles.len()<slots && !grounded {return Ok(());}
++        let conditional=if self.training {arena_services(self.block,true)}else if self.kind==NodeKind::Event&&self.event_hostless {&[]} else if self.kind==NodeKind::Event {super::event_hosts::service(self.event_host)}else{conditional_services(self.block,self.kind)};
+         if self.kind==NodeKind::Event {
+             super::native_talk::set_flag(45011871,false)?;
+             for host in super::event_hosts::HOSTS.iter().filter(|h|conditional.first().is_none_or(|c|h.entity!=c.0)) {super::native_talk::set_flag(host.flag,false)?;}
+@@ -378,7 +401,7 @@ impl Room {
+             super::native_talk::set_flag(flag,true)?;
+             if !super::native_talk::flag(flag)? {return Err(format!("服务 NPC {id} 显示标记 {flag} 不可用"));}
+         }
+-        if self.map_backed() && self.handles.len()<specs.len() {
++        if self.map_backed() && self.handles.len()<slots {
+             let slot=self.handles.len();
+             let matches=|slot,entity,model,param,status,hp| {
+                 if self.hub {map_service_matches(slot,entity,model,param,status,hp)}
+@@ -392,7 +415,10 @@ impl Room {
+                 .map(|chr|(chr.field_ins_handle,std::ptr::from_ref(chr) as usize));
+             if let Some((handle,address))=found {
+                 self.handles.push((handle,address));
+-                self.talks.push(super::native_talk::NativeTalk::new(self.block,handle,service(self.hub,self.kind,slot)));
++                let role=if self.training {conditional[slot].3}else{service(self.hub,self.kind,slot)};
++                let mut talk=super::native_talk::NativeTalk::new(self.block,handle,role);
++                if self.training {talk.training_mode=2;}
++                self.talks.push(talk);
+                 super::log(format!("Map-native service NPC bound: block={:x}, slot={slot}, handle={handle}",self.block));
+             } else if self.started.elapsed()>Duration::from_secs(60) {
+                 return Err(format!("服务 NPC {} 未加载，请检查配套地图补丁",slot+1));
+@@ -514,7 +540,7 @@ impl Room {
+                 chr.chr_ctrl.flags.set_disable_character_capsule_collision(true);
+             }
+         }
+-        self.view.loading = self.handles.len() < specs.len();
++        self.view.loading = self.handles.len() < slots;
+         if self.view.loading {
+             return Ok(());
+         }
+@@ -575,7 +601,8 @@ impl Room {
+             if self.kind==NodeKind::Chest { flags.virtual_memory_flag.set_flag(45010939,false); }
+             if self.kind==NodeKind::Event { flags.virtual_memory_flag.set_flag(45010940,false); }
+         }
+-        for &(id,_,_,_) in conditional_services(self.block,self.kind) {let _=super::native_talk::set_flag(super::event_hosts::visibility_flag(id),false);}
++        let services=if self.training {arena_services(self.block,true)}else{conditional_services(self.block,self.kind)};
++        for &(id,_,_,_) in services {let _=super::native_talk::set_flag(super::event_hosts::visibility_flag(id),false);}
+         if self.kind==NodeKind::Event {for host in super::event_hosts::HOSTS.iter(){let _=super::native_talk::set_flag(host.flag,false);}}
+         for &(handle, address) in self.handles.iter().filter(|_|!self.map_backed()) {
+             if let Some(chr) = world.chr_ins_by_handle_mut(&handle)
+@@ -625,6 +652,15 @@ fn npcs(kind: NodeKind) -> &'static [(i32, [f32; 3])] {
+ }
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn only_training_adds_two_services_to_the_circle() {
++        let block=0x0d000000;
++        let normal=super::arena_services(block,false);
++        assert_eq!(normal,vec![(45021810,2180,21800000,5)]);
++        let team=super::arena_services(block,true);
++        assert_eq!(team,vec![(45021811,0,523200079,3),(45021812,3451,34510179,1),normal[0]]);
++        assert_eq!(super::arena_services(0x2d020000,true),super::arena_services(0x2d020000,false));
++    }
+     #[test]
+     fn living_merchant_restores_hit_and_body_collisions_without_touching_map_collision() {
+         let mut flags=eldenring::cs::ChrCtrlFlags(0);
+diff --git a/native/src/run_clock.rs b/native/src/run_clock.rs
+index 4603c02..fcecb5f 100644
+--- a/native/src/run_clock.rs
++++ b/native/src/run_clock.rs
+@@ -5,7 +5,7 @@ type Owner=(u32,i32);
+ type Fight=(u8,usize,u64);
+ #[derive(Default)]
+ struct Clock {
+-    owner:Option<(Owner,u64)>,
++    owner:Option<(Owner,u64,bool)>,
+     total:Duration,
+     encounter:Duration,
+     fight:Option<Fight>,
+@@ -29,7 +29,7 @@ impl Clock {
+         self.fight=fight;
+     }
+     fn save(&mut self,now:Instant) {
+-        let Some((owner,seed))=self.owner else{return};
++        let Some((owner,seed,false))=self.owner else{return};
+         let (act,node,wave)=self.fight.unwrap_or_default();
+         let text=format!("{seed} {} {} {act} {node} {wave}",self.total.as_millis(),self.encounter.as_millis());
+         let path=super::hub::path(owner,"timer");
+@@ -57,28 +57,32 @@ impl Clock {
+ fn seed(run:&Run)->u64 {run.initial_seed.unwrap_or(run.seed)}
+ pub fn new_run(owner:Owner,run:&Run) {
+     if let Ok(mut c)=CLOCK.lock(){
+-        *c=Clock{owner:Some((owner,seed(run))),..Default::default()};
++        *c=Clock{owner:Some((owner,seed(run),run.training)),..Default::default()};
+         c.save(Instant::now());
+     }
+ }
+ pub fn tick(active:Option<(Owner,&Run)>,fight:Option<(usize,u64)>) {
+     let Ok(mut c)=CLOCK.lock() else{return};
+     let now=Instant::now();
+-    let key=active.map(|(owner,run)|(owner,seed(run)));
++    let key=active.map(|(owner,run)|(owner,seed(run),run.training));
+     if c.owner!=key {
+         if c.owner.is_some() && c.last.is_some(){c.advance(now);c.save(now);}
+-        *c=key.and_then(|(owner,seed)|Clock::load(&super::hub::path(owner,"timer"),seed).ok()).unwrap_or_default();
++        *c=match key {
++            Some((owner,seed,false))=>Clock::load(&super::hub::path(owner,"timer"),seed).unwrap_or_default(),
++            _=>Clock::default(),
++        };
+         c.owner=key;
+     }
+     let Some((_,run))=active else{return};
+     let fight=fight.map(|(node,wave)|(run.act,node,wave));
+     let changed=c.fight!=fight;
+     c.update(now,fight);
+-    if changed || c.saved.is_none_or(|at|now.duration_since(at)>=Duration::from_secs(5)){c.save(now);}
++    if !run.training&&(changed || c.saved.is_none_or(|at|now.duration_since(at)>=Duration::from_secs(5))){c.save(now);}
+ }
+ pub fn total(owner:Owner,run:&Run)->Option<u64> {
+     let key=seed(run);
+-    if let Ok(c)=CLOCK.lock() && c.owner==Some((owner,key)){return Some(c.total.as_secs());}
++    if let Ok(c)=CLOCK.lock() && c.owner==Some((owner,key,run.training)){return Some(c.total.as_secs());}
++    if run.training{return None;}
+     let text=fs::read_to_string(super::hub::path(owner,"timer")).ok()?;
+     Clock::decode(&text,key).map(|c|c.total.as_secs())
+ }
+@@ -220,6 +224,15 @@ mod tests {
+         assert_eq!(c.total.as_secs(),25);assert_eq!(c.encounter,Duration::ZERO);
+     }
+     #[test]
++    fn training_ticks_without_checkpointing_the_journey() {
++        let mut c=Clock{owner:Some(((123,1),77,true)),..Default::default()};
++        let now=Instant::now();c.update(now,Some((1,0,0)));
++        c.update(now+Duration::from_secs(9),Some((1,0,0)));
++        c.save(now+Duration::from_secs(9));
++        assert_eq!(c.encounter.as_secs(),9);assert!(c.saved.is_none());
++        assert_ne!(c.owner,Some(((123,1),77,false)));
++    }
++    #[test]
+     fn restored_clock_excludes_offline_time_and_checks_seed() {
+         let text="12 95000 4000 2 3 0";
+         assert!(Clock::decode(text,11).is_none());
+diff --git a/native/src/runtime.rs b/native/src/runtime.rs
+index 73e13c3..0adb4d4 100644
+--- a/native/src/runtime.rs
++++ b/native/src/runtime.rs
+@@ -783,6 +783,7 @@ fn record_fp(fp:i32) {
+     if write_synced(&path,&path.with_extension("fp-tmp"),fp.to_string().as_bytes()).is_ok(){*last=Some((path,fp));}
+ }
+ pub(super) fn record_checked(run: &Run)->Result<(),String> {
++    if run.training{return Ok(());}
+     run.encode().and_then(|data| {
+         let path = SESSION_PATH.lock().ok().and_then(|p|p.clone()).unwrap_or_else(||super::LOG_PATH.with_file_name("tower-session.json"));
+         let temporary=path.with_extension("tmp");
+@@ -799,6 +800,8 @@ fn prebattle_notice(state:&mut Runtime,message:impl Into<String>){
+     let mut message=message.into();
+     if let Some((travel,..))=&mut state.travel && let Some(run)=&state.view.run {
+         let names=travel.enemy_preview.get_or_insert_with(||{
++            if run.training&&let Some(session)=state.hub.as_ref().and_then(|h|h.training.as_ref())
++                &&let Ok(group)=session.opponent(erdtree_tower::dlc::enemies_allowed()){return super::enemies::preview_names(&group);}
+             if state.party.is_none()&&!run.boss_test.is_some_and(|test|test.act==run.act)
+                 &&let Some(names)=super::debug_menu::preview_roster(){return names;}
+             super::enemies::preview_names(&super::enemies::node_roster(run,travel.node))
+@@ -822,6 +825,54 @@ fn publish_bound_combat(view:&mut View,next:&Run,bound:bool)->bool {
+     view.run=Some(next.clone());view.travelling=false;view.busy=false;true
+ }
+ 
++pub(super) fn ensure_contracts(run:&mut Run)->bool{
++    if !run.training&&run.contract.is_none()&&run.phase==Phase::Map{run.enable_contracts();return true;}
++    false
++}
++fn in_training(state:&Runtime)->bool{
++    state.view.run.as_ref().is_some_and(|r|r.training)
++}
++fn training_talk(state:&mut Runtime,world:&mut WorldChrMan)->Result<bool,String>{
++    use super::training::Step;
++    let Some(room)=state.attendant.as_mut() else{return Ok(false)};
++    let Some((0,choice))=room.hub_choice() else{return Ok(false)};
++    let session=state.hub.as_mut().and_then(|h|h.training.as_mut()).ok_or("训练配置已失效")?;
++    let player=world.main_player.as_mut().ok_or("等待角色加载")?;
++    let step=if choice==5 {session.root();Step::Menu}
++        else {session.select(choice,unsafe{player.player_game_data.as_mut()})?};
++    match step {
++        Step::Exit=>return Ok(true),
++        Step::Menu=>{
++            if let Some(run)=state.view.run.as_mut().filter(|r|r.training) {
++                run.embers.clone_from(&session.base.embers);
++                run.ember_rewards=session.base.ember_rewards;
++                run.ember_stacks.clone_from(&session.base.ember_stacks);
++                run.battlemage.clone_from(&session.base.battlemage);
++            }
++            if let Some((travel,..))=state.travel.as_mut(){travel.enemy_preview=None;}
++            if let Some(talk)=room.host(){talk.training_list(&session.arena_choices())?;}
++        }
++        Step::Start|Step::Close=>{}
++    }
++    Ok(false)
++}
++fn finish_training(state:&mut Runtime,world:&mut WorldChrMan,message:&str){
++    if !in_training(state){return;}
++    if let Some(mut room)=state.attendant.take(){let _=room.suspend_dialogues();room.retire(world);}
++    stop_map_combat(state,world);
++    state.pending=None;state.travel=None;state.combat_scene=None;state.reward_wait=None;
++    state.spawn_used=false;state.command=None;state.resume_combat=None;
++    state.skip_target=None;state.skip_fight=None;state.skip_portal=false;
++    state.boss_fight=Default::default();state.dual_fight=Default::default();
++    state.law_fight=Default::default();state.ember_fight=Default::default();
++    state.view.boss_affixes=None;state.view.boss_alert=None;state.view.boss_affix_list.clear();
++    state.view.law_clock=None;state.view.enemy_hp=None;state.view.busy=false;state.view.travelling=false;
++    state.view.run=None;state.identity=None;state.flasks=None;state.view.ready=false;
++    if let Some(h)=state.hub.as_mut(){
++        h.back_to_training();state.view.room=Some(h.view());
++    }
++    report(state,message);
++}
+ fn stop_map_combat(state:&Runtime,world:&mut WorldChrMan) {
+     if let Some(hunter)=state.room.as_ref().and_then(|room|room.hunter.as_ref()){hunter.retire();}
+     let _=super::native_talk::set_flag(30097990,false);
+@@ -1729,6 +1780,7 @@ fn solo_session()->bool {
+         ||super::seamless::roster(s).is_ok_and(|r|r.local==r.host&&r.members.len()==1))
+ }
+ fn suspend_snapshot(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Result<Run,String> {
++    if in_training(state){return Err("训练场无法暂停存档".into());}
+     let player=world.main_player.as_ref().ok_or("等待角色加载")?;
+     if game.save_slot<0||game.warp_requested||player.chr_ins.modules.data.hp<=0||player.chr_ins.chr_flags1c5.death_flag(){return Err("请等待传送或复活结束后暂退".into());}
+     let owner=(unsafe {player.player_game_data.as_ref()}.character_id,game.save_slot);
+@@ -2034,7 +2086,10 @@ pub fn tick() {
+         tick_clock(&state);
+         let scope=state.view.run.as_ref().map(|run|(run.seed,run.act));
+         let ready=state.view.ready&&!state.view.travelling;
+-        state.ember_notice.tick(scope,ready);
++        let party_ready=state.party.as_ref().is_some_and(|p|p.stopped.is_none()&&!p.defeated)
++            &&state.reconnect.is_none()&&state.party_pending.is_none()&&!state.view.busy;
++        let runtime=&mut *state;
++        runtime.ember_notice.tick(scope,ready,runtime.room.as_ref(),party_ready);
+         let owner=state.identity;
+         let preview_chat=state.party.is_none()&&state.party_pending.is_none()&&state.party_error.is_none()
+             &&state.reconnect.is_none()&&PLAYER_READY.load(std::sync::atomic::Ordering::Relaxed)&&super::debug_menu::enabled();
+@@ -2238,6 +2293,18 @@ fn tick_locked() {
+         let message=match recover_entry(&mut state,world,game) {Ok(())=>"正在重新载入当前入场点，路线与奖励保持不变。".to_string(),Err(error)=>error};
+         super::log(format!("ENTRY_RECOVERY {message}"));report(&mut state,message);
+     }
++    if !in_training(&state)&&state.hub.as_ref().is_some_and(|h|h.active&&h.training.is_some()){
++        SKIP.store(false,std::sync::atomic::Ordering::Relaxed);
++        QUICK_END.store(false,std::sync::atomic::Ordering::Relaxed);
++    }
++    if in_training(&state)&&(SKIP.load(std::sync::atomic::Ordering::Relaxed)||QUICK_END.load(std::sync::atomic::Ordering::Relaxed)||state.party.is_some()||!solo_session()){
++        if !game.warp_requested&&world.main_player.is_some(){
++            SKIP.store(false,std::sync::atomic::Ordering::Relaxed);
++            QUICK_END.store(false,std::sync::atomic::Ordering::Relaxed);
++            finish_training(&mut state,world,"训练结束");
++        }
++        return;
++    }
+     if SKIP.swap(false,std::sync::atomic::Ordering::Relaxed) {
+         let message=request_skip(&mut state);super::log(format!("SKIP requested: {message}"));report(&mut state,message);
+     }
+@@ -2583,12 +2650,20 @@ fn tick_locked() {
+             ||state.pending.as_ref().is_some_and(|fight|fight.block==i32::from(p.current_block_id)&&fight.foes.iter().all(|f|f.entity_address.is_some()))
+             // 联机成员没有 Pending：敌人同步后、收到胜利前同样留着
+             ||member_live(&state)&&state.view.run.as_ref().is_some_and(|r|super::arenas::for_run(r,true).block==i32::from(p.current_block_id))});
+-    if attendant_allowed {
++    let training=in_training(&state);
++    if attendant_allowed&&(!training||state.travel.as_ref().is_some_and(|(t,..)|!t.activated)) {
+         if state.attendant.is_none() {
+-            match super::rooms::Room::attendant(i32::from(world.main_player.as_ref().unwrap().current_block_id)) {Ok(room)=>state.attendant=Some(room),Err(e)=>super::log(e)}
++            let block=i32::from(world.main_player.as_ref().unwrap().current_block_id);
++            let room=if training{super::rooms::Room::training_attendants(block)}else{super::rooms::Room::attendant(block)};
++            match room {Ok(room)=>state.attendant=Some(room),Err(e)=>super::log(e)}
+         }
+         if let Some(room)=state.attendant.as_mut() {if let Err(e)=room.poll(world,game){super::log_repeating(format!("Arena attendant: {e}"));}}
+-    } else if let Some(room)=state.attendant.take() {room.retire(world);}
++        if training {match training_talk(&mut state,world){
++            Ok(true)=>{finish_training(&mut state,world,"返回大赐福");return;}
++            Err(e)=>{super::log(format!("TRAINING service: {e}"));if let Some(room)=state.attendant.as_mut(){let _=room.notice(super::training::register(&e));}}
++            Ok(false)=>{}
++        }}
++    } else if let Some(mut room)=state.attendant.take() {if training {let _=room.suspend_dialogues();}room.retire(world);}
+     // 称号：本机选用的称号随汇报发给房主；原版友方名牌按全队称号显示“称号·名字”（单人时恢复原名）
+     if let Some(link)=state.party.as_mut() {link.title=super::name_tags::worn();}
+     super::name_tags::publish(state.party.as_ref().map_or(&[][..],|l|&l.titles));
+@@ -2677,6 +2752,7 @@ fn tick_locked() {
+             if travel.saw_arena {let _=super::travel::clear_switch();}
+             if !travel.saw_arena && travel.poll(started.elapsed(), false, false) == super::travel::Progress::Failed {
+                 state.travel = None;
++                if in_training(&state){finish_training(&mut state,world,"训练传送超时");return;}
+                 state.resume_combat=state.view.run.as_ref().and_then(|r|r.preparing_combat);
+                 state.view.travelling = false;
+                 state.view.busy = false;
+@@ -2712,7 +2788,7 @@ fn tick_locked() {
+     let deepen_due=state.deepen_retry.is_none_or(|t|t.elapsed()>=Duration::from_secs(2));
+     if deepen_due&&state.view.run.as_ref().is_some_and(|r|r.contract.as_ref().is_some_and(|c|c.deepened&&!c.gear_done)) {state.deepen_retry=Some(Instant::now());}
+     if let Some(run)=state.view.run.as_mut() {
+-        if run.contract.is_none()&&run.phase==Phase::Map {run.enable_contracts();record(run);}
++        if ensure_contracts(run){record(run);}
+         if let Some(contract)=run.contract.as_mut(){super::contracts::observe_peak(player_data,contract);}
+         if deepen_due&&run.contract.as_ref().is_some_and(|c|c.deepened&&!c.gear_done) {
+             match super::contracts::deliver_deepen(player_data,run) {Ok(true)=>record(run),Ok(false)=>{},Err(error)=>super::log_repeating(format!("Oath deepen gift: {error}"))}
+@@ -2829,6 +2905,7 @@ fn tick_locked() {
+     }
+     let dead=player.chr_ins.modules.data.hp<=0||player.chr_ins.chr_flags1c5.death_flag();
+     if dead||game.warp_requested {state.combat_scene=None;}
++    if dead&&in_training(&state){finish_training(&mut state,world,"训练失败");return;}
+     if dead&&state.party.is_none()&&state.hub.as_ref().is_some_and(|h|!h.active) {
+         let run=state.reward_wait.as_ref().map(|(_,run)|run)
+             .or_else(||state.pending.as_ref().filter(|p|!p.completed).map(|p|&p.next_run)).or(state.view.run.as_ref());
+@@ -2923,7 +3000,7 @@ fn tick_locked() {
+                 state.view.room=None;state.view.run=Some(run);state.identity=None;state.flasks=None;
+                 state.suspension=Default::default();super::suspension::notice("");
+                 state.view.busy=false;state.view.prompt=state.view.prompt.wrapping_add(1);
+-                report(&mut state,"旅程已开启，请选择路线。");
++                if in_training(&state){report(&mut state,"训练场");}else{report(&mut state,"旅程已开启，请选择路线。");}
+             },
+             Ok(None)=>{},
+             Err(error)=>{
+@@ -3068,7 +3145,7 @@ fn tick_locked() {
+             }
+         }
+         super::log(format!("Tower seed: {seed}"));
+-        report(&mut state, "角色已绑定，五瓶已就绪。点击金色节点开始旅程。");
++        if !in_training(&state){report(&mut state, "角色已绑定，五瓶已就绪。点击金色节点开始旅程。");}
+     }
+     let player = world.main_player.as_ref().unwrap();
+     let player_data = unsafe { &mut *player.player_game_data.as_ptr() };
+@@ -3295,6 +3372,7 @@ fn tick_locked() {
+                 state.view.travelling = false;
+                 if let Err(error) = request_spawn(&mut state, world, travel.node,travel.spirits) {
+                     cancel_precombat(&mut state.view);
++                    finish_training(&mut state,world,"训练未开始");
+                     state.view.busy = false;
+                     report(&mut state, error);
+                 }
+@@ -3303,6 +3381,7 @@ fn tick_locked() {
+                 let _=super::travel::clear_switch();
+                 state.travel = None;
+                 cancel_precombat(&mut state.view);
++                finish_training(&mut state,world,"训练传送超时");
+                 state.view.travelling = false;
+                 state.view.busy = false;
+                 report(&mut state, "传送超时，未生成敌人，路线没有推进。");
+@@ -3473,6 +3552,7 @@ fn tick_locked() {
+         if result.is_ok()&&state.material_award.is_some(){state.view.busy=true;return;}
+         let result=result.and_then(|_|if journaled&&award_path().is_ok_and(|p|p.exists()) {finish_party_award()}else{Ok(())});
+         if let Err(error) = result {
++            if in_training(&state){finish_training(&mut state,world,&error);return;}
+             // 游戏当场拒收奖励（同一帧核对背包与仓库都没有增加，例如重要物品已满）：物品没有发出、旅程也没有推进，
+             // 撤销领奖记录让玩家改选，而不是把整队联机停掉
+             let refused=error.starts_with(super::items::NOT_DELIVERED)&&matches!(action,Action::Claim(_));
+@@ -3580,6 +3660,10 @@ fn tick_locked() {
+         state.view.enemy_hp = enemy_hp;
+         return;
+     }
++    if in_training(&state){
++        finish_training(&mut state,world,if outcome==Outcome::Victory{"训练胜利"}else{"训练中断"});
++        return;
++    }
+     if outcome!=Outcome::Victory {state.skip_fight=None;}
+     if outcome==Outcome::Victory {
+         let host_entities=if party_mode&&!skipped {
+@@ -4891,7 +4975,8 @@ fn tick_chest_award(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::r
+     // 新旅程（余烬规则 2 起）：宝箱给一枚随机余烬；已经开始发放的物品（有领取记录）照旧发完，余烬拿完了也照旧给物品
+     if !path.exists()&&let Some(ember)=erdtree_tower::embers::chest_ember(run,room.node) {
+         let mut next=run.clone();next.claim_chest_ember()?;record_checked(&next)?;
+-        state.ember_notice.queue(next.seed,next.act,ember);
++        if state.party.is_some(){state.ember_notice.queue_party(next.seed,next.act,room.node,ember);}
++        else{state.ember_notice.queue(next.seed,next.act,ember);}
+         state.view.run=Some(next);room.complete(format!("获得余烬「{}」",ember.name()));
+         set_flag(45010995,true)?;
+         report(state,format!("宝箱里是余烬「{}」！",ember.name()));
+@@ -5741,6 +5826,11 @@ fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirit
+         report(state,"等待房主敌人同步");return Ok(());
+     }
+     let mut roster = super::enemies::node_roster(run,id);
++    if run.training {
++        if state.party.is_some()||!solo_session(){return Err("训练场仅限单人使用".into());}
++        roster=state.hub.as_ref().and_then(|h|h.training.as_ref()).ok_or("训练配置已失效")?.opponent(erdtree_tower::dlc::enemies_allowed())?.to_vec();
++        super::log(format!("TRAINING spawn {}",super::enemies::preview_names(&roster)));
++    }else
+     if state.party.is_none()&&!run.boss_test.is_some_and(|test|test.act==run.act) {if let Some(debug)=super::debug_menu::take_roster() {
+         super::log(format!("DEBUG_MENU roster override: {}",debug.iter().map(|e|e.name).collect::<Vec<_>>().join(",")));roster=debug;
+         // 斗蛐蛐实验：两只都按 Boss 角色处理，同时出场且保持红方、蓝方的顺序
+@@ -5768,7 +5858,7 @@ fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirit
+     vitals.fp = super::travel::combat_fp(run.class, vitals.fp, vitals.max_fp);
+     let description = roster.iter().map(|e| e.name).collect::<Vec<_>>().join("、");
+     state.pending = Some(Pending {
+-        entity_base:None,networked:state.party.is_some(),all_at_once:false,
++        entity_base:None,networked:state.party.is_some(),all_at_once:run.training,
+         spirits,
+         foes: roster.into_iter().map(|spec| Foe { spec, fight: Encounter::default(), requested: None, entity_address: None, respawn: None,spawn_gap:Default::default(),grace:None,graced:false,spawn_protection:Default::default(),spawn_check:Default::default() }).collect(),
+         next_run, block: i32::from(player.current_block_id), completed: false, stall: None,godskin_pace:Default::default(),
+diff --git a/native/src/training.rs b/native/src/training.rs
+new file mode 100644
+index 0000000..4c67334
+--- /dev/null
++++ b/native/src/training.rs
+@@ -0,0 +1,679 @@
++use crate::{
++    enemies::{self, Enemy},
++    i18n,
++};
++use erdtree_tower::{
++    NodeKind, Phase, Run, dlc,
++    embers::Ember,
++    rewards::{CATALOG, ItemKind},
++};
++
++use std::sync::LazyLock;
++
++static GROUPS: LazyLock<Vec<Vec<Enemy>>> = LazyLock::new(|| {
++    enemies::debug_pool()
++        .iter()
++        .map(|e| vec![*e])
++        .chain(enemies::debug_encounters())
++        .filter(|g| {
++            g.len() == 1
++                && g.iter().all(|e| !e.retired)
++                && enemies::boss_test_allowed(g, false, true).is_ok()
++        })
++        .collect()
++});
++
++pub fn prepare(base: &Run, act: u8) -> Result<(Run, usize), String> {
++    let mut next = base.clone();
++    next.training = true;
++    next.contract = None;
++    next.debug_act(act)?;
++    let id = next
++        .nodes
++        .iter()
++        .position(|n| n.kind == NodeKind::Monster)
++        .ok_or("没有战斗节点")?;
++    next.debug_jump(id)?;
++    Ok((next, id))
++}
++pub fn weapon(id: u32) -> bool {
++    id != 180000
++        && dlc::item_allowed(id)
++        && CATALOG
++            .iter()
++            .any(|i| i.id == id && i.kind == ItemKind::Weapon)
++}
++use erdtree_tower::{Class, weapon_training};
++use std::sync::Mutex;
++const BASE: i32 = 98_600_000;
++// Stable FMG pointers: the game can keep a label after closing a talk list.
++#[derive(Default)]
++struct Labels {
++    ids: std::collections::HashMap<Box<str>, i32>,
++    text: Vec<Box<[u16]>>,
++}
++static LABELS: LazyLock<Mutex<Labels>> = LazyLock::new(Default::default);
++pub fn register(label: &str) -> i32 {
++    let mut entries = LABELS.lock().unwrap_or_else(|p| p.into_inner());
++    if let Some(&id) = entries.ids.get(label) {
++        return id;
++    }
++    let id = BASE + entries.text.len() as i32;
++    entries.text.push(label.encode_utf16().chain([0]).collect());
++    entries.ids.insert(label.into(), id);
++    id
++}
++pub fn text(id: i32) -> Option<*const u16> {
++    if !(BASE..BASE + 100_000).contains(&id) {
++        return None;
++    }
++    LABELS
++        .lock()
++        .ok()?
++        .text
++        .get((id - BASE) as usize)
++        .map(|v| v.as_ptr())
++}
++const FAMILIES: &[(&str, &[u8])] = &[
++    ("剑与刺剑", &[1, 2, 3, 4, 5, 6, 67]),
++    ("刀与曲剑", &[7, 8, 9, 10, 64, 66]),
++    ("斧与锤", &[11, 12, 13, 14, 15, 23]),
++    ("长柄与软鞭", &[16, 17, 18, 19, 20]),
++    ("拳爪与特殊", &[21, 22, 24, 60, 61, 63, 68]),
++    ("盾与施法器", &[30, 31, 32, 33, 34, 62]),
++    ("弓弩与弹药", &[40, 41, 42, 43, 44, 0]),
++];
++const LETTERS: [&str; 7] = ["ABC", "DEFG", "HIJK", "LMNO", "PQRS", "TUVW", "XYZ#"];
++fn key(label: &str) -> String {
++    use pinyin::ToPinyin;
++    let mut key = String::new();
++    for c in label.chars() {
++        if let Some(py) = c.to_pinyin() {
++            key.push_str(py.plain());
++        } else if c.is_ascii_alphanumeric() {
++            key.push(c.to_ascii_lowercase());
++        }
++    }
++    key
++}
++fn initial(label: &str) -> char {
++    use pinyin::ToPinyin;
++    label.chars()
++        .find_map(|c| c.to_pinyin().and_then(|p| p.plain().chars().next())
++            .or_else(|| c.is_ascii_alphanumeric().then_some(c)))
++        .filter(char::is_ascii_alphabetic)
++        .map(|c| c.to_ascii_uppercase())
++        .unwrap_or('#')
++}
++static WEAPONS: LazyLock<Vec<(&'static erdtree_tower::rewards::Item, char)>> = LazyLock::new(|| {
++    CATALOG.iter().filter(|i| i.kind == ItemKind::Weapon && i.id != 180000)
++        .map(|i| (i, initial(i.name))).collect()
++});
++static ENEMY_INITIALS: LazyLock<Vec<char>> =
++    LazyLock::new(|| GROUPS.iter().map(|g| initial(g[0].name)).collect());
++fn sections(mut rows: Vec<(String, Op)>, path: &[usize]) -> Vec<(String, Op)> {
++    let mut counts = std::collections::HashMap::new();
++    for (label, _) in &rows {
++        *counts.entry(label.clone()).or_insert(0usize) += 1;
++    }
++    for (label, op) in &mut rows {
++        if counts[label] > 1 {
++            match op {
++                Op::Give(id) => label.push_str(&format!(" · {id}")),
++                Op::Choose(i) => label.push_str(&format!(" · {}", GROUPS[*i][0].npc)),
++                _ => {}
++            }
++        }
++    }
++    rows.sort_by_cached_key(|(name, _)| key(name));
++    let mut part = rows.as_slice();
++    for &i in path {
++        let size = part.len().div_ceil(8).max(1);
++        part = part.chunks(size).nth(i).unwrap_or_default();
++    }
++    let mut out = if part.len() <= 8 {
++        part.to_vec()
++    } else {
++        part.chunks(part.len().div_ceil(8))
++            .enumerate()
++            .map(|(i, chunk)| {
++                let short = |s: &str| s.chars().take(8).collect::<String>();
++                let first = short(&chunk[0].0);
++                let last = short(&chunk.last().unwrap().0);
++                (format!("{first} ～ {last}"), Op::Slice(i))
++            })
++            .collect()
++    };
++    out.push(("返回".into(), Op::Back));
++    out
++}
++
++#[derive(Clone, Copy)]
++enum Page {
++    Main,
++    Types,
++    Family(usize),
++    Index(bool),
++    Letters(bool, usize),
++    Names(bool, char),
++    Weapons(u8),
++    Embers,
++    Tiers,
++    Enemies(usize),
++
++    Exit,
++}
++#[derive(Clone, Copy)]
++enum Op {
++    Go(Page),
++    Back,
++    Slice(usize),
++    Prev,
++    Next,
++    Give(u32),
++    Toggle(Ember),
++    Choose(usize),
++    Act,
++    Start,
++    Exit,
++    Runes,
++    Stone,
++    Close,
++}
++pub enum Step {
++    Menu,
++    Close,
++    Start,
++    Exit,
++}
++pub struct Session {
++    pub base: Run,
++    target: Option<usize>,
++    pub act: u8,
++    page: Page,
++    offset: usize,
++    path: Vec<usize>,
++    actions: Vec<Op>,
++}
++pub fn classes() -> Vec<(i32, i32)> {
++    Class::PLAYABLE
++        .iter()
++        .enumerate()
++        .map(|(i, c)| {
++            (
++                20 + i as i32,
++                register(&format!("训练场 · {}", crate::map_ui::class_name(*c))),
++            )
++        })
++        .chain([(99, 9500003)])
++        .collect()
++}
++impl Session {
++    pub fn new(mut base: Run) -> Self {
++        base.training = true;
++        base.debug = true;
++        base.contract = None;
++        Self {
++            base,
++            target: None,
++            act: 1,
++            page: Page::Main,
++            offset: 0,
++            path: vec![],
++            actions: vec![],
++        }
++    }
++    pub fn opponent(&self, dlc: bool) -> Result<[Enemy; 1], String> {
++        let id = self.target.ok_or("请先选择敌人")?;
++        let group = GROUPS.get(id).ok_or("无效敌人")?;
++        enemies::boss_test_allowed(group, false, dlc)?;
++        group
++            .as_slice()
++            .try_into()
++            .map_err(|_| "仅支持单个敌人".into())
++    }
++    fn choose(&mut self, id: usize) -> Result<(), String> {
++        let group = GROUPS.get(id).ok_or("无效敌人")?;
++        enemies::boss_test_allowed(group, false, dlc::enemies_allowed())?;
++        self.target = Some(id);
++        self.root();
++        Ok(())
++    }
++    pub fn root(&mut self) {
++        self.page = Page::Main;
++        self.offset = 0;
++        self.path.clear();
++    }
++    fn rows(&mut self) -> Vec<(String, Op)> {
++        use Op::*;
++        use Page::*;
++        let mut rows = Vec::new();
++
++        let back = match self.page {
++            Main => {
++                rows.push(("领取武器".into(), Go(Types)));
++                rows.push((
++                    format!("调配余烬（{}）", self.base.embers.len()),
++                    Go(Embers),
++                ));
++                rows.push((
++                    if self.target.is_some() {
++                        "更换对手"
++                    } else {
++                        "选择敌人"
++                    }
++                    .into(),
++                    Go(Tiers),
++                ));
++                rows.push((format!("切换幕次 · 第 {} 幕", self.act), Act));
++                rows.push(("领取十万卢恩".into(), Runes));
++                if let Ok(enemy) = self.opponent(dlc::enemies_allowed()) {
++                    rows.push((
++                        format!("开始训练 · {}", enemies::preview_names(&enemy)),
++                        Start,
++                    ));
++                }
++                rows.push(("结束训练".into(), Go(Page::Exit)));
++                rows.push(("离开".into(), Close));
++                return rows;
++            }
++            Page::Exit => {
++                return vec![
++                    ("结束训练并重置配装".into(), Op::Exit),
++                    ("返回".into(), Go(Main)),
++                ];
++            }
++            Types => {
++                rows.push(("按拼音首字母找武器".into(), Go(Index(true))));
++                for (id, (name, _)) in FAMILIES.iter().enumerate() {
++                    rows.push((name.to_string(), Go(Family(id))));
++                }
++                Main
++            }
++            Family(f) => {
++                for &kind in FAMILIES[f].1 {
++                    let label = weapon_training::TYPES
++                        .iter()
++                        .find(|t| t.0 == kind)
++                        .map_or("弹药与其他", |t| t.1);
++                    rows.push((label.into(), Go(Weapons(kind))));
++                }
++                Types
++            }
++            Index(weapons) => {
++                for (i, range) in LETTERS.iter().enumerate() {
++                    rows.push((range.to_string(), Go(Letters(weapons, i))));
++                }
++                if weapons { Types } else { Tiers }
++            }
++            Letters(weapons, i) => {
++                let mut counts = [0usize; 128];
++                if weapons {
++                    for &(item, letter) in WEAPONS.iter() {
++                        if dlc::item_allowed(item.id) { counts[letter as usize] += 1; }
++                    }
++                } else {
++                    for (g, &letter) in GROUPS.iter().zip(ENEMY_INITIALS.iter()) {
++                        if !g[0].dlc || dlc::enemies_allowed() { counts[letter as usize] += 1; }
++                    }
++                }
++                for c in LETTERS[i].chars() {
++                    let n = counts[c as usize];
++                    if n > 0 {
++                        rows.push((format!("{c}（{n}）"), Go(Names(weapons, c))));
++                    }
++                }
++                Index(weapons)
++            }
++            Weapons(_) | Names(true, _) => {
++                for &(item, first) in WEAPONS.iter() {
++                    let show = match self.page {
++                        Weapons(0) => weapon_training::type_name(item.id).is_none(),
++                        Weapons(k) => weapon_training::kind(item.id) == u32::from(k),
++                        Names(_, letter) => first == letter,
++                        _ => false,
++                    };
++                    if show && dlc::item_allowed(item.id) {
++                        rows.push((i18n::t(item.name).to_string(), Give(item.id)));
++                    }
++                }
++                return sections(rows, &self.path);
++            }
++            Embers => {
++                for e in Ember::ALL.into_iter().filter(|e| !e.retired()) {
++                    rows.push((
++                        format!(
++                            "{} · {}",
++                            if self.base.embers.contains(&e) {
++                                "移除"
++                            } else {
++                                "获得"
++                            },
++                            e.name()
++                        ),
++                        Toggle(e),
++                    ));
++                }
++                Main
++            }
++            Tiers => {
++                rows.push(("按拼音首字母找敌人".into(), Go(Index(false))));
++                for (idx, name) in ["弱怪", "强敌", "精英", "首领"].iter().enumerate() {
++                    rows.push((name.to_string(), Go(Enemies(idx + 1))));
++                }
++
++                Main
++            }
++            Enemies(_) | Names(false, _) => {
++                for (id, g) in GROUPS.iter().enumerate() {
++                    let show = match self.page {
++                        Enemies(tier) => enemies::debug_tier(&g[0]) == tier,
++                        Names(_, letter) => ENEMY_INITIALS[id] == letter,
++                        _ => false,
++                    };
++                    if !show || g.iter().any(|e| e.dlc && !dlc::enemies_allowed()) {
++                        continue;
++                    }
++                    rows.push((enemies::preview_names(g), Choose(id)));
++                }
++                return sections(rows, &self.path);
++            }
++        };
++        if rows.len() <= 8 {
++            rows.push(("返回".into(), Go(back)));
++            return rows;
++        }
++        let pages = rows.len().div_ceil(6).max(1);
++        self.offset = self.offset.min(pages - 1);
++        let mut out: Vec<_> = rows.into_iter().skip(self.offset * 6).take(6).collect();
++        if self.offset > 0 {
++            out.push(("上一页".into(), Prev));
++        }
++        if self.offset + 1 < pages {
++            out.push((format!("下一页（{}/{}）", self.offset + 1, pages), Next));
++        }
++        out.push(("返回".into(), Go(back)));
++        out
++    }
++    pub fn choices(&mut self) -> Vec<(i32, i32)> {
++        let rows = self.rows();
++        self.bind(rows)
++    }
++    pub fn arena_choices(&mut self) -> Vec<(i32, i32)> {
++        let mut rows=self.rows();
++        if matches!(self.page,Page::Main) {
++            rows.retain(|(_,op)|!matches!(op,Op::Act|Op::Start|Op::Go(Page::Exit)));
++            rows.insert(3,("领取强化石".into(),Op::Stone));
++            rows.insert(rows.len()-1,("返回大赐福".into(),Op::Exit));
++        }
++        self.bind(rows)
++    }
++    fn bind(&mut self,rows:Vec<(String,Op)>)->Vec<(i32,i32)> {
++        self.actions = rows.iter().map(|r| r.1).collect();
++        rows.iter()
++            .enumerate()
++            .map(|(i, r)| (100 + i as i32, register(&r.0)))
++            .collect()
++    }
++    pub fn select(
++        &mut self,
++        choice: i32,
++        data: &mut eldenring::cs::PlayerGameData,
++    ) -> Result<Step, String> {
++        use Op::*;
++        let Some(op) = choice
++            .checked_sub(100)
++            .and_then(|i| self.actions.get(i as usize))
++            .copied()
++        else {
++            return Ok(Step::Close);
++        };
++        match op {
++            Go(page) => {
++                self.path.clear();
++                self.offset = 0;
++                self.page = page;
++            }
++            Slice(i) => self.path.push(i),
++            Back => {
++                if self.path.pop().is_none() {
++                    self.page = match self.page {
++                        Page::Weapons(k) => Page::Family(
++                            FAMILIES
++                                .iter()
++                                .position(|(_, ids)| ids.contains(&k))
++                                .unwrap_or(0),
++                        ),
++                        Page::Enemies(_) => Page::Tiers,
++                        Page::Names(w, c) => Page::Letters(
++                            w,
++                            LETTERS.iter().position(|s| s.contains(c)).unwrap_or(0),
++                        ),
++                        _ => Page::Main,
++                    };
++                }
++            }
++            Prev => self.offset = self.offset.saturating_sub(1),
++            Next => self.offset += 1,
++            Give(id) => {
++                if !weapon(id) {
++                    return Err("当前武器不可用".into());
++                }
++                crate::items::give_reward(data, id)?;
++            }
++            Toggle(e) => {
++                let held = self.base.embers.contains(&e);
++                let mut next = self.base.clone();
++                if held {
++                    next.ember_stacks.clear_ember(e);
++                    if e == Ember::Battlemage {
++                        next.battlemage.clear();
++                    }
++                }
++                next.debug_ember(e, !held)?;
++                self.base = next;
++            }
++            Choose(i) => self.choose(i)?,
++            Act => self.act = self.act % 3 + 1,
++            Runes => data.rune_count = data.rune_count.saturating_add(100000).min(999999999),
++            Stone => crate::smith::prepare(data)?,
++            Start => return Ok(Step::Start),
++            Exit => return Ok(Step::Exit),
++            Close => return Ok(Step::Close),
++        }
++        Ok(Step::Menu)
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use erdtree_tower::Class;
++    #[test]
++    fn arena_has_supplies_but_does_not_restart_the_map() {
++        let mut session=Session::new(Run::new(1,Class::Samurai));
++        session.choose(0).unwrap();
++        assert!(session.arena_choices().len()<=9);
++        assert!(session.actions.iter().any(|op|matches!(op,Op::Stone)));
++        assert!(!session.actions.iter().any(|op|matches!(op,Op::Start|Op::Act|Op::Go(Page::Exit))));
++        session.choices();
++        assert!(session.actions.iter().any(|op|matches!(op,Op::Start)));
++    }
++    #[test]
++    #[ignore = "release microbenchmark; run on one test thread"]
++    fn perf_baseline_training() {
++        use std::hint::black_box;
++        let labels:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Weapon).map(|i|i.name).collect();
++        for label in &labels {register(label);}
++        crate::perf::measure("training_labels",50_000,|i|{black_box(register(labels[i as usize%labels.len()]));});
++        let mut session=Session::new(Run::new(1,Class::Samurai));
++        crate::perf::measure("training_index",2_000,|i|{
++            session.page=Page::Letters(i%2==0,(i as usize/2)%LETTERS.len());
++            black_box(session.rows());
++        });
++    }
++    #[test]
++    fn initials_and_label_addresses_stay_stable() {
++        let id=register("「打刀」");
++        let ptr=text(id).unwrap();
++        for name in CATALOG.iter().map(|item|item.name).chain(GROUPS.iter().map(|g|g[0].name))
++            .chain(["","9号","※ メイ","!abc"," ·  「打刀」"]) {
++            let c=key(name).chars().next().filter(char::is_ascii_alphabetic).map(|c|c.to_ascii_uppercase()).unwrap_or('#');
++            assert_eq!(initial(name),c,"{name}");
++            let other=register(name);
++            assert_eq!(register(name),other);
++        }
++        assert_eq!(register("「打刀」"),id);
++        assert_eq!(text(id),Some(ptr));
++    }
++    #[test]
++    fn name_index_is_complete_and_bounded() {
++        assert_eq!(key("「打刀」"), "dadao");
++        assert_eq!(key("巨型螯虾"), "juxingaoxia");
++        let mut session = Session::new(Run::new(1, Class::Samurai));
++        for weapons in [true, false] {
++            let mut found = std::collections::BTreeSet::new();
++            let mut pending = vec![(Page::Index(weapons), vec![])];
++            while let Some((page, path)) = pending.pop() {
++                assert!(path.len() <= 3);
++                session.page = page;
++                session.path = path.clone();
++                let rows = session.rows();
++                assert!(rows.len() <= 9);
++                for (_, op) in rows {
++                    match op {
++                        Op::Go(child @ (Page::Letters(..) | Page::Names(..))) => {
++                            pending.push((child, vec![]))
++                        }
++                        Op::Slice(i) => {
++                            let mut next = path.clone();
++                            next.push(i);
++                            pending.push((page, next));
++                        }
++                        Op::Give(id) => {
++                            found.insert(id as usize);
++                        }
++                        Op::Choose(id) => {
++                            found.insert(id);
++                        }
++                        _ => {}
++                    }
++                }
++            }
++            let expected = if weapons {
++                CATALOG
++                    .iter()
++                    .filter(|i| weapon(i.id))
++                    .map(|i| i.id as usize)
++                    .collect()
++            } else {
++                GROUPS
++                    .iter()
++                    .enumerate()
++                    .filter(|(_, g)| dlc::enemies_allowed() || !g.iter().any(|e| e.dlc))
++                    .map(|(i, _)| i)
++                    .collect()
++            };
++            assert_eq!(found, expected);
++        }
++    }
++    #[test]
++    fn training_travel_keeps_target() {
++        let mut base = Run::new(1797598542041683600, Class::Samurai);
++        base.enable_contracts();
++        for act in 1..=3 {
++            let (mut r, id) = prepare(&base, act).unwrap();
++            r.preparing_combat = Some(id);
++            crate::runtime::ensure_contracts(&mut r);
++            assert!(r.available().contains(&id));
++            r.enter(id).unwrap();
++        }
++        let mut normal = Run::new(42, Class::Samurai);
++        crate::runtime::ensure_contracts(&mut normal);
++        assert!(normal.contract_pending());
++    }
++    #[test]
++    fn menu_pages_and_labels() {
++        let mut session = Session::new(Run::new(1, Class::Samurai));
++        for page in [
++            Page::Main,
++            Page::Types,
++            Page::Weapons(0),
++            Page::Enemies(1),
++            Page::Embers,
++        ] {
++            session.page = page;
++            let rows = session.rows();
++            assert!(!rows.is_empty() && rows.len() <= 9);
++            for (label, _) in rows {
++                assert!(text(register(&label)).is_some());
++            }
++        }
++        assert!(text(9500020).is_none());
++    }
++    #[test]
++    fn selecting_replaces_the_previous_enemy() {
++        let mut s = Session::new(Run::new(1, Class::Samurai));
++        assert!(s.opponent(true).is_err());
++        for tier in [1, 4, 1] {
++            let i = GROUPS
++                .iter()
++                .position(|g| !g[0].dlc && enemies::debug_tier(&g[0]) == tier)
++                .unwrap();
++            s.choose(i).unwrap();
++            assert_eq!(s.opponent(true).unwrap(), [GROUPS[i][0]]);
++            assert_eq!(
++                s.rows().iter().filter(|r| matches!(r.1, Op::Start)).count(),
++                1
++            );
++        }
++        assert!(s.choose(usize::MAX).is_err());
++        let mut run = Run::new(123, Class::Samurai);
++        run.enable_contracts();
++        let (next, id) = prepare(&run, 2).unwrap();
++        assert!(next.available().contains(&id));
++        assert!(next.contract.is_none());
++        assert!(run.contract.is_some());
++    }
++    #[test]
++    fn single_enemy_only() {
++        let mut s = Session::new(Run::new(1, Class::Samurai));
++        for (i, g) in GROUPS.iter().enumerate() {
++            assert_eq!(g.len(), 1);
++            assert!(!g[0].retired);
++            s.target = Some(i);
++            assert_eq!(s.opponent(false).is_ok(), !g[0].dlc);
++            assert_eq!(s.opponent(true).unwrap(), [g[0]]);
++        }
++        let mut kinds = FAMILIES
++            .iter()
++            .flat_map(|(_, ids)| ids.iter().copied())
++            .collect::<Vec<_>>();
++        let mut all = weapon_training::TYPES
++            .iter()
++            .map(|t| t.0)
++            .chain([0])
++            .collect::<Vec<_>>();
++        kinds.sort();
++        all.sort();
++        assert_eq!(kinds, all);
++        eprintln!("solo opponents: {}", GROUPS.len());
++    }
++    #[test]
++    fn repeat_and_loadout() {
++        let mut run = Run::new(17, Class::Samurai);
++        for e in Ember::ALL.into_iter().filter(|e| !e.retired()) {
++            run.debug_ember(e, true).unwrap();
++            run.debug_ember(e, false).unwrap();
++        }
++        run.debug_ember(Ember::Rise, true).unwrap();
++        for act in [1, 2, 3, 1] {
++            let (mut next, id) = prepare(&run, act).unwrap();
++            next.enter(id).unwrap();
++            assert!(next.embers.contains(&Ember::Rise));
++            assert_eq!(run.phase, Phase::Map);
++        }
++        assert!(prepare(&run, 4).is_err());
++        assert!(!weapon(180000));
++        assert!(CATALOG.iter().any(|i| weapon(i.id)));
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index d35a723..68d616b 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -321,6 +321,8 @@ pub struct Run {
+     /// 用过调试菜单的旅程：不计入律法纪录，誓约进度不再校验
+     #[serde(default,skip_serializing_if="std::ops::Not::not")]
+     pub debug: bool,
++    #[serde(skip)]
++    pub training: bool,
+     #[serde(default,skip_serializing_if="Option::is_none")]
+     pub boss_test: Option<debug::BossTest>,
+     #[serde(default,skip_serializing_if="Option::is_none")]
+@@ -814,6 +816,7 @@ impl Run {
+             ember_stacks: Default::default(),
+             extensions: Default::default(),
+             debug: false,
++            training: false,
+             boss_test: None,
+             mausoleum_test: None,
+             event_test: None,

@@ -13,9 +13,9 @@ function Pick-Folder($label,$candidate,$file){
  }finally{$dialog.Dispose()}
 }
 $packs=@{'1'='erte';'2'='convergence';'3'='shs';'4'='configure'}
-$pack=$packs[(Read-Host '选择拓展包  1. ERTE   2. 法魂   3. 剑心修罗   4. 仅配置合并工具')]
+$pack=$packs[(Read-Host '选择拓展包  1. 魂3拓展包   2. 法魂   3. 剑心修罗   4. 仅配置合并工具')]
 if(!$pack){throw '请选择 1、2、3 或 4'}
-if($pack -ne 'configure'){$source=Pick-Folder '选择原 Mod 的 ERTE SOTE、mod 或 SHS 目录' '' 'regulation.bin'}
+if($pack -ne 'configure'){$source=Pick-Folder '选择原 Mod 中直接含 regulation.bin 的目录' '' 'regulation.bin'}
 $tower=Pick-Folder '选择已经完成资源还原的 v146 启动器目录' (Split-Path $PSScriptRoot) 'ErdtreeTowerLauncher.exe'
 $game=Pick-Folder '选择法环 Game 目录' $env:ER_GAME_DIR 'eldenring.exe'
 $main=Pick-Folder '选择 main 6346d07 源码快照' $env:TOWER_MAIN 'native/Cargo.lock'

@@ -1,0 +1,1126 @@
+diff --git a/native/src/deadeye.rs b/native/src/deadeye.rs
+index 7672a6a..a72d653 100644
+--- a/native/src/deadeye.rs
++++ b/native/src/deadeye.rs
+@@ -153,6 +153,8 @@ fn set_y(physics:&mut eldenring::cs::CSChrPhysicsModule,y:f32) {
+ 
+ pub fn tick(world:&mut WorldChrMan,run:Option<&Run>)->Vec<(eldenring::cs::FieldInsHandle,i32)> {
+     let (on,dashing)=tick_player(world.main_player.as_mut().map(|p|&mut **p),run);
++    let active=run.is_some_and(|r|!matches!(r.phase,Phase::Dead|Phase::Won));
++    super::hit_source::sync(world.main_player.as_ref().filter(|_|active).map(|p|&**p),on);
+     let mut fallback=Vec::new();
+     super::deadeye_mark::tick(world,on,dashing,&mut fallback);
+     super::deadeye_mark::set_hud_eyes(on.then(||eyes(run)));
+@@ -346,10 +348,19 @@ fn dash(state:&mut State,chr:&mut eldenring::cs::ChrIns,allowed:bool,now:Instant
+ /// - 其余（含弩箭）：持有鹰隼跃射、在跳射时换成跳射副本
+ pub fn rewrite_spawn(data:&mut [u8;0x110])->bool {
+     use super::deadeye_ids as ids;
+-    if !ACTIVE.load(Ordering::Relaxed) {return false;}
++    let deadeye=ACTIVE.load(Ordering::Relaxed);
++    if !deadeye&&!super::hit_source::watching() {return false;}
+     let owner=u64::from_le_bytes(data[0..8].try_into().unwrap());
+-    if owner!=LOCAL.load(Ordering::Relaxed) {return false;}
++    if deadeye&&owner!=LOCAL.load(Ordering::Relaxed) {return false;}
+     let behavior=i32::from_le_bytes(data[8..12].try_into().unwrap());
++    if !ids::SHOTS.contains(&behavior) {return false;}
++    let changed=deadeye&&rewrite_shot(data,behavior);
++    super::hit_source::fire(owner,i32::from_le_bytes(data[8..12].try_into().unwrap()));
++    changed
++}
++
++fn rewrite_shot(data:&mut [u8;0x110],behavior:i32)->bool {
++    use super::deadeye_ids as ids;
+     // 只拿箭的生成数据当死瞳标记的模板：投掷物、战技等别的弹体的数据拿来生成接触伤害会打不中
+     if ids::ARROWS.contains(&behavior) {
+         super::deadeye_mark::remember_template(data,RANGED_WEAPON.load(Ordering::Relaxed));
+@@ -526,7 +537,7 @@ fn sync_status_boost(state:&mut State,bow:Option<u32>) {
+     }
+     super::log(format!("DEADEYE light bow {bow}: status buildup x{LIGHT_BOW_STATUS} on {} effects",state.status_boost.len()));
+ }
+-fn status_of(r:&eldenring::param::SP_EFFECT_PARAM_ST)->[i32;7] {
++pub(super) fn status_of(r:&eldenring::param::SP_EFFECT_PARAM_ST)->[i32;7] {
+     [r.poizon_attack_power(),r.disease_attack_power(),r.blood_attack_power(),r.curse_attack_power(),r.freeze_attack_power(),r.sleep_attack_power(),r.madness_attack_power()]
+ }
+ fn set_status(r:&mut eldenring::param::SP_EFFECT_PARAM_ST,v:[i32;7]) {
+diff --git a/native/src/deadeye_ids.rs b/native/src/deadeye_ids.rs
+index 1a259b0..8d332e4 100644
+--- a/native/src/deadeye_ids.rs
++++ b/native/src/deadeye_ids.rs
+@@ -44,6 +44,7 @@ pub const FEATHERFALL_EFFECT:i32=9_810_073;
+ pub const CONTACT_BEHAVIOR:i32=100_109_990;
+ pub const CONTACT_ATK:u32=109_990;
+ pub const DETONATE_BEHAVIOR:i32=100_109_991;
++pub const DETONATE_ATK:u32=109_991;
+ /// 远程武器补灵巧补正用的属性补正行 = 原行 + 这个偏移
+ pub const DEX_AE_OFFSET:i32=1000;
+ 
+@@ -57,6 +58,7 @@ pub enum Kind {Plain,Stage2,Eye,Jump}
+ pub fn is_normal_shot(behavior:i32)->bool {SHOTS.contains(&behavior)&&NORMAL.contains(&behavior.rem_euclid(1000))}
+ /// 射击行为（含死瞳的变体）→ (原版行为, 哪种变体)；不是射击就 None
+ pub fn split(behavior:i32)->Option<(i32,Kind)> {
++    if behavior<SHOTS.start {return None;}
+     [(0,Kind::Plain),(STAGE2_COPY,Kind::Stage2),(EYE_COPY,Kind::Eye),(JUMP_COPY,Kind::Jump)].into_iter()
+         .map(|(offset,kind)|(behavior-offset,kind)).find(|(base,kind)|SHOTS.contains(base)&&(*kind==Kind::Plain||NORMAL.contains(&base.rem_euclid(1000))))
+ }
+diff --git a/native/src/deadeye_mark.rs b/native/src/deadeye_mark.rs
+index 1949153..523ba65 100644
+--- a/native/src/deadeye_mark.rs
++++ b/native/src/deadeye_mark.rs
+@@ -5,7 +5,7 @@
+ //! - 标记：挂 9810063（受到的伤害 ×1.10，35 秒）。标记点数按冲击力积累（像黑夜君临救队友的圆环）：玩家这边每打中一下，
+ //!   按这一下的攻击行（敌人动作模组里记的「最后受到的攻击编号」→ AtkParam_Pc 的硬直等级）加点；刚射出阶段箭的按「小击飞」；
+ //!   上限 普通 6 点、精英 8 点、Boss 15 点。引爆进度 = max(点数 / 上限, 敌人已损失的生命比例)；再标一次只刷新时间；
+-//! - 引爆：进度满。引爆那一击带了哪些异常（看敌人异常条在那一下的跳变），就把那些异常条直接打满（9810064～9810070）；
++//! - 引爆：进度满。仅打满引爆那一击实际弹药或武器携带、且在目标身上出现跳变的异常（9810064～9810070）；
+ //!   都没有就按最大生命扣血（普通 10% / 精英 6% / Boss 3%）。两种都生成引爆弹体（100109991：大硬直、高削韧）。引爆得 1 枚瞳（最多 4 枚）；
+ //!   带着标记死掉的敌人也算引爆（只给瞳）；
+ //! - 生成数据借用本机最近一次射箭的数据，但要清掉里面的引用：+0x98 / +0xa0 是那一箭的共享命中名单（带引用计数的对象），
+@@ -16,6 +16,8 @@ use std::{sync::{Mutex,atomic::{AtomicBool,AtomicI32,AtomicU32,AtomicUsize,Order
+ use eldenring::cs::{BehaviorParam_PC,Bullet,ChrIns,ChrInsExt,FieldInsHandle,SoloParamRepository,WorldChrMan};
+ use fromsoftware_shared::FromStatic;
+ use super::deadeye_ids::{CONTACT_ATK,CONTACT_BEHAVIOR,DETONATE_BEHAVIOR,FILL_FIRST,MARK_EFFECT};
++use super::hit_source::{Loadout,Source};
++use erdtree_tower::weapon_rolls::{HitStatus,WeaponPrefix};
+ 
+ const STATUS_NAMES:[&str;7]=["中毒","腐败","出血","咒死","冻伤","催眠","发狂"];
+ /// 死瞳标记的冲击力：中
+@@ -61,25 +63,57 @@ pub fn configure(destined:bool,silent:bool) {DESTINED.store(destined,Ordering::R
+ /// 命定之死的斩击球：原样借用黑剑战技「命定之死」的行为 300408905（弹体 2320 → 2321 → 2322，光效 450122，
+ /// 4 米范围、同一目标打三下；伤害换算成匕首面板 × 45%（contact_scale），原版的持续掉血 6850、命定之死 6865（最大生命 ×0.9，45 秒）照挂）
+ pub const DOOM_SPHERE:i32=300408905;
+-/// 静默之瞳：现在挂着标记的敌人（伤害过滤里查）与过滤里存下、还没记进标记的伤害
++/// 静默之瞳：现在挂着标记的敌人（伤害过滤里查）
+ static MARKED:Mutex<Vec<u64>>=Mutex::new(Vec::new());
+-static DEFERRED:Mutex<Vec<(u64,f32)>>=Mutex::new(Vec::new());
+ /// 伤害过滤里：这个敌人挂着标记、且持有静默之瞳时，把这一下存起来（调用方让这一下不扣血），返回 true
+ pub fn defer(hit:&super::damage::Hit,damage:f32)->bool {
+     if !SILENT.load(Ordering::Relaxed) {return false;}
+     let target=key(&hit.target);
+     if !MARKED.try_lock().is_ok_and(|m|m.contains(&target)) {return false;}
+-    let Ok(mut d)=DEFERRED.try_lock() else{return false};
+-    d.push((target,damage));
+-    // 不扣血就不会进扣血后的观察回调，这里替它记一下，标记照样积累点数
+-    if let Ok(mut hits)=HITS.try_lock()&&hits.len()<256 {hits.push(HitRecord::of(hit,damage.round().max(1.0) as i32));}
++    // A held hit has no post-damage callback. Keep damage and source in the same queue.
++    let Ok(mut hits)=HITS.try_lock() else{return false};
++    if hits.len()>=256 {return false;}
++    hits.push(HitRecord{held:damage,..HitRecord::of(hit,damage.round().max(1.0) as i32)});
+     true
+ }
+ fn hurt(chr:&mut ChrIns,damage:f32)->i32 {
+     let d=damage.round().max(0.0) as i32;
+     chr.modules.data.hp=(chr.modules.data.hp-d).max(1);d
+ }
+-struct Blast {handle:FieldInsHandle,before:Option<[i32;14]>,found:[bool;7],ticks:u8,max_hp:i32,rank:u8}
++struct Blast {handle:FieldInsHandle,before:Option<[i32;14]>,status:Buildup,ticks:u8,max_hp:i32,rank:u8,trigger:u64}
++impl Blast {
++    fn grant(&mut self,trigger:u64,status:HitStatus)->bool {
++        if trigger==0||trigger!=self.trigger {return false;}
++        let i=match status {
++            HitStatus::Poison=>0,HitStatus::Rot=>1,HitStatus::Bleed=>2,
++            HitStatus::Frost=>4,HitStatus::Sleep=>5,HitStatus::Madness=>6,
++        };
++        self.status.allowed[i]=true;
++        true
++    }
++}
++pub struct PrefixHit {
++    pub target:FieldInsHandle,pub trigger:u64,pub source:Source,pub prefix:WeaponPrefix,pub tier:u8,pub at:Instant,
++    pub weapon:super::hit_source::WeaponKey,pub behavior:i32,pub atk:i32,
++}
++#[derive(Default)]
++struct Buildup {allowed:[bool;7],seen:[bool;7]}
++impl Buildup {
++    fn from_source(source:Source,mut effects:impl FnMut(i32)->[bool;7])->Self {
++        let mut result=Self::default();
++        for id in [source.ammo,source.weapon].into_iter().filter(|id|*id>0) {
++            for (ok,active) in result.allowed.iter_mut().zip(effects(id)) {*ok|=active;}
++        }
++        result
++    }
++    fn watch(&mut self,before:&[i32;14],now:&[i32;14]) {
++        for (seen,jump) in self.seen.iter_mut().zip(jumped(before,now)) {*seen|=jump;}
++    }
++    fn found(&self)->[bool;7] {std::array::from_fn(|i|self.allowed[i]&&self.seen[i])}
++}
++fn names(flags:[bool;7])->String {
++    STATUS_NAMES.into_iter().zip(flags).filter_map(|(s,on)|on.then_some(s)).collect::<Vec<_>>().join("、")
++}
+ /// 打满异常条之后盯着异常条看有没有真的发作（发作后异常条回满、上限变高）；没发作就隔几帧再挂一次，最多 FILL_TRIES 次
+ /// （Boss 身上一次没打满过：日志里引爆后腐败条没回满、上限没变）
+ struct Filling {handle:FieldInsHandle,want:[bool;7],at:[i32;14],ticks:u16,tries:u8,ok:[bool;7]}
+@@ -94,6 +128,7 @@ fn procced(at:&[i32;14],now:&[i32;14],j:usize)->bool {
+ struct Arrow {handle:u64,free:bool,last:Option<[f32;3]>,dir:Option<[f32;3]>}
+ #[derive(Default)]
+ struct State {
++    prefix_hits:Vec<PrefixHit>,next_trigger:u64,
+     marks:Vec<Mark>,blasts:Vec<Blast>,fillings:Vec<Filling>,dash_hits:Vec<u64>,was_dashing:bool,
+     arrows:Vec<Arrow>,stage2:Vec<i32>,copies:Vec<(i32,usize)>,last:Option<Instant>,
+     lines:Vec<String>,template_saved:bool,template_loaded:bool,
+@@ -107,8 +142,16 @@ struct Contact {key:u64,at:Instant,dash:u32,npc:i32,model:u32,hp:i32,max_hp:i32,
+ static STATE:Mutex<Option<State>>=Mutex::new(None);
+ /// 伤害观察（游戏线程的扣血函数里）记下的命中，tick 里处理
+ /// 一下命中：目标、攻击者（句柄键）、伤害、行为编号
+-struct HitRecord {target:FieldInsHandle,attacker:Option<u64>,damage:i32,behavior:i32,atk:i32}
+-impl HitRecord {fn of(hit:&super::damage::Hit,damage:i32)->Self {Self{target:hit.target,attacker:hit.attacker.as_ref().map(key),damage,behavior:hit.behavior,atk:hit.atk}}}
++#[derive(Clone,Copy)]
++struct HitRecord {target:FieldInsHandle,attacker:Option<u64>,damage:i32,behavior:i32,atk:i32,gear:Option<Loadout>,held:f32,trigger:u64,at:Instant}
++impl HitRecord {
++    fn new(target:FieldInsHandle,attacker:Option<u64>,behavior:i32,atk:i32,damage:i32)->Self {
++        Self{target,attacker,behavior,atk,damage,gear:super::hit_source::capture(attacker,behavior),held:0.0,trigger:0,at:Instant::now()}
++    }
++    fn of(hit:&super::damage::Hit,damage:i32)->Self {
++        Self::new(hit.target,hit.attacker.as_ref().map(key),hit.behavior,hit.atk,damage)
++    }
++}
+ static HITS:Mutex<Vec<HitRecord>>=Mutex::new(Vec::new());
+ /// 本局新得的瞳（runtime 取走记进旅程）
+ static EYE_GAINS:AtomicU32=AtomicU32::new(0);
+@@ -301,6 +344,25 @@ fn weapon_status(params:&SoloParamRepository,id:i32)->[i32;3] {
+     let ids=[w.sp_effect_behavior_id0(),w.sp_effect_behavior_id1(),w.sp_effect_behavior_id2()];
+     std::array::from_fn(|i|if ids[i]>0 {ids[i]+offsets[i]} else {-1})
+ }
++fn item_buildup(params:&SoloParamRepository,id:i32)->[bool;7] {
++    use eldenring::cs::{EquipParamWeapon,SpEffectParam};
++    let Some(w)=params.get::<EquipParamWeapon>((id/100*100) as u32) else{return [false;7]};
++    let effect=|e:i32|u32::try_from(e).ok().filter(|v|*v!=0).and_then(|v|params.get::<SpEffectParam>(v));
++    // Serpent Bow and similar weapons attach their on-attack effect through a resident row.
++    let on_attack=[w.resident_sp_effect_id(),w.resident_sp_effect_id1(),w.resident_sp_effect_id2()]
++        .into_iter().filter_map(effect).map(|r|r.atk_occurrence_sp_effect_id());
++    let mut flags=[false;7];
++    for row in weapon_status(params,id).into_iter().chain(on_attack).filter_map(effect) {
++        for (flag,power) in flags.iter_mut().zip(super::deadeye::status_of(row)) {*flag|=power>0;}
++    }
++    flags
++}
++fn neutralize_blast(row:&mut eldenring::param::ATK_PARAM_ST) {
++    // This synthetic impact supplies stagger, not a second copy of the template arrow.
++    row.set_status_ailment_atk_power_correct_rate(0);
++    row.set_status_ailment_atk_power_correct_rate_by_point(0);
++    row.set_disable_hit_sp_effect(true);
++}
+ /// CalcCorrectGraph：属性值 → 补正百分比（分段，每段按指数插值）
+ fn curve(params:&SoloParamRepository,id:u8,stat:u32)->f32 {
+     let Some(g)=params.get::<eldenring::cs::CalcCorrectGraph>(u32::from(id)) else{return 0.0};
+@@ -325,6 +387,7 @@ pub fn sync_contact_power(data:&eldenring::cs::PlayerGameData,dagger:i32) {
+     use eldenring::cs::{AtkParam_Pc,EquipParamWeapon,ReinforceParamWeapon};
+     for line in SCALE_LINES.try_lock().map(|mut l|std::mem::take(&mut *l)).unwrap_or_default() {super::log(line);}
+     let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return};
++    if let Some(blast)=params.get_mut::<AtkParam_Pc>(super::deadeye_ids::DETONATE_ATK) {neutralize_blast(blast);}
+     let stats=[data.strength,data.dexterity,data.intelligence,data.faith,data.arcane];
+     let Some(power)=weapon_power(params,dagger,stats) else{
+         DAGGER_POWER.store(0,Ordering::Relaxed);
+@@ -398,11 +461,18 @@ impl State {
+ 
+ /// 每帧（死瞳的旅程里）：dashing = 这一帧在放死瞳标记
+ pub fn tick(world:&mut WorldChrMan,on:bool,dashing:bool,fallback:&mut Vec<(FieldInsHandle,i32)>) {
+-    super::damage::set_deadeye_observer(on.then_some(observe as super::damage::Observer));
++    let watching=super::hit_source::watching();
++    super::damage::set_deadeye_observer((on||watching).then_some(observe as super::damage::Observer));
+     OBSERVING.store(on,Ordering::Relaxed);
+     let Ok(mut guard)=STATE.try_lock() else{return};
+     let state=guard.get_or_insert_with(State::default);
+-    if !on {leave(state,world);return;}
++    if !on {
++        leave(state,world);
++        if let Some(p)=world.main_player.as_ref() {
++            take_weapon_hits(state,key(&p.chr_ins.field_ins_handle));
++        }else if let Ok(mut h)=HITS.lock() {h.clear();}
++        return;
++    }
+     let now=Instant::now();
+     state.last=Some(now);
+     keep_template(state);
+@@ -417,11 +487,13 @@ pub fn tick(world:&mut WorldChrMan,on:bool,dashing:bool,fallback:&mut Vec<(Field
+     for m in &mut state.marks {
+         if let Some(f)=frame.foe(&m.handle) {
+             m.lost=(1.0-f.hp as f32/f.max_hp.max(1) as f32).clamp(0.0,1.0);
+-            if m.progress()>=1.0&&!detonated.contains(&m.handle) {detonated.push(m.handle);}
++            if m.progress()>=1.0&&!detonated.iter().any(|h|h.target==m.handle) {
++                detonated.push(HitRecord::new(m.handle,None,-1,-1,0));
++            }
+         }
+     }
+     report_contact_misses(state,&frame);
+-    for handle in detonated {detonate(state,world,&frame,handle);}
++    for hit in detonated {detonate(state,world,&frame,hit);}
+     watch_blasts(state,world,&frame);
+     confirm_fills(state,world,&frame);
+     expire_marks(state,world,&frame);
+@@ -438,24 +510,21 @@ pub fn tick(world:&mut WorldChrMan,on:bool,dashing:bool,fallback:&mut Vec<(Field
+ }
+ /// 离开死瞳的旅程：摘掉所有标记，清掉记录
+ fn leave(state:&mut State,world:&mut WorldChrMan) {
++    state.prefix_hits.clear();
+     state.pending_contacts.clear();
+     state.was_dashing=false;
+-    if !state.marks.is_empty()||!state.arrows.is_empty() {
+-        for m in std::mem::take(&mut state.marks) {if let Some(chr)=world.chr_ins_by_handle_mut(&m.handle) {chr.remove_speffect(MARK_EFFECT);}}
+-        state.blasts.clear();state.fillings.clear();state.arrows.clear();
+-    }
++    for m in state.marks.drain(..) {if let Some(chr)=world.chr_ins_by_handle_mut(&m.handle) {chr.remove_speffect(MARK_EFFECT);}}
++    state.blasts.clear();state.fillings.clear();state.arrows.clear();
+     if let Ok(mut v)=VIEW.lock() {v.0.clear();v.1.clear();}
+     HUD_EYES.store(0xff,Ordering::Relaxed);
+-    if let Ok(mut h)=HITS.lock() {h.clear();}
+     if let Ok(mut m)=MARKED.lock() {m.clear();}
+-    if let Ok(mut d)=DEFERRED.lock() {d.clear();}
+ }
+ fn missing_contact_damage(result:Result<(),i32>,power:f32)->Option<i32> {
+     if result!=Err(MISSING_TEMPLATE)||!power.is_finite()||power<=0.0 {return None;}
+     Some((power*CONTACT_TIMES).round().clamp(1.0,65535.0) as i32)
+ }
+ /// 冲刺碰到的敌人：生成接触弹体（伤害）+ 挂标记（按「中」积累点数）
+-fn dash_contacts(state:&mut State,world:&mut WorldChrMan,frame:&Frame,dashing:bool,detonated:&mut Vec<FieldInsHandle>,fallback:&mut Vec<(FieldInsHandle,i32)>) {
++fn dash_contacts(state:&mut State,world:&mut WorldChrMan,frame:&Frame,dashing:bool,detonated:&mut Vec<HitRecord>,fallback:&mut Vec<(FieldInsHandle,i32)>) {
+     if dashing&&!state.was_dashing {
+         state.dash_hits.clear();
+         state.dash_no+=1;
+@@ -495,21 +564,58 @@ fn dash_contacts(state:&mut State,world:&mut WorldChrMan,frame:&Frame,dashing:bo
+         // 战技本身按「中」积累点数（第一下就算）；再标只刷新时间，不清零
+         m.until=now+MARK_TIME;m.points+=impact_points(CONTACT_LEVEL);
+         let progress=m.progress();
+-        if progress>=1.0 {detonated.push(m.handle);}
++        if progress>=1.0 {detonated.push(HitRecord::new(m.handle,Some(key(&frame.me)),CONTACT_BEHAVIOR,CONTACT_ATK as i32,0));}
+         if let Some(chr)=world.chr_ins_by_handle_mut(&foe.handle) {chr.remove_speffect(MARK_EFFECT);chr.apply_speffect(MARK_EFFECT,false);}
+         state.note(format!("DEADEYE_MARK {} {} rank={rank} 进度 {:.0}% spawn={r:?}",if fresh{"new"}else{"refresh"},key(&foe.handle),progress*100.0));
+     }
+ }
+ /// 伤害观察记下的命中：静默之瞳存下的伤害记进标记；接触弹体打出的那一下对上冲刺；我方打中被标记的敌人按冲击力积累点数
+-fn take_hits(state:&mut State,frame:&Frame,detonated:&mut Vec<FieldInsHandle>) {
+-    for (target,damage) in DEFERRED.lock().map(|mut d|std::mem::take(&mut *d)).unwrap_or_default() {
+-        if let Some(m)=state.marks.iter_mut().find(|m|key(&m.handle)==target) {m.held+=damage;}
+-    }
+-    let hits=HITS.lock().map(|mut h|std::mem::take(&mut *h)).unwrap_or_default();
++fn take_hits(state:&mut State,frame:&Frame,detonated:&mut Vec<HitRecord>) {
++    let hits=take_weapon_hits(state,key(&frame.me));
+     let stage_hit=super::deadeye::stage_shot_within(STAGE_HIT_WINDOW);
+-    for HitRecord{target:handle,attacker,damage,behavior,atk} in hits {
++    credit_hits(state,frame,detonated,hits,stage_hit);
++}
++fn take_weapon_hits(state:&mut State,me:u64)->Vec<HitRecord> {
++    let mut hits=HITS.lock().map(|mut h|std::mem::take(&mut *h)).unwrap_or_default();
++    state.prefix_hits.clear();
++    for h in &mut hits {
++        if h.attacker!=Some(me)||key(&h.target)==me {continue;}
++        let Some(gear)=h.gear.filter(|g|g.has_buildup_prefix()) else{continue};
++        let source=gear.resolve(unsafe {SoloParamRepository::instance()}.ok(),h.behavior,h.atk);
++        if !gear.eligible_hit(h.behavior,source) {continue;}
++        let Some((prefix,tier))=gear.prefix_for(source) else{continue};
++        let Some(weapon)=gear.key_for(source) else{continue};
++        state.next_trigger=state.next_trigger.wrapping_add(1).max(1);
++        h.trigger=state.next_trigger;
++        state.prefix_hits.push(PrefixHit{target:h.target,trigger:h.trigger,source,prefix,tier,at:h.at,weapon,behavior:h.behavior,atk:h.atk});
++    }
++    hits
++}
++// The combat pass runs after marks. Only the exact hit that rolled an ailment may authorize it.
++pub fn observing()->bool {OBSERVING.load(Ordering::Relaxed)}
++pub fn take_prefix_hits(foes:&[(FieldInsHandle,u8,u8)])->Vec<PrefixHit> {
++    let Ok(mut guard)=STATE.lock() else{return Vec::new()};
++    let Some(s)=guard.as_mut() else{return Vec::new()};
++    s.prefix_hits.extract_if(..,|hit|foes.iter().any(|f|f.0==hit.target)).collect()
++}
++pub fn prefix_applied(hit:&PrefixHit,status:HitStatus) {
++    let granted=STATE.try_lock().ok().is_some_and(|mut g|g.as_mut().is_some_and(|s|
++        s.blasts.iter_mut().any(|b|b.handle==hit.target&&b.grant(hit.trigger,status))));
++    let label=if observing() {"DEADEYE_PREFIX"}else{"WEAPON_ACCRUE_HIT"};
++    super::log(format!("{label} target={} trigger={} weapon={} hand_slot={} instance={} behavior={} atk={} ammo={} slot={} prefix={:?} rolled={status:?} blast={granted}",
++        key(&hit.target),hit.trigger,hit.weapon.id,hit.weapon.slot,hit.weapon.instance,hit.behavior,hit.atk,hit.source.ammo,hit.source.slot,hit.prefix));
++}
++fn credit_hits(state:&mut State,frame:&Frame,detonated:&mut Vec<HitRecord>,hits:Vec<HitRecord>,stage_hit:bool) {
++    for hit in hits {
++        let HitRecord{target:handle,attacker,damage,behavior,atk,..}=hit;
+         let target=key(&handle);
+-        let ours=attacker.is_some_and(|a|frame.friends.contains(&a));
++        let ours=attacker.is_some_and(|a|a==key(&frame.me)||frame.friends.contains(&a));
++        if !ours {continue;}
++        if hit.held>0.0&&let Some(m)=state.marks.iter_mut().find(|m|m.handle==handle) {
++            let was_full=m.progress()>=1.0;
++            m.held+=hit.held;
++            if !was_full&&m.progress()>=1.0 {detonated.push(hit);}
++        }
+         // A teammate or a delayed arrow can hit the same enemy before the dash does.
+         if is_contact(behavior,atk) {
+             if attacker==Some(key(&frame.me))&&let Some(p)=state.pending_contacts.iter().position(|c|c.key==target) {
+@@ -518,10 +624,8 @@ fn take_hits(state:&mut State,frame:&Frame,detonated:&mut Vec<FieldInsHandle>) {
+             }
+             continue;
+         }
+-        if !ours {continue;}
+         let Some(m)=state.marks.iter_mut().find(|m|key(&m.handle)==target) else{continue};
+         if m.progress()>=1.0 {continue;}
+-        let handle=m.handle;
+         // 弩炮（大弩箭，含有瞳时换的瞳箭）：一发就引爆
+         let line=if super::deadeye_ids::split(behavior).is_some_and(|(b,_)|super::deadeye_ids::BALLISTA.contains(&b)) {
+             m.points=m.points.max(m.max);
+@@ -534,8 +638,9 @@ fn take_hits(state:&mut State,frame:&Frame,detonated:&mut Vec<FieldInsHandle>) {
+             format!("DEADEYE_MARK hit {target} 冲击力 {}（{level}）+{points} 进度 {:.0}%",IMPACT_NAMES.get(level as usize).copied().unwrap_or("?"),m.progress()*100.0)
+         };
+         let full=m.progress()>=1.0;
+-        state.note(line);
+-        if full&&!detonated.contains(&handle) {detonated.push(handle);}
++        let shot=hit.gear.unwrap_or_default().shot(behavior);
++        state.note(format!("{line} behavior={behavior} atk={atk} ammo={} slot={}",shot.ammo,shot.slot));
++        if full {detonated.push(hit);}
+     }
+ }
+ /// 接触弹体 0.5 秒还没打出伤害：自动记下是哪次冲刺、哪个敌人、血量有没有变（查「标上了却没扣血」）
+@@ -555,10 +660,20 @@ fn report_contact_misses(state:&mut State,frame:&Frame) {
+     }
+ }
+ /// 引爆一个标记：引爆弹体、闪光、给瞳；静默之瞳结算存下的伤害；命定之瞳炸开黑剑的斩击球；之后看异常条（watch_blasts）
+-fn detonate(state:&mut State,world:&mut WorldChrMan,frame:&Frame,handle:FieldInsHandle) {
++fn detonate(state:&mut State,world:&mut WorldChrMan,frame:&Frame,hit:HitRecord) {
++    let handle=hit.target;
+     let Some(index)=state.marks.iter().position(|m|m.handle==handle) else{return};
+     let m=state.marks.remove(index);
+     let (now,me,origin)=(frame.now,frame.me,frame.origin);
++    let gear=if hit.attacker==Some(key(&me)) {hit.gear} else {
++        world.player_chr_set.characters().find(|p|hit.attacker==Some(key(&p.chr_ins.field_ins_handle))).map(|p|Loadout::read(p))
++    };
++    let (source,status)={
++        let params=unsafe {SoloParamRepository::instance()}.ok();
++        let source=gear.unwrap_or_default().resolve(params,hit.behavior,hit.atk);
++        let status=Buildup::from_source(source,|id|params.map_or([false;7],|p|item_buildup(p,id)));
++        (source,status)
++    };
+     let rank=m.rank;
+     let foe=frame.foe(&handle).copied();
+     let r=foe.map(|f|spawn_at(&me,DETONATE_BEHAVIOR,&handle,f.center,origin));
+@@ -577,7 +692,9 @@ fn detonate(state:&mut State,world:&mut WorldChrMan,frame:&Frame,handle:FieldIns
+             state.note(format!("DEADEYE_DOOM {} sphere={sphere:?}",key(&handle)));
+         }
+     }
+-    state.blasts.push(Blast{handle,before:m.gauges,found:[false;7],ticks:0,max_hp,rank});
++    state.note(format!("DEADEYE_SOURCE target={} attacker={:?} behavior={} atk={} weapon={} hand_slot={:?} ammo={} slot={} allowed=[{}] snapshot={gear:?}",
++        key(&handle),hit.attacker,hit.behavior,hit.atk,source.weapon,source.hand_slot,source.ammo,source.slot,names(status.allowed)));
++    state.blasts.push(Blast{handle,before:m.gauges,status,ticks:0,max_hp,rank,trigger:hit.trigger});
+     EYE_GAINS.fetch_add(1,Ordering::AcqRel);
+     if let Ok(mut v)=VIEW.lock() {v.1.push((m.center,now));}
+     state.note(format!("DEADEYE_DETONATE {} rank={rank} max_hp={max_hp} spawn={r:?} gauges_before={:?}",key(&handle),m.gauges));
+@@ -588,22 +705,23 @@ fn watch_blasts(state:&mut State,world:&mut WorldChrMan,frame:&Frame) {
+     for (i,b) in state.blasts.iter_mut().enumerate() {
+         b.ticks+=1;
+         let now_gauges=frame.foe(&b.handle).and_then(|f|f.gauges);
+-        if let (Some(before),Some(after))=(b.before,now_gauges) {for (j,hit) in jumped(&before,&after).into_iter().enumerate() {b.found[j]|=hit;}}
++        if let (Some(before),Some(after))=(b.before,now_gauges) {b.status.watch(&before,&after);}
+         if b.ticks>=WATCH_TICKS||now_gauges.is_none() {finished.push(i);}
+     }
+     for i in finished.into_iter().rev() {
+         let b=state.blasts.remove(i);
+         let Some(chr)=world.chr_ins_by_handle_mut(&b.handle) else{continue};
+-        let names:Vec<&str>=(0..7).filter(|j|b.found[*j]).map(|j|STATUS_NAMES[j]).collect();
+-        if names.is_empty() {
++        let found=b.status.found();
++        let seen=names(b.status.seen);
++        if !found.contains(&true) {
+             let damage=blast_damage(b.max_hp,b.rank);
+             chr.modules.data.hp=(chr.modules.data.hp-damage).max(1);
+-            state.note(format!("DEADEYE_BLAST {} no status: -{damage} hp",key(&b.handle)));
++            state.note(format!("DEADEYE_BLAST {} no status: -{damage} hp seen=[{seen}] fill=[]",key(&b.handle)));
+         } else {
+-            for j in (0..7).filter(|j|b.found[*j]) {fill(chr,FILL_FIRST+j as i32);}
++            for j in (0..7).filter(|j|found[*j]) {fill(chr,FILL_FIRST+j as i32);}
+             let at=frame.foe(&b.handle).and_then(|f|f.gauges);
+-            state.note(format!("DEADEYE_BLAST {} fill {} gauges_at={at:?}",key(&b.handle),names.join("、")));
+-            if let Some(at)=at {state.fillings.push(Filling{handle:b.handle,want:b.found,at,ticks:0,tries:1,ok:[false;7]});}
++            state.note(format!("DEADEYE_BLAST {} seen=[{seen}] fill=[{}] gauges_at={at:?}",key(&b.handle),names(found)));
++            if let Some(at)=at {state.fillings.push(Filling{handle:b.handle,want:found,at,ticks:0,tries:1,ok:[false;7]});}
+         }
+     }
+ }
+@@ -892,6 +1010,91 @@ mod tests {
+         let mid=curve_value(v,g,a,39.0);assert!(mid>50.0&&mid<75.0);
+     }
+     #[test]
++    fn deadeye_plain_bolt_never_fills_unfired_poison_arrow() {
++        let before=[300;14];
++        let mut after=before;
++        after[0]-=78;
++        let behavior=105_200_342;
++        assert_eq!(crate::deadeye_ids::ammo_of(behavior),Some(52_000_000));
++        let mut status=Buildup::from_source(Loadout::default().resolve(None,behavior,5_200_640),|id| {
++            assert_eq!(id,52_000_000);
++            [false;7]
++        });
++        status.watch(&before,&after);
++        let observed=status.found();
++        assert!(status.seen[0]);
++        assert_eq!(observed,[false;7],"plain scattershot bolt must ignore a concurrent poison jump");
++    }
++    #[test]
++    fn deadeye_blast_requires_both_eligible_source_and_target_buildup() {
++        let before=[300;14];
++        let mut after=before;
++        after[0]-=66;
++        after[1]-=55;
++        let source=Source{ammo:52_140_000,weapon:43_510_025,hand_slot:Some(1),slot:"bolt2"};
++        let mut status=Buildup::from_source(source,|id|match id {
++            52_140_000=>[true,false,false,false,false,false,false],
++            43_510_025=>[false,false,true,false,false,false,false],
++            _=>panic!("unexpected item"),
++        });
++        status.watch(&before,&after);
++        assert_eq!(status.found(),[true,false,false,false,false,false,false]);
++        after[0]=300;
++        after[2]-=30;
++        status.watch(&before,&after);
++        assert_eq!(status.found(),[true,false,true,false,false,false,false]);
++        let mut unknown=Buildup::from_source(Loadout::default().resolve(None,-1,-1),|_|panic!("borrowed an item"));
++        unknown.watch(&before,&after);
++        assert_eq!(unknown.found(),[false;7]);
++    }
++    #[test]
++    fn deadeye_random_buildup_is_bound_to_one_trigger_not_the_whole_frame() {
++        let mut blast=Blast{handle:handle_from_key(1),before:None,status:Buildup::default(),ticks:1,max_hp:100,rank:3,trigger:17};
++        blast.status.seen=[true;7];
++        assert!(!blast.grant(16,HitStatus::Poison));
++        assert!(!blast.grant(0,HitStatus::Poison));
++        assert!(blast.grant(17,HitStatus::Frost));
++        assert_eq!(blast.status.found(),[false,false,false,false,true,false,false]);
++        for (i,status) in HitStatus::ALL.into_iter().enumerate(){
++            blast.status.allowed=[false;7];
++            assert!(blast.grant(17,status));
++            assert_eq!(blast.status.found().iter().position(|on|*on),Some([2,0,1,4,5,6][i]));
++        }
++    }
++    #[test]
++    fn deadeye_blast_cannot_reapply_template_effects() {
++        let mut row:eldenring::param::ATK_PARAM_ST=unsafe {std::mem::zeroed()};
++        row.set_status_ailment_atk_power_correct_rate(100);
++        row.set_status_ailment_atk_power_correct_rate_by_point(100);
++        row.set_atk_super_armor_correction(500.0);
++        row.set_dmg_level(3);
++        neutralize_blast(&mut row);
++        assert!(row.disable_hit_sp_effect());
++        assert_eq!(row.status_ailment_atk_power_correct_rate(),0);
++        assert_eq!(row.status_ailment_atk_power_correct_rate_by_point(),0);
++        assert_eq!((row.dmg_level(),row.atk_super_armor_correction()),(3,500.0));
++    }
++    #[test]
++    fn deadeye_detonating_hit_stays_with_target_including_held_and_team_hits() {
++        let now=Instant::now();
++        let mut state=State::default();
++        for id in [11,12,13] {
++            state.marks.push(Mark{handle:handle_from_key(id),points:4.0,max:6.0,lost:0.0,until:now,center:[0.0;3],
++                gauges:None,rank:3,max_hp:100,held:0.0});
++        }
++        let frame=Frame{now,me:handle_from_key(1),origin:[0.0;3],foes:vec![],friends:vec![2]};
++        let make=|target,owner,behavior,held|HitRecord{target:handle_from_key(target),attacker:Some(owner),behavior,atk:-1,
++            damage:20,gear:None,held,trigger:0,at:now};
++        let mut triggers=Vec::new();
++        credit_hits(&mut state,&frame,&mut triggers,vec![
++            make(11,9,105_002_300,0.0),make(11,1,105_200_342,0.0),make(11,1,105_214_342,0.0),
++            make(12,2,105_214_300,0.0),make(13,1,105_000_300,101.0),make(13,1,105_002_300,20.0)
++        ],false);
++        let summary:Vec<_>=triggers.iter().map(|h|(key(&h.target),h.attacker,h.behavior)).collect();
++        assert_eq!(summary,[(11,Some(1),105_200_342),(12,Some(2),105_214_300),(13,Some(1),105_000_300)]);
++        assert_eq!(state.marks[2].held,121.0);
++    }
++    #[test]
+     fn only_sharp_status_jumps_count() {
+         let mut before=[0i32;14];for i in 7..14 {before[i]=300;}
+         let mut now=before;now[2]=60;          // 出血一下 +60
+diff --git a/native/src/hit_source.rs b/native/src/hit_source.rs
+new file mode 100644
+index 0000000..39f2880
+--- /dev/null
++++ b/native/src/hit_source.rs
+@@ -0,0 +1,397 @@
++//! Copy equipment on the game thread. Hit callbacks only read the snapshot.
++use std::{collections::HashMap,sync::{Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
++use eldenring::cs::{BehaviorParam_PC,Bullet,ChrAsmArmStyle,ChrAsmHand,ChrAsmSlot,EquipParamWeapon,PlayerIns,SoloParamRepository};
++use crate::deadeye_ids as ids;
++use erdtree_tower::weapon_rolls::WeaponPrefix;
++use fromsoftware_shared::FromStatic;
++
++// A behavior variation is not necessarily an item ID: e.g. two different bolts share 5220.
++#[derive(Default)]
++struct Catalog {
++    items:HashMap<u32,Vec<i32>>,
++    life:HashMap<i32,Duration>,
++}
++static CATALOG:OnceLock<Catalog>=OnceLock::new();
++impl Catalog {
++    fn read(params:&SoloParamRepository)->Self {
++        let mut out=Self::default();
++        for id in (50_000_000..54_000_000u32).step_by(10_000) {
++            let Some(row)=params.get::<EquipParamWeapon>(id) else{continue};
++            let v=row.behavior_variation_id();
++            if v/100==(id/1_000_000) as i32 {
++                out.items.entry(v as u32*10_000).or_default().push(id as i32);
++            }
++        }
++        for (id,b) in params.rows::<BehaviorParam_PC>() {
++            if ids::split(id as i32).is_none()||b.ref_type()!=1 {continue;}
++            if let Some(bullet)=params.get::<Bullet>(b.ref_id() as u32) {
++                let life=bullet.life();
++                if life>0.0&&life<=60.0 {out.life.insert(id as i32,Duration::from_secs_f32(life));}
++            }
++        }
++        out
++    }
++}
++
++#[derive(Clone,Copy,Default,Debug,PartialEq,Eq)]
++pub struct Loadout {
++    hands:[i32;2],
++    slots:[usize;2],
++    instances:[u32;2],
++    prefixes:[Option<(WeaponPrefix,u8)>;2],
++    attack:usize,
++    fired:bool,
++    arrows:[i32;2],
++    bolts:[i32;2],
++    arrow_lr:[u32;2],
++    bolt_lr:[u32;2],
++}
++
++#[derive(Clone,Copy,Debug,PartialEq,Eq)]
++pub struct WeaponKey {pub slot:usize,pub id:i32,pub instance:u32}
++
++#[derive(Clone,Copy,Debug,PartialEq,Eq)]
++pub struct Source {
++    pub weapon:i32,
++    pub hand_slot:Option<usize>,
++    pub ammo:i32,
++    pub slot:&'static str,
++}
++
++impl Loadout {
++    fn from_slots(ids:&[i32;22],slots:[usize;2],attack:usize,arrow_lr:[u32;2],bolt_lr:[u32;2])->Self {
++        use ChrAsmSlot::{Arrow1,Arrow2,Bolt1,Bolt2};
++        Self{hands:slots.map(|s|ids[s]),slots,instances:[0;2],attack,fired:false,prefixes:[None;2],
++            arrows:[ids[Arrow1],ids[Arrow2]],bolts:[ids[Bolt1],ids[Bolt2]],arrow_lr,bolt_lr}
++    }
++
++    pub fn read(player:&PlayerIns)->Self {
++        let asm=&player.chr_asm;
++        let s=&asm.equipment.selected_slots;
++        let slots=[ChrAsmHand::Left,ChrAsmHand::Right].map(|h|asm.equipment.active_weapon_slot(h) as usize);
++        let mut gear=Self::from_slots(&asm.equipment_param_ids,slots,player.attack_reference_hand as usize,
++            [s.left_arrow_slot,s.right_arrow_slot],[s.left_bolt_slot,s.right_bolt_slot]);
++        gear.instances=slots.map(|s|asm.gaitem_handles[s].selector());
++        if asm.equipment.arm_style==ChrAsmArmStyle::EmptyHanded {gear.hands=[0;2];}
++        gear
++    }
++
++    fn matching(self,accept:impl Fn(i32)->bool)->Option<usize> {
++        [self.attack,1-self.attack].into_iter().find(|&i|self.hands[i]>0&&accept(self.hands[i]))
++    }
++
++    pub fn has_buildup_prefix(self)->bool {self.prefixes.iter().any(Option::is_some)}
++    fn weapon_key(self,i:usize)->WeaponKey {
++        WeaponKey{slot:self.slots[i],id:self.hands[i],instance:self.instances[i]}
++    }
++    pub fn key_for(self,source:Source)->Option<WeaponKey> {
++        let slot=source.hand_slot?;
++        self.slots.iter().position(|&s|s==slot).map(|i|self.weapon_key(i))
++    }
++    fn accrue_keys(self)->[Option<WeaponKey>;2] {
++        std::array::from_fn(|i|matches!(self.prefixes[i],Some((WeaponPrefix::Accrue,_))).then(||self.weapon_key(i)))
++    }
++    pub fn prefix_for(self,source:Source)->Option<(WeaponPrefix,u8)> {
++        let slot=source.hand_slot?;
++        self.prefixes[self.slots.iter().position(|&s|s==slot)?]
++    }
++    pub fn eligible_hit(self,behavior:i32,source:Source)->bool {
++        source.hand_slot.is_some()&&(ids::split(behavior).is_none()||self.fired)
++    }
++
++    fn source(self,hand:Option<usize>,ammo:i32,slot:&'static str)->Source {
++        Source{weapon:hand.map_or(0,|i|self.hands[i]),hand_slot:hand.map(|i|self.slots[i]),ammo,slot}
++    }
++
++    pub fn shot(self,behavior:i32)->Source {self.shot_with(behavior,CATALOG.get())}
++
++    fn shot_with(self,behavior:i32,catalog:Option<&Catalog>)->Source {
++        let Some(ammo)=ids::ammo_of(behavior) else{return self.source(None,0,"none")};
++        let family=ammo/1_000_000*1_000_000;
++        let hand=self.matching(|id|erdtree_tower::contracts::hunter_ammo(id as u32/10_000*10_000)==Some(family));
++        let (pair,selected,names)=if family<52_000_000 {(self.arrows,self.arrow_lr,["arrow1","arrow2"])}
++            else {(self.bolts,self.bolt_lr,["bolt1","bolt2"])};
++        let fallback=[ammo as i32];
++        let candidates=catalog.map_or(&fallback[..],|c|c.items.get(&ammo).map_or(&[][..],Vec::as_slice));
++        // Only a firing snapshot can break a tie between two matching variations.
++        let (item,slot)=match pair.map(|v|candidates.contains(&v)) {
++            [true,false]=>(pair[0],names[0]),[false,true]=>(pair[1],names[1]),
++            [true,true]=>match hand.map(|i|selected[i] as usize).filter(|i|self.fired&&*i<2) {
++                Some(i)=>(pair[i],names[i]),
++                None if pair[0]==pair[1]=>(pair[0],"both"),
++                None=>(0,"ambiguous"),
++            },
++            _=>match candidates {[only]=>(*only,"unknown"),[]=>(0,"unknown"),_=>(0,"ambiguous")},
++        };
++        self.source(hand,item,slot)
++    }
++
++    fn melee_hand(self,kind:u8,reference:i32,atk:i32,variation:i32,weapon_variant:impl Fn(i32)->Option<i32>)->Option<usize> {
++        if kind!=0||atk<=0||reference!=atk||variation<=0 {return None;}
++        self.matching(|id|weapon_variant(id)==Some(variation))
++    }
++    pub fn resolve(self,params:Option<&SoloParamRepository>,behavior:i32,atk:i32)->Source {
++        if ids::ammo_of(behavior).is_some() {return self.shot(behavior);}
++        let hand=if behavior==ids::CONTACT_BEHAVIOR||atk==ids::CONTACT_ATK as i32 {
++            self.matching(|id|id/100*100==ids::DAGGER)
++        } else {
++            params.and_then(|p|{
++                let row=p.get::<BehaviorParam_PC>(u32::try_from(behavior).ok()?)?;
++                self.melee_hand(row.ref_type(),row.ref_id(),atk,row.variation_id(),|id|
++                    p.get::<EquipParamWeapon>((id/100*100) as u32).map(|w|w.behavior_variation_id()))
++            })
++        };
++        self.source(hand,0,"none")
++    }
++}
++
++#[derive(Default)]
++struct Tracker {
++    owner:u64,
++    gear:Loadout,
++    flights:Vec<(i32,Instant,Loadout)>,
++}
++
++impl Tracker {
++    fn sync(&mut self,owner:u64,gear:Loadout)->bool {
++        let changed=self.owner!=owner;
++        if changed {self.owner=owner;self.flights.clear();}
++        let previous=std::mem::replace(&mut self.gear,gear);
++        changed||previous!=gear
++    }
++
++    fn fire(&mut self,behavior:i32,now:Instant) {
++        // Repeated projectiles of one volley share a source. Never guess between two
++        // different weapons that fired the same behavior while both are in flight.
++        let gear=Loadout{fired:true,..self.gear};
++        self.flights.retain(|&(b,until,g)|until>now&&(b!=behavior||g!=gear));
++        if self.flights.len()>=64 {self.flights.remove(0);}
++        let life=CATALOG.get().and_then(|c|c.life.get(&behavior)).copied().unwrap_or(Duration::from_secs(3));
++        self.flights.push((behavior,now+life,gear));
++    }
++    fn flying_accrue(&self,owner:u64,now:Instant)->bool {
++        self.owner==owner&&self.flights.iter().any(|(_,end,g)|*end>now&&g.accrue_keys().iter().any(Option::is_some))
++    }
++
++    fn capture(&self,owner:u64,behavior:i32,now:Instant)->Option<Loadout> {
++        if self.owner!=owner {return None;}
++        let mut shots=self.flights.iter().rev().filter(|(b,until,_)|*b==behavior&&*until>now);
++        let Some(&(_,_,first))=shots.next() else{return Some(self.gear)};
++        let origin=first.shot(behavior);
++        if shots.any(|(_,_,g)|{
++            let other=g.shot(behavior);
++            (g.key_for(other),other.ammo,g.prefix_for(other))!=(first.key_for(origin),origin.ammo,first.prefix_for(origin))
++        }) {return None;}
++        Some(first)
++    }
++}
++
++static TRACKER:Mutex<Option<Tracker>>=Mutex::new(None);
++static WATCHING:AtomicBool=AtomicBool::new(false);
++pub fn watching()->bool {WATCHING.load(Ordering::Acquire)}
++
++pub fn accrue_weapons(owner:u64)->[Option<WeaponKey>;2] {
++    TRACKER.lock().ok().and_then(|s|s.as_ref().filter(|t|t.owner==owner).map(|t|t.gear.accrue_keys())).unwrap_or([None;2])
++}
++
++pub fn sync(player:Option<&PlayerIns>,deadeye:bool) {
++    let Some(player)=player else{
++        if let Ok(mut state)=TRACKER.lock() {*state=None;}
++        WATCHING.store(false,Ordering::Release);
++        return;
++    };
++    let owner=ids::handle_key(&player.chr_ins.field_ins_handle);
++    let mut gear=Loadout::read(player);
++    if crate::affix_stack::instances_ready() {
++        let data=unsafe {player.player_game_data.as_ref()};
++        gear.prefixes=gear.slots.map(|s|{
++            let w=crate::affix_stack::weapon_instance(data,s)?;
++            if player.chr_asm.equipment.arm_style==ChrAsmArmStyle::EmptyHanded
++                ||player.chr_asm.equipment_param_ids[s]/10_000!=w.variant as i32/10_000 {return None;}
++            let p=w.prefix?;
++            (p==WeaponPrefix::Accrue||deadeye&&p==WeaponPrefix::Awaken).then_some((p,w.tier))
++        });
++    }
++    if !deadeye&&!gear.has_buildup_prefix() {
++        if !watching() {return;}
++        let Ok(mut state)=TRACKER.lock() else{return};
++        if !state.as_ref().is_some_and(|t|t.flying_accrue(owner,Instant::now())) {
++            *state=None;
++            WATCHING.store(false,Ordering::Release);
++            return;
++        }
++    }
++    if CATALOG.get().is_none()&&let Ok(params)=(unsafe {SoloParamRepository::instance()})
++        &&params.get::<EquipParamWeapon>(52_000_000).is_some() {
++        CATALOG.get_or_init(||Catalog::read(params));
++    }
++    let Ok(mut state)=TRACKER.lock() else{return};
++    let changed=state.get_or_insert_with(Tracker::default).sync(owner,gear);
++    WATCHING.store(true,Ordering::Release);
++    drop(state);
++    if changed {
++        crate::log(format!("DEADEYE_AMMO hands_lr={:?} attack_hand={} arrows={:?} bolts={:?} arrow_lr={:?} bolt_lr={:?}",
++            gear.hands,gear.attack,gear.arrows,gear.bolts,gear.arrow_lr,gear.bolt_lr));
++    }
++}
++
++pub fn fire(owner:u64,behavior:i32) {
++    if let Ok(mut state)=TRACKER.try_lock()&&let Some(t)=state.as_mut()&&t.owner==owner {
++        t.fire(behavior,Instant::now());
++    }
++}
++
++pub fn capture(attacker:Option<u64>,behavior:i32)->Option<Loadout> {
++    TRACKER.try_lock().ok()?.as_ref()?.capture(attacker?,behavior,Instant::now())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::deadeye_ids::{DAGGER,EYE_COPY,JUMP_COPY,STAGE2_COPY};
++
++    fn setup() -> Loadout {
++        let mut ids=[-1;22];
++        ids[0]=DAGGER;
++        ids[1]=43_510_000;
++        ids[6..10].copy_from_slice(&[50_000_000,52_000_000,50_020_000,52_140_000]);
++        Loadout::from_slots(&ids,[0,1],1,[1,1],[0,0])
++    }
++
++    #[test]
++    fn interleaved_ammo_slots_do_not_select_the_ailment() {
++        let gear=setup();
++        assert_eq!(gear.arrows,[50_000_000,50_020_000]);
++        assert_eq!(gear.bolts,[52_000_000,52_140_000]);
++        for (b,ammo,slot) in [(105_200_342,52_000_000,"bolt1"),(105_214_442,52_140_000,"bolt2"),
++            (105_214_342+JUMP_COPY,52_140_000,"bolt2")] {
++            let s=gear.shot(b);
++            assert_eq!((s.ammo,s.weapon,s.slot),(ammo,43_510_000,slot));
++        }
++        let s=gear.shot(105_002_300+STAGE2_COPY);
++        assert_eq!((s.ammo,s.weapon,s.slot),(50_020_000,0,"arrow2"));
++        assert_eq!(gear.shot(105_302_320+EYE_COPY).weapon,0);
++        assert_eq!(gear.shot(-1).ammo,0);
++    }
++
++    #[test]
++    fn actual_firing_hand_and_family_include_affixed_and_upgraded_weapons() {
++        let mut gear=setup();
++        gear.hands=[40_000_010,196_350_025];
++        assert_eq!(gear.shot(105_200_342).weapon,196_350_025);
++        assert_eq!(gear.shot(105_002_400).weapon,40_000_010);
++        gear.hands=[43_000_010,43_510_000];
++        gear.attack=0;
++        assert_eq!(gear.shot(105_200_442).weapon,43_000_010);
++        gear.attack=1;
++        assert_eq!(gear.shot(105_200_342).weapon,43_510_000);
++        gear.hands=[42_000_001,44_000_002];
++        assert_eq!(gear.shot(105_101_310+STAGE2_COPY).weapon,42_000_001);
++        assert_eq!(gear.shot(105_302_320+EYE_COPY).weapon,44_000_002);
++    }
++
++    #[test]
++    fn a_flying_bolt_keeps_its_origin_after_a_swap() {
++        let now=Instant::now();
++        let mut tracking=Tracker::default();
++        tracking.sync(1,setup());
++        tracking.fire(105_200_342,now);
++        let mut swapped=setup();
++        swapped.hands[1]=43_000_010;
++        swapped.bolts.swap(0,1);
++        tracking.sync(1,swapped);
++        let fired=tracking.capture(1,105_200_342,now).unwrap();
++        assert_eq!((fired.shot(105_200_342).weapon,fired.bolts), (43_510_000,[52_000_000,52_140_000]));
++        assert!(tracking.capture(2,105_200_342,now).is_none());
++        tracking.fire(105_200_342,now);
++        assert!(tracking.capture(1,105_200_342,now).is_none());
++        tracking.sync(2,swapped);
++        assert_eq!(tracking.capture(2,105_200_342,now),Some(swapped));
++    }
++
++    #[test]
++    fn shared_behavior_does_not_turn_plain_bolts_into_madness_bolts() {
++        let mut gear=setup();
++        let mut catalog=Catalog::default();
++        catalog.items.insert(52_200_000,vec![52_200_000,52_520_000]);
++        gear.bolts=[52_520_000,52_000_000];
++        let s=gear.shot_with(105_220_342,Some(&catalog));
++        assert_eq!((s.ammo,s.slot),(52_520_000,"bolt1"));
++        gear.bolts[1]=52_200_000;
++        assert_eq!(gear.shot_with(105_220_342,Some(&catalog)).ammo,0);
++        gear.fired=true;
++        assert_eq!(gear.shot_with(105_220_342,Some(&catalog)).ammo,52_520_000);
++        gear.bolt_lr[1]=1;
++        assert_eq!(gear.shot_with(105_220_342,Some(&catalog)).ammo,52_200_000);
++        gear.bolt_lr[1]=u32::MAX;
++        assert_eq!(gear.shot_with(105_220_342,Some(&catalog)).ammo,0);
++        assert_eq!(gear.shot_with(105_025_300,Some(&catalog)).ammo,0);
++    }
++    #[test]
++    fn accrue_milady_and_scatter_crossbow_are_supported_per_instance() {
++        let mut gear=setup();
++        gear.hands=[198_031_125,196_350_025];
++        for (i,id) in gear.hands.into_iter().enumerate() {
++            let roll=(0..1024).filter_map(|n|erdtree_tower::weapon_rolls::instance(7,n,id as u32))
++                .find(|r|r.prefix==Some(WeaponPrefix::Accrue)).expect("eligible legendary prefix");
++            assert_eq!(roll.tier,3);
++            gear.prefixes[i]=Some((WeaponPrefix::Accrue,roll.tier));
++        }
++        let variation=|id|match id {198_031_125=>Some(6700),196_350_025=>Some(4300),_=>None};
++        let hand=gear.melee_hand(0,6_700_010,6_700_010,6700,variation);
++        assert_eq!(hand,Some(0));
++        assert_eq!(gear.melee_hand(0,6_700_010,6_700_020,6700,variation),None);
++        assert_eq!(gear.melee_hand(1,6_700_010,6_700_010,6700,variation),None);
++        assert_eq!(gear.melee_hand(0,-1,-1,6700,variation),None);
++        let shot=gear.shot(105_200_342);
++        assert!(!gear.eligible_hit(105_200_342,shot));
++        gear.fired=true;
++        assert!(gear.eligible_hit(105_200_342,shot));
++        assert!(gear.eligible_hit(106_700_010,gear.source(hand,0,"none")));
++    }
++    #[test]
++    fn accrue_tracks_remote_shots_for_other_classes_without_rewriting_them() {
++        let mut gear=setup();
++        gear.instances=[11,22];
++        gear.prefixes=[None,Some((WeaponPrefix::Accrue,3))];
++        let now=Instant::now();
++        let mut state=Tracker::default();
++        state.sync(7,gear);
++        let original=gear.accrue_keys()[1].unwrap();
++        assert_eq!(original.instance,22);
++        state.fire(105_200_342,now);
++        state.sync(7,setup());
++        assert!(state.flying_accrue(7,now));
++        assert!(!state.flying_accrue(9,now));
++        let fired=state.capture(7,105_200_342,now).unwrap();
++        assert_eq!(fired.key_for(fired.shot(105_200_342)),Some(original));
++        assert!(!state.flying_accrue(7,now+Duration::from_secs(31)));
++    }
++    #[test]
++    fn matching_melee_hand_does_not_use_the_other_weapons_prefix() {
++        let mut gear=setup();
++        gear.hands=[3_010_025,3_020_025];
++        gear.instances=[12,13];
++        gear.prefixes=[Some((WeaponPrefix::Accrue,3)),None];
++        let both=|id|id/1_000_000==3;
++        let right=gear.source(gear.matching(both),0,"none");
++        assert_eq!(gear.prefix_for(right),None);
++        gear.attack=0;
++        let left=gear.source(gear.matching(both),0,"none");
++        assert_eq!(gear.prefix_for(left),Some((WeaponPrefix::Accrue,3)));
++        assert_eq!(gear.key_for(left),gear.accrue_keys()[0]);
++        assert_eq!(gear.prefix_for(gear.resolve(None,-1,-1)),None);
++        assert_eq!(gear.prefix_for(gear.resolve(None,ids::DETONATE_BEHAVIOR,109991)),None);
++    }
++    #[test]
++    fn deadeye_prefix_belongs_only_to_the_firing_slot() {
++        let mut gear=setup();
++        gear.prefixes=[Some((WeaponPrefix::Accrue,3)),None];
++        assert_eq!(gear.prefix_for(gear.shot(105_200_342)),None);
++        gear.prefixes.swap(0,1);
++        assert_eq!(gear.prefix_for(gear.shot(105_200_342)),Some((WeaponPrefix::Accrue,3)));
++        assert_eq!(gear.prefix_for(gear.shot(105_002_300)),None);
++        assert_eq!(gear.prefix_for(gear.resolve(None,ids::CONTACT_BEHAVIOR,109990)),None);
++        assert_eq!(gear.prefix_for(gear.resolve(None,ids::DETONATE_BEHAVIOR,109991)),None);
++    }
++}
+diff --git a/native/src/lib.rs b/native/src/lib.rs
+index 14f4a47..4b0cde3 100644
+--- a/native/src/lib.rs
++++ b/native/src/lib.rs
+@@ -143,6 +143,7 @@ mod shadow_archery;
+ mod deadeye_lab;
+ mod deadeye;
+ mod deadeye_mark;
++mod hit_source;
+ mod deadeye_embers;
+ mod deadeye_ids;
+ mod deadeye_rune;
+diff --git a/native/src/weapon_mechanics.rs b/native/src/weapon_mechanics.rs
+index ad35d67..bfb833f 100644
+--- a/native/src/weapon_mechanics.rs
++++ b/native/src/weapon_mechanics.rs
+@@ -19,11 +19,24 @@ use erdtree_tower::weapon_rolls::{
+     PLAGUE_BURST_KIND, THIRST_KIND,
+ };
+ use fromsoftware_shared::FromStatic;
++use super::hit_source::WeaponKey;
+ 
+ /// 渴血窗口
+ const THIRST_WINDOW: Duration = Duration::from_secs(30);
+ /// 积蓄窗口
+ const ACCRUE_WINDOW: Duration = Duration::from_secs(3);
++struct Charge {until:Instant,weapons:[Option<WeaponKey>;2]}
++impl Charge {
++    fn open(weapons:[Option<WeaponKey>;2],now:Instant)->Option<Self> {
++        weapons.iter().any(Option::is_some).then_some(Self{until:now+ACCRUE_WINDOW,weapons})
++    }
++    fn consume(charge:&mut Option<Self>,weapon:WeaponKey,at:Instant)->bool {
++        let Some(c)=charge else{return false};
++        if at>=c.until||c.until.duration_since(at)>ACCRUE_WINDOW||!c.weapons.contains(&Some(weapon)) {return false;}
++        *charge=None;
++        true
++    }
++}
+ /// 血狂：停手多久清空
+ const RAGE_IDLE: Duration = Duration::from_secs(5);
+ /// 同一敌人两次命中至少隔这么久才算两下（多段判定的同一刀只算一次）
+@@ -117,7 +130,7 @@ struct State {
+     thirst_until: Option<Instant>,
+     // 积蓄
+     was_evading: bool,
+-    accrue_until: Option<Instant>,
++    accrue: Option<Charge>,
+     foes: HashMap<usize, Foe>,
+     rng: u64,
+ }
+@@ -166,7 +179,6 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
+     let handle = player.chr_ins.field_ins_handle;
+     let anim = current_anim(&player.chr_ins);
+     let rage = if in_active_run { super::dark_mechanics::weapon_trait_tier(player, BLOOD_RAGE_KIND) } else { None };
+-    let accrue = if in_active_run { super::dark_mechanics::weapon_trait_tier(player, ACCRUE_KIND) } else { None };
+     let evading = super::dark_mechanics::is_jump_start(anim) || super::dark_mechanics::vanilla_dodging();
+     with(|s| {
+         if s.owner != Some(handle) {
+@@ -210,11 +222,13 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
+         s.last_anim = anim;
+ 
+         // 积蓄：起跳或翻滚的瞬间开窗
+-        if accrue.is_some() && alive && evading && !s.was_evading {
+-            s.accrue_until = Some(now + ACCRUE_WINDOW);
+-        }
+-        if accrue.is_none() || s.accrue_until.is_some_and(|t| now >= t) {
+-            s.accrue_until = None;
++        if !in_active_run||!alive||s.accrue.as_ref().is_some_and(|c|now>=c.until) {s.accrue=None;}
++        if in_active_run&&alive&&evading&&!s.was_evading {
++            let weapons=super::hit_source::accrue_weapons(super::deadeye_ids::handle_key(&handle));
++            s.accrue=Charge::open(weapons,now);
++            if s.accrue.is_some() {
++                super::log(format!("WEAPON_ACCRUE_ARM window_ms={} weapons={weapons:?}",ACCRUE_WINDOW.as_millis()));
++            }
+         }
+         s.was_evading = evading;
+         if s.thirst_until.is_some_and(|t| now >= t) {
+@@ -272,13 +286,40 @@ pub fn detonate(chr:&mut ChrIns,tier:u8,boss:bool) {
+     super::log(format!("WEAPON_MECHANIC plague burst damage={damage} remaining_dot={remaining} bonus={} max_hp={max} boss={boss}",damage-remaining));
+ }
+ 
++fn apply_buildup(s:&mut State,chr:&mut ChrIns,repo:Option<&SoloParamRepository>,hit:Option<&super::deadeye_mark::PrefixHit>) {
++    let apply=|chr:&mut ChrIns,status:HitStatus,amount:u32| {
++        let Some(row)=weapon_rolls::buildup_row(status,amount) else{return};
++        if repo.is_some_and(|r|r.get::<SpEffectParam>(row).is_some()) {
++            chr.apply_speffect(row as i32,false);
++            if let Some(hit)=hit {super::deadeye_mark::prefix_applied(hit,status);}
++            super::log(format!("WEAPON_MECHANIC buildup target={} status={status:?} amount={amount} row={row}",chr.field_ins_handle));
++        }else{
++            super::log_repeating("WEAPON_MECHANIC missing SpEffectParam rows; update regulation.bin with the DLL");
++        }
++    };
++    if let Some(hit)=hit.filter(|h|h.prefix.kind()==ACCRUE_KIND) {
++        if Charge::consume(&mut s.accrue,hit.weapon,hit.at) {
++            apply(chr,s.random_status(true),weapon_rolls::accrue_buildup(hit.tier));
++        }
++    }else{
++        let sleeps:Vec<_>=chr.special_effect.entries().filter(|e|ailment(repo,e.param_id)==Some(Ailment::Sleep))
++            .map(|e|e.param_id).collect();
++        if !sleeps.is_empty() {
++            for id in sleeps {chr.remove_speffect(id);}
++            apply(chr,s.random_status(false),AWAKEN_BUILDUP);
++        }
++    }
++}
++
+ /// 客机只上报本人的命中；是否能引爆以及引爆的异常由房主判定。
+ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut plague_hit:impl FnMut(&mut ChrIns,u8,u8)) {
+     let Some(player) = world.main_player.as_ref() else { return };
+     let me = player.chr_ins.field_ins_handle;
+     let tier = |kind| super::dark_mechanics::weapon_trait_tier(player, kind);
+-    let (thirst, plague, awaken, accrue) = (tier(THIRST_KIND), tier(PLAGUE_BURST_KIND), tier(AWAKEN_KIND), tier(ACCRUE_KIND));
+-    if thirst.is_none() && plague.is_none() && awaken.is_none() && accrue.is_none() {
++    let verified=super::deadeye_mark::take_prefix_hits(foes);
++    let (thirst, plague)=(tier(THIRST_KIND),tier(PLAGUE_BURST_KIND));
++    let awaken=if super::deadeye_mark::observing() {None}else{tier(AWAKEN_KIND)};
++    if thirst.is_none() && plague.is_none() && awaken.is_none() && verified.is_empty() {
+         with(|s| s.foes.clear());
+         return;
+     }
+@@ -287,6 +328,18 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut p
+     let now = Instant::now();
+     let mut heal = 0i32;
+     with(|s| {
++        for hit in verified {
++            if s.owner!=Some(me) {break;}
++            let Some(chr)=world.chr_ins_by_handle_mut(&hit.target) else{continue};
++            if chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag() {
++                if hit.prefix.kind()==ACCRUE_KIND&&Charge::consume(&mut s.accrue,hit.weapon,hit.at) {
++                    super::log(format!("WEAPON_ACCRUE_HIT target={} weapon={} defeated=true",hit.target,hit.weapon.id));
++                }
++                continue;
++            }
++            apply_buildup(s,chr,repo,Some(&hit));
++        }
++        if thirst.is_none()&&plague.is_none()&&awaken.is_none() {s.foes.clear();return;}
+         let mut seen = Vec::new();
+         for &(handle, _, slot) in foes {
+             let Some(chr) = world.chr_ins_by_handle_mut(&handle) else { continue };
+@@ -331,32 +384,7 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut p
+                 foe.hp=chr.modules.data.hp;
+                 if foe.hp<=0 {continue;}
+             }
+-            let mut buildups: Vec<u32> = Vec::new();
+-            // 惊醒：叫醒睡着的敌人并附加随机异常
+-            let sleeps:Vec<_>=if awaken.is_some() {
+-                chr.special_effect.entries().filter(|e|ailment(repo,e.param_id)==Some(Ailment::Sleep))
+-                    .map(|e|e.param_id).collect()
+-            } else {Vec::new()};
+-            if !sleeps.is_empty() {
+-                for id in sleeps {chr.remove_speffect(id);}
+-                let status = s.random_status(false);
+-                buildups.extend(weapon_rolls::buildup_row(status, AWAKEN_BUILDUP));
+-                super::log(format!("WEAPON_MECHANIC awaken -> {status:?}"));
+-            }
+-            // 积蓄：窗口内的第一下
+-            if let Some(t) = accrue
+-                && s.accrue_until.take().is_some()
+-            {
+-                let status = s.random_status(true);
+-                buildups.extend(weapon_rolls::buildup_row(status, weapon_rolls::accrue_buildup(t)));
+-            }
+-            for row in buildups {
+-                if repo.is_some_and(|r| r.get::<SpEffectParam>(row).is_some()) {
+-                    chr.apply_speffect(row as i32, false);
+-                } else {
+-                    super::log_repeating("WEAPON_MECHANIC missing SpEffectParam rows; update regulation.bin with the DLL");
+-                }
+-            }
++            if awaken.is_some() {apply_buildup(s,chr,repo,None);}
+         }
+         s.foes.retain(|a, _| seen.contains(a));
+     });
+@@ -374,6 +402,25 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut p
+ mod tests {
+     use erdtree_tower::weapon_rolls::{self, HitStatus, BUILDUP_AMOUNTS};
+ 
++    #[test]
++    fn accrue_requires_the_same_weapon_instance_inside_the_original_window() {
++        use super::{Instant,Duration,ACCRUE_WINDOW,Charge,WeaponKey};
++        let start=Instant::now();
++        let bow=WeaponKey{slot:1,id:196350025,instance:11};
++        let sword=WeaponKey{slot:0,id:3010025,instance:12};
++        let mut charge=Charge::open([Some(bow),None],start);
++        assert!(!Charge::consume(&mut charge,sword,start));
++        assert!(!Charge::consume(&mut charge,WeaponKey{instance:55,..bow},start));
++        assert!(!Charge::consume(&mut charge,bow,start-Duration::from_millis(1)));
++        assert!(!Charge::consume(&mut charge,bow,start+ACCRUE_WINDOW));
++        assert!(Charge::consume(&mut charge,bow,start+Duration::from_secs(1)));
++        assert!(!Charge::consume(&mut charge,bow,start+Duration::from_secs(1)));
++        let mut both=Charge::open([Some(sword),Some(bow)],start);
++        assert!(Charge::consume(&mut both,sword,start));
++        assert!(!Charge::consume(&mut both,bow,start));
++        assert!(Charge::open([None,None],start).is_none());
++        assert_eq!(weapon_rolls::accrue_buildup(3),200);
++    }
+     #[test]
+     fn plague_only_halves_the_extra_damage_against_bosses() {
+         use super::{Ailment::*,plague_damage};

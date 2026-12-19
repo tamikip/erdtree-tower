@@ -1,5 +1,10 @@
 param($Paths)
 $ErrorActionPreference='Stop'
+foreach($id in 'erte','convergence','shs','erte-shs','convergence-shs','erte-convergence','erte-convergence-shs'){
+ if(Test-Path -LiteralPath "$Paths/$id"){
+  if((Get-FileHash -LiteralPath "$Paths/$id/tower_transmog.dll").Hash -ne '20877807518274BD8A3CDAE6748BC7E4C9405849591E46FD8AF30E401CE90DCB'){throw "Missing or invalid transmog engine: $id"}
+ }
+}
 foreach($id in 'erte','convergence','erte-shs','convergence-shs','erte-convergence','erte-convergence-shs'){
  if(Test-Path -LiteralPath "$Paths/$id"){
   python -X utf8 "$PSScriptRoot/pools/Check.py" $id "$Paths/$id"

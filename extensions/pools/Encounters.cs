@@ -105,6 +105,12 @@ sealed partial class Pools
                 string file=$"chr/{x.Label}{suffix}.dcx";
                 Require(File.Exists(Path.Combine(output,file))||File.Exists(Path.Combine(input,file)),"Missing "+file);
             }
+            if(x.Pack=="convergence"){
+                string action=$"action/script/{x.Label}.hks";
+                var staged=Path.Combine(output,action);
+                var script=new FileInfo(File.Exists(staged)?staged:Path.Combine(input,action));
+                Require(script.Exists&&script.Length>0,"Missing actor script: "+action);
+            }
         }
     }
 }
