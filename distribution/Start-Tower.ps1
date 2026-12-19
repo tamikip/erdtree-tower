@@ -5,6 +5,8 @@
     [string]$GameDir,
     [switch]$CheckOnly,
     [string]$PartyConfig,
+    [string]$Expansion,
+    [string]$ExpansionVersion,
     # Launcher use: write the failure message here so it can be shown without a console window
     [string]$ErrorFile
 )
@@ -38,6 +40,7 @@ if ($Network -eq 'Auto') {
 $launcher = 'Launch-Seamless-Tower.ps1'
 $entry = Join-Path $PSScriptRoot $launcher
 $options = @{GameDir=$GameDir;Loader=$Loader;Network=$Network}
+if($Expansion){$options.Expansion=$Expansion;$options.ExpansionVersion=$ExpansionVersion}
 if ($PartyConfig) {
     $options.PartyConfig=$PartyConfig
 }

@@ -1,0 +1,14 @@
+511|pot|500|附绳辉焰壶|附繩輝焰壺|Roped Glintflame Pot|在地面布下辉焰陷阱，触发后造成魔力灼伤。|在地面布下輝焰陷阱，觸發後造成魔力灼傷。|Set a glintflame trap that inflicts a magical burn.
+512|pot|500|附绳灵火壶|附繩靈火壺|Roped Ghostflame Pot|布下灵火陷阱，造成魔力伤害并累积冻伤。|布下靈火陷阱，造成魔力傷害並累積凍傷。|Set a ghostflame trap that deals magic damage and builds up frost.
+513|pot|500|附绳结冰壶|附繩結冰壺|Roped Freezing Pot|在地面布下寒气陷阱，使敌人累积冻伤。|在地面布下寒氣陷阱，使敵人累積凍傷。|Set a freezing trap that builds up frost.
+651|pot|500|灵火壶|靈火壺|Ghostflame Pot|消耗专注值投出灵火壶，造成魔力伤害并累积冻伤。|消耗專注值投出靈火壺，造成魔力傷害並累積凍傷。|Spend FP to throw ghostflame that deals magic damage and builds up frost.
+662|pot|500|辉焰壶|輝焰壺|Glintflame Pot|向敌人投出辉焰壶，造成持续的魔力灼伤。|向敵人投出輝焰壺，造成持續的魔力灼傷。|Throw a pot of glintflame to inflict a lingering magical burn.
+1770|knife|60|投掷弯刃|投擲彎刃|Throwing Curved Blade|沿弧线飞行的弯刃，能使敌人累积出血量表。|沿弧線飛行的彎刃，能使敵人累積出血量表。|Throw a curved blade that arcs toward foes and builds up blood loss.
+1780|knife|60|雷电投掷弯刃|雷電投擲彎刃|Fulgural Throwing Curved Blade|投出缠绕红雷的弯刃，造成雷属性伤害并累积出血。|投出纏繞紅雷的彎刃，造成雷屬性傷害並累積出血。|Hurl a blade charged with red lightning to deal lightning damage and build up blood loss.
+1790|knife|60|结晶投掷环刃|結晶投擲環刃|Crystal Throwing Chakram|能追踪敌人的结晶环刃，可连续投掷并累积出血。|能追蹤敵人的結晶環刃，可連續投擲並累積出血。|Throw a homing crystal disc that builds up blood loss. Can be thrown in succession.
+1800|knife|60|腐败结晶投掷环刃|腐敗結晶投擲環刃|Rotten Crystal Throwing Chakram|能追踪敌人的腐败结晶环刃，累积出血与猩红腐败。|能追蹤敵人的腐敗結晶環刃，累積出血與猩紅腐敗。|Throw a homing crystal disc that builds up blood loss and scarlet rot.
+1870|knife|60|手里剑|手裏劍|Shurikens|投出钢制尖刃，短暂削弱敌人。|投出鋼製尖刃，短暫削弱敵人。|Throw steel spikes to briefly weaken a foe.
+1980|grease|350|癫火油脂|癲火油脂|Frenzied Flame Grease|涂在武器上，暂时附加火属性攻击力与发狂效果。|塗在武器上，暫時附加火屬性攻擊力與發狂效果。|Coat a weapon in frenzied flame to add fire damage and madness buildup.
+1990|grease|350|附绳癫火油脂|附繩癲火油脂|Drawstring Frenzied Flame Grease|快速涂在武器上，短时间内附加癫火。|快速塗在武器上，短時間內附加癲火。|Quickly coat a weapon in frenzied flame for a brief time.
+2000|grease|350|辉焰油脂|輝焰油脂|Glintflame Grease|涂在武器上，暂时附加魔力攻击力与辉焰灼伤。|塗在武器上，暫時附加魔力攻擊力與輝焰灼傷。|Coat a weapon in glintflame to add magic damage and a magical burn.
+2010|grease|350|附绳辉焰油脂|附繩輝焰油脂|Drawstring Glintflame Grease|快速涂在武器上，短时间内附加辉焰。|快速塗在武器上，短時間內附加輝焰。|Quickly coat a weapon in glintflame for a brief time.

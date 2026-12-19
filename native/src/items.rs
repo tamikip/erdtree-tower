@@ -244,8 +244,11 @@ pub fn give_reward(data:&mut eldenring::cs::PlayerGameData,id:u32)->Result<(),St
     super::card_affixes::grant(data,id,None,|data|give_reward_with_ash(data,id,-1))
 }
 pub fn give_reward_with_ash(data:&mut eldenring::cs::PlayerGameData,id:u32,gem:i32)->Result<(),String> {
+    give_at_level(data,id,gem,None)
+}
+pub(crate) fn give_at_level(data:&mut eldenring::cs::PlayerGameData,id:u32,gem:i32,level:Option<u8>)->Result<(),String> {
     let before=check_reward(data,id)?;
-    let granted=super::smith::reward_id(data,id)?;
+    let granted=match level {Some(level)=>id+u32::from(level),None=>super::smith::reward_id(data,id)?};
     super::random_ashes::give(&[(granted as i32,1,gem)])?;
     if held(data,reward_item(id)?.0)<=before {
         let bag=&data.equipment.equip_inventory_data.items_data;

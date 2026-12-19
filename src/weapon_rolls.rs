@@ -306,14 +306,18 @@ fn draw_offer(run:&Run,source:Source,node:usize,slot:usize,variant:u32,tier:u8,p
     draw(seed, variant, tier, prefix_pool, count, pool)
 }
 
-fn draw(mut seed: u64, variant: u32, tier: u8, prefix_pool: Option<&[WeaponPrefix]>, count: usize, mut pool: Vec<u32>) -> Roll {
-    let prefix = prefix_pool.and_then(|choices| {
+fn draw_prefix(seed: u64, prefix_pool: Option<&[WeaponPrefix]>) -> Option<WeaponPrefix> {
+    prefix_pool.and_then(|choices| {
         if choices.is_empty() {
             return None;
         }
         let pseed = crate::mix(seed ^ 0x7072_6566_6978);
         Some(choices[(pseed % choices.len() as u64) as usize])
-    });
+    })
+}
+
+fn draw(mut seed: u64, variant: u32, tier: u8, prefix_pool: Option<&[WeaponPrefix]>, count: usize, mut pool: Vec<u32>) -> Roll {
+    let prefix = draw_prefix(seed, prefix_pool);
     let mut effects=Vec::with_capacity(count);
     for _ in 0..count {
         seed=crate::mix(seed);
@@ -339,13 +343,40 @@ pub fn offer(run: &Run, source: Source, node: usize, slot: usize, weapon: u32, c
     Some(draw_offer(run, source, node, slot, variant, spec.tier, Some(&WeaponPrefix::pool_for(spec.family, spec.tier)), spec.slots, weapon_pool(*spec, charged_slash)))
 }
 
+pub fn instance_pool(weapon: u32) -> Option<Vec<u32>> {
+    static ICE: LazyLock<std::collections::HashSet<u32>> = LazyLock::new(||
+        include_str!("../scene-assets/weapon-instance-ice.tsv").lines().map(|id| id.parse().unwrap()).collect());
+    Some(weapon_pool(weapon_spec(weapon)?, ICE.contains(&(weapon / 100 * 100))))
+}
+
 pub fn instance(character: u32, sort: u32, weapon: u32) -> Option<Roll> {
     let variant = weapon / 10_000 * 10_000;
     let spec = *SPECS.get(&variant)?;
-    static ICE: LazyLock<std::collections::HashSet<u32>> = LazyLock::new(||
-        include_str!("../scene-assets/weapon-instance-ice.tsv").lines().map(|id| id.parse().unwrap()).collect());
     let seed = crate::mix((u64::from(character) << 32) | u64::from(sort)) ^ u64::from(variant);
-    Some(draw(seed, variant, spec.tier, Some(&WeaponPrefix::pool_for(spec.family, spec.tier)), spec.slots, weapon_pool(spec, ICE.contains(&(weapon / 100 * 100)))))
+    Some(draw(seed, variant, spec.tier, Some(&WeaponPrefix::pool_for(spec.family, spec.tier)), spec.slots, instance_pool(weapon)?))
+}
+
+/// Find a normal, replayable inventory identity. Never change the saved roll format.
+pub fn debug_identity(variant:u32, prefix:Option<WeaponPrefix>, required:&[u32], entropy:u64) -> Option<(u32,u32)> {
+    let spec = *SPECS.get(&variant)?;
+    let prefixes = WeaponPrefix::pool_for(spec.family,spec.tier);
+    let pool = instance_pool(variant)?;
+    if prefix.is_some_and(|p|!prefixes.contains(&p)) || required.len()>spec.slots ||
+        required.iter().enumerate().any(|(i,e)|!pool.contains(e)||required[..i].contains(e)) {
+        return None;
+    }
+    for n in 0..500_000 {
+        let key = entropy.wrapping_add(n);
+        let seed = crate::mix(key) ^ u64::from(variant);
+        if prefix.is_some() && draw_prefix(seed,Some(&prefixes))!=prefix {continue;}
+        if required.is_empty() || {
+            let roll = draw(seed,variant,spec.tier,None,spec.slots,pool.clone());
+            required.iter().all(|e|roll.effects.contains(e))
+        } {
+            return Some(((key>>32) as u32,key as u32));
+        }
+    }
+    None
 }
 
 pub fn card_identity(run: &Run, node: usize, slot: usize, item: u32) -> Option<(u32,u32)> {
@@ -542,6 +573,21 @@ fn weapon_pool(spec: WeaponSpec, charged_slash: bool) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn debug_weapon_replays_selected_effects_and_rejects_invalid_choices() {
+        let id = 160030000;
+        let prefix = Some(WeaponPrefix::QuickCharge);
+        let effects = [9850003,9850013,9850023];
+        let (a,b) = debug_identity(id,prefix,&effects,42).unwrap();
+        let roll = instance(a,b,id+10).unwrap();
+        assert_eq!(roll.prefix,prefix);
+        assert!(effects.iter().all(|e|roll.effects.contains(e)));
+        assert!(debug_identity(id,None,&[9850003,9850003],42).is_none());
+        assert!(debug_identity(id,None,&[9875103],42).is_none());
+        assert!(debug_identity(160000000,Some(WeaponPrefix::PlagueBurst),&[],42).is_none());
+        assert!(debug_identity(160000000,None,&[9850000,9850010],42).is_none());
+    }
+
     #[test]
     fn shop_identity_is_stable_and_distinct_from_cards() {
         let run = Run::new_personal(42, crate::Class::Samurai, 19);

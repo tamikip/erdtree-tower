@@ -37,6 +37,7 @@ window.HOYO_CONFIG = {
     { icon: 'social-github', label: '项目主页', short: '主页', href: 'https://github.com/tamikip/erdtree-tower' },
     { icon: 'social-lobby', label: '联机大厅', short: '大厅', action: 'lobby' },
     { icon: 'social-workshop', label: '创意工坊', short: '工坊', action: 'workshop' },
+    { icon: 'social-expansion', label: '拓展包', short: '拓展包', action: 'expansion' },
     { icon: 'social-wiki', label: 'Wiki 百科', short: '百科', action: 'openWiki' },
     { icon: 'social-history', label: '更新日志与历史', short: '更新', action: 'releaseHistory' },
   ],

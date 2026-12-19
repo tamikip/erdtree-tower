@@ -14,6 +14,7 @@ impl ItemKind {
 pub struct Item {pub id:u32,pub name:&'static str,pub kind:ItemKind}
 impl Item {
     pub fn random_eligible(&self)->bool {
+        if self.kind==ItemKind::Weapon && crate::weapon_training::unclassified(self.id) {return false;}
         crate::dlc::item_allowed(self.id)&&!capture_only(self.id)&&self.id!=(0x40000000|11019)&&!matches!(self.kind,ItemKind::Armor|ItemKind::Consumable)&&(self.kind!=ItemKind::Talisman||(!self.name.contains(['+','＋'])
             &&!matches!(self.id&0x0fffffff,1100|2140|4060|6040|6060|6070|6080|6090)))
     }

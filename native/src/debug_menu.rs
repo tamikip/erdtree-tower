@@ -4,7 +4,8 @@ use hudhook::imgui::{Condition,Ui};
 use erdtree_tower::{Run,contracts::Kind,embers::Ember,law::{Law,NODES}};
 use crate::enemies::Enemy;
 
-pub enum Command {EventTest(erdtree_tower::events::Draw),MausoleumTest,BossTest(u16),RadahnTest,EndBossTest,ChainTest(u32),Jump(usize),Act(u8),Oath(Kind,u8),Ember(Ember,bool),Law(Law),Item(u32),SpiritItem(u32),Heal,Runes(u32),Cheats(bool,bool),InstantBreak(bool),AshProbe}
+mod weapon;
+pub enum Command {EventTest(erdtree_tower::events::Draw),MausoleumTest,BossTest(u16),RadahnTest,EndBossTest,ChainTest(u32),Jump(usize),Act(u8),Oath(Kind,u8),Ember(Ember,bool),Law(Law),Item(u32),Weapon(weapon::Request),SpiritItem(u32),Heal,Runes(u32),Cheats(bool,bool),InstantBreak(bool),AshProbe}
 
 // tower-debug.enable 文件，或启动参数 debug=1（启动器的「调试模式」）
 static ENABLED:LazyLock<bool>=LazyLock::new(||crate::LOG_PATH.with_file_name("tower-debug.enable").exists()||crate::options::get().debug);
@@ -152,7 +153,7 @@ fn send(command:Command) {
     if let Ok(mut queue)=QUEUE.lock() && role().allows(&command) {queue.push_back(command);}
 }
 /// HansFix：获得物品、加卢恩、回满、复制战技测试武器这几类不改旅程进度的命令，营地、准备区、测伤人偶房里也立刻执行（不必等开战）
-pub fn take_item()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|matches!(c,Command::Item(_)|Command::Runes(_)|Command::Heal|Command::AshProbe))?;queue.remove(index)}
+pub fn take_item()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|matches!(c,Command::Item(_)|Command::Weapon(_)|Command::Runes(_)|Command::Heal|Command::AshProbe))?;queue.remove(index)}
 pub fn take()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|!matches!(c,Command::EventTest(_)|Command::MausoleumTest|Command::BossTest(_)|Command::RadahnTest|Command::EndBossTest|Command::ChainTest(_)))?;queue.remove(index)}
 pub fn take_test()->Option<Command> {
     let mut queue=QUEUE.lock().ok()?;
@@ -271,6 +272,7 @@ impl Page {
 }
 #[derive(Default)]
 pub struct Menu {
+    weapon:weapon::Editor,
     page:Page, tool:usize, build_tab:usize, spirit_filter:String, ember_filter:String,
     enemy_filter:String,boss_filter:String,enemy_act:usize,enemy_tier:usize,
     item_query:String,items:Vec<(u32,String)>,searched:String,count:i32,
@@ -609,6 +611,7 @@ impl Menu {
         }
     }
     fn items(&mut self,ui:&Ui) {
+        if self.weapon.draw(ui) {return;}
         ui.set_next_item_width(-1.0);
         ui.input_text("##item-query",&mut self.item_query).hint("搜索名称、拼音、首字母或说明").build();ime_here(ui);
         if self.searched!=self.item_query {
@@ -674,6 +677,7 @@ mod tests {
         use super::{Command,Role,Page};
         for role in [Role::Host,Role::Guest,Role::Waiting] {
             assert!(!role.allows(&Command::Item(1)));
+            assert!(!role.allows(&Command::Weapon(Default::default())));
             assert!(!role.allows(&Command::Jump(4)));
             assert!(!role.allows(&Command::Cheats(true,true)));
             assert!(!role.allows(&Command::ChainTest(3)));

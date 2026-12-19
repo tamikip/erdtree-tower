@@ -3650,6 +3650,10 @@ fn debug_command(state:&mut Runtime,world:&mut WorldChrMan,command:super::debug_
             data.rune_count=data.rune_count.saturating_add(amount).min(999_999_999);next.gold=data.rune_count;state.view.runes=data.rune_count;
             format!("卢恩 +{amount}")
         },
+        Command::Weapon(request)=>{
+            if busy || matches!(next.phase,Phase::Reward{..}) {return Err("请等待传送或领奖完成后再发放武器".into());}
+            request.grant(data)?
+        },
         Command::Item(id)=>{
             if id==(0x40000000|super::smith::VOUCHER) {
                 super::smith::prepare(data)?;

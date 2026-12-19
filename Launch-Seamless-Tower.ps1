@@ -1,4 +1,4 @@
-﻿param([string]$GameDir = 'F:\SteamLibrary\steamapps\common\ELDEN RING\Game', [switch]$CheckOnly, [string]$PartyConfig, [ValidateSet('ME3','YAFSML')][string]$Loader='ME3', [ValidateSet('Auto','Steam','OnlineFix')][string]$Network='Auto')
+﻿param([string]$GameDir = 'F:\SteamLibrary\steamapps\common\ELDEN RING\Game', [switch]$CheckOnly, [string]$PartyConfig, [ValidateSet('ME3','YAFSML')][string]$Loader='ME3', [ValidateSet('Auto','Steam','OnlineFix')][string]$Network='Auto', [string]$Expansion, [string]$ExpansionVersion)
 $ErrorActionPreference = 'Stop'
 $loaderSupport=Join-Path $PSScriptRoot 'Tower-Loader.ps1'
 if(!(Test-Path -LiteralPath $loaderSupport)){$loaderSupport=Join-Path $PSScriptRoot 'distribution/Tower-Loader.ps1'}
@@ -153,11 +153,32 @@ function Write-TowerTextIfChanged([string]$Destination,[string]$Text) {
     [IO.File]::WriteAllText($Destination, $Text, $utf8)
 }
 $launchClock = [Diagnostics.Stopwatch]::StartNew()
-$base = & (Join-Path $PSScriptRoot 'Launch-Preview.ps1') -GameDir $GameDir -Loader $Loader -CheckOnly
+$package=$PSScriptRoot
+$extraDlls=@()
+if($Expansion){
+    $codes=@{erte='e';convergence='c';shs='s';'erte-convergence'='ec';'erte-shs'='es';'convergence-shs'='cs';'erte-convergence-shs'='ecs'}
+    if(!$codes.ContainsKey($Expansion) -or $Loader -ne 'ME3' -or $PartyConfig){throw 'Unsupported expansion launch mode'}
+    $package=Join-Path $PSScriptRoot "expansions\$Expansion"
+    if([IO.File]::ReadAllText("$package\pack.id").Trim() -cne $Expansion){throw 'Expansion is incomplete'}
+    if($Expansion.Split('-') -contains 'shs'){
+        $extraDlls=@('dll/SHSHurtbox.dll','dll/SHSProximityProbe.dll','dll/SHSTime.dll','dll/SHSWeaponSwap.dll')
+    }
+    $files=@('scene-assets/regulation.bin','scene-assets/reward-catalog.txt','scene-assets/action/script/c0000.hks','scene-assets/chr/c0000.behbnd.dcx')+$extraDlls
+    $hashes=foreach($file in $files){(Get-FileHash -LiteralPath (Join-Path $package $file) -Algorithm SHA256 -ErrorAction Stop).Hash}
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {$signature=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($hashes -join '')))).Replace('-','').Substring(0,16)}
+    finally {$sha.Dispose()}
+    $expected='146-'+$codes[$Expansion].ToUpperInvariant()+'-'+$signature
+    if($ExpansionVersion -and $ExpansionVersion -cne $expected){throw 'Expansion files changed. Refresh the lobby and retry.'}
+    $ExpansionVersion=$expected
+}
+$base = & (Join-Path $package 'Launch-Preview.ps1') -GameDir $GameDir -Loader $Loader -CheckOnly
 $root = $base.PackageDirectory
+if($Expansion -and ([IO.Path]::GetFullPath($root) -ine [IO.Path]::GetFullPath($package))){throw 'Unexpected pack directory'}
+$install=if($Expansion){$PSScriptRoot}else{$root}
 $gateSupport=Join-Path (Split-Path $loaderSupport) 'Tower-SessionGate.ps1'
 . $gateSupport
-Assert-TowerSessionGate $root $Loader
+Assert-TowerSessionGate $install $Loader
 if ($PartyConfig) {
     $PartyConfig = (Resolve-Path -LiteralPath $PartyConfig -ErrorAction Stop).Path
     if ((Get-Item -LiteralPath $PartyConfig).Length -gt 8192) {throw 'Party configuration is too large.'}
@@ -166,11 +187,11 @@ if ($PartyConfig) {
 }
 $entry = Join-Path $root 'seamless-entry'
 $launcher = $base.LoaderPath
-$settingsPath = Join-Path $root 'config\SeamlessCoop\ersc_settings.ini'
-$ersc = Join-Path $root 'SeamlessCoop\ersc.dll'
+$settingsPath = Join-Path $install 'config\SeamlessCoop\ersc_settings.ini'
+$ersc = Join-Path $install 'SeamlessCoop\ersc.dll'
 if (!(Test-Path -LiteralPath $settingsPath)) {
-    $previousSettings = Join-Path $entry 'runtime\SeamlessCoop\ersc_settings.ini'
-    $template = Join-Path $root 'SeamlessCoop\default.ini'
+    $previousSettings = Join-Path $install 'seamless-entry\runtime\SeamlessCoop\ersc_settings.ini'
+    $template = Join-Path $install 'SeamlessCoop\default.ini'
     $source = if (Test-Path -LiteralPath $previousSettings) {$previousSettings} else {$template}
     $initial = [IO.File]::ReadAllText($source)
     if ($source -eq $template) {
@@ -213,15 +234,29 @@ if (Test-Path -LiteralPath $proxy) {throw 'Existing dinput8.dll detected. It wil
 $settings = if (Test-Path -LiteralPath $settingsPath) {[IO.File]::ReadAllText($settingsPath)} else {$initial}
 if ([regex]::Matches($settings,'(?m)^save_file_extension\s*=.*$').Count -ne 1) {throw 'Expected one save extension setting.'}
 $saveExtension = if ($Network -eq 'OnlineFix') {if ($PartyConfig) {'ertowerfixparty'} else {'ertowerfix'}} elseif ($PartyConfig) {'ertowerparty'} else {'ertowercoop'}
+if($Expansion){
+    $prefix=if($Network -eq 'OnlineFix'){'ertfx'}else{'ertmp'}
+    $saveExtension=$prefix+$codes[$Expansion]
+}
 $modified = [regex]::Replace($settings,'(?m)^save_file_extension\s*=.*$',('save_file_extension = '+$saveExtension))
 $modified = [regex]::Replace($modified,'(?m)^allow_invaders\s*=.*$','allow_invaders = 0')
-$preset = Join-Path $root 'seamless-preset.ini'
+$preset = Join-Path $install 'seamless-preset.ini'
 if (!(Test-Path -LiteralPath $preset -PathType Leaf)) {throw 'Missing seamless-preset.ini; update the complete tower package.'}
 $modified = Set-TowerMultiplayerPreset $modified ([IO.File]::ReadAllText($preset))
 $modified = Set-TowerSpectatorMode $modified
 $modified = [regex]::Replace($modified,'(?m)^skip_splash_screens\s*=[^\r\n]*','skip_splash_screens = 1')
 $modified = [regex]::Replace($modified,'(?m)^allow_summons\s*=[^\r\n]*','allow_summons = 1')
-if ($CheckOnly) {[pscustomobject]@{Entry=$launcher;SaveExtension=$saveExtension;Assets= (Join-Path $root 'scene-assets');MultiplayerVerified=$false};return}
+if($Expansion){
+    $passwordPattern='(?mi)^[ \t]*cooppassword[ \t]*=[ \t]*([^\r\n;#]*)'
+    $passwordEntries=[regex]::Matches($modified,$passwordPattern)
+    if($passwordEntries.Count -ne 1 -or !$passwordEntries[0].Groups[1].Value.Trim()){throw 'Set a co-op password before launching an expansion.'}
+    $beforeScope=$modified
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {$scoped=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($ExpansionVersion+'|'+$passwordEntries[0].Groups[1].Value.Trim()))).Replace('-','').Substring(0,32)}
+    finally {$sha.Dispose()}
+    $modified=[regex]::Replace($modified,$passwordPattern,('cooppassword = '+$scoped))
+}
+if ($CheckOnly) {[pscustomobject]@{Entry=$launcher;SaveExtension=$saveExtension;Assets= (Join-Path $root 'scene-assets');MultiplayerVerified=$false;ExpansionVersion=$ExpansionVersion;ExtraNatives=$extraDlls.Count};return}
 if (Get-Process eldenring,ersc_launcher -ErrorAction SilentlyContinue) {throw 'Exit the game and Seamless launcher first.'}
 $precheckMs = $launchClock.ElapsedMilliseconds
 $restoreStartMs = $precheckMs
@@ -240,7 +275,12 @@ $native = $base.DllPath
 $assets = Join-Path $root 'scene-assets'
 $runtime = Join-Path $entry $(if ($Network -eq 'OnlineFix') {if ($PartyConfig) {'onlinefix-party-runtime'} else {'onlinefix-runtime'}} elseif ($PartyConfig) {'party-runtime'} else {'runtime'})
 New-Item -ItemType Directory -Path $runtime -Force | Out-Null
-if (!$PartyConfig -and $Network -eq 'Steam') {Copy-TowerSoloData $root $runtime $saveExtension}
+if (!$Expansion -and !$PartyConfig -and $Network -eq 'Steam') {Copy-TowerSoloData $root $runtime $saveExtension}
+if($Expansion){
+    $optionPath=Join-Path $install 'tower-options.ini'
+    $optionText=if(Test-Path -LiteralPath $optionPath){[IO.File]::ReadAllText($optionPath)}else{''}
+    Write-TowerTextIfChanged (Join-Path $root 'tower-options.ini') $optionText
+}
 $assetLink = Join-Path $runtime 'scene-assets'
 # The tower DLL checks arena files through this link (its log directory is the runtime folder). A link left behind by
 # a moved or copied installation, or a plain copied folder, keeps serving old files while the game loads the new ones,
@@ -276,7 +316,11 @@ $editableProfile = $configPath
 if (!(Test-Path -LiteralPath $editableProfile)) {
     [IO.File]::WriteAllText($editableProfile,$config,[Text.UTF8Encoding]::new($false))
 }
-$config = [IO.File]::ReadAllText($editableProfile)
+if(!$Expansion){$config = [IO.File]::ReadAllText($editableProfile)}
+foreach($extra in $extraDlls){
+    $dll=(Join-Path $root $extra).Replace('\','/')
+    $config += [Environment]::NewLine+"[[natives]]"+[Environment]::NewLine+"path = '$dll'"+[Environment]::NewLine
+}
 $customPath = Join-Path $runtime 'custom-natives.toml'
 if (!(Test-Path -LiteralPath $customPath)) {
     [IO.File]::WriteAllText($customPath, "# Extra [[natives]] entries; you can also edit the main .me3 profile directly.`r`n",[Text.UTF8Encoding]::new($false))
@@ -319,7 +363,7 @@ Write-TowerTextIfChanged $configPath $config
 $private = Join-Path $runtime 'SeamlessCoop'
 [IO.Directory]::CreateDirectory($private) | Out-Null
 Sync-TowerFileIfChanged $ersc (Join-Path $private 'ersc.dll')
-Sync-TowerFileIfChanged (Join-Path $root 'SeamlessCoop/Tower.SeamlessGate.dll') (Join-Path $private 'Tower.SeamlessGate.dll')
+Sync-TowerFileIfChanged (Join-Path $install 'SeamlessCoop/Tower.SeamlessGate.dll') (Join-Path $private 'Tower.SeamlessGate.dll')
 foreach ($directory in @('crashpad','locale')) {
     $source = Join-Path (Split-Path $ersc) $directory
     Sync-TowerDirIfChanged $source (Join-Path $private $directory)
@@ -346,7 +390,12 @@ try {
     $roomPath = Join-Path $root 'tower-lobby.json'
     if (Test-Path -LiteralPath $roomPath) {
         $roomGuard = [IO.File]::Open($roomPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-        Assert-TowerLobbyPassword ([IO.File]::ReadAllText($roomPath)) ([IO.File]::ReadAllText((Join-Path $private 'ersc_settings.ini')))
+        $roomText=[IO.File]::ReadAllText($roomPath)
+        $liveSettings=[IO.File]::ReadAllText((Join-Path $private 'ersc_settings.ini'))
+        if($Expansion){
+            if(($roomText | ConvertFrom-Json).version -cne $ExpansionVersion -or $liveSettings -cne $modified){throw 'Expansion lobby or configuration mismatch.'}
+            Assert-TowerLobbyPassword $roomText $beforeScope
+        }else{Assert-TowerLobbyPassword $roomText $liveSettings}
     }
     foreach ($key in $environment.Keys) {
         $previous[$key]=[Environment]::GetEnvironmentVariable($key)

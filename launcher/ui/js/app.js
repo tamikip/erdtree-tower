@@ -276,6 +276,7 @@
     'social-github': '<path fill="currentColor" stroke="none" d="M12 .3a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.24c-3.34.73-4.04-1.41-4.04-1.41-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.73.08-.73 1.21.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.5.99.11-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22v3.3c0 .32.22.7.83.58A12 12 0 0 0 12 .3Z"/>',
     'social-lobby': '<circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6M21 21v-3a6 6 0 0 0-4-5.65"/>',
     'social-workshop': '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/>',
+    'social-expansion': '<path d="m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5"/>',
     'social-history': '<path d="M3 4v5h5M3 9a9 9 0 1 1 0 6"/><path d="M12 7v5l3 2"/>',
     /* 爱发电：心形里一道闪电 */
     'social-afdian': '<path d="M12 20.5s-8-4.6-8-10.6A4.4 4.4 0 0 1 12 7.3a4.4 4.4 0 0 1 8 2.6c0 6-8 10.6-8 10.6Z"/><path d="m12.8 9.2-2.3 3.6h3l-2.3 3.6"/>',
@@ -288,6 +289,7 @@
       var b = el('button', 'social-item');
       b.setAttribute('data-tip', item.label || '');
       if (item.action === 'workshop') b.id = 'workshopTrigger';
+      if (item.action === 'expansion') b.id = 'expansionTrigger';
       b.setAttribute('data-tip-place', 'left');
       b.setAttribute('aria-label', item.label || '');
       b.innerHTML =
@@ -309,6 +311,7 @@
         if (item.action) {
           if (item.action === 'lobby') { openLobby(); return; }
           if (item.action === 'workshop') { openWorkshop(); return; }
+          if (item.action === 'expansion') { showPacks(); bridge.expansion.list(); return; }
           if (item.action === 'troubleshoot') { openSettings('troubleshoot'); return; }
           bridge.settings.action(item.action);
           return;
@@ -813,6 +816,57 @@
   }
 
   /* ---------------- 弹窗 ---------------- */
+  var packs = { active: '', ready: [] }, packOrder = ['erte', 'convergence', 'shs'];
+  function packName(id, en) {
+    if (!id) return en ? 'Base game' : '基础版';
+    var names = {erte:'ERTE', convergence:en ? 'Convergence' : '法魂', shs:en ? 'Shura' : '剑心修罗'};
+    return id.split('-').map(function (key) { return names[key]; }).join(' + ');
+  }
+  function showPacks(draft) {
+    var en = document.documentElement.lang === 'en-US', busy = !!packs.combining;
+    var selected = (busy ? packs.combining : typeof draft === 'string' ? draft : packs.active).split('-');
+    var id = packOrder.filter(function (p) { return selected.indexOf(p) >= 0; }).join('-');
+    var cached = !id || packs.ready.indexOf(id) >= 0;
+    var canBuild = (packs.buildable || []).indexOf(id) >= 0;
+    var disabled = busy || id === packs.active || (!cached && !canBuild);
+    var steps = en ? {copy:'Preparing files', params:'Merging parameters', icons:'Building icon atlases', motions:'Merging animations and effects', compile:'Compiling', verify:'Checking files'} :
+      {copy:'准备文件', params:'合并装备和法术参数', icons:'生成图标图集', motions:'合并动作和特效', compile:'编译爬塔模块', verify:'核验奖励与存档配置'};
+    steps.routing = en ? 'Checking weapon behaviors' : '核对武器攻击判定';
+    var hint = busy ? ((steps[packs.packStep] || (en ? 'Building' : '生成中')) + (en ? ' · Keep this window open' : ' · 请保持启动器开启')) :
+      !id ? (en ? 'Original launch settings' : '沿用基础版启动设置') :
+      cached ? (en ? 'Ready · Separate save' : '已生成 · 独立存档') :
+      canBuild ? (en ? 'First build takes several minutes. Reused next time.' : '首次合并需要几分钟，下次直接使用缓存。') :
+      (en ? 'Use Generate.cmd to configure the build tools.' : '请运行 Generate.cmd 选 4 配置合并工具。');
+    openModal(en ? 'Expansions' : '拓展包',
+      '<div id="packList"><div class="pack-current">' + (en ? 'Active' : '当前启用') +
+      '<strong>' + esc(packName(packs.active,en)) + '</strong></div><p>' +
+      (en ? 'Each combination has its own save. Use the same packs as your teammates.' :
+       '可多选，每种组合独立存档。联机时请与队友选择相同组合。') + '</p>' +
+      packOrder.map(function (key) {
+        var checked = selected.indexOf(key) >= 0, ready = packs.ready.indexOf(key) >= 0;
+        var label = key === 'erte' ? 'ERTE SOTE' : packName(key,en);
+        return '<button class="pack-option" data-pack="' + key + '" aria-pressed="' + checked + '"' +
+          (busy || (!ready && !checked) ? ' disabled' : '') + '><span>' + esc(label) + '</span>' +
+          (!ready ? '<small>' + (en ? 'Not installed' : '未生成') + '</small>' : '<i aria-hidden="true"></i>') + '</button>';
+      }).join('') +
+      '<div class="pack-summary"><strong>' + esc(packName(id,en)) + '</strong><small>' + hint + '</small></div>' +
+      '<div class="pack-actions"><button class="btn-ghost" id="packsFolder">' + (en ? 'Folder' : '打开目录') +
+      '</button><button class="btn-ghost" id="packOff"' + (busy || !packs.active && !id ? ' disabled' : '') + '>' +
+      (en ? 'Disable all' : '关闭全部') + '</button><button class="btn-ghost primary" id="packApply"' +
+      (disabled ? ' disabled' : '') + '>' + (busy ? (en ? 'Building…' : '生成中…') : !cached ?
+      (en ? 'Build & apply' : '生成并启用') : (en ? 'Apply' : '应用选择')) + '</button></div></div>');
+    document.querySelectorAll('#packList [data-pack]').forEach(function (button) {
+      button.onclick = function () {
+        var key = button.dataset.pack;
+        showPacks(packOrder.filter(function (k) { return (selected.indexOf(k) >= 0) !== (k === key); }).join('-'));
+        document.querySelector('#packList [data-pack="' + key + '"]').focus();
+      };
+    });
+    document.getElementById('packsFolder').onclick = bridge.expansion.open;
+    document.getElementById('packApply').onclick = function () { bridge.expansion.select(id); };
+    document.getElementById('packOff').onclick = function () { if (packs.active) bridge.expansion.select(''); else showPacks(''); };
+  }
+
   function openModal(title, bodyHtml) {
     closeModal();
     var mask = el('div', 'modal-mask');
@@ -2510,6 +2564,20 @@
         return;
       }
 
+      if (msg.type === 'expansion' && msg.action === 'state') {
+        packs = p;
+        var trigger = document.getElementById('expansionTrigger');
+        if (trigger) {
+          trigger.classList.toggle('pack-active', !!p.active);
+          var activeName = p.active && packName(p.active,document.documentElement.lang === 'en-US');
+          trigger.setAttribute('data-tip', activeName || '拓展包');
+          trigger.querySelector('.social-cap').textContent = p.active && p.active.indexOf('-') !== -1 ?
+            (document.documentElement.lang === 'en-US' ? 'Packs ' : '组合 ') + p.active.split('-').length :
+            ({erte:'ERTE',convergence:'法魂',shs:'剑心'})[p.active] || '拓展包';
+        }
+        if (document.getElementById('packList')) showPacks();
+        return;
+      }
       if (msg.type === 'workshop' && msg.action === 'state') {
         workshopState.loading = !!p.loading;
         workshopState.error = p.error || '';
@@ -2620,6 +2688,7 @@
     renderWindowControls();
     renderSidebar();
     renderSocial();
+    bridge.expansion.list();
 
     /* 可用性：键盘焦点圈 + 自定义 tooltip */
     initA11y();

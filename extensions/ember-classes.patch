@@ -1,0 +1,279 @@
+diff --git a/src/embers.rs b/src/embers.rs
+index 3bf0d6a..9b28f93 100644
+--- a/src/embers.rs
++++ b/src/embers.rs
+@@ -350,15 +350,17 @@ impl Ember {
+             Self::Mercy=>Some(&[Prophet,Confessor]),
+             Self::Stride=>Some(&[Astrologer,Prophet,Confessor]),
+             Self::Frost|Self::Breaker=>Some(&[Samurai]),
+-            // HansFix 死瞳：出血、步法与两枚弓箭余烬和影刃共用
+-            Self::Bloodlord|Self::Footwork|Self::HunterMark|Self::VenomFletch=>Some(&[Samurai,DeadEye]),
+-            Self::PhysicalArrow|Self::CrossFletch|Self::LightString|Self::HawkLeap|Self::DestinedEye|Self::SilentEye|Self::Seeker|Self::Featherfall|Self::Quiver=>Some(&[DeadEye]),
++            Self::Bloodlord|Self::Footwork=>Some(&[Samurai,DeadEye]),
++            Self::HunterMark|Self::VenomFletch|Self::PhysicalArrow|Self::CrossFletch|Self::LightString|Self::HawkLeap|Self::DestinedEye|Self::SilentEye|Self::Seeker|Self::Featherfall|Self::Quiver=>Some(&[DeadEye]),
+             Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::Battlemage|Self::HeavyCast=>Some(&[Astrologer,Prophet]),
+             Self::Glintblade|Self::Phalanx=>Some(&[Astrologer]),
+             Self::SpiritLink|Self::SpiritBurst|Self::SpiritFeast|Self::SpiritCommand|Self::SpiritTwin|Self::SpiritKeeper|Self::SpiritResonance|Self::Capture=>Some(&[Confessor]),
+             _=>None,
+         }
+     }
++    pub fn excluded_for_shadowblade(self,class:crate::Class)->bool {
++        class==crate::Class::Samurai && self.classes()==Some(&[crate::Class::DeadEye][..])
++    }
+     /// class：余烬规则 3 起按职业限制（None 不限职业，旧存档）
+     pub(crate) fn fits_build(self,spirits:bool,casting:bool,class:Option<crate::Class>)->bool {
+         self.fits(spirits,casting,class)
+@@ -502,22 +504,20 @@ impl Stacks {
+ }
+ /// 按种子抽一张没拿过的余烬；spirits 为 false 时不出召唤流余烬，casting 为 false 时不出法师余烬
+ pub fn offer(seed:u64,held:&[Ember],spirits:bool,casting:bool,class:Option<crate::Class>)->Option<Ember> {
+-    offer_in(seed,held,spirits,casting,class,false)
++    pick(seed,&pool(held,spirits,casting,class,false))
+ }
+ fn pool(held:&[Ember],spirits:bool,casting:bool,class:Option<crate::Class>,legacy:bool)->Vec<Ember> {
+     Ember::ALL.into_iter().chain(legacy.then_some(Ember::Stride)).filter(|e|(legacy||!e.retired())&&!held.contains(e)&&e.fits(spirits,casting,class)).collect()
+ }
+-fn offer_in(seed:u64,held:&[Ember],spirits:bool,casting:bool,class:Option<crate::Class>,legacy:bool)->Option<Ember> {
+-    let pool=pool(held,spirits,casting,class,legacy);
++fn pick(seed:u64,pool:&[Ember])->Option<Ember> {
+     (!pool.is_empty()).then(||pool[(crate::mix(seed^0xe3be_12a5) % pool.len() as u64) as usize])
+ }
+ /// 余烬规则 1 起按品质抽：先按 odds（普通、稀有、史诗、传说，合计 100）掷品质，再在这个品质里挑没拿过的；
+ /// 这个品质已经没有可抽的，就依次往低一档、再往高一档找
+ pub fn offer_by_quality(seed:u64,held:&[Ember],spirits:bool,casting:bool,class:Option<crate::Class>,odds:[u32;4])->Option<Ember> {
+-    offer_quality_in(seed,held,spirits,casting,class,odds,false)
++    pick_quality(seed,&pool(held,spirits,casting,class,false),odds)
+ }
+-fn offer_quality_in(seed:u64,held:&[Ember],spirits:bool,casting:bool,class:Option<crate::Class>,odds:[u32;4],legacy:bool)->Option<Ember> {
+-    let pool=pool(held,spirits,casting,class,legacy);
++fn pick_quality(seed:u64,pool:&[Ember],odds:[u32;4])->Option<Ember> {
+     if pool.is_empty() {return None;}
+     let roll=(crate::mix(seed^0x51a1_17e5)%100) as u32;
+     let mut below=0;let rolled=odds.iter().position(|chance|{below+=chance;roll<below}).unwrap_or(3) as u8;
+@@ -535,13 +535,37 @@ pub fn odds(items:[u32;4])->[u32;4] {
+ }
+ /// 普通战奖励有 1/4 的概率把最后一个奖励换成余烬，精英战必定有一张；Boss 与宝箱不出余烬
+ pub const MONSTER_CHANCE:u64=4;
++
++#[derive(Clone,Copy,PartialEq)]
++enum RewardPool {Current,SharedBows,BeforeStride}
++
++fn run_pool(run:&crate::Run,version:RewardPool)->Vec<Ember> {
++    let class=class_pool(run);
++    let previous=version!=RewardPool::Current&&class==Some(crate::Class::Samurai);
++    let mut options=pool(&run.embers,carries_spirit(run),carries_catalyst(run),
++        if previous {None}else{class},version==RewardPool::BeforeStride);
++    if previous {
++        // Preserve the old order so unrelated pending cards keep their original roll.
++        options.retain(|e|matches!(e,Ember::HunterMark|Ember::VenomFletch)||e.fits(true,true,class));
++    }else if version==RewardPool::Current&&class.is_none(){
++        options.retain(|e|!e.excluded_for_shadowblade(run.class));
++    }
++    options
++}
+ pub fn reward(run:&crate::Run,node:usize)->Option<Ember> {
+-    reward_in(run,node,false)
++    if run.class==crate::Class::Samurai {
++        let original=before_bow_removal(run,node)?;
++        if !original.excluded_for_shadowblade(run.class) {return Some(original);}
++    }
++    reward_in(run,node,RewardPool::Current)
+ }
+ pub(crate) fn before_stride_removal(run:&crate::Run,node:usize)->Option<Ember> {
+-    reward_in(run,node,true)
++    reward_in(run,node,RewardPool::BeforeStride)
+ }
+-fn reward_in(run:&crate::Run,node:usize,legacy:bool)->Option<Ember> {
++pub(crate) fn before_bow_removal(run:&crate::Run,node:usize)->Option<Ember> {
++    reward_in(run,node,RewardPool::SharedBows)
++}
++fn reward_in(run:&crate::Run,node:usize,version:RewardPool)->Option<Ember> {
+     if !run.ember_rewards {return None;}
+     let roll=crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^0xe3be_12a5);
+     match run.nodes.get(node)?.kind {
+@@ -550,15 +574,17 @@ fn reward_in(run:&crate::Run,node:usize,legacy:bool)->Option<Ember> {
+         _=>return None,
+     }
+     // 规则 0（旧存档）不分品质，等概率
+-    if run.ember_rules>=1 {offer_quality_in(roll>>8,&run.embers,carries_spirit(run),carries_catalyst(run),class_pool(run),odds(crate::affixes::quality_odds(run)),legacy)}
+-    else {offer_in(roll>>8,&run.embers,carries_spirit(run),carries_catalyst(run),None,legacy)}
++    let options=run_pool(run,version);
++    let seed=if version==RewardPool::Current&&run.class==crate::Class::Samurai {crate::mix(roll)}else{roll>>8};
++    if run.ember_rules>=1 {pick_quality(seed,&options,odds(crate::affixes::quality_odds(run)))}
++    else {pick(seed,&options)}
+ }
+ /// 宝箱房（余烬规则 2 起）：打开宝箱直接得到一枚随机余烬（按品质概率，没拿过的，召唤流、法师余烬照常看构筑）；
+ /// 能抽的都拿完了返回 None，宝箱照旧给物品
+ pub fn chest_ember(run:&crate::Run,node:usize)->Option<Ember> {
+     if !run.ember_rewards||run.ember_rules<2||run.nodes.get(node).is_none_or(|n|n.kind!=crate::NodeKind::Chest) {return None;}
+     let seed=crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^0xc4e5_e3be);
+-    offer_by_quality(seed,&run.embers,carries_spirit(run),carries_catalyst(run),class_pool(run),odds(crate::affixes::quality_odds(run)))
++    pick_quality(seed,&run_pool(run,RewardPool::Current),odds(crate::affixes::quality_odds(run)))
+ }
+ /// 余烬规则 3 起：只抽通用余烬与本职业的专属余烬
+ fn class_pool(run:&crate::Run)->Option<crate::Class> {(run.ember_rules>=3).then_some(run.class)}
+@@ -664,13 +690,13 @@ mod tests {
+         assert!((heavy_cast_rate(200)-2.5).abs()<1e-5);
+     }
+     #[test]
+-    fn bow_embers_have_stable_ids_math_and_samurai_class_pool() {
++    fn bow_embers_have_stable_ids_math_and_deadeye_class_pool() {
+         use super::*;
+         assert_eq!(Ember::HunterMark.index(),44);
+         assert_eq!(Ember::HunterMark.emblem_index(),44);
+         assert_eq!(Ember::HunterMark.icon_index(),44);
+         assert_eq!(Ember::HunterMark.quality(),2);
+-        assert_eq!(Ember::HunterMark.classes(),Some(&[crate::Class::Samurai,crate::Class::DeadEye][..]));
++        assert_eq!(Ember::HunterMark.classes(),Some(&[crate::Class::DeadEye][..]));
+         assert!(Ember::HunterMark.affects_enemies()&&!Ember::HunterMark.needs_casting()&&!Ember::HunterMark.needs_spirit());
+         assert_eq!(hunter_mark_restore(1000,HUNTER_MARK_HEAL_PERCENT),150);
+         assert_eq!(hunter_mark_restore(200,HUNTER_MARK_FP_PERCENT),40);
+@@ -679,7 +705,7 @@ mod tests {
+         assert_eq!(Ember::VenomFletch.emblem_index(),45);
+         assert_eq!(Ember::VenomFletch.icon_index(),45);
+         assert_eq!(Ember::VenomFletch.quality(),2);
+-        assert_eq!(Ember::VenomFletch.classes(),Some(&[crate::Class::Samurai,crate::Class::DeadEye][..]));
++        assert_eq!(Ember::VenomFletch.classes(),Some(&[crate::Class::DeadEye][..]));
+         assert!(Ember::VenomFletch.affects_enemies()&&!Ember::VenomFletch.needs_casting()&&!Ember::VenomFletch.needs_spirit());
+         assert!((venom_fletch_rate(0)-1.0).abs()<1e-5);
+         assert!((venom_fletch_rate(1)-1.15).abs()<1e-5);
+@@ -822,6 +848,57 @@ mod tests {
+         assert_eq!(serde_json::to_string(&Stacks::default()).unwrap().contains("harvest"),false,"old saves stay unchanged");
+     }
+     #[test]
++    fn pending_shadowblade_rewards_migrate_without_losing_owned_embers() {
++        use crate::{Class,Run,NodeKind,Phase,Reward};
++        let mut changed=0;
++        for seed in 0..100 {
++            let mut run=Run::new(seed,Class::Samurai);
++            run.embers.push(Ember::HunterMark);
++            let Some(id)=run.nodes.iter().position(|n|n.kind==NodeKind::Elite) else{continue};
++            run.debug_jump(id).unwrap();run.enter(id).unwrap();run.win_combat().unwrap();
++            let old=before_bow_removal(&run,id).unwrap();
++            if old.excluded_for_shadowblade(run.class) {
++                assert_ne!(reward(&run,id),Some(old));
++                changed+=1;
++            }else{
++                assert_eq!(reward(&run,id),Some(old),"unrelated pending reward changed");
++            }
++            if let Phase::Reward{offers,..}=&mut run.phase {*offers.last_mut().unwrap()=Reward::Ember(old);}
++            let saved=serde_json::to_string(&run).unwrap();
++            let decoded=Run::decode(&saved).unwrap();
++            assert!(decoded.embers.contains(&Ember::HunterMark));
++            let Phase::Reward{ref offers,..}=decoded.phase else{panic!()};
++            assert_eq!(*offers,decoded.offers_for_test(id));
++        }
++        assert!(changed>0);
++    }
++    #[test]
++    fn shadowblade_drops_chests_and_furnace_exclude_bow_embers() {
++        use crate::{Class,Run,NodeKind};
++        let bows=[Ember::HunterMark,Ember::VenomFletch,Ember::PhysicalArrow,Ember::CrossFletch,Ember::LightString,Ember::HawkLeap,Ember::Seeker,Ember::Quiver];
++        for rules in 0..=3 {
++            let mut run=Run::new(42,Class::Samurai);
++            run.ember_rules=rules;
++            run.embers=Ember::ALL.into_iter().filter(|e|!bows.contains(e)).collect();
++            assert!(crate::new_events::ember_furnace_offers(&run,0,None,true,true).is_empty());
++            for id in 0..run.nodes.len() {
++                assert!(reward(&run,id).is_none()&&chest_ember(&run,id).is_none());
++            }
++        }
++        let mut run=Run::new(42,Class::DeadEye);
++        for e in bows {
++            run.embers=Ember::ALL.into_iter().filter(|&v|v!=e).collect();
++            assert_eq!(crate::new_events::ember_furnace_offers(&run,0,None,true,true),vec![e]);
++            for (id,node) in run.nodes.iter().enumerate(){
++                if node.kind==NodeKind::Elite {assert_eq!(reward(&run,id),Some(e));}
++                if node.kind==NodeKind::Chest {assert_eq!(chest_ember(&run,id),Some(e));}
++            }
++        }
++        for e in [Ember::Footwork,Ember::Bloodlord,Ember::Frost,Ember::Breaker,Ember::Unseen] {
++            assert!(e.fits(true,true,Some(Class::Samurai)));
++        }
++    }
++    #[test]
+     fn class_embers_only_reach_their_own_classes() {
+         use crate::Class;
+         let general=Ember::ALL.iter().filter(|e|e.classes().is_none()).count();
+diff --git a/src/lib.rs b/src/lib.rs
+index ce2af98..4121c74 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1407,6 +1407,11 @@ impl Run {
+         let old_rewards=if let Phase::Reward{id,offers}=&run.phase {
+             let mut previous=run.offers(*id);
+             if let Some(ember)=embers::before_stride_removal(&run,*id) {if let Some(last)=previous.last_mut(){*last=Reward::Ember(ember);}}
++            if previous!=*offers && run.class==Class::Samurai {
++                if let (Some(ember),Some(last))=(embers::before_bow_removal(&run,*id),previous.last_mut()) {
++                    *last=Reward::Ember(ember);
++                }
++            }
+             (previous==*offers).then_some(*id)
+         }else{None};
+         run.embers.retain(|ember|!ember.retired());
+diff --git a/src/new_events.rs b/src/new_events.rs
+index 4ab859c..f6dc5da 100644
+--- a/src/new_events.rs
++++ b/src/new_events.rs
+@@ -29,6 +29,7 @@ pub fn ember_furnace_offers(
+         .filter(|&e| {
+             e != Ember::Stride
+                 && !excluded.contains(&e)
++                && !e.excluded_for_shadowblade(run.class)
+                 && e.fits_build(spirits, casting, class)
+         })
+         .collect();
+diff --git a/native/src/native_shop.rs b/native/src/native_shop.rs
+index ba6b6e0..ccd56cd 100644
+--- a/native/src/native_shop.rs
++++ b/native/src/native_shop.rs
+@@ -574,6 +574,23 @@ fn additional_stock(run:&Run,visit:usize,existing:&[Stock])->Vec<Stock> {
+         .map(|i|Stock{kind:1,id:(i.id&0x0fffffff) as i32,price:1500,quantity:1}).collect();
+     rows.extend(select(armor,3,seed,visit));rows
+ }
++fn shop_ember_allowed(run:&Run,ember:erdtree_tower::embers::Ember)->bool {
++    !ember.excluded_for_shadowblade(run.class)
++}
++#[test]
++fn shadowblade_shop_excludes_bows_and_preserves_deadeye_stock(){
++    use erdtree_tower::{Class,embers::Ember};
++    for e in [Ember::HunterMark,Ember::VenomFletch] {
++        for class in [Class::Samurai,Class::DeadEye] {
++            let mut run=Run::new(17,class);
++            run.embers=Ember::ALL.into_iter().filter(|&v|v!=e).collect();
++            assert_eq!(shop_ember_allowed(&run,e),class==Class::DeadEye);
++            let stock=additional_stock(&run,0,&[]);
++            let offers=stock.iter().filter(|i|i.kind==3&&i.quantity>0).filter_map(|i|shop_ember(i.id)).collect::<Vec<_>>();
++            if class==Class::DeadEye {assert_eq!(offers,[e]);}else{assert!(offers.is_empty());}
++        }
++    }
++}
+ fn shop_ember(id:i32)->Option<erdtree_tower::embers::Ember>{
+     let index=(id as u32).checked_sub(super::ember_notice::GOODS_BASE)?;
+     erdtree_tower::embers::Ember::ALL.into_iter().find(|e|e.index()==index as usize)
+@@ -767,18 +784,19 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData)
+     // 换成一枚资源齐全的余烬；都不行就标售罄，不再因此整个商店进不去
+     let ember_id=|e:&erdtree_tower::embers::Ember|(super::ember_notice::GOODS_BASE+e.index() as u32) as i32;
+     let ember_ready=|id:i32|params.get::<EquipParamGoods>(id as u32).is_some()&&params.get::<EquipParamGoods>(ember_receipt(id as u32)).is_some();
+-    if stock.iter().any(|i|i.kind==3&&shop_ember(i.id).is_some()&&!ember_ready(i.id)) {
++    let replace_ember=|i:&Stock|i.kind==3&&shop_ember(i.id).is_some_and(|e|!shop_ember_allowed(run,e)||!ember_ready(i.id));
++    if stock.iter().any(replace_ember) {
+         let held:Vec<i32>=stock.iter().filter(|i|i.kind==3).map(|i|i.id).collect();
+-        let mut spare:Vec<i32>=erdtree_tower::embers::Ember::ALL.iter().filter(|e|run.ember_rewards&&!run.embers.contains(e)&&!e.retired())
++        let mut spare:Vec<i32>=erdtree_tower::embers::Ember::ALL.iter().filter(|e|run.ember_rewards&&!run.embers.contains(e)&&!e.retired()&&shop_ember_allowed(run,**e))
+             .map(ember_id).filter(|id|ember_ready(*id)&&!held.contains(id)).collect();
+-        let placeholder=erdtree_tower::embers::Ember::ALL.iter().map(ember_id).find(|id|ember_ready(*id));
+-        for item in stock.iter_mut().filter(|i|i.kind==3&&shop_ember(i.id).is_some()&&!ember_ready(i.id)) {
++        let placeholder=erdtree_tower::embers::Ember::ALL.iter().filter(|e|shop_ember_allowed(run,**e)).map(ember_id).find(|id|ember_ready(*id));
++        for item in stock.iter_mut().filter(|i|replace_ember(i)) {
+             let old=item.id;
+             if item.quantity>0&&!spare.is_empty() {
+                 let id=spare.remove(0);
+                 item.id=id;item.price=final_price(run,weapon_price(shop_ember(id).map_or(0,|e|e.quality())));
+-            } else if let Some(id)=placeholder {item.id=id;item.quantity=0;}
+-            super::log(format!("SHOP_EMBER missing receipt for {old}; replaced with {} quantity={}",item.id,item.quantity));
++            } else {item.id=placeholder.unwrap_or(old);item.quantity=0;}
++            super::log(format!("SHOP_EMBER unavailable {old}; replaced with {} quantity={}",item.id,item.quantity));
+         }
+     }
+     if stock.len()>MAX_STOCK as usize {return Err("商店货单数量与原生商品槽位不符".into());}

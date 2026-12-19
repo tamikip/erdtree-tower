@@ -21,6 +21,8 @@ namespace Tower.Launcher
         public string Channel { get; set; } = Tower.Update.Channels.Stable;
         [System.Text.Json.Serialization.JsonIgnore] public bool Beta => Channel == Tower.Update.Channels.Beta;
         public bool AutoCheck { get; set; } = true;
+        public string ExpansionId { get; set; } = "";
+        public string ExpansionRoot { get; set; } = "";
         public bool CloseExit { get; set; }
         public string LauncherLanguage { get; set; } = "自动 / Auto";
         public string WindowSize { get; set; } = LauncherWindowSize.Default;

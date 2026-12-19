@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(SFROOT)/SoulsFormats.dll"/>
+    <Reference Include="$(SFROOT)/BouncyCastle.Cryptography.dll"/>
+    <Reference Include="$(SFROOT)/ZstdNet.dll"/>
+    <Compile Include="$(TowerMain)/scene-builder/PartyEnemyEvents.cs;$(TowerMain)/scene-builder/PersonalEvents.cs;$(TowerMain)/scene-builder/PartyModels.cs;$(TowerMain)/scene-builder/PartyPlacement.cs;$(TowerMain)/scene-builder/MusicAssets.cs;$(TowerMain)/scene-builder/BalanceAssets.cs;$(TowerMain)/scene-builder/TowerScalingAssets.cs;$(TowerMain)/scene-builder/BossAssets.cs;$(TowerMain)/scene-builder/MelinaAssets.cs" />
+    <EmbeddedResource Include="encounters.tsv" />
+    <EmbeddedResource Include="supplies.tsv" />
+  </ItemGroup>
+</Project>

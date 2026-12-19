@@ -60,6 +60,8 @@ namespace Tower.Launcher
             this.paths = paths;
             this.form = form;
             settings = HostSettings.Load(paths.SettingsFile);
+            if (!string.Equals(settings.ExpansionRoot, paths.InstallDir, StringComparison.OrdinalIgnoreCase))
+                settings.ExpansionId = "";
             UpdateLauncherLanguage();
             settings.Network = NetworkProfile.Detect(GameDir());
             // 跳转由 HttpReleaseSource 自己跟，保证每一跳都带 Range
@@ -155,7 +157,10 @@ namespace Tower.Launcher
                 case "window.startDrag": form.StartDrag(); break;
                 case "app.queryHost": form.Post("app", "hostTakeover", new { download = true }); break;
                 case "app.checkUpdate": _ = CheckAsync(true); break;
-                case "game.queryStatus": PushStatus(); break;
+                case "game.queryStatus": PushStatus(); PushExpansion(); break;
+                case "expansion.list": PushExpansion(); break;
+                case "expansion.select": _ = SelectExpansionAsync(Text(payload,"id")); break;
+                case "expansion.open": OpenFolder(Directory.CreateDirectory(Path.Combine(paths.InstallDir,"expansions")).FullName); break;
                 case "game.download": _ = UpdateAsync(false); break;
                 case "game.resume": _ = UpdateAsync(lastVerify, lastTargetTag, true); break;
                 case "game.pause": Stop(true); break;
@@ -739,6 +744,7 @@ namespace Tower.Launcher
         /// </summary>
         async Task UpdateAsync(bool verify, string? targetTag = null, bool resume = false)
         {
+            if (combining != "") { Toast("请等待拓展包生成完成", "warn"); return; }
             if (running != null) return;
             if (launching || LocalAssetPreparationBusy()) { Toast("正在启动游戏或生成本地资源，完成后再更新", "warn"); return; }
             var kind = IsInstalled(InstallState.Load(paths.InstallDir)) ? "update" : "install";
@@ -936,9 +942,16 @@ namespace Tower.Launcher
         bool lobbyConnecting;
         string? queuedLobbyQuery;
         int lobbyGeneration;
-        string LobbyFile => Path.Combine(paths.InstallDir, "tower-lobby.json");
+        string LobbyDir => string.IsNullOrEmpty(settings.ExpansionId) ? paths.InstallDir : Expansion.Folder(paths.InstallDir,settings.ExpansionId);
+        string LobbyFile => Path.Combine(LobbyDir, "tower-lobby.json");
         string LobbyVersion()
         {
+            if (!string.IsNullOrEmpty(settings.ExpansionId)) {
+                try { return Expansion.NetworkVersion(paths.InstallDir,settings.ExpansionId); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+                    throw new InvalidOperationException("拓展包联机文件缺失或无法读取，请重新生成。",e);
+                }
+            }
             var state = InstallState.Load(paths.InstallDir);
             if (state == null) return "dev";
             return state.DisplayVersion.Length > 0 ? state.DisplayVersion : "v" + state.Version;
@@ -1002,7 +1015,7 @@ namespace Tower.Launcher
             string name, code;
             try { using var doc = JsonDocument.Parse(File.ReadAllText(LobbyFile)); name = Text(doc.RootElement, "name"); code = LobbyLaunch.NormalizeRoomCode(Text(doc.RootElement, "code")) ?? ""; }
             catch (Exception e) when (e is JsonException || e is IOException) { return null; }
-            var statusFile = Path.Combine(paths.InstallDir, "tower-lobby-status.txt");
+            var statusFile = Path.Combine(LobbyDir, "tower-lobby-status.txt");
             var line = File.Exists(statusFile) && File.GetLastWriteTimeUtc(statusFile) >= File.GetLastWriteTimeUtc(LobbyFile) ? File.ReadAllText(statusFile).Trim() : "";
             var space = line.IndexOf(' ');
             var state = space > 0 ? line.Substring(0, space) : line;
@@ -1046,7 +1059,7 @@ namespace Tower.Launcher
                 if (!UseSeamlessPassword(seamlessPassword)) return false;
                 var room = new Dictionary<string, object> { ["name"] = name, ["code"] = LobbyLaunch.NewRoomCode(), ["max"] = max, ["locked"] = locked, ["salt"] = salt, ["password"] = locked ? "" : seamlessPassword, ["version"] = LobbyVersion(), ["password_sha256"] = LobbyLaunch.Fingerprint(seamlessPassword) };
                 File.WriteAllText(LobbyFile, JsonSerializer.Serialize(room), new UTF8Encoding(false));
-                var statusFile = Path.Combine(paths.InstallDir, "tower-lobby-status.txt");
+                var statusFile = Path.Combine(LobbyDir, "tower-lobby-status.txt");
                 if (File.Exists(statusFile)) File.Delete(statusFile);
                 Log.Write($"大厅开房：{name}，{max} 人，{(locked ? "私密" : "公开")}");
                 form.Post("lobby", "launching", new { });
@@ -1130,6 +1143,7 @@ namespace Tower.Launcher
         /// </summary>
         bool CanPrepareLaunch()
         {
+            if (combining != "") { Toast("请等待拓展包生成完成", "warn"); return false; }
             var workerRunning = false;
             if (launchWorker.HasValue) {
                 try {
@@ -1158,15 +1172,76 @@ namespace Tower.Launcher
                 done = p.Done, total = p.Total, percent = p.Percent, elapsed = p.Seconds, active = !p.Terminal });
         }
 
+        string combining = "";
+        string packStep = "";
+        void PushExpansion() => form.Post("expansion","state",new {
+            active = settings.ExpansionId,
+            combining,
+            packStep,
+            buildable = Expansion.Ids.Where(id => Expansion.CanCombine(paths.InstallDir,id)).ToArray(),
+            ready = Expansion.Ids.Where(id => Expansion.Ready(paths.InstallDir,id)).ToArray()
+        });
+
+        async Task SelectExpansionAsync(string id)
+        {
+            if (combining != "" || launching || lobbyConnecting || running != null) { Toast("请等待启动或更新完成", "warn"); return; }
+            bool build = id != "" && !Expansion.Ready(paths.InstallDir,id);
+            if (build && !Expansion.CanCombine(paths.InstallDir,id)) { PushExpansion(); Toast("拓展包不完整，请先转换", "warn"); return; }
+            if (build && !CanPrepareLaunch()) return;
+            if (id != "" && id != settings.ExpansionId && MessageBox.Show(form,
+                LauncherLanguage.Pick("此包会加载本地脚本和 DLL。仅启用自己转换的可信文件。继续吗？","此包會載入本機腳本和 DLL。僅啟用自己轉換的可信檔案。繼續嗎？","This pack loads local scripts and DLLs. Only use trusted local conversions. Continue?"),
+                id,MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK) return;
+            if (build) {
+                combining = id;
+                packStep = "copy";
+                PushExpansion();
+                var logs = Path.Combine(paths.LaunchLogs,"combine-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+                try {
+                    var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
+                    var script = Path.Combine(paths.InstallDir,"extensions","Combine.ps1");
+                    var proc = LoggedLaunch.Start(exe,$"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Pack {id}",paths.InstallDir,logs);
+                    var reader = new LaunchLogReader(Path.Combine(logs,"stdout.log"));
+                    while (!proc.Completion.IsCompleted && !form.IsDisposed) {
+                        await Task.WhenAny(proc.Completion,Task.Delay(1000));
+                        foreach (var line in reader.Read()) {
+                            if (!line.StartsWith("PACK_STEP ",StringComparison.Ordinal) || form.IsDisposed) continue;
+                            packStep = line.Substring(10).Trim();
+                            PushExpansion();
+                        }
+                    }
+                    await proc.Completion;
+                    if (form.IsDisposed) return;
+                    if (proc.ExitCode != 0 || !Expansion.Ready(paths.InstallDir,id))
+                        throw new InvalidOperationException("请查看生成日志 " + logs);
+                } catch (Exception ex) {
+                    if (!form.IsDisposed) Toast("合并失败，保留原选择。" + ex.Message,"error",9000);
+                    return;
+                } finally {
+                    combining = "";
+                    packStep = "";
+                    if (!form.IsDisposed) PushExpansion();
+                }
+            }
+            settings.ExpansionId = id;
+            settings.ExpansionRoot = paths.InstallDir;
+            settings.Save(paths.SettingsFile);
+            PushExpansion();
+            Toast("已保存，下次启动游戏生效","success");
+        }
+
         async Task LaunchAsync(bool lobbyHost = false, Func<bool>? prepare = null)
         {
             if (!CanPrepareLaunch()) return;
+            var pack = settings.ExpansionId;
+            var expanded = !string.IsNullOrEmpty(pack);
+            if (expanded && !Expansion.Ready(paths.InstallDir,pack)) { Toast("拓展包缺失或不完整，请重新转换或切回基础版","error"); return; }
+            var launchDir = expanded ? Expansion.Folder(paths.InstallDir,pack) : paths.InstallDir;
             launching = true;
             var lifetime = new LaunchLifetime();
             launchProgress = new LaunchProgress(); PushLaunchProgress();
             try
             {
-            var script = Path.Combine(paths.InstallDir, "Start-Tower.ps1");
+            var script = Path.Combine(paths.InstallDir,"Start-Tower.ps1");
             if (!File.Exists(script)) { Toast("缺少 Start-Tower.ps1：请在设置 → 更新里「校验并修复文件」", "error", 6000); return; }
             var gameDir = GameDir() ?? FindGameDir() ?? ChooseGameDir(true);
             if (gameDir == null) return;
@@ -1193,15 +1268,17 @@ namespace Tower.Launcher
                 var mode = settings.Mode;
                 var logs = Path.Combine(paths.LaunchLogs, DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
                 Directory.CreateDirectory(logs);
-                var arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Mode {mode} -Network {settings.Network} -Loader {settings.Loader} -GameDir {Quote(gameDir)} -ErrorFile {Quote(errorFile)}";
+                var loader = expanded ? HostSettings.Me3 : settings.Loader;
+                var arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Mode {mode} -Network {settings.Network} -Loader {loader} -GameDir {Quote(gameDir)} -ErrorFile {Quote(errorFile)}";
+                if (expanded) arguments += $" -Expansion {pack} -ExpansionVersion {LobbyVersion()}";
                 Log.Write("开始游戏：" + arguments);
                 var output = new LaunchLogReader(Path.Combine(logs, "stdout.log"));
-                var nativeLog = new LaunchLogReader(Path.Combine(paths.InstallDir,
+                var nativeLog = new LaunchLogReader(Path.Combine(launchDir,
                     mode == HostSettings.Seamless ? "seamless-entry/" + NetworkProfile.Runtime(settings.Network) + "/tower-preview.log" : "tower-preview.log"), true);
                 var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-                var process = LoggedLaunch.Start(powershell, arguments, paths.InstallDir, logs);
+                var process = LoggedLaunch.Start(powershell, arguments, launchDir, logs);
                 launchWorker = (process.Id, process.StartTime.ToUniversalTime());
-                var localAssets = UsesLocalAssets();
+                var localAssets = !expanded && UsesLocalAssets();
                 launchProgress.Set(localAssets ? "checking" : "starting", localAssets ? "正在检查本地资源" : "正在启动加载器");
                 PushLaunchProgress();
                 var launchWaitTicks = localAssets ? 3600 : 120;

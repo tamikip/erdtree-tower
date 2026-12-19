@@ -1,0 +1,55 @@
+diff --git a/src/rewards.rs b/src/rewards.rs
+index 861fd34..f75311c 100644
+--- a/src/rewards.rs
++++ b/src/rewards.rs
+@@ -14,6 +14,7 @@ impl ItemKind {
+ pub struct Item {pub id:u32,pub name:&'static str,pub kind:ItemKind}
+ impl Item {
+     pub fn random_eligible(&self)->bool {
++        if self.kind==ItemKind::Weapon && crate::weapon_training::unclassified(self.id) {return false;}
+         crate::dlc::item_allowed(self.id)&&!capture_only(self.id)&&self.id!=(0x40000000|11019)&&!matches!(self.kind,ItemKind::Armor|ItemKind::Consumable)&&(self.kind!=ItemKind::Talisman||(!self.name.contains(['+','＋'])
+             &&!matches!(self.id&0x0fffffff,1100|2140|4060|6040|6060|6070|6080|6090)))
+     }
+diff --git a/src/weapon_training.rs b/src/weapon_training.rs
+index 8a4ba7d..f08534a 100644
+--- a/src/weapon_training.rs
++++ b/src/weapon_training.rs
+@@ -15,8 +15,10 @@ pub fn known(kind:u8)->bool {TYPES.iter().any(|&(id,_)|id==kind)}
+ static WEAPON_TYPES:std::sync::LazyLock<std::collections::HashMap<u32,u32>>=std::sync::LazyLock::new(||
+     include_str!("../scene-assets/weapon-types.tsv").lines().map(|line| {
+         let (id,raw)=line.split_once('\t').unwrap();
+-        (id.parse().unwrap(),param_kind(raw.parse().unwrap()).expect("unknown weapon parameter type"))
++        // Imported ammo and special items share the weapon table. Keep them unclassified.
++        (id.parse().unwrap(),param_kind(raw.parse().unwrap()).unwrap_or(0))
+     }).collect());
++pub fn unclassified(id:u32)->bool {WEAPON_TYPES.get(&id)==Some(&0)}
+ fn param_kind(raw:u16)->Option<u32> {Some(match raw {
+     1=>1,3=>2,5=>3,7=>4,9=>7,11=>8,13=>9,14=>10,15=>5,16=>6,
+     17=>14,19=>15,21=>11,23=>12,24=>13,25=>16,28=>17,29=>18,31=>19,
+@@ -135,7 +137,25 @@ mod type_name_tests {
+             let base=crate::affixes::base(item.id);
+             assert!(super::WEAPON_TYPES.contains_key(&base),"missing {} {}",item.id,item.name);
+         }
+-        for &kind in super::WEAPON_TYPES.values(){assert!(super::known(kind as u8));}
++        for (&id,&kind) in super::WEAPON_TYPES.iter(){
++            if kind==0 {
++                assert!(super::type_name(id).is_none());
++                assert!(!crate::rewards::lookup(id).is_some_and(|i|i.random_eligible()));
++            } else {assert!(super::known(kind as u8));}
++        }
++    }
++    #[test]
++    fn extension_only_types_never_receive_training_weight() {
++        for raw in [0,59,81,83,85,65535] {
++            assert_eq!(super::param_kind(raw),None);
++        }
++        for (&id,&kind) in super::WEAPON_TYPES.iter().filter(|(_,k)|**k==0) {
++            assert_eq!(super::kind(id),kind);
++            for &(k,_) in super::TYPES {
++                assert_eq!(super::Preference{kind:k,level:5}.weight(id),100);
++            }
++        }
++        assert_eq!(super::type_name(1000000),Some("短剑"));
+     }
+     #[test]
+     fn weapon_cards_name_their_weapon_type() {

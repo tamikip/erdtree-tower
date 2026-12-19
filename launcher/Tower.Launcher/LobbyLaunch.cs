@@ -28,7 +28,8 @@ namespace Tower.Launcher
         }
         public static string? JoinError(LobbyRoom room, string version)
         {
-            if (room.Version != version) return "房间版本不同，请与房主更新到同一版本";
+            if (room.Version != version) return version.StartsWith("146-") || room.Version.StartsWith("146-")
+                ? "拓展包组合或资源不同，请与房主使用相同组合和版本" : "房间版本不同，请与房主更新到同一版本";
             if (room.Max < 2 || room.Max > 6 || room.Players < 1) return "房间人数信息无效，请刷新列表";
             if (room.Players >= room.Max) return "房间已满，请选择其他队伍";
             if (room.Started) return "旅程已经开始，等房主回到大赐福后再加入";

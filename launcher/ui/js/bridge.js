@@ -32,6 +32,11 @@
 
   var bridge = {
     isWebView2: isWebView2,
+    expansion: {
+      list: function () { post('expansion', 'list'); },
+      select: function (id) { post('expansion', 'select', {id: id}); },
+      open: function () { post('expansion', 'open'); }
+    },
 
     /* ---- 窗口控制 ---- */
     window: {

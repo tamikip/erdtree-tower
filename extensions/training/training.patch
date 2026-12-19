@@ -1,0 +1,634 @@
+diff --git a/native/src/debug_menu.rs b/native/src/debug_menu.rs
+index 64dac9a..781f0af 100644
+--- a/native/src/debug_menu.rs
++++ b/native/src/debug_menu.rs
+@@ -145,7 +145,7 @@ pub fn toggle() {
+     crate::log(format!("DEBUG_MENU open={now}"));
+ }
+ /// 正在输入的文字框：让输入法的候选框开在它下面（中文输入见 hudhook 的 renderer/ime.rs）
+-fn ime_here(ui:&Ui) {
++pub(crate) fn ime_here(ui:&Ui) {
+     if ui.is_item_active() {let min=ui.item_rect_min();let max=ui.item_rect_max();hudhook::set_ime_position(min[0],max[1]);}
+ }
+ fn send(command:Command) {
+diff --git a/native/src/lib.rs b/native/src/lib.rs
+index f416484..c973dc0 100644
+--- a/native/src/lib.rs
++++ b/native/src/lib.rs
+@@ -81,6 +81,7 @@ mod scaling;
+ mod law;
+ mod embers;
+ mod debug_menu;
++mod training;
+ mod gesture_trace;
+ mod run_log;
+ mod run_clock;
+@@ -289,6 +290,7 @@ struct TowerPreview {
+     chat:chat::Panel,
+     diagnostics:diagnostics::Changes,
+     rewards: reward_ui::Panel,
++    training: training::Menu,
+     debug: debug_menu::Menu,
+     visible: bool,
+     map_preview: bool,
+@@ -518,6 +520,7 @@ impl TowerPreview {
+             chat:Default::default(),
+             diagnostics:Default::default(),
+             rewards: reward_ui::Panel::default(),
++            training: training::Menu::default(),
+             debug: Default::default(),
+             visible: true,
+             map_preview: false,
+@@ -709,7 +712,7 @@ impl ImguiRenderLoop for TowerPreview {
+                 &&options::pressed(ui,Hotkey::Map)&&map_preview_available(view) {
+                 if self.map_preview {self.map_preview=false;}
+                 else if view.room.is_none()&&!view.shared_event&&view.run.as_ref().is_some_and(|run|run.phase==Phase::Map&&!run.contract_pending()) {self.visible=!self.visible;}
+-                else {self.map_preview=true;}
++                else {self.map_preview=false;}
+                 if !self.map_preview {input::CAPTURE.store(input::capture_route(self.visible,runtime::PLAYER_READY.load(Ordering::Relaxed),view),Ordering::Relaxed);}
+             }
+         }
+@@ -816,21 +819,9 @@ impl ImguiRenderLoop for TowerPreview {
+                             format!("生命 {}/{}    专注 {}/{}", s.hp, s.max_hp, s.fp, s.max_fp)
+                         })
+                         .unwrap_or_default();
+-                    if run.contract.as_ref().is_some_and(|c|c.selection_pending()) {
+-                        if !view.ready {
+-                            draw_top_status_banner(ui,top_y,&view.status,1.0);
+-                            return;
+-                        }
++                    if view.ready {
+                         menu_input.show();
+-                        self.rewards.draw_contract(ui,run,view);
+-                    } else if run.contract_pending()||matches!(run.phase,Phase::Reward{..}) {
+-                        menu_input.show();
+-                        self.rewards.draw(ui,run,view);
+-                    }
+-                    else {
+-                        menu_input.show();
+-                        map_ui::draw(ui, run, view, &vitals);
+-                        if build_panel::open() {let rewards=&mut self.rewards;build_panel::draw(ui,run,view,&mut |icon|rewards.icon(icon));}
++                        self.training.draw(ui,run,view,&vitals);
+                     }
+                 }
+             }
+@@ -857,6 +848,7 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
+     }
+     let address = module.0 as usize;
+     std::thread::spawn(move || {
++        if std::env::var("ERDTREE_TOWER_TRAINING").as_deref()!=Ok("1") || std::env::var_os("ERDTREE_TOWER_SEAMLESS_ENTRY").is_some() {return;}
+         diagnostics::startup(address);
+         crash_trace::install(address,LOG_PATH.parent().map(std::path::Path::to_path_buf).unwrap_or_else(std::env::temp_dir));
+         crash_guard::install();
+@@ -864,6 +856,7 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
+         diagnostics::watchdog();
+         // 加载器在游戏启动阶段加载插件；稍等片刻再扫描并初始化导出 erdtree_tower_plugin_init 的插件 DLL
+         std::thread::spawn(||{std::thread::sleep(std::time::Duration::from_secs(20));plugins::loaded();plugin_host::init_loaded_plugins();});
++        log("TRAINING offline ECS");
+         if std::env::var("ERDTREE_TOWER_PREVIEW").as_deref() != Ok("1") {
+             log("Initialization stopped: launcher marker missing");
+             return;
+diff --git a/native/src/runtime.rs b/native/src/runtime.rs
+index 65cbda9..124c966 100644
+--- a/native/src/runtime.rs
++++ b/native/src/runtime.rs
+@@ -164,6 +164,7 @@ impl HostDeath {
+ 
+ #[derive(Clone, Copy, Debug)]
+ pub enum Action {
++    Training(super::training::Command),
+     Enter(usize),
+     KeepCurrency,
+     Camp(CampChoice),
+@@ -451,6 +452,7 @@ impl MaterialAward {
+     }
+ }
+ struct Runtime {
++    training:Option<(Run,Vec<super::enemies::Enemy>)>,
+     archery:super::shadow_archery::State,
+     suspension:super::suspension::Flow,
+     skip_target:Option<erdtree_tower::skip::Target>,
+@@ -608,6 +610,7 @@ fn fresh_runtime()->Runtime {
+         ember_practice: Default::default(),
+         bout: Default::default(),
+         pending: None,
++        training:None,
+         spawn_used: false,
+         dummy: None,
+         last_player_probe: None,
+@@ -783,6 +786,7 @@ fn prebattle_notice(state:&mut Runtime,message:impl Into<String>){
+     let mut message=message.into();
+     if let Some((travel,..))=&mut state.travel && let Some(run)=&state.view.run {
+         let names=travel.enemy_preview.get_or_insert_with(||{
++            if let Some((_,group))=&state.training{return super::enemies::preview_names(group);}
+             if state.party.is_none()&&!run.boss_test.is_some_and(|test|test.act==run.act)
+                 &&let Some(names)=super::debug_menu::preview_roster(){return names;}
+             super::enemies::preview_names(&super::enemies::node_roster(run,travel.node))
+@@ -2222,7 +2226,9 @@ fn tick_locked() {
+         super::log(format!("ENTRY_RECOVERY {message}"));report(&mut state,message);
+     }
+     if SKIP.swap(false,std::sync::atomic::Ordering::Relaxed) {
+-        let message=request_skip(&mut state);super::log(format!("SKIP requested: {message}"));report(&mut state,message);
++        if state.training.is_some()&&!game.warp_requested&&world.main_player.is_some(){
++            finish_training(&mut state,world,"训练结束");return;
++        }
+     }
+     if state.skip_target.is_some() {
+         match apply_skip(&mut state,world,game) {
+@@ -2658,7 +2664,8 @@ fn tick_locked() {
+             if travel.saw_arena {let _=super::travel::clear_switch();}
+             if !travel.saw_arena && travel.poll(started.elapsed(), false, false) == super::travel::Progress::Failed {
+                 state.travel = None;
+-                state.resume_combat=state.view.run.as_ref().and_then(|r|r.preparing_combat);
++                if let Some((base,_))=state.training.take(){state.view.run=Some(base);}
++                state.resume_combat=None;
+                 state.view.travelling = false;
+                 state.view.busy = false;
+                 report(&mut state, "传送超时，未生成敌人，路线没有推进。");
+@@ -2810,6 +2817,10 @@ fn tick_locked() {
+     }
+     let dead=player.chr_ins.modules.data.hp<=0||player.chr_ins.chr_flags1c5.death_flag();
+     if dead||game.warp_requested {state.combat_scene=None;}
++    if dead&&state.party.is_none()&&state.view.run.as_ref().is_some_and(|r|r.debug)&&state.hub.as_ref().is_some_and(|h|!h.active){
++        finish_training(&mut state,world,"训练失败，等待复活");
++        state.view.ready=false;state.command=None;return;
++    }
+     if dead&&state.party.is_none()&&state.hub.as_ref().is_some_and(|h|!h.active) {
+         let run=state.reward_wait.as_ref().map(|(_,run)|run)
+             .or_else(||state.pending.as_ref().filter(|p|!p.completed).map(|p|&p.next_run)).or(state.view.run.as_ref());
+@@ -2880,6 +2891,9 @@ fn tick_locked() {
+         state.view.room=Some(hub.view());state.hub=Some(hub);
+         match result {
+             Ok(Some(mut run))=>{
++                state.training=None;
++                run.contract=None;run.debug=true;run.preparing_combat=None;run.retry_node=None;
++                run.phase=Phase::Map;
+                 if run.preparing_combat.is_none()&&run.act==1&&run.visited.is_empty()&&run.completed_nodes==0 {
+                     if let Some(hub)=&state.hub {super::run_log::clear(&super::run_log::path(hub.owner));}
+                     // 新旅程：上一局留下的强化石作废
+@@ -2904,7 +2918,7 @@ fn tick_locked() {
+                 state.view.room=None;state.view.run=Some(run);state.identity=None;state.flasks=None;
+                 state.suspension=Default::default();super::suspension::notice("");
+                 state.view.busy=false;state.view.prompt=state.view.prompt.wrapping_add(1);
+-                report(&mut state,"旅程已开启，请选择路线。");
++                report(&mut state,"训练场");
+             },
+             Ok(None)=>{},
+             Err(error)=>{
+@@ -3276,6 +3290,7 @@ fn tick_locked() {
+                 state.view.travelling = false;
+                 if let Err(error) = request_spawn(&mut state, world, travel.node,travel.spirits) {
+                     cancel_precombat(&mut state.view);
++                    finish_training(&mut state,world,"训练未开始");
+                     state.view.busy = false;
+                     report(&mut state, error);
+                 }
+@@ -3284,6 +3299,7 @@ fn tick_locked() {
+                 let _=super::travel::clear_switch();
+                 state.travel = None;
+                 cancel_precombat(&mut state.view);
++                finish_training(&mut state,world,"训练未开始");
+                 state.view.travelling = false;
+                 state.view.busy = false;
+                 report(&mut state, "传送超时，未生成敌人，路线没有推进。");
+@@ -3430,6 +3446,10 @@ fn tick_locked() {
+             state.view.run.as_ref().filter(|r|r.story_index().is_ok()).map(|r|erdtree_tower::events::story_outcome(r,choice))
+         }else{None};
+         let result = match action {
++            Action::Training(c)=>{
++                if let Err(e)=train(&mut state,world,game,c){state.view.busy=false;report(&mut state,e);}
++                return;
++            }
+             Action::Enter(id) => {
+                 if state.party.is_some() {
+                     let run=state.view.run.clone().ok_or("旅程未加载".to_string());
+@@ -3561,6 +3581,10 @@ fn tick_locked() {
+         state.view.enemy_hp = enemy_hp;
+         return;
+     }
++    if state.training.is_some(){
++        finish_training(&mut state,world,if outcome==Outcome::Victory{"训练胜利"}else{"训练中断"});
++        return;
++    }
+     if outcome!=Outcome::Victory {state.skip_fight=None;}
+     if outcome==Outcome::Victory {
+         let host_entities=if party_mode&&!skipped {
+@@ -3649,6 +3673,52 @@ fn tick_locked() {
+ }
+ 
+ /// 调试菜单命令：改旅程的命令只在路线图界面、没有战斗与传送时执行；任何命令都会把旅程标记为调试旅程
++fn train(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan,c:super::training::Command)->Result<(),String>{
++    use super::{training::Command as C,debug_menu::Command as D};
++    if state.party.is_some()||super::seamless::active()||!solo_session()||game.event_world_type==EventWorldType::Remote||
++        !state.view.ready||state.travel.is_some()||state.training.is_some()||state.pending.is_some()||
++        !state.view.run.as_ref().is_some_and(|r|r.phase==Phase::Map){return Err("仅可在单机训练准备时操作".into());}
++    let cmd=match c{
++        C::Start(squad,act)=>{
++            let roster=squad.resolve(erdtree_tower::dlc::enemies_allowed())?;
++            if super::spirits::hold_warp(world){state.command=Some(Action::Training(c));return Ok(());}
++            debug_command(state,world,D::Heal)?;
++            let base=state.view.run.as_ref().unwrap().clone();
++            let (next,id)=super::training::prepare(&base,act)?;
++            state.training=Some((base,roster));
++            state.view.run=Some(next);
++            if let Err(e)=request_travel(state,world,game,id){
++                state.view.run=state.training.take().map(|t|t.0);
++                return Err(e);
++            }
++            return Ok(());
++        }
++        C::Toggle(e,on)=>D::Ember(e,on),
++        C::Give(id) if super::training::weapon(id)=>D::Item(id),
++        C::Give(_)=>return Err("武器不可用".into()),
++        C::Heal=>D::Heal,
++        C::Runes=>D::Runes(100000)
++    };
++    let message=debug_command(state,world,cmd)?;
++    state.view.busy=false;
++    report(state,message);
++    Ok(())
++}
++
++fn finish_training(state:&mut Runtime,world:&mut WorldChrMan,message:&str){
++    let Some((base,_))=state.training.take() else{return};
++    stop_map_combat(state,world);
++    state.pending=None;state.travel=None;state.combat_scene=None;state.reward_wait=None;
++    state.spawn_used=false;state.command=None;state.resume_combat=None;
++    state.boss_fight=Default::default();state.dual_fight=Default::default();
++    state.law_fight=Default::default();state.ember_fight=Default::default();
++    state.view.boss_affixes=None;state.view.boss_alert=None;state.view.boss_affix_list.clear();
++    state.view.law_clock=None;state.view.enemy_hp=None;state.view.busy=false;state.view.travelling=false;
++    record(&base);
++    state.view.run=Some(base);
++    report(state,message);
++}
++
+ fn debug_command(state:&mut Runtime,world:&mut WorldChrMan,command:super::debug_menu::Command)->Result<String,String> {
+     use super::debug_menu::Command;
+     if state.party.is_some()||!solo_session() {return Err("联机时不能使用调试功能".into());}
+@@ -3709,7 +3779,7 @@ fn debug_command(state:&mut Runtime,world:&mut WorldChrMan,command:super::debug_
+                 Command::Jump(id)=>{next.debug_jump(id)?;format!("已跳到第 {} 层的{}",next.nodes[id].layer+1,next.nodes[id].kind.label())},
+                 Command::Act(act)=>{next.debug_act(act)?;format!("已切换到第 {act} 幕起点")},
+                 Command::Oath(kind,level)=>{next.debug_oath(kind,level)?;format!("{} 设为 {}",kind.name(),["移除","I","II","III"][usize::from(level)])},
+-                Command::Ember(ember,held)=>{next.debug_ember(ember,held)?;format!("{}余烬「{}」",if held{"获得"}else{"移除"},ember.name())},
++                Command::Ember(ember,held)=>{if !held {next.ember_stacks.clear_ember(ember);if ember==erdtree_tower::embers::Ember::Battlemage{next.battlemage.clear();}}next.debug_ember(ember,held)?;format!("{}余烬「{}」",if held{"获得"}else{"移除"},ember.name())},
+                 Command::Law(law)=>{next.debug_law(law)?;format!("苦难律法改为 {} 分（{}）",law.score(),law.code())},
+                 _=>unreachable!(),
+             };
+@@ -5722,6 +5792,7 @@ fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirit
+         report(state,"等待房主敌人同步");return Ok(());
+     }
+     let mut roster = super::enemies::node_roster(run,id);
++    if let Some((_,group))=&state.training {roster=group.clone();}else
+     if state.party.is_none()&&!run.boss_test.is_some_and(|test|test.act==run.act) {if let Some(debug)=super::debug_menu::take_roster() {
+         super::log(format!("DEBUG_MENU roster override: {}",debug.iter().map(|e|e.name).collect::<Vec<_>>().join(",")));roster=debug;
+         // 斗蛐蛐实验：两只都按 Boss 角色处理，同时出场且保持红方、蓝方的顺序
+@@ -5749,7 +5820,7 @@ fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirit
+     vitals.fp = super::travel::combat_fp(run.class, vitals.fp, vitals.max_fp);
+     let description = roster.iter().map(|e| e.name).collect::<Vec<_>>().join("、");
+     state.pending = Some(Pending {
+-        entity_base:None,networked:state.party.is_some(),all_at_once:false,
++        entity_base:None,networked:state.party.is_some(),all_at_once:state.training.is_some(),
+         spirits,
+         foes: roster.into_iter().map(|spec| Foe { spec, fight: Encounter::default(), requested: None, entity_address: None, respawn: None,spawn_gap:Default::default(),grace:None,graced:false,spawn_protection:Default::default(),spawn_check:Default::default() }).collect(),
+         next_run, block: i32::from(player.current_block_id), completed: false, stall: None,godskin_pace:Default::default(),
+diff --git a/native/src/training.rs b/native/src/training.rs
+new file mode 100644
+index 0000000..b88035b
+--- /dev/null
++++ b/native/src/training.rs
+@@ -0,0 +1,334 @@
++use crate::{
++    enemies::{self, Enemy},
++    i18n,
++    runtime::{self, Action, View},
++};
++use erdtree_tower::{
++    NodeKind, Phase, Run, dlc,
++    embers::Ember,
++    rewards::{CATALOG, ItemKind},
++};
++use hudhook::imgui::{Condition, Ui};
++use std::sync::LazyLock;
++
++static GROUPS: LazyLock<Vec<Vec<Enemy>>> = LazyLock::new(|| {
++    enemies::debug_pool()
++        .iter()
++        .map(|e| vec![*e])
++        .chain(enemies::debug_encounters())
++        .filter(|g| {
++            g.len() <= 4
++                && g.iter().all(|e| !e.retired)
++                && enemies::boss_test_allowed(g, false, true).is_ok()
++        })
++        .collect()
++});
++
++#[derive(Default, Clone, Copy, Debug)]
++pub struct Squad([Option<usize>; 4]);
++impl Squad {
++    fn add(&mut self, id: usize) -> bool {
++        let Some(slot) = self.0.iter().position(Option::is_none) else {
++            return false;
++        };
++        let mut trial = *self;
++        trial.0[slot] = Some(id);
++        if trial.resolve(true).is_err() {
++            return false;
++        }
++        *self = trial;
++        true
++    }
++    pub fn resolve(self, dlc: bool) -> Result<Vec<Enemy>, String> {
++        let mut all = Vec::new();
++        for id in self.0.into_iter().flatten() {
++            let group = GROUPS.get(id).ok_or("无效敌人")?;
++            enemies::boss_test_allowed(group, false, dlc)?;
++            all.extend_from_slice(group);
++        }
++        if all.is_empty() || all.len() > 4 {
++            return Err("请选择 1 至 4 名敌人".into());
++        }
++        Ok(all)
++    }
++}
++pub fn prepare(base: &Run, act: u8) -> Result<(Run, usize), String> {
++    let mut next = base.clone();
++    next.contract = None;
++    next.debug_act(act)?;
++    let id = next
++        .nodes
++        .iter()
++        .position(|n| n.kind == NodeKind::Monster)
++        .ok_or("没有战斗节点")?;
++    next.debug_jump(id)?;
++    Ok((next, id))
++}
++pub fn weapon(id: u32) -> bool {
++    id != 180000
++        && dlc::item_allowed(id)
++        && CATALOG
++            .iter()
++            .any(|i| i.id == id && i.kind == ItemKind::Weapon)
++}
++#[derive(Clone, Copy, Debug)]
++pub enum Command {
++    Start(Squad, u8),
++    Give(u32),
++    Toggle(Ember, bool),
++    Heal,
++    Runes,
++}
++fn send(c: Command) {
++    runtime::submit(Action::Training(c));
++}
++#[derive(Default)]
++pub struct Menu {
++    tab: usize,
++    tier: usize,
++    search: [String; 3],
++    squad: Squad,
++    act: usize,
++    full: bool,
++    held_only: bool,
++}
++impl Menu {
++    pub fn draw(&mut self, ui: &Ui, run: &Run, view: &View, vitals: &str) {
++        let [w, h] = ui.io().display_size;
++        let f = ui.current_font_size();
++        let gold = [0.94, 0.80, 0.48, 1.0];
++        let width = (w * 0.90).min(f * 58.);
++        ui.window("训练场  /  TRAINING")
++            .position([(w - width) * 0.5, h * 0.12], Condition::Always)
++            .size([width, h * 0.80], Condition::Always)
++            .movable(false)
++            .resizable(false)
++            .collapsible(false)
++            .build(|| {
++                ui.text_colored(
++                    gold,
++                    format!(
++                        "{vitals}     余烬 {}     卢恩 {}",
++                        run.embers.len(),
++                        view.runes
++                    ),
++                );
++                ui.separator();
++                let left = ui.content_region_avail()[0] * 0.60;
++                ui.child_window("catalog").size([left, 0.]).build(|| {
++                    for (i, name) in ["敌人", "武器", "余烬"].iter().enumerate() {
++                        if i > 0 {
++                            ui.same_line();
++                        }
++                        if ui
++                            .selectable_config(*name)
++                            .selected(self.tab == i)
++                            .size([left * 0.28, f * 1.4])
++                            .build()
++                        {
++                            self.tab = i;
++                        }
++                    }
++                    ui.set_next_item_width(-1.);
++                    ui.input_text("##filter", &mut self.search[self.tab])
++                        .hint("搜索名称或编号")
++                        .build();
++                    crate::debug_menu::ime_here(ui);
++                    let q = self.search[self.tab].trim();
++                    if self.tab == 0 {
++                        ui.set_next_item_width(-1.);
++                        ui.combo_simple_string(
++                            "##tier",
++                            &mut self.tier,
++                            &["全部类型", "弱怪", "强敌", "精英", "Boss"],
++                        );
++                    } else if self.tab == 2 {
++                        ui.checkbox("仅显示已持有", &mut self.held_only);
++                    }
++                    ui.child_window(format!("list{}", self.tab))
++                        .size([0., 0.])
++                        .build(|| match self.tab {
++                            0 => {
++                                for (i, g) in GROUPS.iter().enumerate() {
++                                    let tier = enemies::debug_tier(&g[0]);
++                                    if self.tier != 0 && tier != self.tier
++                                        || g.iter().any(|e| e.dlc && !dlc::enemies_allowed())
++                                    {
++                                        continue;
++                                    }
++                                    if !q.is_empty()
++                                        && !g.iter().any(|e| {
++                                            i18n::matches(e.name, q)
++                                                || e.npc.to_string().contains(q)
++                                        })
++                                    {
++                                        continue;
++                                    }
++                                    let name = enemies::preview_names(g);
++                                    if ui.selectable(format!(
++                                        "+  {}   {name}##g{i}",
++                                        ["", "弱怪", "强敌", "精英", "Boss"][tier]
++                                    )) {
++                                        self.full = !self.squad.add(i);
++                                    }
++                                    if ui.is_item_hovered() {
++                                        ui.tooltip_text(format!("{name}   NPC {}", g[0].npc));
++                                    }
++                                }
++                            }
++                            1 => {
++                                for item in CATALOG.iter().filter(|i| {
++                                    i.kind == ItemKind::Weapon
++                                        && i.id != 180000
++                                        && dlc::item_allowed(i.id)
++                                }) {
++                                    if !q.is_empty()
++                                        && !i18n::matches(item.name, q)
++                                        && !item.id.to_string().contains(q)
++                                    {
++                                        continue;
++                                    }
++                                    if ui.selectable(format!(
++                                        "领取   {}##w{}",
++                                        i18n::t(item.name),
++                                        item.id
++                                    )) {
++                                        send(Command::Give(item.id));
++                                    }
++                                    if ui.is_item_hovered() {
++                                        ui.tooltip_text(format!("{}   {}", item.name, item.id));
++                                    }
++                                }
++                            }
++                            _ => {
++                                for e in Ember::ALL.into_iter().filter(|e| !e.retired()) {
++                                    let mut held = run.embers.contains(&e);
++                                    if self.held_only && !held
++                                        || !q.is_empty()
++                                            && !i18n::matches(e.name(), q)
++                                            && !e.index().to_string().contains(q)
++                                    {
++                                        continue;
++                                    }
++                                    if ui.checkbox(
++                                        format!("{}##e{}", i18n::t(e.name()), e.index()),
++                                        &mut held,
++                                    ) {
++                                        send(Command::Toggle(e, held));
++                                    }
++                                    if ui.is_item_hovered() {
++                                        ui.tooltip_text(e.effect());
++                                    }
++                                }
++                            }
++                        });
++                });
++                ui.same_line();
++                ui.child_window("lineup").size([0., 0.]).build(|| {
++                    let count = self
++                        .squad
++                        .resolve(dlc::enemies_allowed())
++                        .map_or(0, |v| v.len());
++                    ui.text_colored(gold, format!("挑战阵容   {count} / 4"));
++                    ui.same_line();
++                    if ui.small_button("清空") {
++                        self.squad = Squad::default();
++                        self.full = false;
++                    }
++                    ui.separator();
++                    for (i, slot) in self.squad.0.iter_mut().enumerate() {
++                        if let Some(id) = *slot {
++                            if ui.small_button(format!("移除##{i}")) {
++                                *slot = None;
++                                self.full = false;
++                            }
++                            ui.same_line();
++                            ui.text_wrapped(enemies::preview_names(&GROUPS[id]));
++                        } else {
++                            ui.text_disabled(format!("0{}   ----", i + 1));
++                        }
++                    }
++                    if self.full {
++                        ui.text_colored(gold, "阵容最多 4 人");
++                    }
++                    ui.set_next_item_width(-1.);
++                    ui.combo_simple_string("##act", &mut self.act, &["第一幕", "第二幕", "第三幕"]);
++                    if count > 0 && ui.button_with_size("开始训练", [-1., f * 1.9]) {
++                        send(Command::Start(self.squad, self.act as u8 + 1));
++                    }
++                    if ui.button_with_size("回满生命、专注与圣杯瓶", [-1., f * 1.5]) {
++                        send(Command::Heal);
++                    }
++                    if ui.button_with_size("卢恩 +100000", [-1., f * 1.5]) {
++                        send(Command::Runes);
++                    }
++                    ui.separator();
++                    ui.text_wrapped(&view.status);
++                });
++            });
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use erdtree_tower::Class;
++    #[test]
++    fn mixed_battle() {
++        let mut squad = Squad::default();
++        for tier in [1, 4] {
++            let i = GROUPS
++                .iter()
++                .position(|g| g.len() == 1 && enemies::debug_tier(&g[0]) == tier)
++                .unwrap();
++            assert!(squad.add(i));
++        }
++        assert_eq!(squad.resolve(true).unwrap().len(), 2);
++        assert!(!squad.add(usize::MAX));
++        let mut run = Run::new(123, Class::Samurai);
++        run.enable_contracts();
++        let (next, id) = prepare(&run, 2).unwrap();
++        assert!(next.available().contains(&id));
++        assert!(next.contract.is_none());
++        assert!(run.contract.is_some());
++    }
++    #[test]
++    fn roster_limits() {
++        let mut squad = Squad::default();
++        assert!(squad.resolve(false).is_err());
++        let field = GROUPS
++            .iter()
++            .position(|g| g.len() == 1 && !g[0].dlc)
++            .unwrap();
++        for _ in 0..4 {
++            assert!(squad.add(field));
++        }
++        assert!(!squad.add(field));
++        assert_eq!(squad.resolve(false).unwrap().len(), 4);
++        assert!(!squad.add(usize::MAX));
++        assert!(GROUPS.iter().flatten().all(|e| !e.retired));
++        for (i, g) in GROUPS.iter().enumerate() {
++            let mut s = Squad::default();
++            assert!(s.add(i));
++            assert_eq!(s.resolve(false).is_ok(), !g.iter().any(|e| e.dlc));
++            assert_eq!(s.resolve(true).unwrap().len(), g.len());
++        }
++    }
++    #[test]
++    fn repeat_and_loadout() {
++        let mut run = Run::new(17, Class::Samurai);
++        for e in Ember::ALL.into_iter().filter(|e| !e.retired()) {
++            run.debug_ember(e, true).unwrap();
++            run.debug_ember(e, false).unwrap();
++        }
++        run.debug_ember(Ember::Rise, true).unwrap();
++        for act in [1, 2, 3, 1] {
++            let (mut next, id) = prepare(&run, act).unwrap();
++            next.enter(id).unwrap();
++            assert!(next.embers.contains(&Ember::Rise));
++            assert_eq!(run.phase, Phase::Map);
++        }
++        assert!(prepare(&run, 4).is_err());
++        assert!(!weapon(180000));
++        assert!(CATALOG.iter().any(|i| weapon(i.id)));
++    }
++}

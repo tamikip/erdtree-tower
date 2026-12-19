@@ -301,7 +301,7 @@ fn equipped_weapon_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> 
     }
 }
 
-static SPECIAL: LazyLock<Vec<Vec<&'static str>>> = LazyLock::new(|| {
+pub(crate) static SPECIAL: LazyLock<Vec<Vec<&'static str>>> = LazyLock::new(|| {
     include_str!("../../scene-assets/weapon-trait-text.tsv")
         .lines()
         .map(|l| l.split('\t').collect())

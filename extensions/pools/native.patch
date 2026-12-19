@@ -1,0 +1,417 @@
+diff --git a/native/src/enemies.rs b/native/src/enemies.rs
+index 96721f8..defbf40 100644
+--- a/native/src/enemies.rs
++++ b/native/src/enemies.rs
+@@ -46,10 +46,14 @@ fn extended_flags_ready()->bool {
+ }
+ /// Boss 与精英版 Boss 的参数编号段（BossAssets.Npc）；DLC 怪物池的编号也在 950000000 之上，不能只比大小
+ pub fn boss_npc(npc:i32)->bool {(950000000..950100000).contains(&npc)}
++// 950000344/345 are reserved for the original duo.
++fn boss_index(e:&Enemy)->i32 {(e.npc-950000000)/2-i32::from(e.extended)}
++#[cfg(test)]
++fn expansion_boss_count()->usize {include_str!("../../scene-assets/expansion-encounters.tsv").lines().filter(|l|l.split('|').nth(2)==Some("boss")).count()}
+ /// 敌人的来源参数行（捕灵壶按它对应骨灰）：Boss / 精英版 Boss 取 boss-pool 第 5 列的原版参数行，怪池敌人就是自己的参数行
+ pub fn source_npc(spec:&Enemy)->i32 {
+     if !boss_npc(spec.npc) {return spec.npc;}
+-    let index=((spec.npc-950000000)/2) as u32;
++    let index=boss_index(spec) as u32;
+     include_str!("../../scene-assets/boss-pool.txt").lines().find_map(|line|{
+         let p:Vec<_>=line.split('|').collect();
+         (p.get(2)?.parse::<u32>().ok()?==index).then(||p.get(4)?.parse::<i32>().ok()).flatten()
+@@ -162,7 +166,7 @@ pub fn erte_text(id:i32)->bool {
+ pub fn bar_text(spec:&Enemy)->Option<i32> {
+     if spec.solo && ERTE.iter().any(|e|e.npc==spec.npc && e.model==spec.model) {return Some(ERTE_NAME_FIRST+spec.model);}
+     if spec.bar>0 {return Some(BOSS_NAME_FIRST+spec.bar as i32-1);}
+-    if boss_npc(spec.npc) {return Some(BOSS_NAME_FIRST+(spec.npc-950000000)/2);}
++    if boss_npc(spec.npc) {return Some(BOSS_NAME_FIRST+boss_index(spec));}
+     POOL_NAMES.iter().position(|n|*n==spec.name).map(|i|POOL_NAME_FIRST+i as i32)
+ }
+ pub fn bar_rank(spec:&Enemy)->u8 {if spec.bar>0 {0}else if boss_npc(spec.npc)||spec.kind==NodeKind::Boss {1}else if spec.kind==NodeKind::Elite {2}else{3}}
+@@ -193,6 +197,29 @@ fn field_pool()->impl Iterator<Item=Enemy> {
+ }
+ pub fn elite_combatant(e:&Enemy)->bool {e.kind==NodeKind::Elite&&!ordinary_strong(e)}
+ pub fn paced_combatant(e:&Enemy)->bool {e.kind==NodeKind::Elite}
++#[test]
++fn expansion_encounters_have_unique_party_slots_and_match_their_tiers() {
++    let mut slots=std::collections::HashSet::new();
++    for line in include_str!("../../scene-assets/expansion-encounters.tsv").lines() {
++        let p:Vec<_>=line.split('|').collect();
++        let npc:i32=p[1].parse().unwrap();
++        let e=POOLS.iter().chain(BOSSES.iter().map(|v|&v.1)).find(|e|e.npc==npc).unwrap();
++        assert!(e.extended&&!e.retired&&!e.solo);
++        assert_eq!((e.model,e.name),(p[0].parse().unwrap(),p[3]));
++        let copies=match p[2] {"weak"=>4,"elite"=>3,"boss"=>1,_=>panic!("unknown tier")};
++        assert_eq!(e.kind,match copies {4=>NodeKind::Monster,3=>NodeKind::Elite,_=>NodeKind::Boss});
++        for id in map_entities(&vec![*e;copies]).unwrap() {assert!(slots.insert(id)&&extended_slot(id).is_some());}
++        if copies==1 {
++            assert_eq!(bar_text(e),Some(BOSS_NAME_FIRST+e.bar as i32-1));
++            assert_eq!(boss_test_allowed(&[*e],true,false).is_ok(),!e.dlc);
++            for party in [false,true] {for dlc in [false,true] {
++                let found=boss_options(NodeKind::Boss,e.act,party,dlc).iter().any(|ids|boss_group(NodeKind::Boss,e.act,ids).contains(e));
++                assert_eq!(found,dlc||!e.dlc,"{}",e.name);
++            }}
++        }
++    }
++}
++
+ #[test]
+ fn revenant_stays_in_act_three_elites_and_act_one_bosses_exclude_cleanrot_and_revenant() {
+     assert!(POOLS.iter().any(|e|e.act==3&&e.model==4020&&e.kind==NodeKind::Elite&&!e.retired));
+@@ -493,9 +520,10 @@ fn elite_support_and_late_elites_obey_law_pacing() {
+ static BOSSES:LazyLock<Vec<(usize,Enemy)>>=LazyLock::new(||include_str!("../../scene-assets/boss-pool.txt").lines().map(|line| {
+     let p:Vec<_>=line.split('|').collect();let index=p[2].parse::<u32>().unwrap();
+     let flag=p.get(10).copied().unwrap_or("");
+-    assert!(matches!(flag,""|"solo"|"trial"|"party"),"Invalid boss pool flag");
+-    (p[1].parse().unwrap(),Enemy{name:p[7],model:p[3].parse().unwrap(),npc:950000000+index as i32*2,think:p[5].parse().unwrap(),act:p[0].parse().unwrap(),kind:NodeKind::Boss,
+-        retired:flag=="trial"||matches!(index,117|161|163),dlc:p[8].ends_with("_dlc"),solo:matches!(flag,"solo"|"trial"),appended:!flag.is_empty(),extended:false,bar:if p[9]=="1" {index+1}else{0}})
++    assert!(matches!(flag,""|"solo"|"trial"|"party"|"pool"),"Invalid boss pool flag");
++    let extended=flag=="pool";
++    (p[1].parse().unwrap(),Enemy{name:p[7],model:p[3].parse().unwrap(),npc:950000000+(index as i32+i32::from(extended))*2,think:p[5].parse().unwrap(),act:p[0].parse().unwrap(),kind:NodeKind::Boss,
++        retired:flag=="trial"||matches!(index,117|161|163),dlc:p[8].ends_with("_dlc"),solo:matches!(flag,"solo"|"trial"),appended:!flag.is_empty(),extended,bar:if p[9]=="1" {index+1}else{0}})
+ }).collect());
+ static MAP_ENTITIES:LazyLock<Vec<(Enemy,Vec<u32>)>>=LazyLock::new(||{
+     let mut variants=std::collections::BTreeMap::new();
+@@ -581,14 +609,13 @@ pub fn request_map_entity(entity:u32,enabled:bool)->Result<bool,String> {
+ const LEGACY_GARGOYLE_PREVIEW:&str="英雄石像鬼";
+ /// 测试用：扩充怪池之前的预览名（扩充的名字都追加在末尾）
+ #[cfg(test)]
+-fn legacy_previews()->&'static [&'static str] {
+-    let extended=PREVIEW_NAMES.iter().filter(|n|POOLS.iter().any(|e|e.extended&&e.name==**n)).count();
+-    &PREVIEW_NAMES[..PREVIEW_NAMES.len()-extended]
++fn legacy_previews()->Vec<&'static str> {
++    PREVIEW_NAMES.iter().copied().filter(|n|!POOLS.iter().chain(BOSSES.iter().map(|v|&v.1)).any(|e|e.extended&&e.name==*n)).collect()
+ }
+ #[test]
+ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
+     let extended:Vec<_>=POOLS.iter().filter(|e|e.extended).copied().collect();
+-    assert_eq!(extended.len(),145);
++    assert_eq!(extended.len(),145+include_str!("../../scene-assets/expansion-encounters.tsv").lines().count()-expansion_boss_count());
+     // 扩充的名字整组在预览名与血条名末尾，旧编号不变；超出 312 的预览名落在 9516000 段
+     let tail=&PREVIEW_NAMES[PREVIEW_NAMES.len()-extended.len()..];
+     assert_eq!(tail,&extended.iter().map(|e|e.name).collect::<Vec<_>>()[..]);
+@@ -604,7 +631,7 @@ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
+         assert_eq!(spec.extended,extended_slot(id).is_some(),"{} {id}",spec.name);
+     }}
+     for (spec,ids) in MAP_ENTITIES.iter().filter(|(e,_)|e.extended) {
+-        assert_eq!(ids.len(),if spec.kind==NodeKind::Monster {4}else{3},"{}",spec.name);
++        assert_eq!(ids.len(),if spec.kind==NodeKind::Boss {1}else if spec.kind==NodeKind::Monster {4}else{3},"{}",spec.name);
+         for &id in ids {
+             let (request,ready)=map_controls(id).unwrap();
+             assert!([request,ready].iter().all(|f|(45018000..45019000).contains(f)||(45027000..45027200).contains(f)));
+@@ -637,16 +664,16 @@ fn map_source_act(enemy:&Enemy)->u8 {
+     if enemy.kind==NodeKind::Elite&&(enemy.act==2&&SECOND_ACT_ELITES.contains(&(enemy.npc-1))||enemy.act==3&&enemy.npc==950000109) {1}else{enemy.act}
+ }
+ fn encounter_act(e:&Enemy)->u8 {
+-    match (e.npc-950000000)/2 {93|94|103=>1,28|30|32|37|111|114=>2,54|98|144|166|171=>3,_=>e.act}
++    match boss_index(e) {93|94|103=>1,28|30|32|37|111|114=>2,54|98|144|166|171=>3,_=>e.act}
+ }
+ fn elite_only(e:&Enemy)->bool {
+     static INDICES:LazyLock<std::collections::HashSet<i32>>=LazyLock::new(||include_str!("../../scene-assets/elite-only-bosses.txt").lines().map(|s|s.parse().expect("Invalid elite index")).collect());
+-    INDICES.contains(&((e.npc-950000000)/2))
++    INDICES.contains(&boss_index(e))
+ }
+ fn boss_eligible(kind:NodeKind,e:&Enemy)->bool {
+     !e.retired && match kind {
+         NodeKind::Elite=>elite_only(e),
+-        NodeKind::Boss=>matches!((e.npc-950000000)/2,16|34|39|47|51|55|56|94|96|98|100|103|111|114|140|141|143..=158|160|164..=168|171),
++        NodeKind::Boss=>e.extended||matches!(boss_index(e),16|34|39|47|51|55|56|94|96|98|100|103|111|114|140|141|143..=158|160|164..=168|171),
+         _=>false
+     }
+ }
+@@ -661,7 +688,7 @@ fn boss_roster_with_dlc(kind:NodeKind,seed:u64,ordinal:usize,act:u8,party:bool,d
+ }
+ fn boss_options(kind:NodeKind,act:u8,party:bool,dlc:bool)->Vec<Vec<usize>> {
+     let mut encounters=Vec::new();
+-    for (id,_) in BOSSES.iter().filter(|(id,e)|!e.retired&&!(party&&(e.solo||PARTY_UNSYNCED.contains(&e.name)))&&encounter_act(e)==act&&boss_eligible(kind,e)
++    for (id,_) in BOSSES.iter().filter(|(id,e)|!e.retired&&!(party&&(e.solo||e.extended&&!extended_flags_ready()||PARTY_UNSYNCED.contains(&e.name)))&&encounter_act(e)==act&&boss_eligible(kind,e)
+         &&(dlc||!BOSSES.iter().any(|(group,part)|group==id&&part.dlc))) {if !encounters.contains(id){encounters.push(*id);}}
+     // 第三幕「双王共命」：每个双王组合是第三幕 Boss 战的一个选项，与每个单只 Boss 机会相同；组合里的 Boss 不再单独出现（机制见 dual_bosses.rs）
+     let mut options:Vec<Vec<usize>>=Vec::new();
+@@ -782,7 +809,7 @@ pub fn boss_test_allowed(group:&[Enemy],party:bool,dlc:bool)->Result<(),String>
+     if group.is_empty(){return Err("Boss 组合为空".into());}
+     if !party&&party_only_group(group){return Err("该双 Boss 组合仅限联机".into());}
+     if group.iter().any(|e|e.dlc&&!dlc){return Err("需要启用 DLC 敌人资源".into());}
+-    if party&&(group.iter().any(|e|e.solo||matches!(e.npc,950000152|950000154))||map_entities(&group).is_err()) {
++    if party&&(group.iter().any(|e|e.solo||e.extended&&!extended_flags_ready()||matches!(e.npc,950000152|950000154))||map_entities(&group).is_err()) {
+         return Err("该组合缺少联机预置槽位，仅限单人测试".into());
+     }
+     Ok(())
+@@ -1028,7 +1055,7 @@ mod tests {
+         for (_,boss) in super::BOSSES.iter() {
+             let text=super::bar_text(boss).unwrap();assert!((super::BOSS_NAME_FIRST..super::BOSS_NAME_FIRST+super::boss_name_count() as i32).contains(&text));
+             if boss.bar>0 {assert_eq!(text,super::BOSS_NAME_FIRST+boss.bar as i32-1);assert_eq!(super::bar_rank(boss),0);}
+-            let elite=super::Enemy{npc:boss.npc+1,kind:NodeKind::Elite,bar:0,..*boss};assert_eq!(super::bar_text(&elite),Some(super::BOSS_NAME_FIRST+(boss.npc-950000000)/2));
++            let elite=super::Enemy{npc:boss.npc+1,kind:NodeKind::Elite,bar:0,..*boss};assert_eq!(super::bar_text(&elite),Some(super::BOSS_NAME_FIRST+super::boss_index(boss)));
+         }
+         assert!(super::BOSS_NAME_FIRST+(super::boss_name_count() as i32)<=super::POOL_NAME_FIRST);
+     }
+@@ -1295,7 +1322,7 @@ mod tests {
+     #[test]
+     fn appended_bosses_have_party_slots_and_reach_boss_rosters() {
+         let trial:Vec<_>=BOSSES.iter().filter(|(_,e)|e.appended).collect();
+-        assert_eq!(trial.len(),32);
++        assert_eq!(trial.len(),32+expansion_boss_count());
+         assert!(trial.iter().all(|(_,e)|!e.solo&&e.bar>0));
+         assert_eq!(trial.iter().filter(|(_,e)|e.retired).map(|(_,e)|e.name).collect::<Vec<_>>(),["黑夜骑兵","提比亚的唤声船"]);
+         let mut seen=std::collections::HashSet::new();
+@@ -1322,7 +1349,7 @@ mod tests {
+             println!("PARTY_SLOT={}|{}|{}|{}|{}|{}",spec.act,spec.npc,spec.model,spec.think,slot,id);
+         }}
+         assert_eq!(MAP_ENTITIES.iter().filter(|(e,_)|!e.extended).map(|(_,ids)|ids.len()).sum::<usize>(),867);
+-        assert_eq!(MAP_ENTITIES.iter().filter(|(e,_)|e.extended).map(|(_,ids)|ids.len()).sum::<usize>(),540);
++        assert_eq!(MAP_ENTITIES.iter().filter(|(e,_)|e.extended).map(|(_,ids)|ids.len()).sum::<usize>(),include_str!("../../scene-assets/party-pool-slots.tsv").lines().count());
+     }
+     #[test]
+     fn difficult_field_elites_follow_the_same_room_counts() {
+@@ -1455,8 +1482,8 @@ mod tests {
+     }
+     #[test]
+     fn eligible_encounters_are_reachable_as_boss_and_elite() {
+-        assert_eq!(BOSSES.len(),172);
+-        assert_eq!(BOSSES.iter().map(|(id,_)|*id).collect::<std::collections::HashSet<_>>().len(),137);
++        assert_eq!(BOSSES.len(),172+expansion_boss_count());
++        assert_eq!(BOSSES.iter().map(|(id,_)|*id).collect::<std::collections::HashSet<_>>().len(),137+expansion_boss_count());
+         for act in 1..=3 {
+             for kind in [NodeKind::Boss,NodeKind::Elite] {
+                 if act==1&&kind==NodeKind::Elite {continue;}
+@@ -1579,7 +1606,8 @@ mod tests {
+     }
+     #[test]
+     fn codex_matches_reachable_boss_rooms_in_both_modes() {
+-        for (dlc,counts) in [(false,[12,7,8]),(true,[13,10,16])] {
++        for (dlc,mut counts) in [(false,[12,7,8]),(true,[13,10,16])] {
++            for (_,e) in BOSSES.iter().filter(|(_,e)|e.extended&&(dlc||!e.dlc)) {counts[e.act as usize-1]+=1;}
+             let entries=codex_bosses(dlc);
+             assert_eq!(entries.len(),counts.iter().sum::<usize>());
+             for party in [false,true] {
+@@ -1602,10 +1630,10 @@ mod tests {
+             &[96,100,111,114,143,153,154,158,164,165],
+             &[98,144,145,146,147,148,149,150,151,152,155,156,157,160,166,171]];
+         for (i,list) in lists.iter().enumerate(){for dlc in [false,true]{for party in [false,true]{
+-            let expected:std::collections::BTreeSet<_>=list.iter().copied().filter(|&n|dlc||!BOSSES[n as usize].1.dlc).collect();
++            let expected:std::collections::BTreeSet<_>=list.iter().copied().chain(BOSSES.iter().enumerate().filter(|(_,(_,e))|e.extended&&e.act==i as u8+1).map(|(n,_)|n as i32)).filter(|&n|dlc||!BOSSES[n as usize].1.dlc).collect();
+             let found=(0..expected.len()).map(|n|{
+                 let group=boss_roster_with_dlc(NodeKind::Boss,19,n,(i+1) as u8,party,dlc);
+-                map_entities(&group).unwrap();if group.len()==2 {assert_eq!(group,godskin_duo());171}else{(group[0].npc-950000000)/2}
++                map_entities(&group).unwrap();if group.len()==2 {assert_eq!(group,godskin_duo());171}else{boss_index(&group[0])}
+             }).collect();
+             assert_eq!(expected,found);
+         }}}
+@@ -1792,14 +1820,16 @@ mod tests {
+ }
+ 
+ #[test]
+-fn erte_is_debug_only_and_preserves_all_regular_encounters() {
++fn erte_debug_parameters_never_enter_regular_encounters() {
+     let mut models=ERTE.iter().map(|e|e.model).collect::<Vec<_>>();
+     models.sort_unstable();
+     assert_eq!(models,[4901,7500,7511,7520,7521,7530,7561,7580,7600,7610,7620,7650,7651,7660,8132]);
+     for e in ERTE.iter() {
+         assert!(e.solo && e.think>1 && e.npc/10000==e.model);
+-        assert!(!POOLS.iter().chain(BOSSES.iter().map(|v|&v.1)).any(|o|o.model==e.model));
+-        assert!(!debug_encounters().iter().flatten().any(|o|o.model==e.model));
++        for o in POOLS.iter().chain(BOSSES.iter().map(|v|&v.1)).filter(|o|o.model==e.model) {
++            assert!(o.extended&&!o.solo&&o.npc!=e.npc&&matches!(o.model,7650|7651|7561|7580|7600|7610));
++        }
++        assert!(!debug_encounters().iter().flatten().any(|o|o.npc==e.npc));
+         assert!(boss_test_allowed(&[*e],true,true).is_err());
+         let name=bar_text(e).unwrap();
+         assert_eq!(name,ERTE_NAME_FIRST+e.model);
+diff --git a/native/src/native_shop.rs b/native/src/native_shop.rs
+index c26416c..7c92104 100644
+--- a/native/src/native_shop.rs
++++ b/native/src/native_shop.rs
+@@ -8,6 +8,11 @@ pub const GOODS: u32 = 9500000;
+ pub const STOCK_COUNT: u32 = erdtree_tower::merchant::BASE_STOCK as u32;
+ fn base_stock(class:erdtree_tower::Class)->usize {STOCK_COUNT as usize-usize::from(class==erdtree_tower::Class::Confessor)}
+ pub const MAX_STOCK:u32=erdtree_tower::merchant::MAX_STOCK as u32;
++#[cfg(test)]
++fn expansion_item(id:u32)->bool {
++    // The 6346d07 reward catalog is an unchanged prefix. Imported rows may lack variants.
++    erdtree_tower::rewards::CATALOG.iter().skip(1779).any(|i|i.id==id)
++}
+ #[test]
+ fn deadeye_weapon_bells_are_mostly_ranged() {
+     let ranged=|s:&Stock|(40..=44).contains(&(erdtree_tower::affixes::base(s.id as u32)/1_000_000));
+@@ -292,7 +297,7 @@ fn new_shop_sells_affixed_equipment_and_legacy_stock_is_preserved() {
+         let items=stock(&run);assert_eq!(items,stock(&run));
+         for item in items.iter().filter(|i|i.quantity==1&&matches!(i.kind,0|1)) {
+             let id=if item.kind==1{0x10000000|item.id as u32}else{item.id as u32};
+-            assert!(erdtree_tower::affixes::tier(id).is_some());
++            assert!(erdtree_tower::affixes::tier(id).is_some()||(expansion_item(id)&&erdtree_tower::affixes::roll(&run,id,0,true)==Some(id)),"item {id}");
+         }
+         run.affix_equipment=false;
+         assert!(stock(&run).iter().filter(|i|i.kind==0).all(|i|i.id<100000000));
+@@ -427,6 +432,13 @@ fn extras(group:&str)->Vec<Stock> {
+         (p[0]==group).then(||Stock{kind:p[1].parse().unwrap(),id:p[2].parse().unwrap(),price:p[3].parse().unwrap(),quantity:p[4].parse().unwrap()})
+     }).filter(|item|(group!="food"||!withdrawn(item))&&offered(item)).collect()
+ }
++fn ammo(group:&str,defaults:&[i32])->Vec<i32> {
++    defaults.iter().copied().chain(extras(group).into_iter().map(|s|s.id)).collect()
++}
++fn has_great_arrow(stock:&[Stock])->bool {
++    let ids=ammo("greatarrow",&[51000000]);
++    stock.iter().any(|s|s.kind==0&&ids.contains(&s.id))
++}
+ const NO_SKILL_STOCK:Stock=Stock{kind:4,id:super::random_ashes::NO_SKILL,price:1000,quantity:1};
+ fn is_no_skill(item:&Stock)->bool {(item.kind,item.id)==(NO_SKILL_STOCK.kind,NO_SKILL_STOCK.id)}
+ fn restore_no_skill_stock(stock:&mut Vec<Stock>) {
+@@ -498,14 +510,14 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
+         result.extend(select(pool,1,run.seed ^ 0x8000cafe,visit));
+     }
+     result.push(Stock{kind:0,id:50000000,price:20,quantity:-1});
+-    let arrows=[50010000,50090000,50100000,50200000];
++    let arrows=ammo("arrow",&[50010000,50090000,50100000,50200000]);
+     let arrow=arrows[hash(run.reward_seed() ^ visit as u64 ^ 0xa440) as usize%arrows.len()];
+     result.push(Stock{kind:0,id:arrow,price:60,quantity:-1});
+     // 苔药只保留中毒与腐败；原肝脏干栏位继续出售弩箭。
+     result.extend(extras("resistance").into_iter().filter(|item|!withdrawn(item)));
+     let pick=|pool:&[i32],salt:u64|pool[hash(run.reward_seed()^visit as u64^salt) as usize%pool.len()];
+     result.push(Stock{kind:0,id:52000000,price:20,quantity:-1});
+-    result.push(Stock{kind:0,id:pick(&SPECIAL_BOLTS,0xb017),price:60,quantity:-1});
++    result.push(Stock{kind:0,id:pick(&ammo("bolt",&SPECIAL_BOLTS),0xb017),price:60,quantity:-1});
+     result.push(Stock{kind:0,id:53000000,price:100,quantity:-1});
+     result.push(Stock{kind:0,id:pick(&SPECIAL_GREATBOLTS,0x6b17),price:200,quantity:-1});
+     let pick_arrow=|pool:&[(u32,&str,&str)],salt:u64|{let pool:Vec<i32>=pool.iter().filter(|a|erdtree_tower::dlc::item_allowed(a.0)).map(|a|a.0 as i32).collect();pool[hash(run.reward_seed()^visit as u64^salt) as usize%pool.len()]};
+@@ -553,7 +565,9 @@ fn additional_stock(run:&Run,visit:usize,existing:&[Stock])->Vec<Stock> {
+     let seed=run.reward_seed()^(visit as u64).wrapping_mul(7919)^0x73686f70;
+     let ember=run.ember_rewards.then(||embers::offer_by_quality(seed,&run.embers,embers::carries_spirit(run),embers::carries_catalyst(run),
+         Some(run.class),embers::odds(erdtree_tower::affixes::quality_odds(run)))).flatten();
+-    let mut rows=vec![Stock{kind:0,id:51000000,price:100,quantity:-1},
++    let arrows=ammo("greatarrow",&[51000000]);
++    let arrow=arrows[hash(seed^0x6a78) as usize%arrows.len()];
++    let mut rows=vec![Stock{kind:0,id:arrow,price:100,quantity:-1},
+         Stock{kind:3,id:(super::ember_notice::GOODS_BASE+ember.map_or(0,|e|e.index()) as u32) as i32,price:ember.map_or(0,|e|weapon_price(e.quality())),quantity:i16::from(ember.is_some())}];
+     let armor=CATALOG.iter().filter(|i|i.kind==ItemKind::Armor&&erdtree_tower::dlc::item_allowed(i.id)
+         &&!existing.iter().any(|s|s.kind==1&&erdtree_tower::affixes::base(0x10000000|s.id as u32)==i.id))
+@@ -677,7 +691,10 @@ fn shop_spells_receive_variants_and_keep_legacy_opt_out() {
+         let rows=stock(&run);
+         let spells:Vec<_>=rows.iter().filter(|s|is_spell(s)).collect();assert_eq!(spells.len(),6);
+         // HansFix 惜别泪滴（6990）没有法术词条变体
+-        for item in spells.iter().filter(|s|s.id!=6990) {assert!(erdtree_tower::spell_affixes::variant(0x40000000|item.id as u32).is_some());}
++        for item in spells.iter().filter(|s|s.id!=6990) {
++            let id=0x40000000|item.id as u32;
++            assert!(erdtree_tower::spell_affixes::variant(id).is_some()||(expansion_item(id)&&!erdtree_tower::spell_affixes::supported(id)),"spell {id}");
++        }
+         run.spell_affixes=false;
+         assert!(stock(&run).iter().filter(|s|is_spell(s)).all(|s|erdtree_tower::spell_affixes::variant(0x40000000|s.id as u32).is_none()));
+     }
+@@ -724,7 +741,7 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData)
+     };
+     restore_no_skill_stock(&mut stock);
+     if saved.is_some() {
+-        if stock.len()+5<=MAX_STOCK as usize&&!stock.iter().any(|i|i.kind==0&&i.id==51000000) {
++        if stock.len()+5<=MAX_STOCK as usize&&!has_great_arrow(&stock) {
+             let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
+             let mut added=additional_stock(run,visit,&stock);
+             affix_stock(run,visit,&mut added);
+@@ -1145,6 +1162,28 @@ pub fn add_blessings(run: &mut Run, indices: &[usize]) {
+ }
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn expansion_stock_reaches_existing_slots() {
++        use erdtree_tower::{Class,Run};
++        let ids=[(0,1520000),(0,14150000),(4,80600),(4,12500),(0,33290000),(0,34100000)];
++        let mut wanted:std::collections::HashSet<_>=ids.into_iter().filter(|(k,id)|
++            include_str!("../../scene-assets/shop-catalog.txt").lines().any(|l|l.starts_with(&format!("{k}|{id}|")))||
++            ["staff","seal"].iter().any(|g|super::extras(g).iter().any(|s|s.id==*id))).collect();
++        for group in ["arrow","greatarrow","bolt"] {wanted.extend(super::extras(group).iter().map(|s|(0,s.id)));}
++        assert!(!wanted.is_empty());
++        for seed in 0..5000 {
++            let run=Run::new(seed,if seed%2==0 {Class::Prophet}else{Class::Astrologer});
++            let rows=super::stock(&run);
++            assert_eq!(rows.iter().filter(|s|s.kind==0&&(51000000..52000000).contains(&s.id)).count(),1);
++            assert!(super::has_great_arrow(&rows));
++            for s in rows {
++                let id=if s.kind==0 {erdtree_tower::affixes::base(s.id as u32) as i32}else{s.id};
++                wanted.remove(&(s.kind,id));
++            }
++            if wanted.is_empty(){return;}
++        }
++        panic!("missing stock: {wanted:?}");
++    }
+     #[test]
+     fn no_skill_ash_is_fixed_stock_alongside_two_random_ashes() {
+         for class in erdtree_tower::Class::PLAYABLE {
+@@ -1198,11 +1237,11 @@ mod tests {
+             let bolts:Vec<_>=rows.iter().filter(|s|s.kind==0&&(52000000..54000000).contains(&s.id)).map(|s|(s.id,s.quantity,s.price)).collect();
+             assert_eq!(bolts.len(),4);
+             assert_eq!((bolts[0],bolts[2]),((52000000,-1,20),(53000000,-1,100)));
+-            assert!(super::SPECIAL_BOLTS.contains(&bolts[1].0)&&(bolts[1].1,bolts[1].2)==(-1,60));
++            assert!(super::ammo("bolt",&super::SPECIAL_BOLTS).contains(&bolts[1].0)&&(bolts[1].1,bolts[1].2)==(-1,60));
+             assert!(super::SPECIAL_GREATBOLTS.contains(&bolts[3].0)&&(bolts[3].1,bolts[3].2)==(-1,200));
+             seen.insert(bolts[1].0);seen.insert(bolts[3].0);
+         }}
+-        assert_eq!(seen.len(),6);
++        assert_eq!(seen.len(),6+super::extras("bolt").len());
+     }
+     use super::*;
+     #[test]
+@@ -1215,13 +1254,14 @@ mod tests {
+             // 死瞳额外的异常状态箭、特殊大箭另有测试
+             let deadeye_extra=|s:&Stock|class==erdtree_tower::Class::DeadEye&&erdtree_tower::rewards::DEADEYE_STATUS_ARROWS.iter().chain(erdtree_tower::rewards::DEADEYE_GREAT_ARROWS[1..].iter()).any(|a|a.0 as i32==s.id);
+             let arrows:Vec<_>=rows.iter().filter(|s|s.kind==0&&(50000000..52000000).contains(&s.id)&&!deadeye_extra(s)).collect();
+-            assert_eq!(arrows.len(),3);assert_eq!((arrows[2].id,arrows[2].quantity,arrows[2].price),(51000000,-1,100));
++            assert_eq!(arrows.len(),3);assert!(super::ammo("greatarrow",&[51000000]).contains(&arrows[2].id));
++            assert_eq!((arrows[2].quantity,arrows[2].price),(-1,100));
+             assert_eq!((arrows[0].id,arrows[0].quantity,arrows[0].price),(50000000,-1,20));
+-            assert!([50010000,50090000,50100000,50200000].contains(&arrows[1].id));
++            assert!(super::ammo("arrow",&[50010000,50090000,50100000,50200000]).contains(&arrows[1].id));
+             assert_eq!((arrows[1].quantity,arrows[1].price),(-1,60));
+             seen.insert(arrows[1].id);
+         }}
+-        assert_eq!(seen.len(),4);
++        assert_eq!(seen.len(),4+super::extras("arrow").len());
+     }
+     #[test]
+     fn spell_pricing_excludes_other_goods_and_discounts_after_rarity() {
+diff --git a/src/localization.rs b/src/localization.rs
+index 1a67289..f793a48 100644
+--- a/src/localization.rs
++++ b/src/localization.rs
+@@ -38,7 +38,13 @@ static TRADITIONAL_TABLES:LazyLock<[Convert;3]>=LazyLock::new(||[
+     Convert::new(include_str!("../localization/zh-TW/phrases.tsv")),
+     Convert::new(include_str!("../localization/zh-TW/variants.tsv")),
+ ]);
++static EXPANSION_NAMES:LazyLock<HashMap<&'static str,(&'static str,&'static str)>>=LazyLock::new(||
++    include_str!("../scene-assets/expansion-encounters.tsv").lines().map(|line|{
++        let mut p=line.split('|').skip(3);
++        (p.next().unwrap(),(p.next().unwrap(),p.next().unwrap()))
++    }).collect());
+ pub fn to_traditional(text:&str)->Cow<'_,str> {
++    if let Some(&(_,tw))=EXPANSION_NAMES.get(text) {return Cow::Borrowed(tw);}
+     if !cjk(text) {return Cow::Borrowed(text);}
+     let [st,phrases,variants]=&*TRADITIONAL_TABLES;
+     let converted=variants.apply(&phrases.apply(&st.apply(text)));
+@@ -103,6 +109,7 @@ static CATALOG:LazyLock<Catalog>=LazyLock::new(||{
+     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/runtime-en.json")).expect("Invalid runtime English catalog"));
+     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/native-en.json")).expect("Invalid native English catalog"));
+     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/debug-en.json")).expect("Invalid debug English catalog"));
++    exact.extend(EXPANSION_NAMES.iter().map(|(&zh,&(en,_))|(zh.into(),en.into())));
+     let mut patterns:Vec<_>=exact.iter().filter_map(|(source,target)|Pattern::new(source,target)).collect();
+     patterns.sort_by_key(|p|std::cmp::Reverse(p.weight));
+     let mut prefixes:HashMap<String,Vec<String>>=HashMap::new();
+diff --git a/src/rewards.rs b/src/rewards.rs
+index f75311c..870382c 100644
+--- a/src/rewards.rs
++++ b/src/rewards.rs
+@@ -659,13 +659,17 @@ mod tests {
+         }
+     }
+     #[test]
+-    fn every_pool_monster_maps_to_a_spirit_ash_except_the_chariot() {
++    fn every_base_pool_monster_maps_to_a_spirit_ash_except_the_chariot() {
+         let pools=include_str!("../scene-assets/enemy-pools.txt");
+         let mut missing=vec![];
+         for line in pools.lines() {
+             let p:Vec<_>=line.split('|').collect();
+             if p.get(5)==Some(&"retired")||p.get(6)==Some(&"retired") {continue;}
+             let model:i32=p[2].parse().unwrap();
++            if include_str!("../scene-assets/expansion-encounters.tsv").lines().any(|row|row.split('|').next().unwrap().parse::<i32>()==Ok(model)) {
++                assert_eq!(spirit_for_model(model),None,"unrelated spirit for expansion model {model}");
++                continue;
++            }
+             if spirit_for_model(model).is_none() {missing.push((model,p[4]));}
+         }
+         missing.sort();missing.dedup();

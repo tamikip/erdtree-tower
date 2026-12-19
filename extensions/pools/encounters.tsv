@@ -1,0 +1,28 @@
+# pack|act|tier|model|npc|think|base health|dlc|zh-CN|zh-TW|en
+erte|2|weak|7650|76500000|76500000|205|0|污秽尸体|污穢屍體|Dreg Corpse
+erte|2|elite|7651|76510000|76510000|610|0|大型污秽尸体|大型污穢屍體|Large Dreg Corpse
+erte|2|boss|7561|75610000|75600020|2210|0|平衡野兽·利布拉（深夜）|平衡野獸·利布拉（深夜）|Libra, Creature of Night (Everdark)
+erte|3|boss|7580|75802010|75800000|2800|0|黑夜王·赫奥斯托|黑夜王·赫奧斯托|Heolstor the Nightlord
+erte|3|boss|7600|76000010|76000000|2570|0|暗漂骑士·弗尔戈|暗漂騎士·弗爾戈|Fulghor, Champion of Nightglow
+erte|3|boss|7610|76100010|76109000|2450|0|污秽之王|污穢之王|Dreglord
+convergence|1|weak|7005|70051005|70001000|147|0|神秘猪人（盾）|神秘豬人（盾）|Mystic Pigman (Shield)
+convergence|1|weak|3655|36550000|36550000|167|0|异变守卫|異變守衛|Aberrant Guardian
+convergence|2|weak|3071|30711031|30711000|162|0|龙人士兵狱卒|龍人士兵獄卒|Dragonkin Jailer
+convergence|2|weak|4151|41510000|41500000|338|0|血焰咒蛙|血焰咒蛙|Bloodflame Basilisk
+convergence|3|weak|5652|56524002|56520000|147|1|恶火步兵|惡火步兵|Fell Flame Foot Soldier
+convergence|1|elite|4493|44930000|44900000|449|0|鲜血大壶|鮮血大壺|Bloody Living Jar
+convergence|2|elite|4342|43421110|43421200|650|0|囚笼头|囚籠頭|Cagehead
+convergence|2|elite|7101|71010050|71010001|1418|0|黄金树哨卫|黃金樹哨衛|Erdtree Sentry
+convergence|3|elite|7102|71020000|71020000|1418|0|腐败哨卫|腐敗哨衛|Rotten Sentry
+convergence|3|elite|3903|39030050|39010000|594|1|幽影神皮修士|幽影神皮修士|Scadu Godskin Monk
+convergence|3|elite|5841|58410050|58400000|512|1|神皮骑士（大锤）|神皮騎士（大槌）|Godskin Knight (Hammer)
+convergence|1|boss|2501|25010000|25010000|1209|0|“背叛熔炉者”斯卡德|「背叛熔爐者」斯卡德|Skarde, Crucible's Betrayer
+convergence|1|boss|3902|39020032|39020000|1500|0|腐败修士|腐敗修士|Rot Monk
+convergence|1|boss|4051|40510000|40510000|1450|0|“唤星领主”达克|「喚星領主」達克|Dakk, Starcaller Lord
+convergence|2|boss|3401|34010000|34010000|2478|0|“黑夜骑兵长官”西古尔|「黑夜騎兵長官」西古爾|Sigur, Night's Captain
+convergence|2|boss|3155|31550000|31550000|1750|0|“卡利亚典范”里斯|「卡利亞典範」里斯|Rhys, Carian Paragon
+convergence|2|boss|3920|39200000|39200000|1500|0|“冰之守卫”艾纳尔|「冰之守衛」艾納爾|Einar, Ice Guardian
+convergence|2|boss|5165|51650000|51650000|1500|1|“纯血骑士”康拉德|「純血騎士」康拉德|Konrad, Pureblood Knight
+convergence|3|boss|3911|39110000|39110000|3000|0|恶兵长官|惡兵長官|Vulgar Militia Chief
+convergence|3|boss|2105|21050000|21050000|2765|0|水银躯壳|水銀軀殼|Quicksilver Husk
+convergence|3|boss|3480|34800000|34800000|3500|0|“剥尸王”迪鲁|「剝屍王」迪魯|Dyru, Scavenger King

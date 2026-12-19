@@ -13,6 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Tower.Update/Tower.Update.csproj" />
+    <Compile Include="../Tower.Launcher/Expansion.cs" Link="Expansion.cs" />
     <Compile Include="../../distribution/AssetRestore/AssetPatch.cs" Link="AssetPatch.cs" />
     <Compile Include="../../distribution/AssetRestore/AssetLock.cs" Link="AssetLock.cs" />
     <Compile Include="../../distribution/AssetRestore/IconCodec.cs" Link="IconCodec.cs" />

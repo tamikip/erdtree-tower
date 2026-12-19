@@ -268,6 +268,7 @@ window.towerLauncherEnglish = {
   "选择游戏目录…": "Choose game folder…",
   "Mod 日志目录": "Mod log folder",
   "创意工坊": "Workshop",
+  "拓展包": "Packs",
   "工坊": "Mods",
   "详情": "Details",
   "主页 ↗": "Site ↗",
