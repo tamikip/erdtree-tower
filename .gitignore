@@ -48,3 +48,7 @@ scene-assets/dance/*.wav
 /scene-assets/menu/hi/01_common.tpf.dcx
 /scene-assets/locales/en-US/menu/hi/01_common.tpf.dcx
 /.atlas-backups/
+
+# Local mod conversions and optional v146 patch payloads
+/expansions/
+/extensions/local-v146/

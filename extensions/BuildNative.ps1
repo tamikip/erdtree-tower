@@ -64,7 +64,16 @@ if($Pack.Split('-') -contains 'convergence'){
 foreach($f in 'Cargo.toml','Cargo.lock','ProductInfo.props','native/Cargo.toml','native/Cargo.lock','native/build.rs'){
  Copy-Item -LiteralPath "$Main/$f" -Destination "$build/$f"
 }
+New-Item -ItemType Junction -Path "$build/scene-assets" -Target "$stage/scene-assets" | Out-Null
+# Snapshot the converted atlases before build.rs restores them.
+if(Test-Path -LiteralPath "$Main/distribution/atlas_parts.py" -PathType Leaf){
+ New-Item -ItemType Directory "$build/distribution" | Out-Null
+ Copy-Item -LiteralPath "$Main/distribution/atlas_parts.py" -Destination "$build/distribution/"
+ python "$build/distribution/atlas_parts.py" split
+ if($LASTEXITCODE){throw "Expansion atlas snapshot failed"}
+}
 if($CiRoot){
+ [IO.Directory]::Delete("$build/scene-assets")
  $sync=& "$PSScriptRoot/ci/Sync.ps1" -Prepared $build -Source $Main -Assets "$stage/scene-assets" -Cache $parent
  $project=$sync.Tree
  Write-Output "CI_INPUT_CHANGED=$($sync.Changed)"
@@ -75,7 +84,6 @@ if($CiRoot){
   New-Item -ItemType Junction -Path "$build/$d" -Target "$Main/$d" | Out-Null
  }
 }
-New-Item -ItemType Junction -Path "$build/scene-assets" -Target "$stage/scene-assets" | Out-Null
  if($Verify){
   cargo test --quiet --locked --release --manifest-path "$project/Cargo.toml" --target-dir $Target --lib -- --test-threads=4
   if($LASTEXITCODE){throw "Core tests failed: $Pack"}

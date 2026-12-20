@@ -21,8 +21,10 @@ if(!$Main){
 }
 if((Get-FileHash -LiteralPath "$Main/scene-assets/regulation.bin").Hash -ne 'D14E9E8B9A1D6D6CAE35B0172F308FA162773F0E749A486C7EF5E35B018D8105'){throw 'Expected main 6346d07'}
 $packs=@('shs','erte','convergence' | Where-Object {$_ -in $Pack.Split('-')})
+$inputs=$root
+if(Test-Path -LiteralPath "$root/.merge-inputs" -PathType Container){$inputs="$root/.merge-inputs"}
 foreach($id in $packs){
- if((Get-Content -LiteralPath "$root/$id/pack.id" -Raw) -cne $id){throw "Incomplete pack $id"}
+ if((Get-Content -LiteralPath "$inputs/$id/pack.id" -Raw) -cne $id){throw "Incomplete pack $id"}
 }
 $env:SFROOT=$Tools
 $env:PATH="$Game;$Tools/x64;"+$env:PATH
@@ -31,10 +33,10 @@ try {
 $stage=$final+'.partial-'+[guid]::NewGuid().ToString('N')
 $primary=$packs[0]
 $donors=@($packs | Select-Object -Skip 1)
-if($Pack -eq 'erte-convergence-shs' -and (Test-Path -LiteralPath "$root/erte-shs/pack.id") -and (Get-Content -LiteralPath "$root/erte-shs/pack.id" -Raw) -ceq 'erte-shs'){
+if($Pack -eq 'erte-convergence-shs' -and (Test-Path -LiteralPath "$inputs/erte-shs/pack.id") -and (Get-Content -LiteralPath "$inputs/erte-shs/pack.id" -Raw) -ceq 'erte-shs'){
  $primary='erte-shs';$donors=@('convergence')
 }
-$base="$root/$primary"
+$base="$inputs/$primary"
 Write-Host "Primary: $primary; output: $stage"
 Write-Output 'PACK_STEP copy'
 dotnet build "$PSScriptRoot/combine/Combine.csproj" -c Release --nologo
@@ -55,7 +57,7 @@ $profile=$profile -replace 'ER_TOWER_[A-Z]+\.sl2',"ER_TOWER_$($codes[$Pack]).sl2
 foreach($donor in $donors){
  Write-Output 'PACK_STEP params'
  $tool="$PSScriptRoot/combine/bin/Release/net10.0/Combine.dll"
- $argsList=@("$Main/scene-assets","$root/$donor/scene-assets","$stage/scene-assets",$Defs)
+ $argsList=@("$Main/scene-assets","$inputs/$donor/scene-assets","$stage/scene-assets",$Defs)
  dotnet $tool @argsList
  if($LASTEXITCODE){throw "Param merge failed: $donor"}
  Write-Output 'PACK_STEP icons'
@@ -63,19 +65,19 @@ foreach($donor in $donors){
  if($LASTEXITCODE){throw "Asset merge failed: $donor"}
 }
 # Recreate from the clean primary, including when copying a cached two-pack.
-& "$PSScriptRoot/WeaponArts.ps1" -Pack $Pack -Root $root -OutputFile "$stage/scene-assets/action/script/c0000.hks"
+& "$PSScriptRoot/WeaponArts.ps1" -Pack $Pack -Root $inputs -OutputFile "$stage/scene-assets/action/script/c0000.hks"
 if($Pack -like 'erte-convergence*'){
  Write-Output 'PACK_STEP routing'
  dotnet build "$PSScriptRoot/routing/Routing.csproj" -c Release --nologo
  if($LASTEXITCODE){throw 'Routing tool build failed'}
- dotnet "$PSScriptRoot/routing/bin/Release/net10.0/Routing.dll" $Main $root $stage $Defs
+ dotnet "$PSScriptRoot/routing/bin/Release/net10.0/Routing.dll" $Main $inputs $stage $Defs
  if($LASTEXITCODE){throw 'Weapon behavior verification failed'}
 }
 $rows=@(Get-Content -LiteralPath "$stage/changes.tsv" -Encoding utf8)
 $count=0
-foreach($id in $packs){$count+=@(Get-Content -LiteralPath "$root/$id/changes.tsv").Count}
+foreach($id in $packs){$count+=@(Get-Content -LiteralPath "$inputs/$id/changes.tsv").Count}
 $keys=@($rows | ForEach-Object {$c=$_.Split('|');($c[0] -replace 'sorcery|incantation','spell')+'|'+$c[1]} | Sort-Object -Unique)
 if($keys.Count -ne $count -or $rows.Count -ne $count){throw 'Reward count or ID conflict'}
 Write-Output 'PACK_STEP compile'
-& "$PSScriptRoot/Finish.ps1" $stage $Main $Game $Pack $final $Defs
+& "$PSScriptRoot/Finish.ps1" $stage $Main $Game $Pack $final $Defs -InputsRoot $inputs
 }finally{$build.Dispose()}

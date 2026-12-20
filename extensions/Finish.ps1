@@ -1,4 +1,4 @@
-param($stage,$Main,$Game,$Pack,$final,$Defs,$Source)
+param($stage,$Main,$Game,$Pack,$final,$Defs,$Source,$InputsRoot=(Split-Path $stage))
 $ErrorActionPreference='Stop'
 $target=Join-Path (Split-Path $stage) '.cargo-target'
 if($stage -notlike '*.partial-*'){throw 'Expected an unpublished stage'}
@@ -9,7 +9,7 @@ if($Pack -ne 'shs'){
  robocopy $out "$stage/scene-assets" /E /IS /IT /MOV /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
  if($LASTEXITCODE -ge 8){throw 'Copying pools failed'}
  if($Pack.Split('-') -contains 'erte'){
-  $donor=if($Pack -eq 'erte'){$Source}else{Join-Path (Split-Path $stage) 'erte/scene-assets'}
+  $donor=if($Pack -eq 'erte'){$Source}else{Join-Path $InputsRoot 'erte/scene-assets'}
   $supplies="$stage/.supplies"
   dotnet "$PSScriptRoot/pools/bin/Release/net10.0/Pools.dll" $Pack $stage "$Main/scene-assets" $donor $Defs $supplies supplies
   if($LASTEXITCODE){throw "Supply generation failed: $Pack"}
@@ -29,6 +29,10 @@ if($LASTEXITCODE -ge 8){throw 'Copying challenge switch failed'}
 & "$PSScriptRoot/InstallGoals.ps1" -Stage $stage -Pack $Pack
 & "$PSScriptRoot/BuildNative.ps1" $stage $Main $Pack
 Copy-Item -LiteralPath "$target/release/erdtree_tower_preview.dll" -Destination "$stage/erdtree_tower_preview_v146.dll"
+if(Test-Path "$PSScriptRoot/local-v146/$Pack/sha256.json"){
+ python -B -X utf8 "$PSScriptRoot/LocalV146.py" $Pack $stage
+ if($LASTEXITCODE){throw "v146 patch verification failed: $Pack"}
+}
 $transmog=Join-Path (Split-Path $PSScriptRoot) 'tower_transmog.dll'
 if((Get-FileHash -LiteralPath $transmog).Hash -ne '20877807518274BD8A3CDAE6748BC7E4C9405849591E46FD8AF30E401CE90DCB'){throw 'Unexpected v146 transmog engine'}
 Copy-Item -LiteralPath $transmog -Destination "$stage/tower_transmog.dll"
