@@ -245,7 +245,7 @@ enum HudCommand {
 struct HudSnapshot {
     active: bool,
     in_combat: bool,
-    deck: Vec<(String, u8, i32)>,
+    deck: Vec<(String, u8, i32, bool)>,
     selected: usize,
     phantom_name: Option<String>,
     phantom_left_secs: f32,
@@ -369,6 +369,7 @@ impl Manager {
         }
         if let Some(name) = added_last {
             self.selected = self.deck.len().saturating_sub(1);
+            self.sync_selected_possess_form();
             self.save_deck(run);
             self.set_toast(format!("✦ 窃影收录：「{name}」"));
             crate::log(format!("FOOL stole shadow card: {name} (deck={})", self.deck.len()));
@@ -389,8 +390,14 @@ impl Manager {
         self.ensure_deck(run);
         for cmd in take_cmds() {
             match cmd {
-                HudCommand::Cycle(delta) => self.cycle(delta),
-                HudCommand::Select(idx) if idx < self.deck.len() => self.selected = idx,
+                HudCommand::Cycle(delta) => {
+                    self.cycle(delta);
+                    self.sync_selected_possess_form();
+                }
+                HudCommand::Select(idx) if idx < self.deck.len() => {
+                    self.selected = idx;
+                    self.sync_selected_possess_form();
+                }
                 HudCommand::Summon => self.set_toast("仅可在战斗中唤出怪影替身"),
                 _ => {}
             }
@@ -408,6 +415,14 @@ impl Manager {
         }
         let len = self.deck.len() as isize;
         self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
+    }
+
+    fn sync_selected_possess_form(&self) {
+        if let Some(card) = self.deck.get(self.selected)
+            && let Some(form_idx) = crate::possess::form_index_by_model(card.model)
+        {
+            crate::possess::select_form_silent(form_idx);
+        }
     }
 
     pub fn tick_combat(
@@ -528,8 +543,14 @@ impl Manager {
         // 4. 处理 HUD / 快捷键指令
         for cmd in take_cmds() {
             match cmd {
-                HudCommand::Cycle(delta) => self.cycle(delta),
-                HudCommand::Select(idx) if idx < self.deck.len() => self.selected = idx,
+                HudCommand::Cycle(delta) => {
+                    self.cycle(delta);
+                    self.sync_selected_possess_form();
+                }
+                HudCommand::Select(idx) if idx < self.deck.len() => {
+                    self.selected = idx;
+                    self.sync_selected_possess_form();
+                }
                 HudCommand::Summon => self.try_summon(world, run.act, now),
                 _ => {}
             }
@@ -637,7 +658,14 @@ impl Manager {
             hud.deck = self
                 .deck
                 .iter()
-                .map(|c| (c.name.clone(), c.tier, c.fp_cost()))
+                .map(|c| {
+                    (
+                        c.name.clone(),
+                        c.tier,
+                        c.fp_cost(),
+                        crate::possess::form_index_by_model(c.model).is_some(),
+                    )
+                })
                 .collect();
             hud.selected = self.selected.min(self.deck.len().saturating_sub(1));
             hud.phantom_name = self.active.as_ref().map(|a| a.name.clone());
@@ -739,7 +767,7 @@ pub fn draw_hud(ui: &Ui, visible: bool) {
             .thickness(1.0 * s)
             .build();
 
-            let (ref name, tier, cost) = snap.deck[snap.selected];
+            let (ref name, tier, cost, can_possess) = snap.deck[snap.selected];
             let tier_color = match tier {
                 2 => [0.97, 0.82, 0.44, 1.0],
                 1 => [0.76, 0.68, 0.98, 1.0],
@@ -813,8 +841,12 @@ pub fn draw_hud(ui: &Ui, visible: bool) {
                 [0.64, 0.62, 0.58, 0.78]
             };
             ui.text_colored([0.78, 0.76, 0.70, 0.88], "[V] 切牌");
-            ui.same_line_with_spacing(0.0, 18.0 * s);
-            ui.text_colored(summon_col, format!("[B] 唤影 · {cost} FP"));
+            ui.same_line_with_spacing(0.0, 14.0 * s);
+            ui.text_colored(summon_col, format!("[B] 唤影 {cost}FP"));
+            if can_possess {
+                ui.same_line_with_spacing(0.0, 12.0 * s);
+                ui.text_colored([0.98, 0.84, 0.44, 0.98], "[N] 附身");
+            }
         });
 }
 

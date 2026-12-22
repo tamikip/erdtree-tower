@@ -508,8 +508,23 @@ impl Menu {
             if ui.button(format!("第 {act} 幕起点")) {send(Command::Act(act));}
         }
         ui.same_line();
-        let p_label=if crate::possess::active(){"解除熔炉骑士附身 [N]"}else{"附身熔炉骑士测试 [N]"};
+        let cur_form = crate::possess::selected_form();
+        let p_label = if crate::possess::active() {
+            format!("解除「{}」附身 [N]", cur_form.short_name)
+        } else {
+            format!("附身「{}」[N]", cur_form.short_name)
+        };
         if ui.button(p_label) {crate::possess::request_toggle();}
+        ui.text_colored([0.92, 0.80, 0.52, 0.95], "愚者附身形态（[ / ] 切换）：");
+        let cur_idx = crate::possess::selected_form_index();
+        for (i, form) in crate::possess::forms().iter().enumerate() {
+            if i > 0 { ui.same_line(); }
+            let mark = if i == cur_idx { "★ " } else { "" };
+            let dlc_tag = if form.dlc { "·DLC" } else { "" };
+            if ui.small_button(format!("{mark}{}{dlc_tag}##possess-form-{i}", form.short_name)) {
+                crate::possess::select_form(i, true);
+            }
+        }
         ui.separator();
         let mut free=free_route();
         if ui.checkbox("路线图可选任意房间",&mut free) {FREE_ROUTE.store(free,Ordering::Relaxed);}
