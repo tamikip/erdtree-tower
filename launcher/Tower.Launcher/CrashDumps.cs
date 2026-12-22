@@ -75,6 +75,38 @@ namespace Tower.Launcher
             return report;
         }
 
+        /// <summary>智能筛选待自动清理的转储：超过 200 MB 或超过 7 天的全部清理，其余小转储仅保留最近 1 个供反馈排查</summary>
+        public static Report SmartFilter(Report report, DateTime nowUtc, long maxSmallBytes = 200L << 20, int maxAgeDays = 7)
+        {
+            var result = new Report();
+            var cutoff = nowUtc.AddDays(-maxAgeDays);
+            var recentSmall = new List<(string path, long size, DateTime mtime)>();
+            foreach (var file in report.Files)
+            {
+                try
+                {
+                    var fi = new FileInfo(file);
+                    if (!fi.Exists) continue;
+                    if (fi.Length > maxSmallBytes || fi.LastWriteTimeUtc < cutoff)
+                    {
+                        result.Files.Add(file);
+                        result.Bytes += fi.Length;
+                    }
+                    else
+                    {
+                        recentSmall.Add((file, fi.Length, fi.LastWriteTimeUtc));
+                    }
+                }
+                catch (Exception) { }
+            }
+            foreach (var extra in recentSmall.OrderByDescending(x => x.mtime).Skip(1))
+            {
+                result.Files.Add(extra.path);
+                result.Bytes += extra.size;
+            }
+            return result;
+        }
+
         /// <summary>删除扫描到的转储，返回 (已删字节, 删不掉的数量)。正在写入的文件会被跳过</summary>
         public static (long freed, int failed) Clean(Report report)
         {

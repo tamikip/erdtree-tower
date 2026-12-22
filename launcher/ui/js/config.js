@@ -25,21 +25,20 @@ window.HOYO_CONFIG = {
     ],
   },
 
-  /* 右侧栏：网址用系统浏览器打开；action 交给宿主。short 是图标下方的小字，label 是悬停提示 */
+  /* 右侧栏：上段核心功能 + 下段社区外链；网址用系统浏览器打开，action 交给宿主 */
   social: [
-    { icon: 'social-qq', label: 'QQ 交流群', short: 'QQ群', panel:
+    { icon: 'social-lobby', label: '联机大厅', short: '大厅', group: 'tools', action: 'lobby' },
+    { icon: 'social-workshop', label: '创意工坊', short: '工坊', group: 'tools', action: 'workshop' },
+    { icon: 'social-wiki', label: 'Wiki 百科', short: '百科', group: 'tools', action: 'openWiki' },
+    { icon: 'social-history', label: '更新日志与历史', short: '更新', group: 'tools', action: 'releaseHistory' },
+    { icon: 'social-qq', label: 'QQ 交流群', short: 'QQ群', group: 'community', panel:
       '<p>黄金树爬塔玩家交流群</p>' +
       '<p style="user-select:text;font-size:20px;color:#fff">1 群：1127474860</p>' +
       '<p style="user-select:text;font-size:20px;color:#fff">2 群：996356584</p>' +
       '<p>选中群号后按 Ctrl+C 复制，在 QQ 中搜索群号加入。</p>' },
-    { icon: 'social-bilibili', label: '作者 B 站', short: 'B站', href: 'https://space.bilibili.com/472900263' },
-    { icon: 'social-afdian', label: '爱发电 · 支持作者', short: '爱发电', href: 'https://ifdian.net/a/tamikip' },
-    { icon: 'social-github', label: '项目主页', short: '主页', href: 'https://github.com/tamikip/erdtree-tower' },
-    { icon: 'social-lobby', label: '联机大厅', short: '大厅', action: 'lobby' },
-    { icon: 'social-workshop', label: '创意工坊', short: '工坊', action: 'workshop' },
-    { icon: 'social-expansion', label: '拓展包', short: '拓展包', action: 'expansion' },
-    { icon: 'social-wiki', label: 'Wiki 百科', short: '百科', action: 'openWiki' },
-    { icon: 'social-history', label: '更新日志与历史', short: '更新', action: 'releaseHistory' },
+    { icon: 'social-bilibili', label: '作者 B 站', short: 'B站', group: 'community', href: 'https://space.bilibili.com/472900263' },
+    { icon: 'social-afdian', label: '爱发电 · 支持作者', short: '爱发电', group: 'community', href: 'https://ifdian.net/a/tamikip' },
+    { icon: 'social-github', label: '项目主页', short: '主页', group: 'community', href: 'https://github.com/tamikip/erdtree-tower' },
   ],
 
   windowControls: ['settings', 'minimize', 'close'],
@@ -47,21 +46,21 @@ window.HOYO_CONFIG = {
   games: {
     tower: {
       name: '黄金树爬塔',
-      background: 'assets/img/tower-bg.webp',
-      /* 标题 logo（launcher/make_art.py 生成，2 倍分辨率铺满页面） */
-      titleOverlay: 'assets/img/tower-title.png',
-      /* 右侧骑士立绘（launcher/make_art.py 生成，透明背景） */
-      heroArt: 'assets/img/tower-knight.webp',
-      heroSlide: 0,   /* 点立绘弹出的职业介绍：轮播第 1 张（守誓骑士） */
+      background: 'assets/img/tower-bg-astral.webp',
+      /* 星夜主图已自带居中 ELDEN RING · 黄金树爬塔 标志与雕像，不再叠加旧标题与骑士立绘 */
+      titleOverlay: null,
+      heroArt: null,
+      heroSlide: 0,
       scrim: true,
       backgrounds: [
+        { name: '星夜', art: 'assets/img/tower-bg-astral.webp' },
         { name: '誓约', art: 'assets/img/tower-bg.webp' },
         { name: '职业', art: 'assets/img/tower-bg-classes.webp' },
       ],
       servers: [],
       pause: false,
-      accent: '#d8a848',
-      accentInk: '#1a1206',
+      accent: '#e6cf93',
+      accentInk: '#081022',
       chip: null,
       /* 点击轮播图弹出职业介绍（detail 与 native/src/class_ui.rs 的 ROLES 一致，tests/test_launcher_classes.py 检查） */
       carousel: [
@@ -80,9 +79,20 @@ window.HOYO_CONFIG = {
       ],
       /* 公告：宿主检查更新后换成最新版本的更新说明 */
       news: {
-        activity: [{ title: '六个职业、Boss 词条与苦难律法', date: '', href: 'https://github.com/tamikip/erdtree-tower' }],
-        notice: [{ title: '更新说明见发布页', date: '', href: 'https://github.com/tamikip/erdtree-tower/releases' }],
-        info: [{ title: '安装教程与常见问题', date: '', href: 'https://github.com/tamikip/erdtree-tower' }],
+        notice: [
+          { title: '查看最新版本说明与更新历史', date: '更新', action: 'releaseHistory' },
+          { title: '拓展包组合现已移至「设置 → 拓展包」', date: '提示', action: 'expansions' },
+        ],
+        activity: [
+          { title: '六大职业与专属机制 · 点击上方轮播查看详情', date: '职业', action: 'classDetail' },
+          { title: '随机词条装备 · Boss 词条 · 誓约与苦难律法', date: '玩法', action: 'openWiki' },
+          { title: '内置无缝联机与联机大厅 · 支持多人爬塔', date: '联机', action: 'lobby' },
+        ],
+        info: [
+          { title: '安装教程与使用说明', date: '指南', action: 'openGuide' },
+          { title: 'Wiki 百科 · 职业 / 词条 / 余烬图鉴', date: '百科', action: 'openWiki' },
+          { title: '地图卡档与常见问题一键排查', date: '修复', action: 'troubleshoot' },
+        ],
       },
       cta: { text: '安装', launchText: '开始游戏', hint: '模组会安装到启动器所在的文件夹' },
       installed: false,
@@ -95,12 +105,12 @@ window.HOYO_CONFIG = {
   },
 
   hub: {
-    background: 'assets/img/tower-bg.webp',
-    bgDim: 0.3,
+    background: 'assets/img/tower-bg-astral.webp',
+    bgDim: 0.26,
     logo: 'assets/icons/tower-icon-192.png',
     description: '艾尔登法环的爬塔 Mod：六个职业、随机词条装备、Boss 词条、誓约与余烬、苦难律法，支持无缝联机。',
     entries: [
-      { key: 'tower', name: '黄金树爬塔', card: 'assets/icons/tower-icon-192.png', art: 'assets/img/tower-bg.webp',
+      { key: 'tower', name: '黄金树爬塔', card: 'assets/icons/tower-icon-192.png', art: 'assets/img/tower-bg-astral.webp',
         landLogo: 'assets/icons/tower-icon-192.png', page: 'tower' },
     ],
   },
@@ -221,7 +231,7 @@ window.HOYO_CONFIG = {
         key: 'game', name: '游戏',
         groups: [
           {
-            title: '启动',
+            title: '启动配置',
             rows: [
               { type: 'static', key: 'network', label: '联机环境', value: 'Steam' },
               { type: 'select', key: 'loader', label: '加载器', value: 'ME3', options: ['ME3', 'YAFSML'] },
@@ -261,8 +271,18 @@ window.HOYO_CONFIG = {
               { type: 'select', key: 'key.archive', label: '旅程档案', value: 'J', options: KEY_CHOICES },
               { type: 'select', key: 'key.build', label: '构筑面板（地图界面）', value: 'C', options: KEY_CHOICES },
               { type: 'select', key: 'key.debug', label: '调试菜单', value: 'Delete', options: KEY_CHOICES },
-              { type: 'select', key: 'key.recover', label: '入场自救', hint: '仅用于单人战斗入场等待；不会跳关或结算奖励', value: 'F7', options: KEY_CHOICES },
               { type: 'select', key: 'key.skip', label: '跳过本关', hint: '战斗中视为胜利，直接到三选一；联机只有房主能用', value: 'End', options: KEY_CHOICES },
+            ],
+          },
+        ],
+      },
+      {
+        key: 'expansions', name: '拓展包',
+        groups: [
+          {
+            title: '拓展包组合（下次启动游戏生效）',
+            rows: [
+              { type: 'expansions' },
             ],
           },
         ],
@@ -279,27 +299,11 @@ window.HOYO_CONFIG = {
                   { text: '打开插件文件夹', action: 'openPlugins' }] },
             ],
           },
-          {
-            title: '说明',
-            rows: [
-              { type: 'static', label: '单个 DLL', value: '连同同名的配置文件、同名文件夹一起复制' },
-              { type: 'static', label: '文件夹', value: '整个文件夹复制，顶层每个 DLL 都登记，用不到的关掉' },
-            ],
-          },
         ],
       },
       {
         key: 'coop', name: '联机',
         groups: [
-          {
-            title: '内置无缝联机（Seamless Co-op，随整合包提供）',
-            rows: [
-              { type: 'static', label: '版本', key: 'erscInfo', value: '—' },
-              { type: 'buttons', label: '',
-                items: [{ text: '下载页', action: 'seamlessDownload' }, { text: '打开 SeamlessCoop 文件夹', action: 'seamlessFolder' },
-                  { text: '打开配置文件', action: 'seamlessIni' }] },
-            ],
-          },
           {
             title: '联机设置（保存在包内 config，下次启动生效）',
             rows: [
@@ -328,16 +332,15 @@ window.HOYO_CONFIG = {
               { type: 'seg', key: 'channel', label: '更新通道',
                 value: '正式版', options: ['正式版', '抢先测试版'] },
               { type: 'seg', key: 'route', label: '下载线路',
-                value: '自动', options: ['自动', 'Cloudflare', 'GitCode', 'GitHub'] },
+                value: '自动', options: ['自动', 'GitCode', 'GitHub'] },
               { type: 'static', label: '整合包版本', key: 'version', value: '—' },
               { type: 'static', label: '启动器版本', key: 'launcherVersion', value: '—' },
               { type: 'static', label: '更新状态', key: 'updateStatus', value: '尚未检查' },
               { type: 'buttons', label: '更新',
                 items: [{ text: '检查更新', action: 'checkUpdate', primary: true }, { text: '校验并修复文件', action: 'verify' }, { text: '更新日志与历史', action: 'releaseHistory' }] },
-              { type: 'buttons', label: '游戏问题反馈', hint: '导出近期游戏日志、闪退记录和版本信息，仅保存到本机。',
-                items: [{ text: '导出反馈包', action: 'exportFeedback', primary: true }] },
               { type: 'buttons', label: '日志',
                 items: [{ text: 'Mod 日志目录', action: 'openModLogs' }, { text: '启动器日志目录', action: 'openLogs' }] },
+              { type: 'switch', key: 'autoCleanDumps', label: '自动清理崩溃转储', hint: '启动时自动删除超过 200 MB 或 7 天前的法环 .dmp，仅保留最近 1 个小转储供反馈排查', value: true },
               { type: 'buttons', label: '崩溃转储', hint: '游戏崩溃时 Windows 可能留下几 GB 的 .dmp 文件，堆在 C 盘',
                 items: [{ text: '检查并清理', action: 'crashDumps' }] },
             ],
@@ -346,10 +349,22 @@ window.HOYO_CONFIG = {
       },
       {
         key: 'troubleshoot', name: '问题修复',
-        groups: [{ title: '地图卡档恢复', rows: [
-          { type: 'buttons', label: '旅程恢复',
-            items: [{ text: '修复地图卡档…', action: 'repairMapSave' }] },
-        ] }, { rows: [{ type: 'troubleshoot' }] }],
+        groups: [
+          {
+            title: '问题反馈',
+            rows: [
+              { type: 'buttons', label: '游戏问题反馈', hint: '填写具体问题描述与 QQ（可选），自动附带脱敏日志一键提交给作者，或仅导出到本地。',
+                items: [{ text: '提交问题反馈', action: 'openFeedback', primary: true }, { text: '仅导出反馈包', action: 'exportFeedback' }] },
+            ],
+          },
+          {
+            title: '地图卡档恢复',
+            rows: [
+              { type: 'mapRecovery' },
+            ],
+          },
+          { rows: [{ type: 'troubleshoot' }] },
+        ],
       },
       {
         key: 'general', name: '常规',
@@ -360,7 +375,6 @@ window.HOYO_CONFIG = {
               { type: 'select', key: 'launcherLanguage', label: '启动器语言 / Launcher language', value: '自动 / Auto', options: ['自动 / Auto', '简体中文', '繁體中文', 'English'] },
               { type: 'select', key: 'windowSize', label: '启动器窗口大小', value: '1280 × 720', options: ['960 × 540', '1280 × 720', '1600 × 900', '1920 × 1080'] },
               { type: 'switch', key: 'closeExit', label: '启动游戏后关闭启动器', value: false },
-              { type: 'switch', key: 'reduceMotion', label: '减少界面动效', hint: '关闭呼吸、闪烁等循环动画', value: false },
             ],
           },
         ],

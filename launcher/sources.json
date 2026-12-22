@@ -1,4 +1,4 @@
 {
-  "_说明": "Cloudflare 镜像地址仅接受 https。GitHub 和 GitCode 使用项目发行版。",
-  "mirror": "https://erdtree.paper2gal.com/releases"
+  "_说明": "GitHub 和 GitCode 使用项目发行版。feedbackUrl 填写 Cloudflare Worker 反馈接口（如 https://feedback.paper2gal.com/submit）即可开启一键直传。",
+  "feedbackUrl": "https://feedback.paper2gal.com/submit"
 }

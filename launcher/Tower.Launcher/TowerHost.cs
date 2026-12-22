@@ -29,7 +29,6 @@ namespace Tower.Launcher
         readonly MainForm form;
         readonly HostSettings settings;
         readonly HttpClient http;
-        readonly string? mirror;
         readonly Plugins plugins;
         readonly Workshop workshop;
         readonly HttpClient workshopHttp;
@@ -67,7 +66,6 @@ namespace Tower.Launcher
             // 跳转由 HttpReleaseSource 自己跟，保证每一跳都带 Range
             http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(5) };
             http.DefaultRequestHeaders.UserAgent.ParseAdd($"ErdtreeTowerLauncher/{typeof(TowerHost).Assembly.GetName().Version}");
-            mirror = ReadMirror(paths.SourcesFile);
             plugins = new Plugins(paths.InstallDir);
             workshop = new Workshop(paths.InstallDir);
             workshopHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
@@ -76,7 +74,7 @@ namespace Tower.Launcher
         }
 
         /// <summary>
-        /// 下载线路：国内镜像（launcher/sources.json 配了才有）与 GitHub Release，按设置决定谁优先，另一条兜底。
+        /// 下载线路：GitCode 与 GitHub Release，按设置决定谁优先，另一条兜底。
         /// 环境变量 ERDTREE_TOWER_UPDATE_SOURCE 可改成只用某个网址或本地目录（发版前自测用）。
         /// </summary>
         public void RestoreWindowSize() => form.SetLauncherSize(settings.WindowSize);
@@ -92,30 +90,11 @@ namespace Tower.Launcher
             }
             // 选了抢先测试版：每条线路的“最新”同时看 download/beta/ 指针，测试版更新时才用
             var github = HttpReleaseSource.GitHub(http, "tamikip", "erdtree-tower"); github.Beta = settings.Beta;
+            var gitcode = HttpReleaseSource.GitCode(http, "tamikip", "erdtree-tower"); gitcode.Beta = settings.Beta;
             var lines = new List<KeyValuePair<string, IReleaseSource>> { new KeyValuePair<string, IReleaseSource>("GitHub", github) };
-            if (mirror != null)
-                lines.Insert(settings.Route == HostSettings.GitHubFirst ? 1 : 0, new KeyValuePair<string, IReleaseSource>("Cloudflare", new HttpReleaseSource(http, mirror) { Beta = settings.Beta }));
-            var gitcode = HttpReleaseSource.GitCode(http, "tamikip", "erdtree-tower");
-            gitcode.Beta = settings.Beta;
             lines.Insert(settings.Route == HostSettings.GitCodeFirst ? 0 : lines.Count,
                 new KeyValuePair<string, IReleaseSource>("GitCode", gitcode));
             return new MultiSource(lines) { PreferFastest = settings.Route == HostSettings.Auto };
-        }
-
-        /// <summary>sources.json 里的国内镜像地址，只接受 https；没配或写错返回 null（只用 GitHub）</summary>
-        static string? ReadMirror(string file, string key = "mirror")
-        {
-            try
-            {
-                if (!File.Exists(file)) return null;
-                using var document = JsonDocument.Parse(File.ReadAllText(file));
-                var url = Text(document.RootElement, key).Trim();
-                if (url.Length == 0) return null;
-                if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps) return url;
-                Log.Write("sources.json 的镜像地址不是 https 网址，已忽略：" + url);
-            }
-            catch (Exception e) when (e is IOException || e is JsonException || e is UnauthorizedAccessException) { Log.Write("读取 sources.json 失败：" + e.Message); }
-            return null;
         }
 
         public void Dispose()
@@ -229,6 +208,7 @@ namespace Tower.Launcher
                     form.SetLauncherSize(settings.WindowSize);
                     break;
                 case "autoCheck": settings.AutoCheck = value.ValueKind == JsonValueKind.True; break;
+                case "autoCleanDumps": settings.AutoCleanDumps = value.ValueKind == JsonValueKind.True; break;
                 case "closeExit": settings.CloseExit = value.ValueKind == JsonValueKind.True; break;
                 case "channel":
                     var beta = (value.ValueKind == JsonValueKind.String ? value.GetString() : null) == "抢先测试版";
@@ -248,7 +228,7 @@ namespace Tower.Launcher
                     return;
                 case "route":
                     var route = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-                    settings.Route = route == "GitCode" ? HostSettings.GitCodeFirst : route == "GitHub" ? HostSettings.GitHubFirst : route == "Cloudflare" || route == "国内镜像" ? HostSettings.MirrorFirst : HostSettings.Auto;
+                    settings.Route = route == "GitCode" ? HostSettings.GitCodeFirst : route == "GitHub" ? HostSettings.GitHubFirst : HostSettings.Auto;
                     source = CreateSource();
                     break;
                 default: return;
@@ -546,7 +526,11 @@ namespace Tower.Launcher
                 case "checkUpdate": _ = CheckAsync(true); break;
                 case "switchStable": _ = SwitchToStableAsync(); break;
                 case "verify": _ = UpdateAsync(true); break;
+                case "scanMapSaves": ScanMapSaves(); break;
                 case "repairMapSave": RepairMapSave(); break;
+                case "repairMapSaveByPath": RepairMapSaveByPath(Text(data, "path")); break;
+                case "undoMapSaveByPath": UndoMapSaveByPath(Text(data, "path")); break;
+                case "openRecoveryBackup": OpenRecoveryBackup(); break;
                 case "chooseGameDir": ChooseGameDir(); break;
                 case "openGuide": OpenDocument(PackageDocument("安装教程.md", "安装教程.txt"), Repo + "#readme"); break;
                 case "openWiki": OpenWiki(); break;
@@ -554,6 +538,8 @@ namespace Tower.Launcher
                 case "openLogs": OpenLogs(); break;
                 case "openModLogs": OpenModLogs(); break;
                 case "exportFeedback": _ = ExportFeedbackAsync(); break;
+                case "submitFeedback": _ = SubmitFeedbackAsync(data); break;
+                case "openFeedbackFile": OpenFeedbackFile(Text(data, "path")); break;
                 case "releaseHistory": _ = HistoryAsync(); break;
                 case "switchVersion": _ = UpdateAsync(false, Text(data, "tag")); break;
                 case "restartLauncher": Restart(); break;
@@ -615,10 +601,10 @@ namespace Tower.Launcher
                 ["mode"] = settings.Mode == HostSettings.Seamless ? "无缝联机" : "单人",
                 ["network"] = NetworkProfile.Label(settings.Network),
                 ["loader"] = settings.Loader,
-                ["route"] = settings.Route == HostSettings.GitCodeFirst ? "GitCode" : settings.Route == HostSettings.GitHubFirst ? "GitHub" : settings.Route == HostSettings.MirrorFirst ? "Cloudflare" : "自动",
+                ["route"] = settings.Route == HostSettings.GitCodeFirst ? "GitCode" : settings.Route == HostSettings.GitHubFirst ? "GitHub" : "自动",
                 ["channel"] = settings.Beta ? "抢先测试版" : "正式版",
-                ["mirrorInfo"] = mirror == null ? "未配置（只从 GitHub 更新）" : new Uri(mirror).Host,
                 ["autoCheck"] = settings.AutoCheck,
+                ["autoCleanDumps"] = settings.AutoCleanDumps,
                 ["closeExit"] = settings.CloseExit,
                 ["windowSize"] = settings.WindowSize,
                 ["gameDir"] = GameDir() ?? "（未设置：请选择共用的 Game 目录）",
@@ -1174,17 +1160,31 @@ namespace Tower.Launcher
 
         string combining = "";
         string packStep = "";
-        void PushExpansion() => form.Post("expansion","state",new {
-            active = settings.ExpansionId,
-            combining,
-            packStep,
-            buildable = Expansion.Ids.Where(id => Expansion.CanCombine(paths.InstallDir,id)).ToArray(),
-            ready = Expansion.Ids.Where(id => Expansion.Ready(paths.InstallDir,id)).ToArray()
-        });
+        void PushExpansion()
+        {
+            var singles = Expansion.DiscoverSingles(paths.InstallDir);
+            var ready = Expansion.DiscoverReady(paths.InstallDir);
+            var canCombineTools = Expansion.CanCombineTools(paths.InstallDir);
+            form.Post("expansion", "state", new {
+                active = settings.ExpansionId,
+                combining,
+                packStep,
+                singles,
+                labels = Expansion.DiscoverLabels(paths.InstallDir, singles),
+                canCombineTools,
+                buildable = Expansion.Ids.Where(id => Expansion.CanCombine(paths.InstallDir, id)).ToArray(),
+                ready
+            });
+        }
 
         async Task SelectExpansionAsync(string id)
         {
             if (combining != "" || launching || lobbyConnecting || running != null) { Toast("请等待启动或更新完成", "warn"); return; }
+            if (!string.IsNullOrEmpty(id)) {
+                var canonical = Expansion.CanonicalId(id.Split('-'));
+                if (string.IsNullOrEmpty(canonical)) { PushExpansion(); Toast("拓展包名称无效", "warn"); return; }
+                id = canonical;
+            }
             bool build = id != "" && !Expansion.Ready(paths.InstallDir,id);
             if (build && !Expansion.CanCombine(paths.InstallDir,id)) { PushExpansion(); Toast("拓展包不完整，请先转换", "warn"); return; }
             if (build && !CanPrepareLaunch()) return;
@@ -1457,6 +1457,61 @@ namespace Tower.Launcher
 
         static void OpenFolder(string dir) => Process.Start("explorer.exe", Quote(dir))?.Dispose();
 
+        string? lastRecoveryBackup;
+
+        void ScanMapSaves()
+        {
+            try
+            {
+                var result = SaveRecovery.Scan(paths.InstallDir);
+                form.Post("recovery", "list", result);
+            }
+            catch (Exception e)
+            {
+                Log.Write("扫描地图卡档失败：" + e.Message);
+                form.Post("recovery", "list", new SaveRecovery.ScanResult());
+            }
+        }
+
+        void RepairMapSaveByPath(string? filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return;
+            if (GameRunning() || launching || running != null || LocalAssetPreparationBusy())
+            { Toast("请先退出游戏，并等待启动或更新任务结束后再修复。", "warn"); return; }
+            var backup = SaveRecovery.Prepare(paths.InstallDir, filePath!, GameRunning);
+            lastRecoveryBackup = backup;
+            Log.Write("地图卡档修复暂存已创建，备份：" + backup);
+            ScanMapSaves();
+            form.Post("app", "toast", new
+            {
+                text = "已创建恢复暂存并自动备份。启动游戏后先单独读入该角色，在大赐福即可继续旅程。",
+                kind = "ok",
+                ms = 7500,
+                button = "打开备份",
+                then = "openRecoveryBackup"
+            });
+        }
+
+        void UndoMapSaveByPath(string? filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return;
+            if (GameRunning() || launching || running != null || LocalAssetPreparationBusy())
+            { Toast("请先退出游戏，再撤销恢复暂存。", "warn"); return; }
+            SaveRecovery.Undo(paths.InstallDir, filePath!, GameRunning);
+            Log.Write("已撤销地图卡档恢复暂存：" + filePath);
+            ScanMapSaves();
+            Toast("已撤销该角色的恢复暂存。", "info");
+        }
+
+        void OpenRecoveryBackup()
+        {
+            var dir = !string.IsNullOrEmpty(lastRecoveryBackup) && Directory.Exists(lastRecoveryBackup)
+                ? lastRecoveryBackup!
+                : Path.Combine(paths.InstallDir, "save-recovery-backups");
+            Directory.CreateDirectory(dir);
+            OpenFolder(dir);
+        }
+
         void RepairMapSave()
         {
             if (GameRunning() || launching || running != null || LocalAssetPreparationBusy())
@@ -1468,7 +1523,9 @@ namespace Tower.Launcher
             if (MessageBox.Show(form, LauncherLanguage.Pick("将备份所选角色的爬塔记录，并将地图阶段的旅程转为暂存。\n下次请先单独读档，返回大赐福后选择继续旅程。\n\n不会清空角色或改写装备，也不会跳过房间。联机恢复需队友的旅程进度一致。\n此功能不能修复游戏线程卡死或资源加载故障。\n\n记录：", "將備份所選角色的爬塔記錄，並將地圖階段的旅程轉為暫存。\n下次請先單獨讀檔，返回大賜福後選擇繼續旅程。\n\n不會清空角色或改寫裝備，也不會跳過房間。聯機恢復需隊友的旅程進度一致。\n此功能不能修復遊戲執行緒卡死或資源載入故障。\n\n記錄：", "Back up the selected tower record and suspend this journey at map selection? Next time, load solo and resume at Roundtable Hold. Equipment and room progress are preserved. Co-op parties need matching progress. This cannot repair a frozen game thread or failed asset load. Record: ") + dialog.FileName,
                 LauncherLanguage.Pick("修复地图卡档", "修復地圖卡檔", "Repair stuck map"), MessageBoxButtons.OKCancel, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
             var backup = SaveRecovery.Prepare(paths.InstallDir, dialog.FileName, GameRunning);
+            lastRecoveryBackup = backup;
             Log.Write("地图卡档修复暂存已创建，备份：" + backup);
+            ScanMapSaves();
             MessageBox.Show(form, LauncherLanguage.Pick("已创建恢复暂存。请启动游戏，先单独读入对应角色，在大赐福继续旅程。\n\n备份位置：", "已建立恢復暫存。請啟動遊戲，先單獨讀入對應角色，在大賜福繼續旅程。\n\n備份位置：", "Recovery save created. Load the character solo and resume at Roundtable Hold. Backup: ") + backup,
                 LauncherLanguage.Pick("恢复暂存已准备", "恢復暫存已準備", "Recovery save ready"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             OpenFolder(backup);
@@ -1525,7 +1582,27 @@ namespace Tower.Launcher
                 else Toast("没有发现法环的崩溃转储文件", "success");
                 return;
             }
-            if (!manual && report.Bytes < DumpWarnBytes) return;
+            if (!manual)
+            {
+                if (settings.AutoCleanDumps && !GameRunning())
+                {
+                    var toClean = CrashDumps.SmartFilter(report, DateTime.UtcNow);
+                    if (toClean.Files.Count > 0)
+                    {
+                        (long freed, int failed) result;
+                        try { result = await Task.Run(() => CrashDumps.Clean(toClean)); }
+                        catch (Exception) { return; }
+                        if (result.freed > 0)
+                        {
+                            var text = $"已自动清理法环崩溃转储，释放 {CrashDumps.Size(result.freed)}";
+                            if (full) Toast(text + "。Windows 错误报告被设成了完整转储，建议改为小转储", "warn", 0, "改为小转储", "crashDumpsFix");
+                            else Toast(text, "info", 5000);
+                        }
+                    }
+                    return;
+                }
+                if (report.Bytes < DumpWarnBytes) return;
+            }
             Toast($"发现 {report.Files.Count} 个法环崩溃转储（.dmp），共占用 {CrashDumps.Size(report.Bytes)}。它们只用于排查崩溃，可以安全删除",
                   report.Bytes >= DumpWarnBytes ? "warn" : "info", 0, "清理", "crashDumpsClean");
         }
@@ -1621,6 +1698,151 @@ namespace Tower.Launcher
             }
             catch (Win32Exception) { Toast("已取消：修改注册表项需要管理员权限", "info", 6000); }
             catch (Exception e) { Toast("恢复加载线程设置失败：" + e.Message, "error", 6000); }
+        }
+
+        string? ReadFeedbackUrl()
+        {
+            var env = Environment.GetEnvironmentVariable("ERDTREE_TOWER_FEEDBACK_URL");
+            if (!string.IsNullOrWhiteSpace(env) && Uri.TryCreate(env!.Trim(), UriKind.Absolute, out var envUri) &&
+                (envUri.Scheme == Uri.UriSchemeHttps || envUri.Scheme == Uri.UriSchemeHttp))
+                return envUri.AbsoluteUri;
+            try
+            {
+                if (!File.Exists(paths.SourcesFile)) return null;
+                using var doc = JsonDocument.Parse(File.ReadAllText(paths.SourcesFile));
+                var url = Text(doc.RootElement, "feedbackUrl").Trim();
+                if (url.Length > 0 && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
+                    return uri.AbsoluteUri;
+            }
+            catch { }
+            return null;
+        }
+
+        void OpenFeedbackFile(string? filePath)
+        {
+            var feedbackDir = Path.GetFullPath(Path.Combine(paths.DataDir, "Feedback"));
+            if (!string.IsNullOrWhiteSpace(filePath))
+            {
+                var full = Path.GetFullPath(filePath!);
+                if (full.StartsWith(feedbackDir, StringComparison.OrdinalIgnoreCase) && File.Exists(full))
+                {
+                    try { Process.Start("explorer.exe", "/select," + Quote(full))?.Dispose(); return; }
+                    catch (Win32Exception) { }
+                }
+            }
+            Directory.CreateDirectory(feedbackDir);
+            OpenFolder(feedbackDir);
+        }
+
+        async Task SubmitFeedbackAsync(JsonElement data)
+        {
+            if (exportingFeedback)
+            {
+                form.Post("feedback", "result", new { ok = false, error = "正在处理上一次反馈，请稍候" });
+                return;
+            }
+            var description = Text(data, "description").Trim();
+            var qq = Text(data, "qq").Trim();
+            var includeLogs = !(data.ValueKind == JsonValueKind.Object && data.TryGetProperty("includeLogs", out var inc) && inc.ValueKind == JsonValueKind.False);
+            var localOnly = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("localOnly", out var loc) && loc.ValueKind == JsonValueKind.True;
+            if (description.Length < 4)
+            {
+                form.Post("feedback", "result", new { ok = false, error = "请填写至少 4 个字的具体问题描述" });
+                return;
+            }
+
+            exportingFeedback = true;
+            try
+            {
+                form.Post("feedback", "progress", new { percent = 18, stage = localOnly ? "正在打包脱敏日志…" : "正在脱敏并打包近期游戏日志…" });
+                var state = InstallState.Load(paths.InstallDir);
+                var modVer = state == null ? "unknown" : Label(state) + " (v" + state.Version + ")";
+                var versionTag = state == null ? "unknown" : Label(state);
+                var envSummary =
+                    $"Mod: {modVer}\r\n" +
+                    $"Launcher: {LauncherVersionLabel(state)}\r\n" +
+                    $"Loader: {settings.Loader}\r\n" +
+                    $"Network: {NetworkProfile.Label(settings.Network)}\r\n" +
+                    $"Expansion: {(string.IsNullOrEmpty(settings.ExpansionId) ? "base" : settings.ExpansionId)}";
+
+                var pkg = await Task.Run(() =>
+                    ModLogs.ExportFeedback(paths.InstallDir, Path.Combine(paths.DataDir, "Feedback"), envSummary, description, qq, includeLogs));
+
+                var endpoint = localOnly ? null : ReadFeedbackUrl();
+                if (string.IsNullOrEmpty(endpoint))
+                {
+                    form.Post("feedback", "progress", new { percent = 100, stage = "本地反馈包已生成" });
+                    if (localOnly && !string.IsNullOrEmpty(pkg.ZipPath))
+                    {
+                        try { Process.Start("explorer.exe", "/select," + Quote(pkg.ZipPath!))?.Dispose(); } catch (Win32Exception) { }
+                    }
+                    form.Post("feedback", "result", new
+                    {
+                        ok = true,
+                        localOnly = true,
+                        unconfigured = !localOnly,
+                        localPath = pkg.ZipPath ?? ""
+                    });
+                    return;
+                }
+
+                form.Post("feedback", "progress", new { percent = 46, stage = "正在上传反馈与日志包…" });
+                string bundleBase64 = "";
+                if (!string.IsNullOrEmpty(pkg.ZipPath) && File.Exists(pkg.ZipPath!))
+                {
+                    var fi = new FileInfo(pkg.ZipPath!);
+                    if (fi.Length <= 4 * 1024 * 1024)
+                        bundleBase64 = Convert.ToBase64String(File.ReadAllBytes(pkg.ZipPath!));
+                }
+
+                var jsonPayload = JsonSerializer.Serialize(new
+                {
+                    description,
+                    qq,
+                    version = versionTag,
+                    env = pkg.InfoText,
+                    crashTrace = pkg.CrashPreview,
+                    bundleBase64
+                });
+                using var jsonContent = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var response = await workshopHttp.PostAsync(endpoint, jsonContent, cts.Token);
+                form.Post("feedback", "progress", new { percent = 92, stage = "正在确认提交结果…" });
+                var body = await response.Content.ReadAsStringAsync();
+                string? ticketId = null;
+                string? serverErr = null;
+                try
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    if (doc.RootElement.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String)
+                        ticketId = idEl.GetString();
+                    if (doc.RootElement.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String)
+                        serverErr = errEl.GetString();
+                }
+                catch { }
+
+                if (response.IsSuccessStatusCode && !string.IsNullOrEmpty(ticketId))
+                {
+                    Log.Write($"玩家反馈已上传：{ticketId}，本地备份：{pkg.ZipPath}");
+                    form.Post("feedback", "result", new { ok = true, id = ticketId, localPath = pkg.ZipPath ?? "" });
+                }
+                else
+                {
+                    var errMsg = !string.IsNullOrWhiteSpace(serverErr) ? serverErr : $"上传失败（HTTP {(int)response.StatusCode}）";
+                    Log.Write("玩家反馈上传失败：" + errMsg);
+                    form.Post("feedback", "result", new { ok = false, error = errMsg, localPath = pkg.ZipPath ?? "" });
+                }
+            }
+            catch (TaskCanceledException)
+            {
+                form.Post("feedback", "result", new { ok = false, error = "上传超时，请检查网络或改为本地导出" });
+            }
+            catch (Exception e)
+            {
+                Log.Write("提交反馈异常：" + e.Message);
+                form.Post("feedback", "result", new { ok = false, error = "上传失败：" + e.Message });
+            }
+            finally { exportingFeedback = false; }
         }
 
         bool exportingFeedback;

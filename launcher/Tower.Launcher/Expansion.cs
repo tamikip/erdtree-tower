@@ -10,7 +10,88 @@ namespace Tower.Launcher
 {
     internal static class Expansion
     {
+        internal static readonly string[] KnownSingles = { "erte", "convergence", "shs" };
         internal static readonly string[] Ids = { "erte", "convergence", "shs", "erte-convergence", "erte-shs", "convergence-shs", "erte-convergence-shs" };
+        private static readonly Regex SinglePattern = new Regex("^[a-z0-9_]+$", RegexOptions.Compiled);
+
+        internal static bool IsValidSingle(string part) => !string.IsNullOrEmpty(part) && SinglePattern.IsMatch(part);
+
+        internal static string CanonicalId(IEnumerable<string> rawParts)
+        {
+            var distinct = rawParts
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Select(p => p.Trim().ToLowerInvariant())
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (distinct.Length == 0 || distinct.Any(p => !IsValidSingle(p))) return "";
+            var ordered = KnownSingles.Where(k => distinct.Contains(k, StringComparer.Ordinal))
+                .Concat(distinct.Where(p => !KnownSingles.Contains(p, StringComparer.Ordinal)).OrderBy(p => p, StringComparer.Ordinal));
+            return string.Join("-", ordered);
+        }
+
+        internal static bool IsValidId(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return false;
+            var parts = id.Split('-');
+            if (parts.Any(p => !IsValidSingle(p))) return false;
+            return CanonicalId(parts) == id;
+        }
+
+        internal static string[] DiscoverSingles(string root)
+        {
+            var list = new List<string>(KnownSingles);
+            try {
+                var expDir = Path.Combine(root, "expansions");
+                if (Directory.Exists(expDir)) {
+                    foreach (var dir in Directory.GetDirectories(expDir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase)) {
+                        var name = Path.GetFileName(dir);
+                        if (!IsValidSingle(name) || list.Contains(name, StringComparer.Ordinal)) continue;
+                        var idFile = Path.Combine(dir, "pack.id");
+                        if (File.Exists(idFile) && File.ReadAllText(idFile).Trim() == name)
+                            list.Add(name);
+                    }
+                }
+            } catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return list.ToArray();
+        }
+
+        internal static Dictionary<string, string> DiscoverLabels(string root, IEnumerable<string> singles)
+        {
+            var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var id in singles) {
+                try {
+                    var nameFile = Path.Combine(root, "expansions", id, "pack.name");
+                    if (File.Exists(nameFile)) {
+                        var text = File.ReadAllText(nameFile, Encoding.UTF8).Trim();
+                        if (!string.IsNullOrEmpty(text)) labels[id] = text;
+                    }
+                } catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return labels;
+        }
+
+        internal static string[] DiscoverReady(string root)
+        {
+            var candidates = new HashSet<string>(Ids, StringComparer.Ordinal);
+            try {
+                var expDir = Path.Combine(root, "expansions");
+                if (Directory.Exists(expDir)) {
+                    foreach (var dir in Directory.GetDirectories(expDir)) {
+                        var name = Path.GetFileName(dir);
+                        if (IsValidId(name)) candidates.Add(name);
+                    }
+                }
+            } catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return candidates.Where(id => Ready(root, id)).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+        }
+
+        internal static bool CanCombineTools(string root) =>
+            File.Exists(Path.Combine(root, "extensions", "Combine.ps1"))
+            && File.Exists(Path.Combine(root, "expansions", "build-paths.json"));
+
         internal static IEnumerable<string> NetworkFiles(string id)
         {
             yield return "scene-assets/regulation.bin";
@@ -35,25 +116,47 @@ namespace Tower.Launcher
             var code = string.Concat(id.Split('-').Select(s=>s.Substring(0,1))).ToUpperInvariant();
             return "146-" + code + "-" + Hex(sha.ComputeHash(Encoding.ASCII.GetBytes(hashes.ToString()))).Substring(0,16);
         }
-        internal static string Save(string id) => "ER_TOWER_" + (id switch {
-            "erte-convergence" => "ERC", "erte-shs" => "ERS", "convergence-shs" => "CS", "erte-convergence-shs" => "ECS",
-            _ => id.ToUpperInvariant()
-        }) + ".sl2";
+
+        internal static string Save(string id)
+        {
+            if (string.IsNullOrEmpty(id)) throw new ArgumentException(nameof(id));
+            string code = id switch {
+                "erte-convergence" => "ERC",
+                "erte-shs" => "ERS",
+                "convergence-shs" => "CS",
+                "erte-convergence-shs" => "ECS",
+                _ when !id.Contains("-") => id.ToUpperInvariant(),
+                _ => DeterministicComboSaveCode(id)
+            };
+            return "ER_TOWER_" + code + ".sl2";
+        }
+
+        private static string DeterministicComboSaveCode(string id)
+        {
+            using var sha = SHA256.Create();
+            var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(id));
+            var chars = new char[7];
+            chars[0] = 'X';
+            for (int i = 0; i < 6; i++)
+                chars[i + 1] = (char)('A' + (bytes[i] % 26));
+            return new string(chars);
+        }
+
         internal static bool CanCombine(string root, string id) =>
-            Ids.Contains(id) && id.Contains("-") && id.Split('-').All(part => Ready(root,part))
-            && File.Exists(Path.Combine(root,"extensions","Combine.ps1"))
-            && File.Exists(Path.Combine(root,"expansions","build-paths.json"));
+            IsValidId(id) && id.Contains("-") && id.Split('-').All(part => Ready(root, part))
+            && CanCombineTools(root);
+
         internal static readonly string[] Files = {
             "pack.id", "preview.me3", "Launch-Preview.ps1", "Tower-Loader.ps1",
             "loader/bin/me3.exe", "erdtree_tower_preview_v146.dll", "scene-assets/regulation.bin",
             "scene-assets/reward-catalog.txt", "scene-assets/reward-details.tsv", "changes.tsv"
         };
         internal static string Folder(string root, string id) =>
-            Ids.Contains(id) ? Path.Combine(root, "expansions", id) : throw new ArgumentException(nameof(id));
+            IsValidId(id) ? Path.Combine(root, "expansions", id) : throw new ArgumentException(nameof(id));
 
         internal static bool Ready(string root, string id)
         {
-            if (!Ids.Contains(id)) return false;
+            if (!IsValidId(id)) return false;
             try {
                 var dir = Folder(root, id);
                 if (Files.Any(f => !File.Exists(Path.Combine(dir,f))) ||

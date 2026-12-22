@@ -9,8 +9,18 @@
 <link rel="stylesheet" href="css/base.css?v=1.1.2">
 <link rel="stylesheet" href="css/shell.css?v=1.1.5">
 <link rel="stylesheet" href="css/pages.css?v=1.1.9">
+<link rel="stylesheet" href="css/astral-theme.css?v=1.1.14">
 </head>
-<body>
+<body class="is-booting">
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
+  <defs>
+    <filter id="liquidGlass" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.008 0.008" numOctaves="2" seed="7" result="noise"/>
+      <feGaussianBlur in="noise" stdDeviation="2.5" result="smoothNoise"/>
+      <feDisplacementMap in="SourceGraphic" in2="smoothNoise" scale="14" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  </defs>
+</svg>
 <div id="app">
 
   <!-- 背景层（官方 .hyp-background-player）
@@ -21,6 +31,7 @@
     <img class="bg-title" id="bgTitle" alt="">
     <span class="localized-tower-title" aria-hidden="true">黄金树爬塔</span>
     <img class="bg-vignette" id="bgVignette" alt="">
+    <canvas class="astral-stars" id="astralStars" aria-hidden="true"></canvas>
     <div class="bg-scrim" id="bgScrim"></div>
   </div>
 
@@ -52,16 +63,17 @@
 
 </div>
 
-<script src="js/config.js?v=1.1.6"></script>
+<script src="js/config.js?v=1.1.6-9"></script>
 <script src="js/ui.js"></script>
 <script src="js/bridge.js"></script>
 <script src="js/vendor/markdown-it.min.js"></script>
 <script src="js/release-notes.js"></script>
 <script src="js/release-notes-en.js"></script>
 <script src="js/zh-tw.js"></script>
-<script src="js/launcher-en.js"></script>
-<script src="js/troubleshooting.js"></script>
+<script src="js/launcher-en.js?v=1.0.8"></script>
+<script src="js/troubleshooting.js?v=1.0.1"></script>
 <script src="js/launcher-language.js"></script>
-<script src="js/app.js?v=1.1.9"></script>
+<script src="js/app.js?v=1.1.9-20"></script>
+<script src="js/astral-stars.js?v=1.1.0"></script>
 </body>
 </html>

@@ -21,6 +21,13 @@ namespace Tower.Launcher
             @"(?:password|passwd|token|authorization|secret|密码|口令)[""']?\s*[:=].*|[a-z]:[\\/]+Users[\\/]+[^\\/\r\n]+|(?<!\d)7656119\d{10}(?!\d)",
             RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
 
+        public sealed class FeedbackPackage
+        {
+            public string? ZipPath { get; set; }
+            public string CrashPreview { get; set; } = "";
+            public string InfoText { get; set; } = "";
+        }
+
         public static string? Export(string root,string output,string version)
         {
             var names=new[]{"tower-preview.log","crash-trace.txt","tower-preview.1.log"};
@@ -28,7 +35,23 @@ namespace Tower.Launcher
                 .Where(f=>f.Exists && f.Length>0 && (f.Attributes&FileAttributes.ReparsePoint)==0)
                 .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray();
             if(logs.Length==0)return null;
-            var latest=logs[0];
+            return BuildZip(root,output,version,null,null,logs).ZipPath;
+        }
+
+        public static FeedbackPackage ExportFeedback(string root,string output,string version,string? description,string? qq,bool includeLogs)
+        {
+            var names=new[]{"tower-preview.log","crash-trace.txt","tower-preview.1.log"};
+            var logs=includeLogs
+                ? Directories(root).SelectMany(dir=>names.Select(name=>new FileInfo(Path.Combine(dir,name))))
+                    .Where(f=>f.Exists && f.Length>0 && (f.Attributes&FileAttributes.ReparsePoint)==0)
+                    .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray()
+                : Array.Empty<FileInfo>();
+            return BuildZip(root,output,version,description,qq,logs);
+        }
+
+        static FeedbackPackage BuildZip(string root,string output,string version,string? description,string? qq,FileInfo[] logs)
+        {
+            var pkg=new FeedbackPackage();
             Directory.CreateDirectory(output);
             var path=Path.Combine(output,$"ErdtreeTower-Feedback-{DateTime.Now:yyyyMMdd-HHmmss-fff}.zip");
             using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write))
@@ -37,24 +60,45 @@ namespace Tower.Launcher
                     using var zip=new ZipArchive(file,ZipArchiveMode.Create);
                     using var info=new StringWriter();
                     info.WriteLine(version);
-                    info.WriteLine("Runtime: "+(latest.DirectoryName==root?"solo":latest.Directory!.Name));
-                    foreach(var log in logs.Where(f=>f.DirectoryName==latest.DirectoryName && latest.LastWriteTimeUtc-f.LastWriteTimeUtc<TimeSpan.FromDays(1)))
+                    if(logs.Length>0)
                     {
-                        using var input=new FileStream(log.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
-                        var length=(int)Math.Min(input.Length,8*1024*1024);
-                        var truncated=input.Seek(-length,SeekOrigin.End)>0;
-                        using var reader=new BinaryReader(input);
-                        var text=Encoding.UTF8.GetString(reader.ReadBytes(length));
-                        if(truncated)text=text.Substring(text.IndexOf('\n')+1);
-                        using var writer=new StreamWriter(zip.CreateEntry(log.Name).Open());
-                        writer.Write(Private.Replace(text,"[redacted]"));
-                        info.WriteLine($"{log.Name} {log.LastWriteTimeUtc:u}"+(truncated?" (tail)":""));
+                        var latest=logs[0];
+                        info.WriteLine("Runtime: "+(latest.DirectoryName==root?"solo":latest.Directory!.Name));
+                        foreach(var log in logs.Where(f=>f.DirectoryName==latest.DirectoryName && latest.LastWriteTimeUtc-f.LastWriteTimeUtc<TimeSpan.FromDays(1)))
+                        {
+                            using var input=new FileStream(log.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                            var length=(int)Math.Min(input.Length,8*1024*1024);
+                            var truncated=input.Seek(-length,SeekOrigin.End)>0;
+                            using var reader=new BinaryReader(input);
+                            var text=Encoding.UTF8.GetString(reader.ReadBytes(length));
+                            if(truncated)text=text.Substring(text.IndexOf('\n')+1);
+                            var redacted=Private.Replace(text,"[redacted]");
+                            if(string.Equals(log.Name,"crash-trace.txt",StringComparison.OrdinalIgnoreCase))
+                                pkg.CrashPreview=redacted.Length>10000?redacted.Substring(0,10000):redacted;
+                            using var writer=new StreamWriter(zip.CreateEntry(log.Name).Open());
+                            writer.Write(redacted);
+                            info.WriteLine($"{log.Name} {log.LastWriteTimeUtc:u}"+(truncated?" (tail)":""));
+                        }
                     }
-                    using var summary=new StreamWriter(zip.CreateEntry("info.txt").Open());
-                    summary.Write(info.ToString());
+                    else
+                    {
+                        info.WriteLine("Logs: none attached");
+                    }
+                    pkg.InfoText=info.ToString();
+                    using(var summary=new StreamWriter(zip.CreateEntry("info.txt").Open()))
+                        summary.Write(pkg.InfoText);
+                    if(!string.IsNullOrWhiteSpace(description) || !string.IsNullOrWhiteSpace(qq))
+                    {
+                        using var fb=new StreamWriter(zip.CreateEntry("feedback.txt").Open());
+                        fb.WriteLine("QQ: "+(string.IsNullOrWhiteSpace(qq)?"(未填写)":qq!.Trim()));
+                        fb.WriteLine("Time: "+DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                        fb.WriteLine();
+                        fb.WriteLine(Private.Replace(description ?? "","[redacted]"));
+                    }
                 } catch {file.Dispose();File.Delete(path);throw;}
             }
-            return path;
+            pkg.ZipPath=path;
+            return pkg;
         }
     }
 }

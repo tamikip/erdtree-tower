@@ -52,3 +52,4 @@ scene-assets/dance/*.wav
 # Local mod conversions and optional v146 patch payloads
 /expansions/
 /extensions/local-v146/
+**/.wrangler/

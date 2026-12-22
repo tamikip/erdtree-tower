@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -18,12 +19,15 @@ namespace Tower.Launcher
     {
         public static string Title => LauncherLanguage.Pick("黄金树爬塔启动器", "黃金樹爬塔啟動器", "Erdtree Tower Launcher");
         const string PageHost = "tower.launcher";
-        static readonly Color Backdrop = Color.FromArgb(16, 16, 18);
+        static readonly Color Backdrop = Color.FromArgb(5, 9, 21);
 
         readonly LauncherPaths paths;
         WebView2 web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Backdrop };
         readonly TowerHost host;
         bool softwareFallback;
+        bool popRevealed;
+        Timer? popTimer;
+        Timer? popFallback;
 
         public MainForm(LauncherPaths paths)
         {
@@ -35,6 +39,7 @@ namespace Tower.Launcher
             AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(1280, 720);
             BackColor = Backdrop;
+            Opacity = 0;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Controls.Add(web);
             host = new TowerHost(paths, this);
@@ -64,13 +69,55 @@ namespace Tower.Launcher
         {
             base.OnLoad(e);
             host.RestoreWindowSize();
+            popFallback = new Timer { Interval = 700 };
+            popFallback.Tick += (_, _) => BeginPopIn();
+            popFallback.Start();
             try { await InitAsync(); }
             catch (Exception error)
             {
+                RevealImmediately();
                 Log.Write("界面初始化失败：" + error);
                 MessageBox.Show(this, LauncherLanguage.Pick("启动器界面加载失败：", "啟動器介面載入失敗：", "Failed to load launcher interface: ") + error.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Close();
             }
+        }
+
+        void RevealImmediately()
+        {
+            popFallback?.Stop(); popFallback?.Dispose(); popFallback = null;
+            popTimer?.Stop(); popTimer?.Dispose(); popTimer = null;
+            popRevealed = true;
+            if (!IsDisposed) Opacity = 1.0;
+        }
+
+        void BeginPopIn()
+        {
+            if (popRevealed || IsDisposed) return;
+            popRevealed = true;
+            popFallback?.Stop(); popFallback?.Dispose(); popFallback = null;
+            var targetTop = Top;
+            const int offset = 16;
+            const double durationMs = 240.0;
+            Top = targetTop + offset;
+            var sw = Stopwatch.StartNew();
+            popTimer = new Timer { Interval = 15 };
+            popTimer.Tick += (_, _) =>
+            {
+                if (IsDisposed) { popTimer?.Stop(); popTimer?.Dispose(); popTimer = null; return; }
+                var p = Math.Min(1.0, sw.Elapsed.TotalMilliseconds / durationMs);
+                var ease = 1.0 - Math.Pow(1.0 - p, 3.0);
+                Opacity = ease;
+                Top = targetTop + (int)Math.Round(offset * (1.0 - ease));
+                if (p >= 1.0)
+                {
+                    Opacity = 1.0;
+                    Top = targetTop;
+                    popTimer?.Stop();
+                    popTimer?.Dispose();
+                    popTimer = null;
+                }
+            };
+            popTimer.Start();
         }
 
         async Task InitAsync(bool forceSoftware = false)
@@ -79,6 +126,7 @@ namespace Tower.Launcher
             if (File.Exists(Path.Combine(paths.LibDir, "WebView2Loader.dll"))) CoreWebView2Environment.SetLoaderDllFolderPath(paths.LibDir);
             if (!WebViewInstalled())
             {
+                RevealImmediately();
                 var answer = MessageBox.Show(this, LauncherLanguage.Pick("启动器界面需要 Microsoft Edge WebView2 运行库（Windows 11 自带，Windows 10 大多已装）。\n\n是否打开微软官网下载？装好后重新打开启动器即可。", "啟動器介面需要 Microsoft Edge WebView2 執行庫（Windows 11 自帶，Windows 10 大多已裝）。\n\n是否開啟微軟官網下載？裝好後重新開啟啟動器即可。", "The launcher requires Microsoft Edge WebView2 Runtime. Open Microsoft's download page? Reopen the launcher after installation."),
                     Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                 if (answer == DialogResult.Yes) TowerHost.OpenUrl("https://go.microsoft.com/fwlink/p/?LinkId=2124703");
@@ -87,6 +135,7 @@ namespace Tower.Launcher
             }
             if (!File.Exists(Path.Combine(paths.UiDir, "index.html")))
             {
+                RevealImmediately();
                 MessageBox.Show(this, LauncherLanguage.Pick("启动器界面文件缺失（launcher\\ui）。请重新下载完整包，或用 Start-Tower.cmd 启动。", "啟動器介面檔案缺失（launcher\\ui）。請重新下載完整包，或用 Start-Tower.cmd 啟動。", "Launcher interface files (launcher\\ui) are missing. Download the full pack again or use Start-Tower.cmd."), Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Close();
                 return;
@@ -131,7 +180,11 @@ namespace Tower.Launcher
                 var json = a.WebMessageAsJson;
                 BeginInvoke(new Action(() => host.Handle(json)));
             };
-            core.NavigationCompleted += (s, a) => { if (a.IsSuccess) host.PageReady(); };
+            core.NavigationCompleted += (s, a) =>
+            {
+                BeginPopIn();
+                if (a.IsSuccess) host.PageReady();
+            };
             core.ProcessFailed += (s, a) =>
             {
                 Log.Write($"WebView2 进程异常：{a.ProcessFailedKind}");
@@ -240,6 +293,8 @@ namespace Tower.Launcher
                 host.Toast("正在安装更新，马上就好", "warn");
                 return;
             }
+            popFallback?.Stop(); popFallback?.Dispose(); popFallback = null;
+            popTimer?.Stop(); popTimer?.Dispose(); popTimer = null;
             host.Dispose();
             base.OnFormClosing(e);
         }

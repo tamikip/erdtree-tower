@@ -69,4 +69,33 @@ public class ExpansionTests {
         }
     } finally {root.Delete(true);}
  }
+ [Fact]
+ public void DynamicCustomPacksAreDiscoveredAndCombinable() {
+    var root = Directory.CreateTempSubdirectory();
+    try {
+        Directory.CreateDirectory(Path.Combine(root.FullName, "extensions"));
+        Directory.CreateDirectory(Path.Combine(root.FullName, "expansions"));
+        File.WriteAllText(Path.Combine(root.FullName, "extensions", "Combine.ps1"), "");
+        File.WriteAllText(Path.Combine(root.FullName, "expansions", "build-paths.json"), "{}");
+        foreach (var id in new[] { "erte", "my_mod" }) {
+            var dir = Directory.CreateDirectory(Path.Combine(root.FullName, "expansions", id)).FullName;
+            foreach (var file in Expansion.Files) {
+                var path = Path.Combine(dir, file);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, "test");
+            }
+            File.WriteAllText(Path.Combine(dir, "pack.id"), id);
+            File.WriteAllText(Path.Combine(dir, "preview.me3"), $"savefile = \"{Expansion.Save(id)}\"\nstart_online = false");
+        }
+        File.WriteAllText(Path.Combine(root.FullName, "expansions", "my_mod", "pack.name"), "My Custom Pack");
+        var singles = Expansion.DiscoverSingles(root.FullName);
+        Assert.Contains("my_mod", singles);
+        Assert.Equal("My Custom Pack", Expansion.DiscoverLabels(root.FullName, singles)["my_mod"]);
+        Assert.Equal("erte-my_mod", Expansion.CanonicalId(new[] { "my_mod", "erte" }));
+        Assert.True(Expansion.CanCombine(root.FullName, "erte-my_mod"));
+        Assert.StartsWith("ER_TOWER_X", Expansion.Save("erte-my_mod"));
+        Assert.EndsWith(".sl2", Expansion.Save("erte-my_mod"));
+        Assert.False(Expansion.IsValidId("../evil"));
+    } finally { root.Delete(true); }
+ }
 }

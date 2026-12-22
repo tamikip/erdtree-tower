@@ -92,10 +92,10 @@
     UI.setLocale('zh-CN', CFG.locales && CFG.locales['zh-CN']);
     window.launcherLanguage.apply(v.launcherLanguage, v.language);
 
-    /* 动效：系统偏好 + 设置强开 */
+    /* 动效：跟随系统偏好 */
     var sysReduced = window.matchMedia &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    UI.applyMotion(sysReduced || !!v.reduceMotion);
+    UI.applyMotion(sysReduced);
 
     /* 字号缩放 */
     if (v.fontScale) {
@@ -285,21 +285,26 @@
   function renderSocial() {
     var host = document.getElementById('social');
     host.innerHTML = '';
+    var prevGroup = null;
     (CFG.social || []).forEach(function (item) {
-      var b = el('button', 'social-item');
-      b.setAttribute('data-tip', item.label || '');
+      if (prevGroup && item.group && item.group !== prevGroup) {
+        var sep = el('div', 'social-sep');
+        sep.setAttribute('aria-hidden', 'true');
+        host.appendChild(sep);
+      }
+      prevGroup = item.group || prevGroup;
+      var b = el('button', 'social-item' + (item.group ? ' is-' + item.group : ''));
       if (item.action === 'workshop') b.id = 'workshopTrigger';
       if (item.action === 'expansion') b.id = 'expansionTrigger';
-      b.setAttribute('data-tip-place', 'left');
       b.setAttribute('aria-label', item.label || '');
       b.innerHTML =
         (item.icon === 'social-qq' || item.icon === 'social-bilibili'
           ? '<span class="social-brand-icon ' + item.icon + '" aria-hidden="true"></span>'
           : SOCIAL_ICONS[item.icon]
-          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + SOCIAL_ICONS[item.icon] + '</svg>'
+          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + SOCIAL_ICONS[item.icon] + '</svg>'
           : '<img src="assets/icons/' + esc(item.icon) + '.png" alt="">') +
         (item.badge ? '<i class="badge"></i>' : '') +
-        (item.short ? '<span class="social-cap">' + esc(item.short) + '</span>' : '');
+        (item.label ? '<span class="social-flyout">' + esc(item.label) + '</span>' : '');
       b.addEventListener('click', function () {
         if (item.popup === 'account') { openAccountPopup(b); return; }
         /* href 用浏览器打开网页；action 交给宿主（打开日志目录、安装教程等本地功能） */
@@ -311,6 +316,7 @@
         if (item.action) {
           if (item.action === 'lobby') { openLobby(); return; }
           if (item.action === 'workshop') { openWorkshop(); return; }
+          if (item.action === 'openWiki') { openWikiOverlay(); return; }
           if (item.action === 'expansion') { showPacks(); bridge.expansion.list(); return; }
           if (item.action === 'troubleshoot') { openSettings('troubleshoot'); return; }
           bridge.settings.action(item.action);
@@ -375,7 +381,7 @@
     if (!game) return renderHub();
 
     state.game = key;
-    state.tab = 'activity';
+    state.tab = 'notice';
     state.slide = 0;
 
     applyAccent(game);
@@ -487,11 +493,11 @@
       panel.appendChild(car);
     }
 
-    /* 资讯面板（官方 .hyp-notice-list：padding 16/16/12） */
+    /* 资讯面板（公告 / 特色 / 指南） */
     var TABS = [
-      ['activity', '活动'],
       ['notice', '公告'],
-      ['info', '资讯'],
+      ['activity', '特色'],
+      ['info', '指南'],
     ];
     var notice = el('div', 'notice-list');
 
@@ -636,14 +642,24 @@
     }
     var list = (game && game.news && game.news[state.tab]) || [];
     host.innerHTML = '';
-    list.forEach(function (n) {
+    list.slice(0, 3).forEach(function (n, idx) {
       var li = el('li', 'news-item');
+      li.style.animationDelay = (idx * 35) + 'ms';
       var title = window.towerReleaseNotes.title(n.title);
-      li.innerHTML = '<span class="news-title">' + esc(title) + '</span>' +
-        '<span class="news-date">' + esc(n.date) + '</span>';
+      li.innerHTML = '<span class="news-dot" aria-hidden="true"></span>' +
+        '<span class="news-title">' + esc(title) + '</span>' +
+        (n.date ? '<span class="news-date">' + esc(n.date) + '</span>' : '');
       li.addEventListener('click', function () {
         if (n.action === 'announcement') showAnnouncement(game.announcement);
-        else if (n.action === 'releaseHistory') bridge.settings.action('releaseHistory');
+        else if (n.action === 'openWiki') openWikiOverlay();
+        else if (n.action === 'releaseHistory' || n.action === 'openGuide') bridge.settings.action(n.action);
+        else if (n.action === 'troubleshoot') openSettings('troubleshoot');
+        else if (n.action === 'expansions') { packDraft = null; openSettings('expansions'); bridge.expansion.list(); }
+        else if (n.action === 'lobby') openLobby();
+        else if (n.action === 'classDetail') {
+          var slide = (game.carousel || [])[state.slide] || (game.carousel || [])[0];
+          if (slide && slide.detail) openClassDetail(slide);
+        }
         else if (n.href && n.href !== '#') bridge.openExternal(n.href);
         else openModal(title, '<p>' + esc(title) + '</p>' +
           '<p style="color:rgba(255,255,255,.45)">这里可以放公告正文，或者改成用宿主打开真实网页。</p>');
@@ -816,18 +832,37 @@
   }
 
   /* ---------------- 弹窗 ---------------- */
-  var packs = { active: '', ready: [] }, packOrder = ['erte', 'convergence', 'shs'];
+  var packs = { active: '', ready: [], singles: ['erte', 'convergence', 'shs'], labels: {}, canCombineTools: false };
+  function getPackOrder() {
+    var list = Array.isArray(packs.singles) && packs.singles.length ? packs.singles : ['erte', 'convergence', 'shs'];
+    return list;
+  }
+  function packSingleName(key, en) {
+    var custom = packs.labels && packs.labels[key];
+    if (custom) return custom;
+    var names = {erte:en ? 'Dark Souls III' : '暗黑之魂3', convergence:en ? 'Convergence' : '法魂', shs:en ? 'Shura' : '剑心修罗'};
+    return names[key] || key.replace(/_/g, ' ').toUpperCase();
+  }
   function packName(id, en) {
     if (!id) return en ? 'Base game' : '基础版';
-    var names = {erte:'ERTE', convergence:en ? 'Convergence' : '法魂', shs:en ? 'Shura' : '剑心修罗'};
-    return id.split('-').map(function (key) { return names[key]; }).join(' + ');
+    return id.split('-').map(function (key) { return packSingleName(key, en); }).join(' + ');
   }
-  function showPacks(draft) {
+  function canBuildCombo(id) {
+    if (!id || id.indexOf('-') < 0) return false;
+    if ((packs.buildable || []).indexOf(id) >= 0) return true;
+    if (!packs.canCombineTools) return false;
+    return id.split('-').every(function (part) { return (packs.ready || []).indexOf(part) >= 0; });
+  }
+  var packDraft = null;
+  function renderPackList(container, draft) {
+    if (!container) return;
+    if (typeof draft === 'string') packDraft = draft;
     var en = document.documentElement.lang === 'en-US', busy = !!packs.combining;
-    var selected = (busy ? packs.combining : typeof draft === 'string' ? draft : packs.active).split('-');
+    var packOrder = getPackOrder();
+    var selected = (busy ? packs.combining : typeof packDraft === 'string' ? packDraft : packs.active).split('-');
     var id = packOrder.filter(function (p) { return selected.indexOf(p) >= 0; }).join('-');
-    var cached = !id || packs.ready.indexOf(id) >= 0;
-    var canBuild = (packs.buildable || []).indexOf(id) >= 0;
+    var cached = !id || (packs.ready || []).indexOf(id) >= 0;
+    var canBuild = canBuildCombo(id);
     var disabled = busy || id === packs.active || (!cached && !canBuild);
     var steps = en ? {copy:'Preparing files', params:'Merging parameters', icons:'Building icon atlases', motions:'Merging animations and effects', compile:'Compiling', verify:'Checking files'} :
       {copy:'准备文件', params:'合并装备和法术参数', icons:'生成图标图集', motions:'合并动作和特效', compile:'编译爬塔模块', verify:'核验奖励与存档配置'};
@@ -835,16 +870,50 @@
     var hint = busy ? ((steps[packs.packStep] || (en ? 'Building' : '生成中')) + (en ? ' · Keep this window open' : ' · 请保持启动器开启')) :
       !id ? (en ? 'Original launch settings' : '沿用基础版启动设置') :
       cached ? (en ? 'Ready · Separate save' : '已生成 · 独立存档') :
-      canBuild ? (en ? 'First build takes several minutes. Reused next time.' : '首次合并需要几分钟，下次直接使用缓存。') :
+      canBuild ? (en ? 'First build takes a few minutes (hardlinked, minimal extra disk). Reused next time.' : '首次勾选组合会自动合并（硬链接省硬盘），下次直接复用。') :
       (en ? 'Use Generate.cmd to configure the build tools.' : '请运行 Generate.cmd 选 4 配置合并工具。');
-    openModal(en ? 'Expansions' : '拓展包',
-      '<div id="packList"><div class="pack-current">' + (en ? 'Active' : '当前启用') +
+    var sig = (en ? 'en:' : 'zh:') + packOrder.map(function (k) {
+      return k + ':' + (((packs.ready || []).indexOf(k) >= 0) ? '1' : '0');
+    }).join(',');
+    var existing = container.querySelector('#packList');
+    if (existing && existing.dataset.sig === sig) {
+      var curStrong = existing.querySelector('.pack-current strong');
+      if (curStrong) curStrong.textContent = packName(packs.active, en);
+      existing.querySelectorAll('[data-pack]').forEach(function (btn) {
+        var key = btn.dataset.pack;
+        var checked = selected.indexOf(key) >= 0;
+        var ready = (packs.ready || []).indexOf(key) >= 0;
+        btn.setAttribute('aria-pressed', String(checked));
+        btn.disabled = !!(busy || (!ready && !checked));
+        btn.onclick = function () {
+          renderPackList(container, packOrder.filter(function (k) { return (selected.indexOf(k) >= 0) !== (k === key); }).join('-'));
+        };
+      });
+      var sumStrong = existing.querySelector('.pack-summary strong');
+      var sumSmall = existing.querySelector('.pack-summary small');
+      if (sumStrong) sumStrong.textContent = packName(id, en);
+      if (sumSmall) sumSmall.textContent = hint;
+      var offBtn = existing.querySelector('#packOff');
+      var applyBtn = existing.querySelector('#packApply');
+      if (offBtn) {
+        offBtn.disabled = !!(busy || (!packs.active && !id));
+        offBtn.onclick = function () { packDraft = null; if (packs.active) bridge.expansion.select(''); else renderPackList(container, ''); };
+      }
+      if (applyBtn) {
+        applyBtn.disabled = !!disabled;
+        applyBtn.textContent = busy ? (en ? 'Building…' : '生成中…') : !cached ? (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择');
+        applyBtn.onclick = function () { packDraft = null; bridge.expansion.select(id); };
+      }
+      return;
+    }
+    container.innerHTML =
+      '<div id="packList" data-sig="' + esc(sig) + '"><div class="pack-current">' + (en ? 'Active' : '当前启用') +
       '<strong>' + esc(packName(packs.active,en)) + '</strong></div><p>' +
-      (en ? 'Each combination has its own save. Use the same packs as your teammates.' :
-       '可多选，每种组合独立存档。联机时请与队友选择相同组合。') + '</p>' +
+      (en ? 'Check any combination of packs; each combo has its own save. Match your teammates in co-op.' :
+       '可自由勾选任意组合，每种组合独立存档。联机时请与队友勾选相同组合。') + '</p>' +
       packOrder.map(function (key) {
-        var checked = selected.indexOf(key) >= 0, ready = packs.ready.indexOf(key) >= 0;
-        var label = key === 'erte' ? 'ERTE SOTE' : packName(key,en);
+        var checked = selected.indexOf(key) >= 0, ready = (packs.ready || []).indexOf(key) >= 0;
+        var label = packSingleName(key,en);
         return '<button class="pack-option" data-pack="' + key + '" aria-pressed="' + checked + '"' +
           (busy || (!ready && !checked) ? ' disabled' : '') + '><span>' + esc(label) + '</span>' +
           (!ready ? '<small>' + (en ? 'Not installed' : '未生成') + '</small>' : '<i aria-hidden="true"></i>') + '</button>';
@@ -854,17 +923,20 @@
       '</button><button class="btn-ghost" id="packOff"' + (busy || !packs.active && !id ? ' disabled' : '') + '>' +
       (en ? 'Disable all' : '关闭全部') + '</button><button class="btn-ghost primary" id="packApply"' +
       (disabled ? ' disabled' : '') + '>' + (busy ? (en ? 'Building…' : '生成中…') : !cached ?
-      (en ? 'Build & apply' : '生成并启用') : (en ? 'Apply' : '应用选择')) + '</button></div></div>');
-    document.querySelectorAll('#packList [data-pack]').forEach(function (button) {
+      (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择')) + '</button></div></div>';
+    container.querySelectorAll('#packList [data-pack]').forEach(function (button) {
       button.onclick = function () {
         var key = button.dataset.pack;
-        showPacks(packOrder.filter(function (k) { return (selected.indexOf(k) >= 0) !== (k === key); }).join('-'));
-        document.querySelector('#packList [data-pack="' + key + '"]').focus();
+        renderPackList(container, packOrder.filter(function (k) { return (selected.indexOf(k) >= 0) !== (k === key); }).join('-'));
       };
     });
-    document.getElementById('packsFolder').onclick = bridge.expansion.open;
-    document.getElementById('packApply').onclick = function () { bridge.expansion.select(id); };
-    document.getElementById('packOff').onclick = function () { if (packs.active) bridge.expansion.select(''); else showPacks(''); };
+    container.querySelector('#packsFolder').onclick = bridge.expansion.open;
+    container.querySelector('#packApply').onclick = function () { packDraft = null; bridge.expansion.select(id); };
+    container.querySelector('#packOff').onclick = function () { packDraft = null; if (packs.active) bridge.expansion.select(''); else renderPackList(container, ''); };
+  }
+  function showPacks(draft) {
+    packDraft = typeof draft === 'string' ? draft : null;
+    openSettings('expansions');
   }
 
   function openModal(title, bodyHtml) {
@@ -885,9 +957,13 @@
   }
 
   var announced = new Set();
+  function cleanReleaseTitle(raw) {
+    return String(raw || '').replace(/\s*[（(]\s*[）)]\s*$/g, '').trim();
+  }
   function versionText(label) {
-    if (document.documentElement.lang !== 'en-US') return label;
-    return String(label || '').replace('黄金树爬塔整合包','Erdtree Tower').replace('黄金树爬塔','Erdtree Tower')
+    var text = cleanReleaseTitle(label);
+    if (document.documentElement.lang !== 'en-US') return text;
+    return text.replace('黄金树爬塔整合包','Erdtree Tower').replace('黄金树爬塔','Erdtree Tower')
       .replace('抢先测试版','Beta').replace('正式版','Stable').replace('启动器','Launcher')
       .replace('高 DPI 布局修复','High DPI fix').replace(/（/g,' (').replace(/）/g,')');
   }
@@ -946,24 +1022,132 @@
     var previous = document.getElementById('releaseHistory');
     if (!data.loading && !previous) return;
     var items = data.items || [];
-    var html = '<section id="releaseHistory"><p>可回退到历史模组版本，保留当前启动器。请先退出游戏并备份存档，旧版不保证兼容新版进度；联机全队需使用同一版本。</p>';
-    if (data.loading || !items.length) html += '<p role="status">' + esc(data.status || '') + '</p>';
-    if (!items.length) html += '<p>暂无可显示的更新记录。</p>';
-    items.forEach(function (item, index) {
+    var prepared = items.map(function (item, index) {
       var published = item.date ? new Date(item.date) : null;
       var date = published && !isNaN(published.getTime()) ? published.toLocaleDateString(document.documentElement.lang) : '';
-      var notes = releaseHtml(item);
-      html += '<details class="history-entry"' + (index === 0 ? ' open' : '') + '><summary>' +
-        '<span class="history-title">' + esc(versionText(window.towerReleaseNotes.title(item.title))) + '</span>' +
-        '<span class="history-meta">' +
-        (date ? '<time>' + esc(date) + '</time>' : '') +
-        (index === 0 ? '<span class="history-latest">最新记录</span>' : '') + '</span></summary>' +
-        '<div class="release-notes">' + (notes || '<p>此版本未提供面向玩家的更新说明。</p>') + '</div>' +
-        (item.current ? '<p>当前安装版本</p>' : item.canRollback ? '<button class="btn-ghost" data-rollback="' + esc(item.tag) + '">回退到此版本</button>' : '') + '</details>';
+      var title = versionText(window.towerReleaseNotes.title(item.title));
+      var notesHtml = releaseHtml(item);
+      var rawSearch = (title + ' ' + date + ' ' + (item.tag || '') + ' ' + localizedRelease(item)).toLowerCase();
+      return {
+        item: item,
+        index: index,
+        date: date,
+        title: title,
+        notesHtml: notesHtml || '<p>此版本未提供面向玩家的更新说明。</p>',
+        search: rawSearch,
+      };
     });
-    openModal('更新日志与历史', html + '</section>');
+
+    var shell =
+      '<section id="releaseHistory" class="rh-shell">' +
+        (data.loading && !prepared.length
+          ? '<div class="rh-state"><div class="rh-spinner"></div><p role="status">' + esc(data.status || '正在读取更新历史…') + '</p></div>'
+          : !prepared.length
+          ? '<div class="rh-state"><p role="status">' + esc(data.status || '') + '</p><p>暂无可显示的更新记录。</p></div>'
+          : '<div class="rh-split">' +
+              '<aside class="rh-rail">' +
+                '<div class="rh-search-wrap">' +
+                  '<input class="rh-search" type="search" placeholder="搜索版本或更新内容…">' +
+                '</div>' +
+                '<div class="rh-list" role="tablist"></div>' +
+              '</aside>' +
+              '<article class="rh-reader"></article>' +
+            '</div>') +
+      '</section>';
+
+    openModal('更新日志与历史', shell);
     var history = document.getElementById('releaseHistory');
-    history.closest('.modal').classList.add('release-history-modal');
+    var modal = history.closest('.modal');
+    modal.classList.add('release-history-modal');
+    var head = modal.querySelector('.modal-head');
+    if (head) {
+      var titleSpan = head.querySelector('span');
+      if (titleSpan) {
+        titleSpan.innerHTML = '<span class="rh-head-cn">更新日志与历史</span><span class="rh-head-en">RELEASE CHRONICLE</span>';
+      }
+    }
+
+    if (prepared.length) {
+      var listEl = history.querySelector('.rh-list');
+      var readerEl = history.querySelector('.rh-reader');
+      var searchEl = history.querySelector('.rh-search');
+      var activeIdx = 0;
+
+      function renderDetail(entry, animate) {
+        if (!entry) {
+          readerEl.innerHTML = '<div class="rh-empty">没有匹配的版本记录</div>';
+          return;
+        }
+        var it = entry.item;
+        var actionHtml = it.current
+          ? '<span class="rh-pill rh-pill-current">当前安装版本</span>'
+          : it.canRollback
+          ? '<button class="btn-ghost rh-rollback" data-rollback="' + esc(it.tag) + '">回退到此版本</button>'
+          : '';
+        readerEl.innerHTML =
+          '<div class="rh-detail' + (animate ? ' rh-detail-in' : '') + '">' +
+            '<div class="rh-detail-head">' +
+              '<div class="rh-detail-titles">' +
+                '<h3>' + esc(entry.title) + '</h3>' +
+                '<div class="rh-detail-meta">' +
+                  (entry.date ? '<time>' + esc(entry.date) + '</time>' : '') +
+                  (entry.index === 0 ? '<span class="rh-pill rh-pill-latest">最新记录</span>' : '') +
+                '</div>' +
+              '</div>' +
+              '<div class="rh-detail-act">' + actionHtml + '</div>' +
+            '</div>' +
+            '<div class="release-notes">' + entry.notesHtml + '</div>' +
+          '</div>';
+        readerEl.scrollTop = 0;
+      }
+
+      function renderList(filter) {
+        var q = String(filter || '').trim().toLowerCase();
+        var filtered = q ? prepared.filter(function (e) { return e.search.indexOf(q) !== -1; }) : prepared;
+        listEl.innerHTML = '';
+        if (!filtered.length) {
+          listEl.innerHTML = '<div class="rh-list-empty">无匹配结果</div>';
+          renderDetail(null, false);
+          return;
+        }
+        if (!filtered.some(function (e) { return e.index === activeIdx; })) {
+          activeIdx = filtered[0].index;
+        }
+        filtered.forEach(function (entry) {
+          var btn = el('button', 'rh-item' + (entry.index === activeIdx ? ' on' : ''));
+          btn.setAttribute('role', 'tab');
+          btn.setAttribute('aria-selected', entry.index === activeIdx ? 'true' : 'false');
+          var tags = '';
+          if (entry.index === 0) tags += '<span class="rh-tag rh-tag-latest">最新</span>';
+          if (entry.item.current) tags += '<span class="rh-tag rh-tag-current">当前</span>';
+          btn.innerHTML =
+            '<div class="rh-item-top">' +
+              '<span class="rh-item-title">' + esc(entry.title) + '</span>' +
+            '</div>' +
+            '<div class="rh-item-sub">' +
+              (entry.date ? '<time>' + esc(entry.date) + '</time>' : '<span></span>') +
+              (tags ? '<span class="rh-item-tags">' + tags + '</span>' : '') +
+            '</div>';
+          btn.addEventListener('click', function () {
+            if (activeIdx === entry.index) return;
+            activeIdx = entry.index;
+            listEl.querySelectorAll('.rh-item').forEach(function (n) {
+              var on = n === btn;
+              n.classList.toggle('on', on);
+              n.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+            renderDetail(entry, true);
+          });
+          listEl.appendChild(btn);
+        });
+        var curEntry = filtered.filter(function (e) { return e.index === activeIdx; })[0] || filtered[0];
+        renderDetail(curEntry, false);
+      }
+
+      searchEl.addEventListener('input', function () { renderList(searchEl.value); });
+      renderList('');
+    }
+
     history.addEventListener('click', function (event) {
       var rollback = event.target.closest('[data-rollback]');
       if (rollback) {
@@ -1445,9 +1629,211 @@
     if (confirm) confirm.click();
   });
 
+  function closeWikiOverlay() {
+    var ov = document.getElementById('wikiOverlay');
+    if (ov) ov.classList.add('off');
+  }
+
+  function openWikiOverlay() {
+    closeModal();
+    closeWorkshop();
+    var ov = document.getElementById('wikiOverlay');
+    if (ov) {
+      ov.classList.remove('off');
+      ov.classList.remove('wiki-enter');
+      void ov.offsetWidth;
+      ov.classList.add('wiki-enter');
+      return;
+    }
+    ov = el('div', 'wiki-overlay wiki-enter');
+    ov.id = 'wikiOverlay';
+    ov.innerHTML =
+      '<div class="wiki-head" data-drag>' +
+        '<div class="wiki-head-left">' +
+          '<span class="wiki-head-diamond" aria-hidden="true"></span>' +
+          '<span class="wiki-head-cn">Wiki 百科</span>' +
+          '<span class="wiki-head-en">ERDTREE WIKI</span>' +
+        '</div>' +
+        '<div class="wiki-head-right">' +
+          '<button type="button" class="btn-ghost wiki-ext-btn">在浏览器中打开</button>' +
+          '<button type="button" class="modal-close wiki-close" aria-label="关闭">' + CONTROL_SVG.close + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="wiki-body">' +
+        '<iframe class="wiki-frame" src="wiki/index.html" title="Wiki"></iframe>' +
+      '</div>';
+    ov.querySelector('.wiki-ext-btn').addEventListener('click', function () {
+      if (bridge.settings && bridge.settings.action) bridge.settings.action('openWiki');
+    });
+    ov.querySelector('.wiki-close').addEventListener('click', closeWikiOverlay);
+    var frame = ov.querySelector('.wiki-frame');
+    frame.addEventListener('load', function () {
+      try {
+        var doc = frame.contentDocument;
+        if (doc && doc.head && !doc.getElementById('towerWikiEmbedStyle')) {
+          var st = doc.createElement('style');
+          st.id = 'towerWikiEmbedStyle';
+          st.textContent =
+            '::-webkit-scrollbar{width:6px;height:6px}' +
+            '::-webkit-scrollbar-track{background:transparent}' +
+            '::-webkit-scrollbar-thumb{background:rgba(216,178,108,.30);border-radius:999px}' +
+            '::-webkit-scrollbar-thumb:hover{background:rgba(236,204,136,.55)}';
+          doc.head.appendChild(st);
+        }
+        if (frame.contentWindow) {
+          frame.contentWindow.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Escape') closeWikiOverlay();
+          });
+        }
+      } catch (_) {}
+    });
+    document.getElementById('app').appendChild(ov);
+  }
+
+  var fbProgressCreep = null;
+  var fbProgressVal = 0;
+
+  function stopFeedbackCreep() {
+    if (fbProgressCreep) { clearInterval(fbProgressCreep); fbProgressCreep = null; }
+  }
+
+  function setFeedbackProgress(pct, label, stateClass) {
+    var ov = document.getElementById('feedbackOverlay');
+    if (!ov) return;
+    var wrap = ov.querySelector('#fbProgress');
+    var fill = ov.querySelector('#fbProgressFill');
+    var stage = ov.querySelector('#fbProgressStage');
+    var num = ov.querySelector('#fbProgressPct');
+    if (!wrap || !fill) return;
+    fbProgressVal = Math.max(0, Math.min(100, Math.round(pct || 0)));
+    wrap.className = 'fb-progress' + (stateClass ? ' ' + stateClass : ' is-active');
+    fill.style.width = fbProgressVal + '%';
+    if (stage && label) stage.textContent = label;
+    if (num) num.textContent = fbProgressVal + '%';
+  }
+
+  function startFeedbackCreep(cap) {
+    stopFeedbackCreep();
+    fbProgressCreep = setInterval(function () {
+      if (!document.getElementById('feedbackOverlay')) { stopFeedbackCreep(); return; }
+      if (fbProgressVal < cap) {
+        var step = Math.max(1, Math.round((cap - fbProgressVal) * 0.14));
+        setFeedbackProgress(Math.min(cap, fbProgressVal + step), null, 'is-active');
+      }
+    }, 320);
+  }
+
+  function closeFeedbackModal() {
+    stopFeedbackCreep();
+    var ov = document.getElementById('feedbackOverlay');
+    if (ov) ov.remove();
+  }
+
+  function openFeedbackModal() {
+    closeFeedbackModal();
+    var ov = el('div', 'fb-overlay');
+    ov.id = 'feedbackOverlay';
+    ov.innerHTML =
+      '<div class="fb-card" role="dialog" aria-modal="true" aria-labelledby="fbTitle">' +
+        '<div class="fb-head">' +
+          '<div class="fb-head-titles">' +
+            '<span class="fb-title-cn" id="fbTitle">游戏问题反馈</span>' +
+            '<span class="fb-title-en">ISSUE FEEDBACK</span>' +
+          '</div>' +
+          '<button type="button" class="modal-close fb-close" aria-label="关闭">' + CONTROL_SVG.close + '</button>' +
+        '</div>' +
+        '<div class="fb-body">' +
+          '<label class="fb-field">' +
+            '<span class="fb-label"><span>具体问题描述</span><em class="fb-req">必填</em></span>' +
+            '<textarea class="fb-textarea" id="fbDesc" rows="5" maxlength="4000" placeholder="请尽量说明触发场景、使用的职业/拓展包/加载器、单人还是联机、以及闪退或异常现象…"></textarea>' +
+          '</label>' +
+          '<label class="fb-field">' +
+            '<span class="fb-label"><span>QQ 联系方式</span><em class="fb-opt">可选 · 仅作者可见</em></span>' +
+            '<input class="fb-input" id="fbQq" type="text" maxlength="32" placeholder="选填 QQ 号，方便作者回访核对细节">' +
+          '</label>' +
+          '<div class="fb-toggle-row">' +
+            '<div class="fb-toggle-text">' +
+              '<strong>附带近期游戏日志与闪退记录</strong>' +
+              '<span>自动脱敏路径用户名与 SteamID，不含角色存档与联机密码</span>' +
+            '</div>' +
+            '<button type="button" class="sw on" id="fbIncludeLogs" role="switch" aria-checked="true"></button>' +
+          '</div>' +
+          '<div class="fb-progress off" id="fbProgress">' +
+            '<div class="fb-progress-head">' +
+              '<span class="fb-progress-stage" id="fbProgressStage">准备中…</span>' +
+              '<span class="fb-progress-pct" id="fbProgressPct" translate="no">0%</span>' +
+            '</div>' +
+            '<div class="fb-progress-track"><span class="fb-progress-fill" id="fbProgressFill"></span></div>' +
+          '</div>' +
+          '<div class="fb-status off" id="fbStatus" role="status"></div>' +
+        '</div>' +
+        '<div class="fb-foot">' +
+          '<button type="button" class="btn-ghost" id="fbLocalBtn">仅打包到本地</button>' +
+          '<button type="button" class="btn-ghost primary" id="fbSubmitBtn">一键提交</button>' +
+        '</div>' +
+      '</div>';
+
+    ov.addEventListener('click', function (e) {
+      if (e.target === ov) closeFeedbackModal();
+    });
+    ov.querySelector('.fb-close').addEventListener('click', closeFeedbackModal);
+
+    var includeBtn = ov.querySelector('#fbIncludeLogs');
+    var includeLogs = true;
+    includeBtn.addEventListener('click', function () {
+      includeLogs = !includeLogs;
+      includeBtn.classList.toggle('on', includeLogs);
+      includeBtn.setAttribute('aria-checked', includeLogs ? 'true' : 'false');
+    });
+
+    function setBusy(busy, label) {
+      var submitBtn = ov.querySelector('#fbSubmitBtn');
+      var localBtn = ov.querySelector('#fbLocalBtn');
+      submitBtn.disabled = busy;
+      localBtn.disabled = busy;
+      submitBtn.textContent = busy ? (label || '正在提交…') : '一键提交';
+    }
+
+    function send(localOnly) {
+      var descEl = ov.querySelector('#fbDesc');
+      var qqEl = ov.querySelector('#fbQq');
+      var statusEl = ov.querySelector('#fbStatus');
+      var desc = String(descEl.value || '').trim();
+      var qq = String(qqEl.value || '').trim();
+      if (desc.length < 4) {
+        statusEl.className = 'fb-status is-err';
+        statusEl.textContent = '请填写至少 4 个字的具体问题描述。';
+        descEl.focus();
+        return;
+      }
+      statusEl.className = 'fb-status off';
+      fbProgressVal = 0;
+      setFeedbackProgress(12, localOnly ? '正在打包反馈文件…' : '正在整理脱敏日志…', 'is-active');
+      startFeedbackCreep(localOnly ? 80 : 88);
+      setBusy(true, localOnly ? '打包中…' : '上传中…');
+      bridge.settings.action('submitFeedback', {
+        description: desc,
+        qq: qq,
+        includeLogs: includeLogs,
+        localOnly: !!localOnly,
+      });
+    }
+
+    ov.querySelector('#fbSubmitBtn').addEventListener('click', function () { send(false); });
+    ov.querySelector('#fbLocalBtn').addEventListener('click', function () { send(true); });
+    document.getElementById('app').appendChild(ov);
+    setTimeout(function () {
+      var d = document.getElementById('fbDesc');
+      if (d) d.focus();
+    }, 60);
+  }
+
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
       if (document.querySelector('.ws-detail[open],#updateAnnouncement[open]')) return;
+      if (document.getElementById('feedbackOverlay')) { closeFeedbackModal(); return; }
+      var wiki = document.getElementById('wikiOverlay');
+      if (wiki && !wiki.classList.contains('off')) { closeWikiOverlay(); return; }
       if (document.getElementById('modalMask')) closeModal();
       else closeWorkshop();
     }
@@ -1571,7 +1957,13 @@
         document.querySelectorAll('.sel.open').forEach(function (s) {
           s.classList.remove('open');
         });
-        if (!was) sel.classList.add('open');
+        if (!was) {
+          sel.classList.remove('open-up');
+          sel.classList.add('open');
+          var bounds = sel.closest('.set-body').getBoundingClientRect();
+          var menu = list.getBoundingClientRect();
+          sel.classList.toggle('open-up', menu.bottom > bounds.bottom && menu.top > bounds.top + menu.height);
+        }
       });
       sel.appendChild(btn);
       sel.appendChild(list);
@@ -1624,6 +2016,7 @@
       (r.items || []).forEach(function (it) {
         var b2 = el('button', 'btn-ghost' + (it.primary ? ' primary' : ''), esc(it.text || ''));
         b2.addEventListener('click', function () {
+          if (it.action === 'openFeedback') { openFeedbackModal(); return; }
           bridge.settings && bridge.settings.action && bridge.settings.action(it.action);
           if (it.href) bridge.openExternal(it.href);
           if (it.action === 'checkUpdate') checkUpdates();
@@ -1636,7 +2029,11 @@
       });
 
     } else if (r.type === 'static') {
-      box.appendChild(el('span', 'value', esc(String(v))));
+      var value = el('span', 'value', esc(String(v)));
+      if (r.key === 'gameDir' && v && v !== r.value) {
+        value.prepend(el('span', 'er-row-icon', erRowIcon(r)));
+      }
+      box.appendChild(value);
     }
     return box;
   }
@@ -1651,6 +2048,7 @@
     }
     list.forEach(function (p) {
       var row = el('div', 'set-row plugin-row');
+      row.setAttribute('data-plugin-path', p.path || '');
       var file = p.path.split(/[\\/]/).pop();
       var name = p.name || file;
       var meta = [p.author || (p.repo && p.repo.split('/')[0]), p.version && 'v' + p.version.replace(/^v/i, '')].filter(Boolean);
@@ -1717,7 +2115,271 @@
     return wrap;
   }
 
-  function renderSettings() {
+  var ER_TAB_SUB = {
+    game: 'GAME SETTINGS',
+    expansions: 'EXPANSIONS',
+    plugins: 'PLUGINS',
+    coop: 'MULTIPLAYER',
+    update: 'UPDATES & LOGS',
+    troubleshoot: 'TROUBLESHOOTING',
+    general: 'GENERAL',
+    about: 'ABOUT'
+  };
+
+  var ER_STAR_RULE_SVG =
+    '<svg class="er-star-svg" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width=".8" aria-hidden="true">' +
+      '<path d="M20 8 32 20 20 32 8 20Z M10 10 30 30 M30 10 10 30 M0 20H40 M20 0V40"/>' +
+      '<path d="M20 1 21.6 18.4 36 20 21.6 21.6 20 39 18.4 21.6 4 20 18.4 18.4Z" fill="currentColor" stroke="none"/>' +
+      '<circle cx="20" cy="20" r="8.5" stroke-opacity=".55"/>' +
+    '</svg>';
+
+  function erGlyph(paths, fill) {
+    return '<svg viewBox="0 0 24 24" aria-hidden="true" fill="' + (fill ? 'currentColor' : 'none') +
+      '" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round">' + paths + '</svg>';
+  }
+
+  var ER_TAB_ICONS = {
+    /* 游戏：手柄 */
+    game: erGlyph(
+      '<path d="M6.4 8.5H17.6A4.2 4.2 0 0 1 21.7 13.7L21 17.2A2.3 2.3 0 0 1 17.1 18.3L14.9 16.1H9.1L6.9 18.3A2.3 2.3 0 0 1 3 17.2L2.3 13.7A4.2 4.2 0 0 1 6.4 8.5Z"/>' +
+      '<path d="M7.8 11.1V14.1M6.3 12.6H9.3"/>' +
+      '<circle cx="15.3" cy="11.8" r="0.85" fill="currentColor" stroke="none"/>' +
+      '<circle cx="17.5" cy="13.4" r="0.85" fill="currentColor" stroke="none"/>'
+    ),
+    /* 拓展包：多层叠加菱形 */
+    expansions: erGlyph(
+      '<path d="M12 3.2L20.8 8.2L12 13.2L3.2 8.2Z"/>' +
+      '<path d="M3.2 12.6L12 17.6L20.8 12.6"/>' +
+      '<path d="M3.2 16.8L12 21.4L20.8 16.8"/>'
+    ),
+    /* 插件：拼图模块 */
+    plugins: erGlyph(
+      '<path d="M9.6 5.2A2.2 2.2 0 1 1 14 5.2H17.4A1.6 1.6 0 0 1 19 6.8V10.1A2.2 2.2 0 1 1 19 14.5V17.8A1.6 1.6 0 0 1 17.4 19.4H6.6A1.6 1.6 0 0 1 5 17.8V14.4A2.1 2.1 0 1 0 5 10.2V6.8A1.6 1.6 0 0 1 6.6 5.2H9.6Z"/>'
+    ),
+    /* 联机：多人同行 */
+    coop: erGlyph(
+      '<circle cx="9.2" cy="8.2" r="3.1"/>' +
+      '<path d="M3.2 19.4C3.7 16 6.1 14.2 9.2 14.2C12.3 14.2 14.7 16 15.2 19.4"/>' +
+      '<circle cx="16.5" cy="9.2" r="2.3"/>' +
+      '<path d="M16.2 14.3C18.6 14.6 20.4 16.2 20.8 19"/>'
+    ),
+    /* 更新：双弧同步刷新 */
+    update: erGlyph(
+      '<path d="M19.8 10.8A7.9 7.9 0 0 0 6.4 5.6L4.2 7.8"/>' +
+      '<path d="M4.2 4.2V7.8H7.8"/>' +
+      '<path d="M4.2 13.2A7.9 7.9 0 0 0 17.6 18.4L19.8 16.2"/>' +
+      '<path d="M19.8 19.8V16.2H16.2"/>'
+    ),
+    /* 问题修复：扳手 */
+    troubleshoot: erGlyph(
+      '<path d="M14.9 6.1A4.6 4.6 0 0 0 8.8 12.2L4.2 16.8A1.8 1.8 0 0 0 6.8 19.4L11.4 14.8A4.6 4.6 0 0 0 17.5 8.7L15 11.2L12.4 8.6Z"/>'
+    ),
+    /* 常规：三轨偏好滑块 */
+    general: erGlyph(
+      '<path d="M4 6.8H7.5M11.5 6.8H20"/>' +
+      '<circle cx="9.5" cy="6.8" r="2"/>' +
+      '<path d="M4 12H13.5M17.5 12H20"/>' +
+      '<circle cx="15.5" cy="12" r="2"/>' +
+      '<path d="M4 17.2H8.5M12.5 17.2H20"/>' +
+      '<circle cx="10.5" cy="17.2" r="2"/>'
+    ),
+    /* 关于：信息徽章 */
+    about: erGlyph(
+      '<circle cx="12" cy="12" r="8.5"/>' +
+      '<path d="M12 11.2V16.3"/>' +
+      '<circle cx="12" cy="8" r="1" fill="currentColor" stroke="none"/>'
+    )
+  };
+
+  function erRowIcon(r) {
+    var k = String(r.key || '');
+    var act = r.items && r.items[0] ? String(r.items[0].action || '') : String(r.action || '');
+    if (k === 'network') return ER_TAB_ICONS.coop;
+    if (k === 'loader') return erGlyph('<path d="M4 4H10C8 0 15 0 14 4H19V9C24 7 24 15 19 14V20H14C16 15 8 15 10 20H4V14C-1 15 0 7 4 9Z" transform="rotate(22 12 12) scale(.9) translate(1 1)"/>', true);
+    if (act === 'chooseGameDir') return erGlyph('<path d="M9 21H5A2 2 0 0 1 3 19V6L6 3H11L14 6H19A2 2 0 0 1 21 8V18L18 21H15 M4 8H11L13 6"/><circle cx="12" cy="14" r="2.1" fill="currentColor"/>');
+    if (k === 'gameDir' || act === 'openModLogs' || act === 'seamlessFolder') return erGlyph('<path d="M2 9V6Q2 4 4 4H9L11 6H20Q22 6 22 8V9Z M2 11H22V18Q22 20 20 20H4Q2 20 2 18Z"/>', true);
+    if (k === 'dlc') return erGlyph('<path d="M12 2V22M8 22H16M12 13Q5 9 7 4M12 13Q19 9 17 4M12 10 9 3M12 10 15 3M12 15 5 11 2 12M12 15 19 11 22 12M8 10 4 7M16 10 20 7M2 9 4 6 7 4 12 2 17 4 20 6 22 9M9 22Q12 18 12 13 12 18 15 22"/><path d="M1 10 4 9 6 12M23 10 20 9 18 12M4 5 6 8M20 5 18 8M8 3 6 6M16 3 18 6"/>');
+    if (k === 'language' || k === 'launcherLanguage') return '<svg viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="6.5" stroke="currentColor" stroke-width="1.2"/><ellipse cx="9" cy="9" rx="3.1" ry="6.5" stroke="currentColor" stroke-width="1.1"/><path d="M2.8 6.8H15.2M2.8 11.2H15.2" stroke="currentColor" stroke-width="1"/></svg>';
+    if (k === 'renderer' || k === 'windowSize') return '<svg viewBox="0 0 18 18" fill="none"><rect x="2.5" y="3.5" width="13" height="9" rx="1.4" stroke="currentColor" stroke-width="1.2"/><path d="M6.5 15H11.5M9 12.5V15" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
+    if (k === 'prompts' || k.indexOf('key.') === 0) return '<svg viewBox="0 0 18 18" fill="none"><rect x="2.5" y="4.5" width="13" height="9" rx="1.5" stroke="currentColor" stroke-width="1.2"/><path d="M5.5 8H7M9 8H10.5M12 8H12.5M6 11H12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
+    if (k === 'debug' || k === 'reduceMotion' || k === 'closeExit') return '<svg viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="3" stroke="currentColor" stroke-width="1.2"/><path d="M9 2.5V4.5M9 13.5V15.5M2.5 9H4.5M13.5 9H15.5M4.4 4.4L5.8 5.8M12.2 12.2L13.6 13.6M13.6 4.4L12.2 5.8M5.8 12.2L4.4 13.6" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/></svg>';
+    if (k === 'autoCleanDumps' || act === 'crashDumps') return '<svg viewBox="0 0 18 18" fill="none"><path d="M4 5.5H14M6.5 5.5V4C6.5 3.4 7 3 7.5 3H10.5C11 3 11.5 3.4 11.5 4V5.5M5.2 5.5L5.8 14C5.9 14.6 6.4 15 7 15H11C11.6 15 12.1 14.6 12.2 14L12.8 5.5" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/></svg>';
+    if (k === 'autoCheck' || k === 'channel' || k === 'route' || act === 'checkUpdate') return '<svg viewBox="0 0 18 18" fill="none"><path d="M14.5 9A5.5 5.5 0 1 1 12.8 5M13.2 2.8V5.6H10.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    if (act === 'exportFeedback' || act === 'openFeedback' || act === 'repairMapSave') return '<svg viewBox="0 0 18 18" fill="none"><path d="M9 2.8L14.5 5.2V9.4C14.5 12.5 12.1 14.8 9 15.8C5.9 14.8 3.5 12.5 3.5 9.4V5.2L9 2.8Z" stroke="currentColor" stroke-width="1.2"/></svg>';
+    return '<svg viewBox="0 0 18 18" fill="none"><path d="M9 3L14.5 9L9 15L3.5 9Z" stroke="currentColor" stroke-width="1.15"/><circle cx="9" cy="9" r="1.4" fill="currentColor"/></svg>';
+  }
+
+  var mapRecoveryState = { loading: false, loaded: false, failed: false, totalScanned: 0, items: [] };
+  var mapRecoveryTimer = null;
+
+  function formatRecoveryTime(ms, fallback) {
+    if (!ms || typeof ms !== 'number') return fallback || '';
+    var diff = Math.max(0, Date.now() - ms);
+    var min = Math.floor(diff / 60000);
+    if (min < 1) return '刚刚';
+    if (min < 60) return min + ' 分钟前';
+    var hr = Math.floor(min / 60);
+    if (hr < 24) return hr + ' 小时前';
+    var day = Math.floor(hr / 24);
+    if (day < 7) return day + ' 天前';
+    return fallback || '';
+  }
+
+  function requestMapRecoveryScan() {
+    mapRecoveryState.loading = true;
+    mapRecoveryState.failed = false;
+    if (mapRecoveryTimer) { clearTimeout(mapRecoveryTimer); mapRecoveryTimer = null; }
+    var box = document.getElementById('mapRecoveryBox');
+    if (box) renderMapRecovery(box);
+    if (bridge.settings && bridge.settings.action) {
+      bridge.settings.action('scanMapSaves');
+    }
+    mapRecoveryTimer = setTimeout(function () {
+      mapRecoveryTimer = null;
+      if (mapRecoveryState.loading) {
+        mapRecoveryState.loading = false;
+        mapRecoveryState.failed = true;
+        var b = document.getElementById('mapRecoveryBox');
+        if (b) renderMapRecovery(b);
+      }
+    }, 4000);
+  }
+
+  function renderMapRecovery(box) {
+    if (!box) return;
+    box.innerHTML = '';
+
+    var bar = el('div', 'mr-bar');
+    bar.appendChild(el('div', 'mr-desc',
+      '自动扫描全部运行目录与旅程槽位，筛选处于选地图阶段的记录。修复前自动备份，不改写角色装备与进度。'));
+    var tools = el('div', 'mr-tools');
+    var rescan = el('button', 'btn-ghost mr-tool-btn', mapRecoveryState.loading ? '扫描中…' : '重新扫描');
+    rescan.disabled = !!mapRecoveryState.loading;
+    rescan.addEventListener('click', requestMapRecoveryScan);
+    var manual = el('button', 'btn-ghost mr-tool-btn', '手动选择…');
+    manual.addEventListener('click', function () {
+      if (bridge.settings && bridge.settings.action) bridge.settings.action('repairMapSave');
+    });
+    tools.appendChild(rescan);
+    tools.appendChild(manual);
+    bar.appendChild(tools);
+    box.appendChild(bar);
+
+    if (mapRecoveryState.loading && !mapRecoveryState.loaded) {
+      box.appendChild(el('div', 'mr-empty', '<span class="mr-empty-title">正在扫描旅程记录…</span>'));
+      return;
+    }
+
+    if (mapRecoveryState.failed && !mapRecoveryState.loaded) {
+      box.appendChild(el('div', 'mr-empty',
+        '<span class="mr-empty-title">未能连接到自动扫描服务</span>' +
+        '<span class="mr-empty-sub">请确认已使用最新版启动器程序，或直接点击右上角「手动选择…」</span>'));
+      return;
+    }
+
+    var items = mapRecoveryState.items || [];
+    if (!items.length) {
+      var sub = mapRecoveryState.totalScanned > 0
+        ? '已扫描 ' + mapRecoveryState.totalScanned + ' 份旅程记录，均不在选地图阶段或无需修复'
+        : '当前运行目录中没有检测到需要恢复的旅程记录';
+      box.appendChild(el('div', 'mr-empty',
+        '<span class="mr-empty-title">没有检测到卡在选地图阶段的旅程</span>' +
+        '<span class="mr-empty-sub">' + esc(sub) + '</span>'));
+      return;
+    }
+
+    var list = el('div', 'mr-list');
+    items.forEach(function (item) {
+      var st = item.status || 'ready';
+      var card = el('div', 'mr-card mr-' + st);
+
+      var info = el('div', 'mr-info');
+      var badgeText = st === 'ready' ? '可修复' : st === 'paused' ? '已暂存待恢复' : '暂不可修';
+      var rel = formatRecoveryTime(item.mtimeMs, item.mtime);
+      var envParts = String(item.env || 'Steam').split(' · ').map(function (part) {
+        return '<span>' + esc(part) + '</span>';
+      }).join(' · ');
+      var timeHtml = '';
+      if (rel && item.mtime && rel !== item.mtime) {
+        timeHtml = ' · <span>' + esc(rel) + '</span> <span translate="no">(' + esc(item.mtime) + ')</span>';
+      } else if (item.mtime || rel) {
+        timeHtml = ' · <span' + (item.mtime ? ' translate="no"' : '') + '>' + esc(item.mtime || rel) + '</span>';
+      }
+
+      info.innerHTML =
+        '<div class="mr-head">' +
+          '<span class="mr-class">' + esc(item.className || '未知职业') + '</span>' +
+          '<span class="mr-progress"><span>第 ' + esc(String(item.act || 1)) + ' 幕</span> · <span>第 ' + esc(String(item.layer || 0)) + ' 层</span></span>' +
+          '<span class="mr-badge">' + badgeText + '</span>' +
+        '</div>' +
+        '<div class="mr-meta"><span>槽位 ' + esc(String(item.slot || 1)) + '</span> · ' + envParts + timeHtml + '</div>' +
+        (st === 'paused' ? '<div class="mr-tip">启动游戏后先单独读入该角色，在大赐福即可继续旅程</div>' : '') +
+        (st === 'blocked' && item.reason ? '<div class="mr-reason">' + esc(item.reason) + '</div>' : '');
+
+      var act = el('div', 'mr-act');
+      if (st === 'ready') {
+        var fixBtn = el('button', 'btn-ghost primary mr-btn', '一键修复');
+        var cancelBtn = el('button', 'btn-ghost mr-btn mr-cancel off', '取消');
+        var armed = false;
+        var armTimer = null;
+        function disarm() {
+          armed = false;
+          if (armTimer) { clearTimeout(armTimer); armTimer = null; }
+          fixBtn.textContent = '一键修复';
+          cancelBtn.classList.add('off');
+        }
+        fixBtn.addEventListener('click', function () {
+          if (!armed) {
+            armed = true;
+            fixBtn.textContent = '确认修复';
+            cancelBtn.classList.remove('off');
+            armTimer = setTimeout(disarm, 6000);
+            return;
+          }
+          disarm();
+          fixBtn.disabled = true;
+          fixBtn.textContent = '修复中…';
+          bridge.settings.action('repairMapSaveByPath', { path: item.path });
+        });
+        cancelBtn.addEventListener('click', disarm);
+        act.appendChild(cancelBtn);
+        act.appendChild(fixBtn);
+      } else if (st === 'paused') {
+        var undoBtn = el('button', 'btn-ghost mr-btn', '撤销暂存');
+        undoBtn.addEventListener('click', function () {
+          undoBtn.disabled = true;
+          undoBtn.textContent = '撤销中…';
+          bridge.settings.action('undoMapSaveByPath', { path: item.path });
+        });
+        act.appendChild(undoBtn);
+      }
+
+      card.appendChild(info);
+      card.appendChild(act);
+      list.appendChild(card);
+    });
+    box.appendChild(list);
+  }
+
+  function syncSettingsTabIndicator(menuList, instant) {
+    if (!menuList) return;
+    var indicator = menuList.querySelector('.er-tab-indicator');
+    var active = menuList.querySelector('.set-tab.on');
+    if (!indicator || !active) return;
+    if (instant) indicator.classList.add('no-anim');
+    indicator.style.transform = 'translateY(' + active.offsetTop + 'px)';
+    indicator.style.height = active.offsetHeight + 'px';
+    if (instant) {
+      void indicator.offsetHeight;
+      indicator.classList.remove('no-anim');
+    } else {
+      indicator.classList.remove('pulse');
+      void indicator.offsetWidth;
+      indicator.classList.add('pulse');
+    }
+  }
+
+  function renderSettings(opts) {
     var S = settingsCfg();
     var tabs = S.tabs || [];
     if (!setTab || !tabs.some(function (t) { return t.key === setTab; })) {
@@ -1726,33 +2388,84 @@
 
     var dlg = document.getElementById('setDialog');
     if (!dlg) return;
-    dlg.innerHTML = '';
 
-    /* 左侧菜单 */
-    var menu = el('div', 'set-menu');
-    menu.innerHTML = '<div class="card-header">' + esc(S.title || '设置') + '</div>';
-    tabs.forEach(function (t) {
-      var b = el('button', 'set-tab' + (t.key === setTab ? ' on' : ''),
-        esc(t.name) + (t.dot ? '<i class="dot"></i>' : ''));
-      if (t.dot) b.innerHTML = esc(t.name) + '<i class="dot"></i>';
-      b.addEventListener('click', function () {
-        setTab = t.key;
-        renderSettings();
+    var tabSig = tabs.map(function (t) { return t.key + ':' + (t.dot ? '1' : '0'); }).join('|');
+    var existingMenu = dlg.querySelector('.set-menu');
+    var reuseMenu = !!(existingMenu && existingMenu.getAttribute('data-tab-sig') === tabSig);
+    var animatePanel = !!(opts && opts.animate);
+
+    if (reuseMenu) {
+      var menuList = existingMenu.querySelector('.er-menu-list');
+      if (menuList) {
+        menuList.querySelectorAll('.set-tab').forEach(function (btn) {
+          btn.classList.toggle('on', btn.getAttribute('data-tab-key') === setTab);
+        });
+        syncSettingsTabIndicator(menuList, !animatePanel);
+      }
+      var oldContent = dlg.querySelector('.set-content');
+      if (oldContent) oldContent.remove();
+    } else {
+      var starsCanvas = dlg.querySelector('.astral-stars-settings');
+      dlg.innerHTML = '';
+      if (starsCanvas) dlg.appendChild(starsCanvas);
+
+      /* 左侧菜单（法环黄金树徽章 + 铭文页签 + 底部星芒 + 滑动星芒指示条） */
+      var menu = el('div', 'set-menu');
+      menu.setAttribute('data-tab-sig', tabSig);
+      menu.innerHTML =
+        '<div class="card-header er-brand-header">' +
+          '<img class="er-crest-svg" src="assets/icons/settings-erdtree.svg" alt="">' +
+          '<span class="er-brand-sub">ERDTREE TOWER</span>' +
+        '</div>' +
+        '<div class="er-menu-list"><div class="er-tab-indicator no-anim" aria-hidden="true"></div></div>' +
+        '<div class="er-menu-foot">' + ER_STAR_RULE_SVG + '</div>';
+      var newMenuList = menu.querySelector('.er-menu-list');
+      tabs.forEach(function (t) {
+        var b = el('button', 'set-tab' + (t.key === setTab ? ' on' : ''));
+        b.setAttribute('data-tab-key', t.key);
+        b.innerHTML =
+          '<span class="er-tab-icon">' + (ER_TAB_ICONS[t.key] || ER_TAB_ICONS.about) + '</span>' +
+          '<span class="er-tab-text">' + esc(t.name) + '</span>' +
+          (t.dot ? '<i class="dot"></i>' : '');
+        b.addEventListener('click', function () {
+          if (setTab === t.key) return;
+          setTab = t.key;
+          if (t.key === 'expansions') { packDraft = null; bridge.expansion.list(); }
+          if (t.key === 'troubleshoot') { requestMapRecoveryScan(); }
+          renderSettings({ animate: true });
+        });
+        newMenuList.appendChild(b);
       });
-      menu.appendChild(b);
-    });
-    dlg.appendChild(menu);
+      dlg.appendChild(menu);
+      syncSettingsTabIndicator(newMenuList, true);
+      requestAnimationFrame(function () { syncSettingsTabIndicator(newMenuList, true); });
+    }
 
     /* 右侧内容 */
     var cur = tabs.filter(function (t) { return t.key === setTab; })[0] || {};
-    var content = el('div', 'set-content');
-    content.innerHTML = '<div class="card-header">' + esc(cur.name || '') + '</div>';
+    var content = el('div', 'set-content' + (animatePanel ? ' er-panel-enter' : ''));
+    content.setAttribute('data-tab', cur.key);
+    var subEn = ER_TAB_SUB[cur.key] || 'SETTINGS';
+    content.innerHTML =
+      '<div class="card-header">' +
+        '<span class="er-title-cn">' + esc(cur.name || '') + '</span>' +
+        '<span class="er-title-en">' + esc(subEn) + '</span>' +
+        '<div class="er-title-rule"><span class="er-rule-line"></span>' + ER_STAR_RULE_SVG + '<span class="er-rule-line"></span></div>' +
+      '</div>';
     var body = el('div', 'set-body');
 
     (cur.groups || []).forEach(function (g) {
       var grp = el('div', 'set-group');
       if (g.title) grp.appendChild(el('div', 'set-group-title', esc(g.title)));
       (g.rows || []).forEach(function (r) {
+        if (r.type === 'mapRecovery') {
+          var mrBox = el('div', 'mr-box');
+          mrBox.id = 'mapRecoveryBox';
+          grp.appendChild(mrBox);
+          renderMapRecovery(mrBox);
+          if (!mapRecoveryState.loading && !mapRecoveryState.loaded) requestMapRecoveryScan();
+          return;
+        }
         if (r.type === 'troubleshoot') {
           grp.appendChild(troubleshootBlock());
           return;
@@ -1765,9 +2478,19 @@
           pluginRows(grp);
           return;
         }
+        if (r.type === 'expansions') {
+          var box = el('div', 'set-expansions');
+          grp.appendChild(box);
+          renderPackList(box);
+          return;
+        }
         var row = el('div', 'set-row');
-        var lab = el('div', 'label', esc(r.label) +
-          (r.hint ? '<span class="hint">' + esc(r.hint) + '</span>' : ''));
+        if (r.key) row.setAttribute('data-key', r.key);
+        var hasLabel = !!(r.label && String(r.label).trim());
+        var iconHtml = hasLabel ? '<span class="er-row-icon">' + erRowIcon(r) + '</span>' : '';
+        var textHtml = '<span class="er-row-text">' + esc(r.label) +
+          (r.hint ? '<span class="hint">' + esc(r.hint) + '</span>' : '') + '</span>';
+        var lab = el('div', 'label', iconHtml + textHtml);
         row.appendChild(lab);
         row.appendChild(rowControl(r));
         grp.appendChild(row);
@@ -1775,13 +2498,19 @@
       body.appendChild(grp);
     });
     content.appendChild(body);
-    dlg.appendChild(content);
 
-    /* 右上关闭 */
-    var cl = el('button', 'set-close');
-    cl.innerHTML = CONTROL_SVG.close;
-    cl.addEventListener('click', closeModal);
-    dlg.appendChild(cl);
+    var closeBtn = dlg.querySelector('.set-close');
+    if (closeBtn) {
+      dlg.insertBefore(content, closeBtn);
+    } else {
+      dlg.appendChild(content);
+      /* 右上关闭 */
+      var cl = el('button', 'set-close');
+      cl.setAttribute('aria-label', '关闭');
+      cl.innerHTML = CONTROL_SVG.close;
+      cl.addEventListener('click', closeModal);
+      dlg.appendChild(cl);
+    }
   }
 
   function troubleshootBlock() {
@@ -1811,8 +2540,8 @@
     search.type = 'search';
     search.placeholder = '搜索报错、文件名、现象或原编号';
     search.setAttribute('aria-label', search.placeholder);
-    var feedback = el('button', 'btn-ghost', '导出反馈包');
-    feedback.onclick = function () { bridge.settings.action('exportFeedback'); };
+    var feedback = el('button', 'btn-ghost', '提交问题反馈');
+    feedback.onclick = function () { openFeedbackModal(); };
     tools.appendChild(search); tools.appendChild(feedback);
     var filters = el('div', 'repair-filters');
     tools.appendChild(filters); box.appendChild(tools);
@@ -2569,13 +3298,15 @@
         var trigger = document.getElementById('expansionTrigger');
         if (trigger) {
           trigger.classList.toggle('pack-active', !!p.active);
-          var activeName = p.active && packName(p.active,document.documentElement.lang === 'en-US');
+          var packEnglish = document.documentElement.lang === 'en-US';
+          var activeName = p.active && packName(p.active,packEnglish);
           trigger.setAttribute('data-tip', activeName || '拓展包');
           trigger.querySelector('.social-cap').textContent = p.active && p.active.indexOf('-') !== -1 ?
-            (document.documentElement.lang === 'en-US' ? 'Packs ' : '组合 ') + p.active.split('-').length :
-            ({erte:'ERTE',convergence:'法魂',shs:'剑心'})[p.active] || '拓展包';
+            (packEnglish ? 'Packs ' : '组合 ') + p.active.split('-').length :
+            (p.active ? ({erte:packEnglish ? 'DS3' : activeName,convergence:'法魂',shs:'剑心'})[p.active] || activeName : '拓展包');
         }
-        if (document.getElementById('packList')) showPacks();
+        var packEl = document.getElementById('packList');
+        if (packEl && packEl.parentNode) renderPackList(packEl.parentNode);
         return;
       }
       if (msg.type === 'workshop' && msg.action === 'state') {
@@ -2616,15 +3347,140 @@
 
       /* 宿主推送设置页的值（启动模式、游戏目录、当前版本、更新状态等），宿主是这些值的来源 */
       if (msg.type === 'settings' && msg.action === 'values') {
+        var prevPlugins = setState.plugins;
         Object.keys(p).forEach(function (k) { setState[k] = p[k]; });
+        var needRebuild = false;
         if (p.launcherLanguage || p.language) {
           var languageValues = {};
           if (p.launcherLanguage) languageValues.launcherLanguage = p.launcherLanguage;
           if (p.language) languageValues.language = p.language;
           saveStore(languageValues);
           window.launcherLanguage.apply(setState.launcherLanguage, setState.language);
+          needRebuild = true;
         }
-        if (document.getElementById('setDialog')) renderSettings();
+        var dlg = document.getElementById('setDialog');
+        if (dlg) {
+          if (!needRebuild && 'gameDir' in p) needRebuild = true;
+          if (!needRebuild && setTab === 'about' && ('version' in p || 'launcherVersion' in p)) needRebuild = true;
+          if (!needRebuild && 'plugins' in p && setTab === 'plugins') {
+            var oldList = Array.isArray(prevPlugins) ? prevPlugins : [];
+            var newList = Array.isArray(p.plugins) ? p.plugins : [];
+            var samePlugins = oldList.length === newList.length && newList.length > 0 && oldList.every(function (op, idx) {
+              var np = newList[idx];
+              return op && np && op.path === np.path && op.name === np.name && op.version === np.version && !!op.exists === !!np.exists;
+            });
+            var existingPluginRows = dlg.querySelectorAll('.plugin-row[data-plugin-path]');
+            if (samePlugins && existingPluginRows.length === newList.length) {
+              newList.forEach(function (pl, idx) {
+                var sw = existingPluginRows[idx].querySelector('.sw');
+                if (sw) {
+                  sw.classList.toggle('on', !!pl.enabled);
+                  sw.setAttribute('aria-checked', pl.enabled ? 'true' : 'false');
+                }
+              });
+            } else {
+              needRebuild = true;
+            }
+          }
+          if (needRebuild) {
+            renderSettings();
+          } else {
+            var rows = dlg.querySelectorAll('.set-row[data-key]');
+            for (var ri = 0; ri < rows.length; ri++) {
+              var row = rows[ri];
+              var rk = row.getAttribute('data-key');
+              if (!(rk in p)) continue;
+              var rv = p[rk];
+              var swEl = row.querySelector('.sw');
+              if (swEl) {
+                swEl.classList.toggle('on', !!rv);
+                swEl.setAttribute('aria-checked', rv ? 'true' : 'false');
+                continue;
+              }
+              var valEl = row.querySelector('.ctrl > .value');
+              if (valEl) { valEl.textContent = String(rv == null ? '' : rv); continue; }
+              var inpEl = row.querySelector('input.inp');
+              if (inpEl && document.activeElement !== inpEl) { inpEl.value = rv == null ? '' : rv; continue; }
+              var selBtn = row.querySelector('.sel-btn');
+              if (selBtn) {
+                selBtn.textContent = String(rv == null ? '' : rv);
+                row.querySelectorAll('.sel-item').forEach(function (it) {
+                  it.classList.toggle('on', it.textContent === String(rv));
+                });
+                continue;
+              }
+              var segBtns = row.querySelectorAll('.seg button');
+              if (segBtns.length) {
+                segBtns.forEach(function (b) {
+                  b.classList.toggle('on', b.textContent === String(rv));
+                });
+              }
+            }
+          }
+        }
+        return;
+      }
+
+      /* 宿主推送问题反馈上传进度 */
+      if (msg.type === 'feedback' && msg.action === 'progress') {
+        var pct = (p && typeof p.percent === 'number') ? p.percent : fbProgressVal;
+        setFeedbackProgress(Math.max(fbProgressVal, pct), p && p.stage, 'is-active');
+        if (pct >= 40 && pct < 90) startFeedbackCreep(89);
+        return;
+      }
+
+      /* 宿主返回问题反馈提交结果 */
+      if (msg.type === 'feedback' && msg.action === 'result') {
+        stopFeedbackCreep();
+        var ov = document.getElementById('feedbackOverlay');
+        if (!ov) return;
+        var submitBtn = ov.querySelector('#fbSubmitBtn');
+        var localBtn = ov.querySelector('#fbLocalBtn');
+        var statusEl = ov.querySelector('#fbStatus');
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = '一键提交'; }
+        if (localBtn) localBtn.disabled = false;
+        if (!statusEl) return;
+        var localPath = p && p.localPath ? String(p.localPath) : '';
+        var openBtnHtml = localPath
+          ? ' <button type="button" class="fb-inline-link" data-open-fb="1">打开文件位置</button>'
+          : '';
+        if (p && p.ok && p.id) {
+          setFeedbackProgress(100, '提交完成', 'is-done');
+          statusEl.className = 'fb-status is-ok';
+          statusEl.innerHTML = '<span>已成功提交给作者，反馈编号：</span><strong translate="no">' + esc(p.id) + '</strong><span>（同时保留了本地备份）</span>' + openBtnHtml;
+          if (submitBtn) { submitBtn.textContent = '已完成'; submitBtn.disabled = true; }
+        } else if (p && p.ok && p.localOnly) {
+          setFeedbackProgress(100, '打包完成', 'is-done');
+          statusEl.className = 'fb-status is-ok';
+          statusEl.innerHTML = '<span>' + (p.unconfigured
+            ? '反馈包（含问题描述、QQ 与脱敏日志）已保存到本地。在线直传接口尚未配置，请将压缩包发给作者。'
+            : '反馈包（含问题描述、QQ 与脱敏日志）已保存到本地。') + '</span>' + openBtnHtml;
+        } else {
+          setFeedbackProgress(Math.max(fbProgressVal, 20), '提交未完成', 'is-fail');
+          statusEl.className = 'fb-status is-err';
+          statusEl.innerHTML = '<span>' + esc((p && p.error) || '提交失败，请重试或改为本地导出。') + '</span>' + openBtnHtml;
+        }
+        var openLink = statusEl.querySelector('[data-open-fb]');
+        if (openLink) {
+          openLink.addEventListener('click', function () {
+            bridge.settings.action('openFeedbackFile', { path: localPath });
+          });
+        }
+        return;
+      }
+
+      /* 宿主推送地图卡档扫描结果 */
+      if (msg.type === 'recovery' && msg.action === 'list') {
+        if (mapRecoveryTimer) { clearTimeout(mapRecoveryTimer); mapRecoveryTimer = null; }
+        mapRecoveryState = {
+          loading: false,
+          loaded: true,
+          failed: false,
+          totalScanned: (p && p.totalScanned) || 0,
+          items: Array.isArray(p && p.items) ? p.items : [],
+        };
+        var mrBox = document.getElementById('mapRecoveryBox');
+        if (mrBox) renderMapRecovery(mrBox);
         return;
       }
 
@@ -2743,6 +3599,11 @@
       state.route = 'launcher';
       renderLauncher(wantGame);
     }
+
+    /* 窗口弹出入场完成后清理标记 */
+    setTimeout(function () {
+      document.body.classList.remove('is-booting');
+    }, 600);
 
   }
 

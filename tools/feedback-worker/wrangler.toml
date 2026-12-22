@@ -1,0 +1,13 @@
+name = "erdtree-tower-feedback"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+routes = [
+  { pattern = "feedback.paper2gal.com", custom_domain = true }
+]
+
+[vars]
+GITHUB_OWNER = "tamikip"
+GITHUB_REPO = "erdtree-tower-feedback"
+GITHUB_BRANCH = "main"

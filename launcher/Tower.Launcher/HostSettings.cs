@@ -9,7 +9,7 @@ namespace Tower.Launcher
     {
         public const string Solo = "Solo", Seamless = "Seamless";
         public const string Me3 = "ME3", Yafsml = "YAFSML";
-        public const string Auto = "auto", MirrorFirst = "mirror", GitHubFirst = "github", GitCodeFirst = "gitcode";
+        public const string Auto = "auto", GitHubFirst = "github", GitCodeFirst = "gitcode";
 
         public string Mode { get => Seamless; set { } }
         public string Network { get; set; } = NetworkProfile.Steam;
@@ -21,6 +21,7 @@ namespace Tower.Launcher
         public string Channel { get; set; } = Tower.Update.Channels.Stable;
         [System.Text.Json.Serialization.JsonIgnore] public bool Beta => Channel == Tower.Update.Channels.Beta;
         public bool AutoCheck { get; set; } = true;
+        public bool AutoCleanDumps { get; set; } = true;
         public string ExpansionId { get; set; } = "";
         public string ExpansionRoot { get; set; } = "";
         public bool CloseExit { get; set; }
@@ -36,7 +37,7 @@ namespace Tower.Launcher
                     var settings = JsonSerializer.Deserialize<HostSettings>(File.ReadAllText(path)) ?? new HostSettings();
                     settings.Network = NetworkProfile.Normalize(settings.Network);
                     if (settings.Loader != Yafsml) settings.Loader = Me3;
-                    if (settings.Route != GitHubFirst && settings.Route != MirrorFirst && settings.Route != GitCodeFirst) settings.Route = Auto;
+                    if (settings.Route != GitHubFirst && settings.Route != GitCodeFirst) settings.Route = Auto;
                     if (settings.Channel != Tower.Update.Channels.Beta) settings.Channel = Tower.Update.Channels.Stable;
                     settings.WindowSize = LauncherWindowSize.Normalize(settings.WindowSize);
                     return settings;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -8,11 +9,203 @@ namespace Tower.Launcher
 {
     static class SaveRecovery
     {
+        public sealed class ScanEntry
+        {
+            public string path { get; set; } = "";
+            public string file { get; set; } = "";
+            public int slot { get; set; }
+            public string env { get; set; } = "";
+            public string className { get; set; } = "";
+            public int act { get; set; }
+            public int layer { get; set; }
+            public string phase { get; set; } = "";
+            public string status { get; set; } = "";
+            public string reason { get; set; } = "";
+            public string mtime { get; set; } = "";
+            public long mtimeMs { get; set; }
+        }
+
+        public sealed class ScanResult
+        {
+            public int totalScanned { get; set; }
+            public List<ScanEntry> items { get; set; } = new();
+        }
+
         public static string[] Folders(string root) => new[] { root,
             Path.Combine(root, "seamless-entry", "runtime"),
             Path.Combine(root, "seamless-entry", "onlinefix-runtime"),
             Path.Combine(root, "seamless-entry", "party-runtime"),
             Path.Combine(root, "seamless-entry", "onlinefix-party-runtime") }.Select(Path.GetFullPath).ToArray();
+
+        static string ClassDisplayName(string? raw) => raw switch
+        {
+            "Vagabond" => "守誓骑士",
+            "Hero" => "狂战士",
+            "Samurai" => "影刃",
+            "Astrologer" => "星辉术士",
+            "Prophet" => "祷誓者",
+            "Confessor" => "召唤师",
+            "DeadEye" => "死瞳",
+            null or "" => "未知职业",
+            _ => raw
+        };
+
+        static string EnvLabel(string folderName, int? journeySlot)
+        {
+            var baseLabel = folderName.ToLowerInvariant() switch
+            {
+                "runtime" => "Steam",
+                "onlinefix-runtime" => "OnlineFix",
+                "party-runtime" => "Steam 联机",
+                "onlinefix-party-runtime" => "OnlineFix 联机",
+                _ => "根目录"
+            };
+            return journeySlot is int js ? baseLabel + " · 旅程槽位 " + js : baseLabel;
+        }
+
+        static IEnumerable<(string dir, string env)> EnumerateScanDirs(string root)
+        {
+            var folders = Folders(root);
+            yield return (folders[0], "根目录");
+            foreach (var dir in folders.Skip(1))
+            {
+                var name = Path.GetFileName(dir);
+                yield return (dir, EnvLabel(name, null));
+                for (var n = 2; n <= 10; n++)
+                    yield return (Path.Combine(dir, "journey-slots", n.ToString()), EnvLabel(name, n));
+            }
+        }
+
+        public static ScanResult Scan(string root)
+        {
+            root = Path.GetFullPath(root);
+            var result = new ScanResult();
+            foreach (var (dir, env) in EnumerateScanDirs(root))
+            {
+                if (!Directory.Exists(dir)) continue;
+                try { Regular(dir); } catch { continue; }
+                IEnumerable<string> files;
+                try { files = Directory.EnumerateFiles(dir, "tower-*.json", SearchOption.TopDirectoryOnly); }
+                catch { continue; }
+                foreach (var file in files)
+                {
+                    var name = Path.GetFileName(file);
+                    var match = Regex.Match(name, @"^tower-(\d+)-(\d+)\.json$");
+                    if (!match.Success || !int.TryParse(match.Groups[1].Value, out var slot) || slot > 9 ||
+                        !uint.TryParse(match.Groups[2].Value, out _)) continue;
+                    result.totalScanned++;
+                    try
+                    {
+                        Regular(file);
+                        var info = new FileInfo(file);
+                        if (!info.Exists || info.Length > 128 * 1024) continue;
+                        var hasPaused = File.Exists(Path.ChangeExtension(file, "paused"));
+                        var hasReset = File.Exists(Path.ChangeExtension(file, "reset"));
+                        var hasAward = File.Exists(Path.ChangeExtension(file, "party-award"));
+
+                        string phase = "";
+                        string classKey = "";
+                        int act = 1;
+                        int layer = 0;
+                        bool validRun = false;
+
+                        using (var doc = JsonDocument.Parse(File.ReadAllText(file)))
+                        {
+                            var data = doc.RootElement;
+                            if (data.TryGetProperty("phase", out var pEl) && pEl.ValueKind == JsonValueKind.String)
+                                phase = pEl.GetString() ?? "";
+                            if (data.TryGetProperty("class", out var cEl) && cEl.ValueKind == JsonValueKind.String)
+                                classKey = cEl.GetString() ?? "";
+                            if (data.TryGetProperty("act", out var aEl) && aEl.TryGetInt32(out var aVal))
+                                act = aVal;
+                            if (data.TryGetProperty("reached_layer", out var lEl) && lEl.TryGetInt32(out var lVal))
+                                layer = lVal;
+                            else if (data.TryGetProperty("completed_nodes", out var cnEl) && cnEl.TryGetInt32(out var cnVal))
+                                layer = cnVal;
+
+                            validRun =
+                                data.TryGetProperty("nodes", out var nodes) && nodes.ValueKind == JsonValueKind.Array && nodes.GetArrayLength() > 0 &&
+                                data.TryGetProperty("visited", out var visited) && visited.ValueKind == JsonValueKind.Array &&
+                                data.TryGetProperty("hp", out var hp) && hp.TryGetUInt32(out var health) && health > 0;
+                        }
+
+                        if (!hasPaused && phase != "Map") continue;
+
+                        string status;
+                        string reason = "";
+                        if (hasPaused)
+                        {
+                            status = "paused";
+                        }
+                        else if (hasReset)
+                        {
+                            status = "blocked";
+                            reason = "有未完成的职业重置，暂不自动修复";
+                        }
+                        else if (hasAward)
+                        {
+                            status = "blocked";
+                            reason = "有联机奖励发放记录，暂不自动修复";
+                        }
+                        else if (!validRun)
+                        {
+                            status = "blocked";
+                            reason = "旅程记录不完整，建议保留日志排查";
+                        }
+                        else
+                        {
+                            status = "ready";
+                        }
+
+                        var mtimeLocal = info.LastWriteTime;
+                        var mtimeMs = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero).ToUnixTimeMilliseconds();
+                        result.items.Add(new ScanEntry
+                        {
+                            path = file,
+                            file = name,
+                            slot = slot + 1,
+                            env = env,
+                            className = ClassDisplayName(classKey),
+                            act = act,
+                            layer = layer,
+                            phase = phase,
+                            status = status,
+                            reason = reason,
+                            mtime = mtimeLocal.ToString("yyyy-MM-dd HH:mm"),
+                            mtimeMs = mtimeMs
+                        });
+                    }
+                    catch { /* 跳过损坏或被占用的单条文件 */ }
+                }
+            }
+            result.items = result.items
+                .OrderBy(i => i.status == "ready" ? 0 : i.status == "paused" ? 1 : 2)
+                .ThenByDescending(i => i.mtimeMs)
+                .ToList();
+            return result;
+        }
+
+        public static void Undo(string root, string selected, Func<bool> gameRunning)
+        {
+            root = Path.GetFullPath(root); selected = Path.GetFullPath(selected);
+            var folder = Path.GetDirectoryName(selected)!;
+            var folders = Folders(root);
+            var slots = folders.Skip(1).SelectMany(dir => Enumerable.Range(2, 9).Select(n => Path.Combine(dir, "journey-slots", n.ToString())));
+            if (!folders.Concat(slots).Contains(folder, StringComparer.OrdinalIgnoreCase))
+                throw new IOException("只能操作当前整合包内的角色记录。");
+            var match = Regex.Match(Path.GetFileName(selected), @"^tower-(\d+)-(\d+)\.json$");
+            if (!match.Success || !int.TryParse(match.Groups[1].Value, out var slot) || slot > 9 ||
+                !uint.TryParse(match.Groups[2].Value, out _))
+                throw new IOException("无效的角色记录文件。");
+            Regular(selected);
+            if (gameRunning()) throw new IOException("请先退出游戏，再撤销恢复暂存。");
+            using var launchLock = new FileStream(Path.Combine(root, ".tower-launch.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            if (gameRunning()) throw new IOException("游戏正在运行，操作已取消。");
+            var paused = Path.ChangeExtension(selected, "paused");
+            Regular(paused);
+            if (!File.Exists(paused)) throw new IOException("该角色没有待恢复的暂存记录。");
+            File.Delete(paused);
+        }
 
         static void Regular(string path)
         {

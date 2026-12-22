@@ -7,7 +7,7 @@ namespace Tower.Update.Tests {
     public sealed class LoaderSettingsTests {
         [Theory]
         [InlineData("auto", "auto")]
-        [InlineData("mirror", "mirror")]
+        [InlineData("mirror", "auto")]
         [InlineData("github", "github")]
         [InlineData("gitcode", "gitcode")]
         [InlineData("invalid", "auto")]
