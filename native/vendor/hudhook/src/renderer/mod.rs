@@ -5,6 +5,8 @@ mod input;
 mod keys;
 pub(crate) mod msg_filter;
 mod pipeline;
+#[cfg(feature = "dx12")]
+pub(crate) mod post;
 
 use imgui::{Context, DrawData};
 use windows::core::Result;

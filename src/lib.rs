@@ -59,6 +59,7 @@ pub mod stat_summary;
 pub mod dance;
 pub mod dance_party;
 pub mod dance_stage;
+pub mod wipeout;
 pub mod new_events;
 pub mod plugin_api;
 

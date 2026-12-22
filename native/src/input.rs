@@ -116,7 +116,7 @@ fn block_secondary_actions(dancing:bool,previous:bool)->bool {!dancing||previous
 pub fn capture_route(visible: bool, player_present: bool, view: &crate::runtime::View) -> bool {
     if crate::debug_menu::open(){return player_present;}
     if crate::run_screen::active(){return player_present;}
-    if crate::dance_ui::active(){return player_present;}
+    if crate::dance_ui::active()||crate::wipeout::covering(){return player_present;}
     if view.room.is_some()||view.shared_event {
         return false;
     }

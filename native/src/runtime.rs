@@ -1431,6 +1431,11 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
                 }
                 record_fight(run,Some(id),true);
                 super::log(format!("Party victory received epoch={}",link.epoch));
+                // 击杀结算演出：队员本机的敌人按预置实体找
+                if let Ok(ids)=super::enemies::map_entities(&super::enemies::node_roster(run,id)) {
+                    let foes=world.chr_sets.iter().flatten().flat_map(|set|set.characters()).filter(|c|c.event_entity_id!=0&&ids.contains(&c.event_entity_id)).map(|c|c.field_ins_handle).collect();
+                    super::wipeout::trigger(foes,None,"party victory");
+                }
             }
         }
     }
@@ -3404,7 +3409,7 @@ fn tick_locked() {
         // 最后一幕的 Boss：普通模式没有三选一，传送门直接结束旅程；无尽模式第 3 幕起继续领奖进入下一幕
         let last=matches!(next.phase,Phase::Combat{id} if (next.act>=3&&!next.endless||next.act>=erdtree_tower::MAX_ENDLESS_ACT)&&next.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Boss));
         if entered {report(&mut state,if summit{"已进入传送门，等待全部队友进入，再由房主选择结算或继续深入。"}else if last{"已进入传送门，等待全部队友进入后一起结束旅程。"}else{"已进入传送门，等待全部队友进入后一起领取奖励。"});}
-        match state.reward_portal.poll(started.elapsed(), player_dead, portal_used) {
+        match state.reward_portal.poll(super::wipeout::since(started), player_dead, portal_used) {
             ResultState::Waiting => {
                 state.reward_wait = Some((started, next));
                 return;
@@ -3658,6 +3663,7 @@ fn tick_locked() {
             }
         }
         if bound {host_embers(&mut state,world);}
+        if bound&&let Some(pending)=state.pending.as_ref() {super::wipeout::observe(world,&pending.foes.iter().filter_map(|f|f.fight.handle()).collect::<Vec<_>>());}
         if bound {
             let runtime=&mut *state;
             if let Some(pending)=runtime.pending.as_mut() {
@@ -3684,6 +3690,8 @@ fn tick_locked() {
         state.view.enemy_hp = enemy_hp;
         return;
     }
+    // 击杀结算演出：单人、房主与训练场都从这里开始（跳过的战斗不算）
+    if outcome==Outcome::Victory&&!skipped&&let Some(pending)=state.pending.as_ref() {super::wipeout::victory(pending.foes.iter().filter_map(|f|f.fight.handle()).collect());}
     if practice::active(&state) {practice::over(&mut state,world,outcome);return;}
     if outcome!=Outcome::Victory {state.skip_fight=None;}
     if outcome==Outcome::Victory {

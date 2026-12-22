@@ -103,6 +103,8 @@ mod law_ui;
 mod dance_ui;
 mod custom_event_ui;
 mod dance_camera;
+mod wipeout;
+mod wipeout_gpu;
 mod dance_motion;
 mod dance_stage;
 mod dance_art;
@@ -557,7 +559,7 @@ impl ImguiRenderLoop for TowerPreview {
         let map=runtime::with_view(|view|view.run.as_ref().is_some_and(|run|
             matches!(run.phase,Phase::Map)&&!run.training&&!run.contract_pending())).unwrap_or(false);
         reward_ui::poll_pad(ctx.io_mut(),capture&&input::active()&&!input::typing(),map);
-        ctx.io_mut().mouse_draw_cursor = capture&&input::cursor_arrow();
+        ctx.io_mut().mouse_draw_cursor = capture&&!wipeout::covering()&&input::cursor_arrow();
         let io = ctx.io_mut();
         if capture {
             let mut point = io.mouse_pos;
@@ -696,6 +698,10 @@ impl ImguiRenderLoop for TowerPreview {
         title_fx::draw(ui);
         terra_fx::draw(ui);
         title_bgm::tick();
+        // 击杀结算演出占满屏幕：什么都不叠；结束后从黑里淡入
+        if wipeout::covering() {return;}
+        let curtain=wipeout::curtain();
+        if curtain>0.0 {ui.get_foreground_draw_list().add_rect([0.0;2],ui.io().display_size,[0.0,0.0,0.0,curtain]).filled(true).build();}
         if self.chat.draw(ui) {
             dance_ui::draw(ui);
             return;
@@ -933,7 +939,10 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
                 MH_STATUS::MH_OK|MH_STATUS::MH_ERROR_ALREADY_INITIALIZED=>overlay_gpu::install(address),
                 error=>{log(format!("Hook initialization failed: {error:?}"));return;}
             }
-        } else if !install_dx12(address) {return;}
+        } else {
+            wipeout::install();
+            if !install_dx12(address) {return;}
+        }
         if unsupported {
             // 界面已经装好：在画面上说明原因，不再安装任何游戏逻辑
             run_screen::party_notice(format!("当前游戏程序版本（{exe}）暂不支持，爬塔模组没有加载，所以会直接进入原版的礼拜堂。\n\n爬塔目前只支持 1.17.2 的国际版（文件版本 2.7.2.0）和日区版（文件版本 2.7.2.1）。请在 Steam 里「验证游戏文件的完整性」，并确认没有使用修改版或其他小修订的 eldenring.exe，然后重启启动器。"));
@@ -1004,6 +1013,8 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         std::mem::forget(task.run_recurring(possess::pre_behavior_safe as fn(&FD4TaskData),CSTaskGroupIndex::ChrIns_PreBehaviorSafe));
         let camera_task=task.run_recurring(dance_camera::tick as fn(&FD4TaskData),CSTaskGroupIndex::CameraStep);
         std::mem::forget(camera_task);
+        std::mem::forget(task.run_recurring(wipeout::tick as fn(&FD4TaskData),CSTaskGroupIndex::CameraStep));
+        std::mem::forget(task.run_recurring(wipeout::hide_hud as fn(&FD4TaskData),CSTaskGroupIndex::GameFlowStep_Post));
         let name_task=task.run_recurring(name_tags::late_tick as fn(&FD4TaskData),CSTaskGroupIndex::GameFlowStep_Post);
         std::mem::forget(name_task);
         transmog::initialize(diagnostics::module_path(address));

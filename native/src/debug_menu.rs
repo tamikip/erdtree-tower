@@ -149,6 +149,16 @@ pub fn toggle() {
 fn ime_here(ui:&Ui) {
     if ui.is_item_active() {let min=ui.item_rect_min();let max=ui.item_rect_max();hudhook::set_ime_position(min[0],max[1]);}
 }
+/// 击杀结算演出：不用打完一场就能看，对着最近的敌人播；两个数用来排查冻结与拍照
+fn wipeout(ui:&Ui) {
+    use crate::wipeout::{PATIENCE,SPEED};
+    if ui.button("播放击杀演出") {crate::wipeout::trigger(Vec::new(),None,"debug menu");close();}
+    for (label,value,max) in [("演出时的游戏速度（‰）",&SPEED,300),("每张照片多等几帧",&PATIENCE,30)] {
+        let mut v=value.load(Ordering::Relaxed);
+        ui.set_next_item_width(220.0);
+        if ui.slider(label,0,max,&mut v) {value.store(v,Ordering::Relaxed);}
+    }
+}
 fn send(command:Command) {
     if let Ok(mut queue)=QUEUE.lock() && role().allows(&command) {queue.push_back(command);}
 }
@@ -370,6 +380,7 @@ impl Menu {
             ui.separator();
             ui.text_colored(GOLD,"常用操作");
             if ui.button("回满生命、专注与圣杯瓶") {send(Command::Heal);}
+            wipeout(ui);
             if ui.button("卢恩 +10000") {send(Command::Runes(10000));}
             ui.same_line();
             if ui.button("卢恩 +100000") {send(Command::Runes(100000));}

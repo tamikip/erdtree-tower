@@ -5,7 +5,7 @@ use std::sync::Mutex;
 struct Saved {owner:usize,block:i32,camera:usize,matrix:F32ViewMatrix,locked:bool,facing:[f32;2],eye:Option<[f32;3]>,target:Option<[f32;3]>,updated:std::time::Instant}
 static SAVED:Mutex<Option<Saved>>=Mutex::new(None);
 
-fn frame(eye:[f32;3],target:[f32;3])->F32ViewMatrix {
+pub(crate) fn frame(eye:[f32;3],target:[f32;3])->F32ViewMatrix {
     let d=[target[0]-eye[0],target[1]-eye[1],target[2]-eye[2]];let len=d.iter().map(|v|v*v).sum::<f32>().sqrt();
     let f=[d[0]/len,d[1]/len,d[2]/len];let h=f[0].hypot(f[2]);let r=[f[2]/h,0.0,-f[0]/h];
     let up=[f[1]*r[2],f[2]*r[0]-f[0]*r[2],-f[1]*r[0]];

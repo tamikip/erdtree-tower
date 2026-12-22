@@ -215,6 +215,14 @@ impl RenderEngine for D3D12RenderEngine {
             )];
 
             self.command_list.ResourceBarrier(&present_to_rtv_barriers);
+            // TOWER_PATCH (POST): full-screen effects draw on the finished game image, below imgui; see renderer/post.rs
+            crate::renderer::post::run(&crate::renderer::post::Frame {
+                device: &self.device,
+                list: &self.command_list,
+                target: &render_target,
+                view: self.rtv_heap_start,
+                format: self.rtv_format,
+            });
             self.command_list.OMSetRenderTargets(1, Some(&self.rtv_heap_start), false, None);
             self.command_list.SetDescriptorHeaps(&[Some(self.texture_heap.srv_heap.clone())]);
 
