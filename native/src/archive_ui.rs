@@ -247,7 +247,7 @@ fn history(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<TextureI
             let draw=ui.get_window_draw_list();
             draw.add_rect(min,max,if selected{ImColor32::from_rgba(46,38,25,238)}else if hover{ImColor32::from_rgba(32,27,19,226)}else{ImColor32::from_rgba(18,16,12,214)}).filled(true).rounding(4.0*s).build();
             draw.add_rect(min,max,if selected{ImColor32::from_rgba(214,180,112,220)}else{ImColor32::from_rgba(171,143,87,60)}).rounding(4.0*s).thickness(if selected{1.6*s}else{s}).build();
-            let (label,color)=match record.result {Outcome::Won=>("登顶",(214,172,96)),Outcome::Dead=>("倒下",(204,92,72)),Outcome::Ended=>("暂离",(140,130,110))};
+            let (label,color)=match record.result {_ if record.summited()=>("登顶",(214,172,96)),Outcome::Won=>("登顶",(214,172,96)),Outcome::Dead=>("倒下",(204,92,72)),Outcome::Ended=>("暂离",(140,130,110))};
             let (pill_min,pill_max)=([min[0]+18.0*s,min[1]+22.0*s],[min[0]+82.0*s,min[1]+54.0*s]);
             draw.add_rect(pill_min,pill_max,ImColor32::from_rgba(color.0,color.1,color.2,50)).filled(true).rounding(16.0*s).build();
             draw.add_rect(pill_min,pill_max,ImColor32::from_rgba(color.0,color.1,color.2,220)).rounding(16.0*s).thickness(1.3*s).build();
@@ -435,20 +435,20 @@ fn titles(ui:&Ui,archive:&mut Archive,moved:bool,ready:bool,s:f32,ox:f32,oy:f32)
     let listed=erdtree_tower::titles::listed(&archive.titles);
     text(800.0,176.0,&format!("已解锁 {} / {}",archive.titles.len(),erdtree_tower::titles::listed(&archive.titles).count()),MUTED,0.9,0.5);
     for (row,title) in listed.enumerate() {
-        let (x,y)=(400.0,220.0+row as f32*78.0);let lit=archive.titles.contains(&title.id);
+        let (x,y)=(400.0,216.0+row as f32*56.0);let lit=archive.titles.contains(&title.id);
         ui.set_cursor_screen_pos(p(x,y));ui.set_window_font_scale(s);
-        if ui.invisible_button(format!("title-{row}"),[800.0*s,68.0*s])&&ready {archive.title_row=row;wear(archive,row,ui.time());}
+        if ui.invisible_button(format!("title-{row}"),[800.0*s,50.0*s])&&ready {archive.title_row=row;wear(archive,row,ui.time());}
         if ui.is_item_hovered()&&moved {archive.title_row=row;}
         let focus=archive.title_row==row;
         let draw=ui.get_window_draw_list();
-        draw.add_rect(p(x,y),p(x+800.0,y+68.0),ImColor32::from_rgba(24,20,16,if focus{220}else{150})).filled(true).rounding(6.0*s).build();
-        if focus||worn==title.id {draw.add_rect(p(x,y),p(x+800.0,y+68.0),ImColor32::from_rgba(214,180,112,if worn==title.id{240}else{140})).rounding(6.0*s).thickness(if worn==title.id{2.5}else{1.5}*s).build();}
+        draw.add_rect(p(x,y),p(x+800.0,y+50.0),ImColor32::from_rgba(24,20,16,if focus{220}else{150})).filled(true).rounding(6.0*s).build();
+        if focus||worn==title.id {draw.add_rect(p(x,y),p(x+800.0,y+50.0),ImColor32::from_rgba(214,180,112,if worn==title.id{240}else{140})).rounding(6.0*s).thickness(if worn==title.id{2.5}else{1.5}*s).build();}
         drop(draw);
-        if lit {crate::fancy_text::draw(crate::fancy_text::Layer::Window,p(x+28.0,y+12.0),30.0*s,title.text,&title_style(title.style),ui.time() as f32,1.0);}
-        else {text(x+28.0,y+14.0,"？？？",DIM,1.2,0.0);}
-        text(x+260.0,y+12.0,if lit{title.style.name()}else{"未解锁"},if lit{WHITE}else{DIM},0.9,0.0);
-        text(x+260.0,y+38.0,title.unlock,MUTED,0.8,0.0);
-        if worn==title.id {text(x+770.0,y+22.0,"佩戴中",GOLD,0.95,1.0);}
+        if lit {crate::fancy_text::draw(crate::fancy_text::Layer::Window,p(x+28.0,y+11.0),27.0*s,title.text,&title_style(title.style),ui.time() as f32,1.0);}
+        else {text(x+28.0,y+12.0,"？？？",DIM,1.1,0.0);}
+        text(x+240.0,y+15.0,title.unlock,if lit{WHITE}else{MUTED},0.86,0.0);
+        let (note,color)=if worn==title.id {("佩戴中",GOLD)}else if lit {(title.style.name(),MUTED)}else{("未解锁",DIM)};
+        text(x+776.0,y+15.0,note,color,0.86,1.0);
     }
     if let Some((notice,at))=&archive.notice {if ui.time()-at<3.0 {text(800.0,780.0,notice,GOLD,0.9,0.5);}}
 }

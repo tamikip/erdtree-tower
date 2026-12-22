@@ -13,6 +13,10 @@ static LAW_START:Mutex<Option<(Option<u64>,Law,Class,bool)>>=Mutex::new(None);
 /// 客机开局：选完职业后等待房主的苦难律法同步。
 static CLASS_START:Mutex<Option<Class>>=Mutex::new(None);
 static ACTIVE:AtomicBool=AtomicBool::new(false);
+/// 登顶选择：最近一次询问的时刻、玩家选好的答案（true 为继续深入）
+static SUMMIT:Mutex<(Option<std::time::Instant>,Option<bool>)>=Mutex::new((None,None));
+/// 这么久没人再问（战斗被别的流程收走、断线等）就关掉选择界面
+const SUMMIT_TIMEOUT:std::time::Duration=std::time::Duration::from_millis(1500);
 mod slots;
 static SLOT:Mutex<Option<((u32,i32),u8)>>=Mutex::new(None);
 pub fn take_slot(owner:(u32,i32))->Option<u8>{
@@ -25,11 +29,29 @@ enum Screen {Summary{record:Record,gain:Option<Gain>,from_archive:bool,focus:usi
     /// 往期最好的一局（不含这一局，先比评级再比评分）：新纪录提示用；从档案打开时为 None
     best:Option<erdtree_tower::score::Score>,cues:Cues},Archive(Box<crate::archive_ui::Archive>),Notice{message:String,opened:Option<f64>,restart:Option<(f64,u64)>},TrialRewards{route:String,items:Vec<u32>,opened:Option<f64>},Seed{input:String,error:String,digit:u8,opened:Option<f64>},Law{screen:crate::law_ui::LawScreen,seed:Option<u64>,record:Option<(u32,String)>,class:Class},
     /// 选择职业；law 为 false 时（客机）选完直接开局
-    Slots(Box<slots::Manager>),Class{screen:crate::class_ui::ClassScreen,seed:Option<u64>,law:bool}}
+    Slots(Box<slots::Manager>),
+    /// 登顶：结算还是继续深入（summit_ui）
+    Summit{opened:Option<f64>,focus:usize},Class{screen:crate::class_ui::ClassScreen,seed:Option<u64>,law:bool}}
 fn show(next:Screen) {
     let Ok(mut screens)=SCREEN.lock() else{return;};
-    if screens.iter().any(|s|match (s,&next) {(Screen::Notice{message:a,..},Screen::Notice{message:b,..})=>a==b,(Screen::Seed{..},Screen::Seed{..})|(Screen::Law{..},Screen::Law{..})|(Screen::Class{..},Screen::Class{..})=>true,_=>false}) {return;}
+    if screens.iter().any(|s|match (s,&next) {(Screen::Notice{message:a,..},Screen::Notice{message:b,..})=>a==b,(Screen::Seed{..},Screen::Seed{..})|(Screen::Law{..},Screen::Law{..})|(Screen::Class{..},Screen::Class{..})|(Screen::Summit{..},Screen::Summit{..})=>true,_=>false}) {return;}
     screens.push_back(next);ACTIVE.store(true,Ordering::Relaxed);
+}
+/// 登顶后每帧问一次：没选时弹出选择界面并返回 None，选好后返回答案（true 为继续深入）
+pub fn ask_summit()->Option<bool> {
+    let Ok(mut state)=SUMMIT.lock() else{return None;};
+    let asking=state.0.is_some_and(|at|at.elapsed()<SUMMIT_TIMEOUT);
+    if asking&&let Some(pick)=state.1.take() {state.0=None;return Some(pick);}
+    // 上一次询问已经过期：旧答案作废，重新问
+    *state=(Some(std::time::Instant::now()),None);drop(state);
+    show(Screen::Summit{opened:None,focus:1});None
+}
+fn summit_page(ui:&Ui,opened:&mut Option<f64>,focus:&mut usize)->bool {
+    let Ok(mut state)=SUMMIT.lock() else{return true;};
+    if state.0.is_none_or(|at|at.elapsed()>=SUMMIT_TIMEOUT) {return true;}
+    let opened=*opened.get_or_insert_with(||{crate::sfx::play("open");ui.time()});
+    state.1=crate::summit_ui::draw(ui,opened,focus,!crate::runtime::solo());
+    state.1.is_some()
 }
 pub fn party_notice(message:String) {show(Screen::Notice{message,opened:None,restart:None});}
 pub fn trial_rewards(route:&str,before:&Run,after:&Run) {
@@ -77,8 +99,10 @@ pub fn class_entry(seed:Option<u64>,law:bool,current:Class) {
 fn law_screen(seed:Option<u64>,class:Class)->Screen {
     let (last_law,last_endless)=crate::legacy::owner().map(crate::law::last).unwrap_or_default();
     let mut screen=crate::law_ui::LawScreen::new(last_law);screen.seed=seed;
-    screen.endless_unlocked=erdtree_tower::endless_unlocked(&crate::run_log::records());
+    let records=crate::run_log::records();
+    screen.endless_unlocked=erdtree_tower::endless_unlocked(&records);
     screen.endless=last_endless&&screen.endless_unlocked;
+    screen.deepest=erdtree_tower::journal::deepest_act(&records,class);
     let record=crate::legacy::owner().and_then(|owner|crate::law::best(owner,class)).map(|best|(best,crate::map_ui::class_name(class).to_owned()));
     Screen::Law{screen,seed,record,class}
 }
@@ -137,6 +161,7 @@ fn render(ui:&Ui,current:&mut Screen,icon:&mut dyn FnMut(u32)->Option<TextureId>
         let elapsed=ui.time()-*opened;
         return summary_page(ui,record,*gain,focus,*from_archive,*best,elapsed,cues,icon,ready);
     }
+    if let Screen::Summit{opened,focus}=current {return summit_page(ui,opened,focus);}
     if let Screen::Seed{input,error,digit,opened}=current {let opened=*opened.get_or_insert(ui.time());return seed_page(ui,input,error,digit,ui.time()-opened>=0.35);}
     // 联机无法开始、试炼完成：新版卡片界面（notice_ui）
     if let Screen::Notice{message,opened,restart}=current {let opened=*opened.get_or_insert(ui.time());return crate::notice_ui::draw(ui,crate::notice_ui::Kind::Failure{message,restart},opened,icon);}
@@ -403,10 +428,10 @@ fn summary_page(ui:&Ui,record:&Record,gain:Option<Gain>,focus:&mut usize,from_ar
     let big=Big::new(ui);
     let time=ui.time() as f32;let dt=(elapsed-cues.last_frame).clamp(0.0,0.1) as f32;cues.last_frame=elapsed;
     let score=erdtree_tower::score::Score::of(record);let total=score.total();let rank=score.rank();
-    let (won,dead)=(record.result==Outcome::Won,record.result==Outcome::Dead);
+    let (won,dead)=(score.won,record.result==Outcome::Dead);
     let review=erdtree_tower::journal::review(record);
     // 新纪录：先比评级、再比评分，超过往期最好的一局（第一局只要立了律法或走出第一幕也算）
-    let fresh=!from_archive&&!record.debug&&best.map_or(score.key()>(1,0),|b|score.key()>b.key());
+    let fresh=!from_archive&&!record.debug&&best.map_or(score.key()>(1,0,1),|b|score.key()>b.key());
     let digits:Vec<u32>=total.to_string().chars().filter_map(|c|c.to_digit(10)).collect();
     // 时间轴（秒）：数字停完后高光扫过，再砸评级
     let last_lock=lock_time(digits.len()-1);let sweep_at=last_lock+0.12;let stamp=last_lock+0.3;
@@ -492,6 +517,8 @@ fn summary_page(ui:&Ui,record:&Record,gain:Option<Gain>,focus:&mut usize,from_ar
         // ── 左：本局评分 ──
         let k=ease(elapsed,0.05,0.35);
         text(110.0-(1.0-k)*40.0,142.0,"本局评分",fade(gold,k),1.5,0.0);
+        // 登顶后每多打通一幕加分：写出两部分各是多少
+        if score.depth>0 {text(110.0+measure("本局评分",1.5)+24.0,150.0,&format!("律法 {} + 深入 {}",score.law,score.depth*erdtree_tower::score::DEPTH_POINTS),fade(muted,k),1.0,0.0);}
         {let draw=ui.get_window_draw_list();let w=96.0*ease(elapsed,0.12,0.4);
          draw.add_rect(p(110.0,184.0),p(110.0+w,187.0),rgba(gold,k)).filled(true).build();
          if w>0.0&&w<96.0 {draw.add_rect(p(110.0+w-10.0,183.0),p(110.0+w,188.0),rgba([1.0,0.95,0.8,1.0],1.0)).filled(true).build();}}
@@ -578,12 +605,14 @@ fn summary_page(ui:&Ui,record:&Record,gain:Option<Gain>,focus:&mut usize,from_ar
         let act_text=if record.act<=3 {format!("第{}幕",["一","二","三"][usize::from(record.act.max(1)-1)])}else{format!("第 {} 幕",record.act)};
         let mode_tag=if record.endless {"无尽模式 · "}else{""};
         let mut status=format!("{}{}  ·  {}  ·  {} 第{}层",mode_tag,if won{"登顶成功"}else if dead{"旅程终结"}else{"暂离结算"},crate::map_ui::class_name(record.class),act_text,record.layer);
-        if won&&!record.endless {status=format!("登顶成功  ·  {}  ·  三幕全部通关",crate::map_ui::class_name(record.class));}
+        if won {status=if record.act>3 {format!("登顶成功  ·  {}  ·  深入到第 {} 幕第 {} 层",crate::map_ui::class_name(record.class),record.act,record.layer)}
+            else{format!("登顶成功  ·  {}  ·  三幕全部通关",crate::map_ui::class_name(record.class))};}
         if let Some(seconds)=record.play_seconds {
             status.push_str(&format!("  ·  {} {}",crate::i18n::t("本局用时"),crate::run_clock::format_time(seconds)));
         }
         let status_y=number_top+height+30.0;
-        let tag_width=if fresh {measure("新纪录",1.0)+48.0} else {best.filter(|_|!from_archive).map_or(0.0,|best|measure(&format!("历史最高 {} · {}",best.rank(),best.total()),0.95)+24.0)};
+        let best_text=|best:erdtree_tower::score::Score|if best.act>3 {format!("历史最高 {} · {} · 第 {} 幕",best.rank(),best.total(),best.act)}else{format!("历史最高 {} · {}",best.rank(),best.total())};
+        let tag_width=if fresh {measure("新纪录",1.0)+48.0} else {best.filter(|_|!from_archive).map_or(0.0,|best|measure(&best_text(best),0.95)+24.0)};
         let status_scale=1.3*((840.0-tag_width)/measure(&status,1.3).max(1.0)).min(1.0);
         typed(110.0,status_y,&status,white,status_scale,status_at,55.0);
         let tag_x=110.0+measure(&status,status_scale)+24.0;
@@ -607,7 +636,7 @@ fn summary_page(ui:&Ui,record:&Record,gain:Option<Gain>,focus:&mut usize,from_ar
             }
             drop(draw);
             if grow>0.8 {text(tag_x+12.0,status_y+4.0,"新纪录",fade([0.07,0.07,0.06,1.0],(grow-0.8)*5.0),1.0,0.0);}
-        } else if let Some(best)=best.filter(|_|!from_archive&&!fresh) {text(tag_x,status_y+4.0,&format!("历史最高 {} · {}",best.rank(),best.total()),fade(muted,k),0.95,0.0);}
+        } else if let Some(best)=best.filter(|_|!from_archive&&!fresh) {text(tag_x,status_y+4.0,&best_text(best),fade(muted,k),0.95,0.0);}
         let mut y=status_y+42.0;
         if record.debug {typed(110.0,y,"调试旅程，不计入纪录",muted,0.95,status_at+0.2,60.0);y+=32.0;}
         if let Some(fatal)=&review.fatal {typed(110.0,y,&format!("倒在 {} 面前",fatal.enemies.join("、")),red,1.0,status_at+0.25,50.0);}
@@ -672,7 +701,7 @@ fn summary_page(ui:&Ui,record:&Record,gain:Option<Gain>,focus:&mut usize,from_ar
         unsafe {hudhook::imgui::sys::igPushClipRect(hudhook::imgui::sys::ImVec2{x:clip_min[0],y:clip_min[1]},hudhook::imgui::sys::ImVec2{x:clip_max[0],y:clip_max[1]},true);}
         let k=ease(elapsed,0.15,0.3);
         text(left+30.0-(1.0-k)*20.0,top+20.0,"苦难律法",fade(white,k),1.9,0.0);
-        // 律法等级（老练、艰难、噩梦、危机）写在标题右边；分数就是左边的本局评分
+        // 律法等级（老练、艰难、噩梦、危机）写在标题右边；分数算在左边的本局评分里
         let grade=if record.law.is_empty() {"未立律法"}else{record.law.grade().unwrap_or("普通")};
         text(right-30.0+(1.0-k)*20.0,top+26.0,grade,fade(if record.law.is_empty(){dim}else{gold},k),1.6,1.0);
         let detail=if record.law.is_empty() {"本局没有立下苦难律法".to_string()}else{format!("{} 项  ·  律法码 {}",record.law.selected().len(),record.law.code())};
@@ -744,7 +773,7 @@ fn summary_page(ui:&Ui,record:&Record,gain:Option<Gain>,focus:&mut usize,from_ar
             drop(draw);
             let label=crate::i18n::t(label);
             let ink=fade(if primary{[0.06,0.06,0.05,1.0]}else{white},a);
-            let font=crate::fancy_text::button_font().map(|f|ui.push_font(f));
+            let font=crate::fancy_text::button_font().filter(|_|crate::fancy_text::sans_covers(&label)).map(|f|ui.push_font(f));
             let scale=if font.is_some(){0.78*30.0/crate::fancy_text::SANS_PIXELS}else{1.15};
             let gap=if erdtree_tower::localization::english(){(0.5+0.2*hover_k)*s}else{(7.0+2.0*hover_k)*s};
             ui.set_window_font_scale(scale*s);

@@ -3,7 +3,7 @@ pub const PARTS:[&str;4]=["头部","胸部","手部","腿部"];
 pub const BARE:[i32;4]=[10000,10100,10200,10300];
 pub const LOCKED_REASON:&str="登顶一次后解锁防具幻化";
 pub fn unlocked(records:&[crate::journal::Record])->bool {
-    records.iter().any(|r|!r.debug&&r.result==crate::journal::Outcome::Won)
+    records.iter().any(|r|!r.debug&&r.summited())
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct Appearance {pub armor:[i32;4]}

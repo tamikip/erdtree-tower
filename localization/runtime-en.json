@@ -293,6 +293,8 @@
   "已进入传送门，等待全部队友进入后一起结束旅程。": "Portal entered. Waiting for all teammates to enter before ending the run together.",
   "已进入传送门，等待全部队友进入后一起领取奖励。": "Portal entered. Waiting for all teammates to enter before claiming rewards together.",
   "传送门已激活，交互后结束旅程。": "Portal activated. Interact to end the run.",
+  "登顶！传送门已激活，交互后选择结算或继续深入。": "Summit reached! Portal activated. Interact to settle or go deeper.",
+  "已进入传送门，等待全部队友进入，再由房主选择结算或继续深入。": "Portal entered. Once every teammate has entered, the host chooses to settle or go deeper.",
   "传送门已激活，交互后领取奖励。": "Portal activated. Interact to claim rewards.",
   "角色死亡，本局结束。": "Character died. Run ended.",
   "战斗胜利，选择一项奖励后继续。": "Victory! Choose a reward to continue.",

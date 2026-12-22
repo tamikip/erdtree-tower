@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod coordinator;
+pub mod summit;
 pub mod suspension;
 pub mod party_rewards;
 pub mod party_link;
@@ -276,9 +277,12 @@ pub struct Run {
     pub scaling_rules: u8,
     #[serde(default,skip_serializing_if="no_law")]
     pub law: law::Law,
-    /// 无尽模式（通关一次 280 分以上苦难律法解锁）：第三幕 Boss 战后不结束，继续进入第 4、5、6……幕
+    /// 无尽模式：第 3 幕 Boss 战后不结束，继续进入第 4、5、6……幕。登顶时选「继续深入」（descend），或开局就打开（登顶过一次解锁）
     #[serde(default,skip_serializing_if="std::ops::Not::not")]
     pub endless: bool,
+    /// 这一局已经打赢第 3 幕 Boss：之后倒下或离开也照样算登顶
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub summited: bool,
     /// 职业传承选用的开局护符（0：旧存档，随身的祖灵角不计入）
     #[serde(default,skip_serializing_if="no_start_talisman")]
     pub start_talisman: u32,
@@ -417,13 +421,13 @@ pub struct Run {
 #[serde(deny_unknown_fields)]
 pub struct ShopStock {pub node:usize,pub items:Vec<[i32;4]>}
 
-/// 解锁无尽模式所需的最低苦难律法分数（通关一次非调试旅程即可解锁）
-pub const ENDLESS_UNLOCK_LAW: u32 = 280;
 /// 无尽模式最高幕数上限（防溢出与异常存档）
 pub const MAX_ENDLESS_ACT: u8 = 250;
-/// 是否已解锁无尽模式：在旅程档案中存在任意一次苦难律法 ≥ 280 分的非调试登顶记录
+/// 第 4 幕起每幕的层数（前三幕是 score::FLOORS 层）
+pub const DEEP_FLOORS: usize = 8;
+/// 是否已解锁开局的无尽模式开关：旅程档案里有任意一次非调试登顶
 pub fn endless_unlocked(records: &[journal::Record]) -> bool {
-    records.iter().any(|r| !r.debug && r.result == journal::Outcome::Won && r.law.score() >= ENDLESS_UNLOCK_LAW)
+    records.iter().any(|r| !r.debug && r.summited())
 }
 
 fn first_act()->u8 {1}
@@ -696,18 +700,23 @@ fn graph(seed:u64)->Vec<Node> {
     nodes
 }
 
-fn expedition_graph(seed:u64)->Vec<Node> {
+fn expedition_graph(seed:u64)->Vec<Node> {expedition_layers(seed,16)}
+
+/// 按层数生成路线：首层普通战，倒数第二层篝火，末层 Boss，中间随机
+fn expedition_layers(seed:u64,layers:usize)->Vec<Node> {
+    let (camp,boss)=(layers-2,layers-1);
     let mut nodes=Vec::new();let mut rows=Vec::new();
     let pool=[NodeKind::Monster,NodeKind::Monster,NodeKind::Monster,NodeKind::Monster,NodeKind::Elite,NodeKind::Event,NodeKind::Event,NodeKind::Camp,NodeKind::Shop,NodeKind::Chest];
-    for layer in 0..16 {
-        let count=if layer==15 {1}else{4+(mix(seed^layer as u64^319)%2) as usize};
+    for layer in 0..layers {
+        let count=if layer==boss {1}else{4+(mix(seed^layer as u64^319)%2) as usize};
         let start=nodes.len();rows.push((start,count));
         for lane in 0..count {
-            let kind=match layer {0=>NodeKind::Monster,14=>NodeKind::Camp,15=>NodeKind::Boss,_=>pool[(mix(seed^nodes.len() as u64)%pool.len() as u64) as usize]};
+            let kind=if layer==0 {NodeKind::Monster}else if layer==camp {NodeKind::Camp}else if layer==boss {NodeKind::Boss}
+                else{pool[(mix(seed^nodes.len() as u64)%pool.len() as u64) as usize]};
             nodes.push(Node{kind,layer,lane,next:vec![]});
         }
     }
-    for layer in 0..15 {
+    for layer in 0..boss {
         let (start,n)=rows[layer];let (next,m)=rows[layer+1];
         for i in 0..n {
             nodes[start+i].next=(0..m).filter(|&j|i*m<(j+1)*n&&j*n<(i+1)*m).map(|j|next+j).collect();
@@ -741,12 +750,18 @@ fn camp_graph(seed:u64)->Vec<Node> {
     space_rest_nodes(nodes)
 }
 
-fn route_graph(seed:u64)->Vec<Node> {
-    let mut nodes=camp_graph(seed);
+fn route_graph(seed:u64)->Vec<Node> {limit_routes(camp_graph(seed),5,3)}
+
+/// 第 4 幕起的短路线：DEEP_FLOORS 层，第 3 层起就有精英，每条路线最多 1 个商店
+fn deep_graph(seed:u64)->Vec<Node> {limit_routes(space_rest_nodes(expedition_layers(seed,DEEP_FLOORS)),DEEP_ELITE_LAYER,1)}
+const DEEP_ELITE_LAYER:usize=2;
+
+/// 精英不早于 elite_layer 层（从 0 起），每条路线最多 max_shops 个商店，多出来的换成普通战
+fn limit_routes(mut nodes:Vec<Node>,elite_layer:usize,max_shops:usize)->Vec<Node> {
     let mut shops=vec![0usize;nodes.len()];
     for id in 0..nodes.len() {
-        if (nodes[id].layer<5&&nodes[id].kind==NodeKind::Elite)
-            ||(nodes[id].kind==NodeKind::Shop&&shops[id]>=3) {nodes[id].kind=NodeKind::Monster;}
+        if (nodes[id].layer<elite_layer&&nodes[id].kind==NodeKind::Elite)
+            ||(nodes[id].kind==NodeKind::Shop&&shops[id]>=max_shops) {nodes[id].kind=NodeKind::Monster;}
         let count=shops[id]+usize::from(nodes[id].kind==NodeKind::Shop);
         // Nodes are ordered by layer; merging routes inherit the largest shop count.
         for &next in &nodes[id].next {shops[next]=shops[next].max(count);}
@@ -754,11 +769,14 @@ fn route_graph(seed:u64)->Vec<Node> {
     nodes
 }
 
+/// 路线图版本：前三幕 7；第 4 幕起 8（短路线）。旧的无尽存档在第 4 幕以后仍是 7，走完那一幕再换
+fn map_schema(act:u8)->u32 {if act>3 {8}else{7}}
 fn law_graph(seed:u64,schema:u32,law:law::Law)->Vec<Node> {
-    let mut nodes=match schema {1=>legacy_graph(seed),2=>graph(seed),3=>balanced_graph(seed),4=>expedition_graph(seed),5=>spaced_graph(seed),6=>camp_graph(seed),_=>route_graph(seed)};
+    let mut nodes=match schema {1=>legacy_graph(seed),2=>graph(seed),3=>balanced_graph(seed),4=>expedition_graph(seed),5=>spaced_graph(seed),6=>camp_graph(seed),7=>route_graph(seed),_=>deep_graph(seed)};
+    let elites=if schema>=8 {DEEP_ELITE_LAYER}else{5};
     if law.elite_pressure() {
         for (id,node) in nodes.iter_mut().enumerate() {
-            if node.kind==NodeKind::Monster&&node.layer>=5&&mix(seed^(id as u64).wrapping_mul(0x9e3779b97f4a7c15)^0xe117e_f4e9)%4==0 {
+            if node.kind==NodeKind::Monster&&node.layer>=elites&&mix(seed^(id as u64).wrapping_mul(0x9e3779b97f4a7c15)^0xe117e_f4e9)%4==0 {
                 node.kind=NodeKind::Elite;
             }
         }
@@ -799,6 +817,7 @@ impl Run {
             scaling_rules: 1,
             law: law::Law::default(),
             endless: false,
+            summited: false,
             start_talisman: 0,
             weapon_preference: None,
             weapon_preferences: Vec::new(),
@@ -880,6 +899,20 @@ impl Run {
         Ok(())
     }
 
+    /// 正在打第 3 幕 Boss，而且还没决定之后结算还是继续深入（开局就打开无尽模式的不用再选）
+    pub fn summit_pending(&self) -> bool {
+        self.act == 3 && !self.endless && self.boss_test.is_none()
+            && matches!(self.phase, Phase::Combat { id } if self.nodes.get(id).is_some_and(|n| n.kind == NodeKind::Boss))
+    }
+    /// 这一局算不算登顶（之后继续深入、倒在更深处也算）
+    pub fn reached_summit(&self) -> bool {self.summited || self.phase == Phase::Won || self.act > 3}
+    /// 登顶时选「继续深入」：在结算这场 Boss 战（win_combat）之前调用，之后照常领 Boss 奖励并进入第 4 幕
+    pub fn descend(&mut self) -> RuleResult<()> {
+        if !self.summit_pending() {return Err("只有打赢第 3 幕 Boss 时才能继续深入".into());}
+        self.endless = true;
+        Ok(())
+    }
+
     /// 开局时立下苦难律法；只能在第一幕起点、尚未行动时设置
     pub fn set_law(&mut self,law:law::Law)->RuleResult<()> {
         if !law.valid() {return Err("苦难律法无效".into());}
@@ -893,9 +926,11 @@ impl Run {
         Ok(())
     }
     /// 职业重做后的召唤师（群灵：胜利时召唤物还活着就不消耗骨灰；骨灰奖励更多）
-    /// 旅程进度：(当前是第几层，从 0 起, 最后一层的序号)；三幕连续计数，还没进入节点时按本幕第 1 层算
+    /// 旅程进度：(当前是第几层，从 0 起, 最后一层的序号)；三幕连续计数，还没进入节点时按本幕第 1 层算。
+    /// 第 4 幕起的短路线一律按走到头算（品质、商店价格不会回落）
     pub fn journey_progress(&self)->(u32,u32) {
         let per_act=self.nodes.iter().map(|n|n.layer+1).max().unwrap_or(1) as u32;
+        if self.schema>=8 {let last=3*score::FLOORS-1;return (last,last);}
         let step=(u32::from(self.act.clamp(1,3))-1)*per_act+(self.reached_layer as u32).saturating_sub(1).min(per_act-1);
         (step,(3*per_act-1).max(1))
     }
@@ -1009,6 +1044,7 @@ impl Run {
         self.visited.push(id);
         self.checkpoint = None;
         self.shop_purchased = 0;self.shop_stock=None;
+        if self.nodes[id].kind==NodeKind::Boss&&self.act>=3 {self.summited=true;}
         if self.nodes[id].kind==NodeKind::Boss && (self.act<3 || (self.endless && self.act<MAX_ENDLESS_ACT)) {
             self.act+=1;
             self.reached_layer=0;
@@ -1016,7 +1052,7 @@ impl Run {
             self.flasks=self.flask_limit;
             self.seed=mix(self.seed^u64::from(self.act));
             if let Some(old)=&self.contract {self.contract=Some(old.next_act(self.reward_seed(),self.class,self.act));}
-            self.schema=7;
+            self.schema=map_schema(self.act);
             self.nodes=law_graph(self.seed,self.schema,self.law);
             self.visited.clear();
             self.phase=Phase::Map;
@@ -1193,6 +1229,7 @@ impl Run {
         self.checkpoint = None;
         self.frenzy_curse = false;
         if matches!(kind,NodeKind::Elite|NodeKind::Boss) {self.ember_stacks.gain(&self.embers,embers::Gain::Slain);}
+        if kind==NodeKind::Boss&&self.act>=3 {self.summited=true;}
         // 最后一幕的 Boss：普通模式直接登顶不再三选一；无尽模式每幕 Boss 战后都领奖并进入下一幕
         if kind==NodeKind::Boss && (self.act>=3 && !self.endless || self.act>=MAX_ENDLESS_ACT) {self.finish(id);return Ok(());}
         self.phase = Phase::Reward {
@@ -1458,7 +1495,7 @@ impl Run {
         if self.boss_test.is_some_and(|t|!self.debug||!(1..=3).contains(&t.act)||t.encounter>=4096){return fail();}
         if self.mausoleum_test.is_some_and(|(act,id)|!self.debug||!(1..=3).contains(&act)||act==self.act&&self.nodes.get(id).is_none_or(|n|n.kind!=NodeKind::Event)){return fail();}
         if self.event_test.is_some_and(|(act,id,_)|!self.debug||!(1..=3).contains(&act)||act==self.act&&self.nodes.get(id).is_none_or(|n|n.kind!=NodeKind::Event)){return fail();}
-        if ![1,2,3,4,5,6,7].contains(&self.schema)||self.affix_rules>5||self.boss_reward_rules>2||self.class_rules!=1||self.boss_affix_rules>2||self.ember_rules>3||self.battlemage.len()>embers::BATTLEMAGE_MAX_SLOTS||self.battlemage.iter().any(|(_,stat)|*stat>1)||self.scaling_rules>1
+        if !(1..=8).contains(&self.schema)||self.schema==8&&self.act<=3||self.affix_rules>5||self.boss_reward_rules>2||self.class_rules!=1||self.boss_affix_rules>2||self.ember_rules>3||self.battlemage.len()>embers::BATTLEMAGE_MAX_SLOTS||self.battlemage.iter().any(|(_,stat)|*stat>1)||self.scaling_rules>1
             || self.contract.as_ref().is_some_and(|c|!c.valid(self.act)&&!(self.debug&&c.act==self.act))
             || !self.larval_gift.valid(self.act)
             || self.elite_buffs.iter().any(|id|!elite::BUFFS.contains(id))
@@ -1580,6 +1617,96 @@ impl Run {
             return fail();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod summit_tests {
+    use super::*;
+    fn boss(run:&Run)->usize {run.nodes.iter().position(|n|n.kind==NodeKind::Boss).unwrap()}
+    /// 站在第 3 幕 Boss 战里的旅程
+    fn at_summit(seed:u64)->Run {
+        let mut run=Run::new(seed,Class::Samurai);
+        for _ in 0..2 {let id=boss(&run);run.finish(id);}
+        assert_eq!(run.act,3);
+        while run.nodes[run.next_route()[0]].kind!=NodeKind::Boss {let id=run.available()[0];run.visited.push(id);run.reached_layer=run.nodes[id].layer+1;}
+        let id=run.available()[0];run.enter(id).unwrap();run.validate().unwrap();run
+    }
+    #[test]
+    fn the_summit_asks_once_and_both_answers_keep_it() {
+        let mut settle=at_summit(42);assert!(settle.summit_pending());
+        let mut deeper=settle.clone();
+        settle.win_combat().unwrap();
+        assert_eq!(settle.phase,Phase::Won);assert!(settle.summited&&!settle.summit_pending()&&settle.descend().is_err());
+        settle.validate().unwrap();
+        deeper.descend().unwrap();assert!(!deeper.summit_pending()&&deeper.descend().is_err());
+        deeper.win_combat().unwrap();
+        assert!(matches!(deeper.phase,Phase::Reward{..}),"continuing still pays the act 3 Boss reward");
+        // 刚选完就离开也算登顶
+        let mut quit=deeper.clone();quit.end_on_death();
+        assert!(journal::Record::new(&quit,vec![],vec![],0).summited());
+        deeper.decline_reward().unwrap();
+        assert_eq!((deeper.act,deeper.phase.clone(),deeper.schema,deeper.floors()),(4,Phase::Map,8,DEEP_FLOORS));
+        assert_eq!(Run::decode(&deeper.encode().unwrap()).unwrap(),deeper);
+        deeper.end_on_death();
+        let record=journal::Record::new(&deeper,vec![],vec![],0);
+        assert!(record.summited()&&record.result==journal::Outcome::Dead&&record.act==4);
+        assert_eq!(journal::Record::parse_all(&record.line()),vec![record]);
+    }
+    #[test]
+    fn the_question_only_comes_up_at_the_act_three_boss_of_a_normal_run() {
+        let mut run=Run::new(42,Class::Samurai);assert!(!run.summit_pending()&&run.descend().is_err());
+        let id=run.available()[0];run.enter(id).unwrap();assert!(!run.summit_pending()&&run.descend().is_err());
+        let mut chosen_early=at_summit(42);chosen_early.endless=true;assert!(!chosen_early.summit_pending());
+    }
+    #[test]
+    fn deep_acts_are_short_varied_and_always_passable() {
+        let law=(0..law::NODES.len()).fold(law::Law::default(),|l,id|if law::Law::listed(id){l.toggle(id)}else{l});
+        let mut kinds=std::collections::BTreeMap::<String,usize>::new();let (mut battles,mut routes)=(0usize,0usize);
+        for seed in 0..400u64 {
+            for law in [law::Law::default(),law] {
+                let nodes=law_graph(seed,8,law);
+                assert_eq!(nodes.last().unwrap().layer+1,DEEP_FLOORS);
+                assert!(nodes.iter().filter(|n|n.layer==0).all(|n|n.kind==NodeKind::Monster));
+                assert!(nodes.iter().filter(|n|n.layer==DEEP_FLOORS-2).all(|n|n.kind==NodeKind::Camp));
+                assert!(nodes.iter().all(|n|(n.kind==NodeKind::Boss)==(n.layer==DEEP_FLOORS-1)));
+                assert!(nodes.iter().all(|n|n.kind!=NodeKind::Elite||n.layer>=DEEP_ELITE_LAYER));
+                let mut seen=vec![false;nodes.len()];
+                for (id,node) in nodes.iter().enumerate() {
+                    if node.layer==0 {seen[id]=true;}
+                    assert!(seen[id],"every node can be reached");
+                    assert_eq!(node.next.is_empty(),node.kind==NodeKind::Boss);
+                    for &next in &node.next {assert_eq!(nodes[next].layer,node.layer+1);seen[next]=true;}
+                }
+                for node in &nodes {*kinds.entry(format!("{:?}",node.kind)).or_default()+=1;}
+                let (mut id,mut shops)=(0,0);
+                loop {
+                    battles+=usize::from(nodes[id].kind.combat());shops+=usize::from(nodes[id].kind==NodeKind::Shop);
+                    let Some(&next)=nodes[id].next.get(mix(seed^id as u64) as usize%nodes[id].next.len().max(1)) else{break};id=next;
+                }
+                assert!(shops<=1);routes+=1;
+            }
+        }
+        assert_eq!(kinds.len(),7,"{kinds:?}");
+        let average=battles as f32/routes as f32;assert!((3.5..6.0).contains(&average),"{average} fights per act");
+    }
+    #[test]
+    fn older_endless_saves_finish_their_long_act_and_then_switch() {
+        let mut old=at_summit(9);old.descend().unwrap();old.win_combat().unwrap();old.decline_reward().unwrap();
+        old.schema=7;old.nodes=law_graph(old.seed,7,old.law);
+        let mut value:serde_json::Value=serde_json::from_str(&old.encode().unwrap()).unwrap();value.as_object_mut().unwrap().remove("summited");
+        let mut loaded=Run::decode(&value.to_string()).unwrap();
+        assert_eq!((loaded.act,loaded.floors()),(4,16));assert!(journal::Record::new(&loaded,vec![],vec![],0).summited());
+        let id=boss(&loaded);loaded.finish(id);
+        assert_eq!((loaded.act,loaded.floors()),(5,DEEP_FLOORS));assert!(loaded.summited);loaded.validate().unwrap();
+        let mut wrong=Run::new(9,Class::Samurai);wrong.schema=8;wrong.nodes=law_graph(wrong.seed,8,wrong.law);assert!(wrong.validate().is_err(),"short maps start at act 4");
+    }
+    #[test]
+    fn quality_and_prices_stay_at_their_peak_past_the_summit() {
+        let mut run=at_summit(5);let peak=run.shop_position_percent();
+        run.descend().unwrap();run.win_combat().unwrap();run.decline_reward().unwrap();
+        assert_eq!(run.shop_position_percent(),peak);
+        assert_eq!(affixes::quality_odds(&run),{let mut end=at_summit(5);end.reached_layer=16;affixes::quality_odds(&end)});
     }
 }
 

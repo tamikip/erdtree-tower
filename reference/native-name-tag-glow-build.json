@@ -7,9 +7,9 @@
   "files": [
     {
       "file": "menu/01_000_fe.gfx",
-      "baseSha256": "38cdf67b0c1d2c186e7acdad26a3f8d311d3a98eea2c6f9769f2262a26abf80e",
-      "patchedSha256": "512c8b7db556142cd6ee9713e8ac75f6caccf7b70601237e8528c8ac78fab0c8",
-      "tagsVerified": 694,
+      "baseSha256": "828a9ea97ae77a398d9c3c6becf7c3be8f5d59ce4f0341475a1934e806f3ecff",
+      "patchedSha256": "80916a314e3ef0ad6153b41c6bbcd08e70fd15119f8af98185c808046705038b",
+      "tagsVerified": 718,
       "changedTag": "DoABC"
     }
   ]

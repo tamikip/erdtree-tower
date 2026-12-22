@@ -169,7 +169,7 @@ impl Gain {
         talismans(self.class).into_iter().enumerate().filter(|(i,_)|*i>0&&(self.before+1..=self.after).contains(&unlock_level(*i))).map(|(_,id)|id).collect()
     }
 }
-/// 一局的熟练度经验：打赢的普通战 8、精英 20、Boss 按幕 50 / 100 / 150，抵达第二、三幕 +40 / +120（累计），登顶 +150；
+/// 一局的熟练度经验：打赢的普通战 8、精英 20、Boss 按幕 50 / 100 / 150，抵达第二、三幕 +40 / +120（累计），登顶 +150（登顶后继续深入也算）；
 /// 苦难律法每 2 分再加 1%（最多 +150%）。调试旅程为 0
 pub fn earned(record:&Record)->u32 {
     if record.debug {return 0;}
@@ -177,7 +177,7 @@ pub fn earned(record:&Record)->u32 {
         record.fights.iter().filter(|f|f.won).map(|f|match f.kind.as_str() {"精英"=>20,"Boss"=>50*u32::from(f.act.clamp(1,3)),_=>8}).sum()
     };
     let acts=match record.act {0|1=>0,2=>40,_=>120};
-    let won=if record.result==Outcome::Won {150}else{0};
+    let won=if record.summited() {150}else{0};
     let base=fights+acts+won;
     base+base*record.law.score().min(300)/200
 }
@@ -251,6 +251,8 @@ mod tests {
         let law=(0..27).fold(crate::law::Law::default(),|l,i|l.toggle(i));
         let won=Record{result:Outcome::Won,act:3,law,fights:vec![],battles:10,..Default::default()};
         assert_eq!(earned(&won),(80+120+150)*5/2);
+        let deep=Record{result:Outcome::Dead,act:5,endless:true,summited:true,..won.clone()};
+        assert_eq!(earned(&deep),earned(&won),"dying after the summit keeps the summit bonus");
         assert_eq!(Gain{class:Class::Hero,xp:0,before:2,after:6}.unlocked(),vec![2190,2130]);
     }
     #[test]

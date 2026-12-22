@@ -51,7 +51,9 @@ impl Checkpoint {
     pub fn restore(&self,local:&Run)->RuleResult<Run> {
         local.validate()?;
         let max_act=if self.endless {crate::MAX_ENDLESS_ACT}else{3};
-        if self.initial!=local.initial_seed.unwrap_or(local.seed)||self.law!=local.law||self.endless!=local.endless||self.act<local.act||self.act>max_act
+        // 掉线期间全队在登顶时选了继续深入：本机还是普通旅程，按房主的进度补上
+        let descended=self.endless&&!local.endless&&self.act>3;
+        if self.initial!=local.initial_seed.unwrap_or(local.seed)||self.law!=local.law||self.endless!=local.endless&&!descended||self.act<local.act||self.act>max_act
             ||self.completed_nodes<local.completed_nodes||self.completed_battles<local.completed_battles
             ||self.act==local.act&&(!self.visited.starts_with(&local.visited)||self.seed!=local.seed)
             ||crate::party_game::act_seed(self.initial,self.act)?!=self.seed
@@ -63,11 +65,33 @@ impl Checkpoint {
             next.act=act;next.seed=crate::party_game::act_seed(self.initial,act)?;
             if let Some(old)=&next.contract {next.contract=Some(old.next_act(next.reward_seed(),next.class,act));}
         }
+        next.endless=self.endless;next.summited|=self.act>3;
         next.act=self.act;next.seed=self.seed;next.schema=self.schema;next.initial_seed=Some(self.initial);
         next.nodes=crate::law_graph(self.seed,self.schema,self.law);next.visited=self.visited.clone();
         next.completed_nodes=self.completed_nodes;next.completed_battles=self.completed_battles;next.reached_layer=self.reached_layer;
         next.phase=Phase::Map;next.checkpoint=None;next.retry_node=None;next.preparing_combat=None;
         next.regional_event=Default::default();next.shop_purchased=0;next.shop_stock=None;next.elite_buffs.clear();
         next.validate()?;Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Class,NodeKind};
+    fn boss(run:&Run)->usize {run.nodes.iter().position(|n|n.kind==NodeKind::Boss).unwrap()}
+    #[test]
+    fn a_member_who_dropped_before_the_summit_rejoins_the_deeper_run() {
+        let mut host=Run::new(42,Class::Samurai);host.initial_seed=Some(42);
+        for _ in 0..2 {let id=boss(&host);host.finish(id);}
+        let mut guest=host.clone();guest.class=Class::Hero;
+        host.endless=true;let id=boss(&host);host.finish(id);assert_eq!(host.act,4);
+        let restored=Checkpoint::of(&host,3).unwrap().restore(&guest).unwrap();
+        assert!(restored.endless&&restored.summited);
+        assert_eq!((restored.act,restored.seed,restored.nodes.clone(),restored.class),(4,host.seed,host.nodes.clone(),Class::Hero));
+        // 反过来，或者还没越过第 3 幕，仍然算两局不同的旅程
+        let mut normal=guest.clone();normal.class=Class::Samurai;
+        assert!(Checkpoint::of(&normal,3).unwrap().restore(&host).is_err());
+        let mut early=guest.clone();early.endless=true;assert!(Checkpoint::of(&early,3).unwrap().restore(&guest).is_err());
     }
 }

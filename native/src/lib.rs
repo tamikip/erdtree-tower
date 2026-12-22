@@ -30,6 +30,7 @@ mod spawn_guard;
 mod spawn_grace;
 mod glintblade;
 mod capture;
+mod summit_ui;
 mod suspension;
 mod frost_shackle;
 mod pad;

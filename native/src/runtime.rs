@@ -115,7 +115,7 @@ fn apply_skip(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
     for flag in [45020970,45020971,45020972,35007990,45011859,super::map_guards::COMBAT] {
         if let Err(error)=super::native_talk::set_flag(flag,false){super::log(error);}
     }
-    state.travel=None;state.reward_wait=None;state.reward_portal=Default::default();state.event_start=None;state.survival_engaged=None;
+    state.travel=None;state.reward_wait=None;state.reward_portal=Default::default();state.summit=Default::default();state.event_start=None;state.survival_engaged=None;
     super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);
     state.descent=None;state.stormveil=None;state.chariot_clock=None;state.party_spirits=None;
     state.skip_target=None;state.skip_fight=None;state.skip_portal=false;state.command=None;
@@ -543,6 +543,8 @@ struct Runtime {
     flask_grant_requested: Option<Instant>,
     reward_wait: Option<(Instant, Run)>,
     reward_portal:super::reward_delay::Completion,
+    /// 单人登顶时的选择（联机时在队伍的 event.summit 里，由房主选）
+    summit:erdtree_tower::summit::Choice,
     /// 联机成员收到胜利后待撤下的敌人实体：尸体留到传送时再撤；(联机场次, 实体, 收到胜利的时间, 是否已撤下不同步的活敌人)
     victory_cleanup:Option<(u64,Vec<u32>,Instant,bool)>,
     /// 本局结束（死亡或通关）时这场战斗的敌人：先留在场上，复活或 15 秒后再撤，不在死亡瞬间消失
@@ -644,6 +646,7 @@ fn fresh_runtime()->Runtime {
         flask_grant_requested: None,
         reward_wait: None,
         reward_portal:Default::default(),
+        summit:Default::default(),
         victory_cleanup:None,
         lingering:None,
         death_retry:false,
@@ -969,7 +972,7 @@ fn apply_party_order(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan
             if state.view.run.is_some()||!state.hub.as_ref().is_some_and(|h|h.active) {return Err("新局同步时角色尚未返回大赐福".into());}
             stop_map_combat(state,world);
             state.pending=None;state.party_scene=None;state.party_spirits=None;state.room=None;state.attendant=None;
-            state.reward_wait=None;state.reward_portal=Default::default();state.travel=None;state.event_start=None;state.survival_engaged=None;
+            state.reward_wait=None;state.reward_portal=Default::default();state.summit=Default::default();state.travel=None;state.event_start=None;state.survival_engaged=None;
             super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);
             state.spawn_used=false;state.command=None;state.view.ballots.clear();state.view.shared_event=false;
             state.view.busy=false;state.view.travelling=false;state.view.enemy_hp=None;
@@ -1409,7 +1412,7 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
                 // 不马上撤敌人：房主在生命归零时就判定胜利，被处决的敌人要等处决动画播完才真正死亡；
                 // 在本机死亡之前撤掉，成员就拿不到这只敌人的卢恩（看起来直接消失、不掉魂）
                 state.reward_wait=Some((Instant::now(),run.clone()));state.view.busy=true;
-                state.reward_portal=Default::default();
+                state.reward_portal=Default::default();state.summit=Default::default();
                 let healed=heal_victory(world,run);if !healed.is_empty(){super::log(&healed);state.view.status=healed;state.view.prompt=state.view.prompt.wrapping_add(1);}
                 // 召唤师「群灵」：与房主、单人相同，胜利时召唤物还活着就补回这次用掉的骨灰
                 if let Some(plan)=keep_summoned_ash(world,run) {state.ash_refunds=plan;state.ash_guard=Some(Instant::now());}
@@ -1497,7 +1500,7 @@ fn begin_death_retry(state:&mut Runtime,world:&mut WorldChrMan,next:Run) {
         if let Err(error)=super::native_talk::set_flag(flag,false){super::log(error);}
     }
     if let Err(error)=clear_chariot(){super::log(error);}
-    state.travel=None;state.reward_wait=None;state.reward_portal=Default::default();
+    state.travel=None;state.reward_wait=None;state.reward_portal=Default::default();state.summit=Default::default();
     state.flasks=None;state.event_start=None;state.survival_engaged=None;state.descent=None;state.stormveil=None;state.chariot_clock=None;
     super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);
     state.boss_fight=Default::default();state.law_fight=Default::default();state.ember_fight=Default::default();state.bout.end(world);
@@ -1872,6 +1875,22 @@ fn tick_suspension(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)-
     }
     super::suspension::notice("本机进度已暂存，等待全员保存确认。任一人失败都不会结束旅程。");Ok(true)
 }
+/// 第 3 幕起的 Boss 已经倒下、还没走完传送门就按 Home：胜利照算（登顶不会丢）
+fn won_before_portal(waiting:Option<&Run>)->Option<Run> {
+    let mut won=waiting.filter(|r|r.act>=3&&matches!(r.phase,Phase::Combat{id} if r.nodes[id].kind==erdtree_tower::NodeKind::Boss))?.clone();
+    won.win_combat().ok()?;
+    Some(if won.phase==Phase::Won {won}else{ended_progress(&won)})
+}
+#[test]
+fn home_after_the_last_boss_keeps_the_summit() {
+    let mut run=Run::new(42,erdtree_tower::Class::Samurai);
+    let first=run.available()[0];run.enter(first).unwrap();assert!(won_before_portal(Some(&run)).is_none());
+    run=Run::new(42,erdtree_tower::Class::Samurai);run.debug_act(3).unwrap();
+    let boss=run.nodes.iter().position(|n|n.kind==erdtree_tower::NodeKind::Boss).unwrap();run.debug_jump(boss).unwrap();run.enter(boss).unwrap();
+    assert_eq!(won_before_portal(Some(&run)).unwrap().phase,Phase::Won);
+    run.endless=true;let deeper=won_before_portal(Some(&run)).unwrap();
+    assert!(deeper.phase==Phase::Dead&&deeper.reached_summit());assert!(won_before_portal(None).is_none());
+}
 fn ended_progress(run:&Run)->Run {
     let mut ended=run.clone();ended.end_on_death();ended
 }
@@ -1934,14 +1953,16 @@ fn emergency_end(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->R
     super::suspension::backup_restart(owner)?;
     if state.hub.is_none(){state.hub=Some(super::hub::Hub::new(owner,data.archetype)?);super::name_tags::load(owner);}
     super::legacy::set_owner(owner);
-    if let Some(run)=state.view.run.as_ref() {
-        let run=ended_progress(run);
+    let settled=won_before_portal(state.reward_wait.as_ref().map(|(_,next)|next));
+    if let Some(run)=settled.or_else(||state.view.run.as_ref().map(ended_progress)) {
+        if let Err(error)=super::law::record(owner,&run){super::log(error);}
         if let Ok(mut path)=SESSION_PATH.lock(){*path=Some(super::hub::path(owner,"json"));}
         record_checked(&run)?;
         super::run_screen::summary_with(super::run_log::finish(&run,super::run_log::read(&super::run_log::path(owner)),Some(owner)));
     }else if super::hub::path(owner,"json").exists() {
         let path=super::hub::path(owner,"json");
         let run=ended_progress(&Run::decode(&std::fs::read_to_string(&path).map_err(|e|e.to_string())?)?);
+        if let Err(error)=super::law::record(owner,&run){super::log(error);}
         std::fs::write(path,run.encode()?).map_err(|e|e.to_string())?;
         super::run_screen::summary_with(super::run_log::finish(&run,super::run_log::read(&super::run_log::path(owner)),Some(owner)));
     }
@@ -3351,10 +3372,19 @@ fn tick_locked() {
             if let Err(error)=link.force_rewards(){report(&mut state,error);}else{super::log("SKIP party rewards opened by host");}
         }
         let entered=state.party.as_mut().is_some_and(|p|touched&&!p.rewards&&!std::mem::replace(&mut p.portal,true));
-        let portal_used=state.party.as_ref().map_or(touched,|p|p.rewards);
+        // 登顶（第 3 幕 Boss）：进传送门后先选结算还是继续深入。联机等全员进入后由房主选，结果随开奖指令发给全队
+        let summit=next.summit_pending();
+        let choice=if let Some(link)=state.party.as_mut() {link.host().then_some(&mut link.event.summit)}else{
+            if touched {state.summit.resolve(summit);}
+            Some(&mut state.summit)
+        };
+        if let Some(choice)=choice&&choice.waiting() {
+            if let Some(descend)=super::run_screen::ask_summit() {choice.pick(descend);super::log(format!("SUMMIT picked descend={descend}"));}
+        }
+        let portal_used=state.party.as_ref().map_or(if summit{state.summit.answer().is_some()}else{touched},|p|p.rewards);
         // 最后一幕的 Boss：普通模式没有三选一，传送门直接结束旅程；无尽模式第 3 幕起继续领奖进入下一幕
         let last=matches!(next.phase,Phase::Combat{id} if (next.act>=3&&!next.endless||next.act>=erdtree_tower::MAX_ENDLESS_ACT)&&next.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Boss));
-        if entered {report(&mut state,if last{"已进入传送门，等待全部队友进入后一起结束旅程。"}else{"已进入传送门，等待全部队友进入后一起领取奖励。"});}
+        if entered {report(&mut state,if summit{"已进入传送门，等待全部队友进入，再由房主选择结算或继续深入。"}else if last{"已进入传送门，等待全部队友进入后一起结束旅程。"}else{"已进入传送门，等待全部队友进入后一起领取奖励。"});}
         match state.reward_portal.poll(started.elapsed(), player_dead, portal_used) {
             ResultState::Waiting => {
                 state.reward_wait = Some((started, next));
@@ -3371,7 +3401,7 @@ fn tick_locked() {
                     .and_then(|_|super::native_talk::set_flag(45020970,true))
                     .and_then(|_|super::native_talk::set_flag(45020972,true));
                 state.reward_wait = Some((started, next));
-                report(&mut state, portal.err().unwrap_or_else(|| if last {"传送门已激活，交互后结束旅程。"}else{"传送门已激活，交互后领取奖励。"}.into()));
+                report(&mut state, portal.err().unwrap_or_else(|| if summit {"登顶！传送门已激活，交互后选择结算或继续深入。"}else if last {"传送门已激活，交互后结束旅程。"}else{"传送门已激活，交互后领取奖励。"}.into()));
                 return;
             }
             ResultState::Ready => {
@@ -3388,8 +3418,10 @@ fn tick_locked() {
                     next.weapon_peak=Some(next.weapon_peak.unwrap_or(0).max(live));
                 }
                 next.spirit_peak=Some(spirit_peak(&next,super::spirit_tune::inventory_peak(player_data)));
+                let descend=summit&&state.party.as_ref().map_or(state.summit.answer()==Some(true),|link|link.event.descend);
                 let result = next
                     .observe_hp(normalized_hp(hp, max_hp))
+                    .and_then(|_| if descend {next.descend()}else{Ok(())})
                     .and_then(|_| next.win_combat());
                 if let Err(error) = result {
                     state.view.busy = false;
@@ -3703,7 +3735,7 @@ fn tick_locked() {
             if let Some(plan)=keep_summoned_ash(world,&next) {state.ash_refunds=plan;state.ash_guard=Some(Instant::now());}
             world.summon_buddy_manager.disappear_requested=true;
             state.reward_wait = Some((Instant::now(), next));
-            state.reward_portal=Default::default();
+            state.reward_portal=Default::default();state.summit=Default::default();
             if state.skip_fight.take().is_some() {state.skip_portal=true;super::log("SKIP fight judged as victory");}
             state.view.busy = true;
             report(&mut state, format!("敌人已击败，传送门即将出现。{healed}"));
@@ -3849,7 +3881,7 @@ fn begin_boss_test(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan,t
     if let Some(fight)=state.pending.take(){retire_group(&fight,world);}
     if let Some(scene)=state.party_scene.take(){scene.retire(world);}
     state.view.run=Some(next);state.view.room=None;state.view.shared_event=false;
-    state.spawn_used=false;state.command=None;state.reward_portal=Default::default();
+    state.spawn_used=false;state.command=None;state.reward_portal=Default::default();state.summit=Default::default();
     super::debug_menu::clear_roster();
     if let Some(player)=world.main_player.as_mut(){
         let vitals=&mut player.chr_ins.modules.data;vitals.hp=vitals.max_hp;vitals.fp=vitals.max_fp;
@@ -3883,7 +3915,7 @@ fn begin_event_test(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan,
     if let Some(fight)=state.pending.take(){retire_group(&fight,world);}
     if let Some(scene)=state.party_scene.take(){scene.retire(world);}
     state.view.run=Some(next);state.view.room=None;state.view.shared_event=false;
-    state.spawn_used=false;state.command=None;state.reward_portal=Default::default();state.event_start=None;state.survival_engaged=None;
+    state.spawn_used=false;state.command=None;state.reward_portal=Default::default();state.summit=Default::default();state.event_start=None;state.survival_engaged=None;
     super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);
     super::debug_menu::clear_roster();
     request_travel(state,world,game,node)?;
@@ -6877,7 +6909,7 @@ fn request_travel_with(
             }
             Err(error)=>{reuse=false;super::log(format!("TRAVEL_REUSE placement unavailable; reloading: {error}"));}
         }
-        state.reward_portal=Default::default();
+        state.reward_portal=Default::default();state.summit=Default::default();
     }
     state.pending = None;
     state.view.enemy_hp = None;

@@ -49,10 +49,10 @@ fn set_px(ui:&Ui,px:f32) {ui.set_window_font_scale(1.0);let base=ui.current_font
 fn restore(ui:&Ui,r:Restore) {ui.set_window_font_scale(1.0);let base=ui.current_font_size().max(1.0);ui.set_window_font_scale(r.0/base);}
 /// 在黑体（缺字时用当前字体）、px 像素下量 / 画一段文字
 fn sans_width(ui:&Ui,text:&str,px:f32)->f32 {
-    let _font=crate::fancy_text::button_font().filter(|_|crate::fancy_text::sans_covers(text)).map(|f|ui.push_font(f));set_px(ui,px);ui.calc_text_size(crate::i18n::t(text))[0]
+    let _font=crate::fancy_text::button_font().filter(|_|crate::fancy_text::sans_covers(&crate::i18n::t(text))).map(|f|ui.push_font(f));set_px(ui,px);ui.calc_text_size(crate::i18n::t(text))[0]
 }
 fn sans_text(ui:&Ui,pos:[f32;2],text:&str,px:f32,color:[f32;4]) {
-    let _font=crate::fancy_text::button_font().filter(|_|crate::fancy_text::sans_covers(text)).map(|f|ui.push_font(f));set_px(ui,px);
+    let _font=crate::fancy_text::button_font().filter(|_|crate::fancy_text::sans_covers(&crate::i18n::t(text))).map(|f|ui.push_font(f));set_px(ui,px);
     ui.set_cursor_screen_pos(pos);ui.text_colored(color,crate::i18n::t(text));
 }
 fn pad_label(pad:Pad)->&'static str {match pad {Pad::A=>"A",Pad::B=>"B",Pad::X=>"X",Pad::Y=>"Y",Pad::View=>"View",_=>""}}

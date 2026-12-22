@@ -1,33 +1,43 @@
-//! 本局评分：结算页的大数字与评级（参考危机合约）。评分就是苦难律法分数；评级按走到哪里：
-//! S 登顶（三幕全部通关）、A 走到第三幕、B 第二幕、C 第一幕。按旅程记录算，往期旅程也能算
+//! 本局评分：结算页的大数字与评级（参考危机合约）。评分是苦难律法分数，登顶后每多打通一幕再加 DEPTH_POINTS 分；
+//! 评级按走到哪里：S 登顶（三幕全部通关）、A 走到第三幕、B 第二幕、C 第一幕。按旅程记录算，往期旅程也能算
 use crate::journal::{Outcome,Record};
 
-/// 每幕的层数
+/// 前三幕每幕的层数（第 4 幕起是 DEEP_FLOORS）
 pub const FLOORS:u32=16;
+/// 无尽模式：从第 4 幕起每打通一幕加的分
+pub const DEPTH_POINTS:u32=10;
 
 /// 一局的评分与旅程统计
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Score {
-    /// 评分：苦难律法分数
+    /// 苦难律法分数
     pub law:u32,
+    /// 登顶后又打通了几幕
+    pub depth:u32,
+    /// 登顶（之后继续深入也算）
     pub won:bool,pub act:u8,
     pub floors:u32,pub bosses:u32,pub elites:u32,pub battles:u32,
 }
 impl Score {
     pub fn of(record:&Record)->Self {
-        let won=record.result==Outcome::Won;
+        let finished=record.result==Outcome::Won;
+        let won=record.summited();
         let act=if record.endless {record.act.max(1)}else{record.act.clamp(1,3)};
-        let floors=if won {u32::from(act)*FLOORS}else{u32::from(act-1)*FLOORS+(record.layer as u32).min(FLOORS)};
+        let layer=record.layer as u32;
+        let floors=if act>3 {
+            // 旧版无尽每幕 16 层，新版第 4 幕起 8 层：实际走过的节点数更多时以它为准
+            (3*FLOORS+u32::from(act-4)*crate::DEEP_FLOORS as u32+layer).max(record.nodes)
+        }else if won {u32::from(act)*FLOORS}else{u32::from(act-1)*FLOORS+layer.min(FLOORS)};
         // Boss 按走到第几幕算（战斗记录可能不全，比如更早版本的联机成员），精英按战斗记录
-        let bosses=u32::from(act-1)+u32::from(won);
+        let bosses=u32::from(act-1)+u32::from(finished||won&&act==3);
         let elites=record.fights.iter().filter(|f|f.won&&f.kind=="精英").count() as u32;
-        Self{law:record.law.score(),won,act,floors,bosses,elites,battles:record.battles}
+        Self{law:record.law.score(),depth:u32::from(act.saturating_sub(4)),won,act,floors,bosses,elites,battles:record.battles}
     }
-    pub fn total(&self)->u32 {self.law}
-    /// S 登顶（或无尽突破第 3 幕）、A 第三幕、B 第二幕、C 第一幕
-    pub fn rank(&self)->char {if self.won||self.act>3 {'S'}else{['C','B','A'][usize::from(self.act-1)]}}
-    /// 比较纪录用：先比评级，再比评分
-    pub fn key(&self)->(u8,u32) {(if self.won||self.act>3 {4}else{self.act},self.law)}
+    pub fn total(&self)->u32 {self.law+self.depth*DEPTH_POINTS}
+    /// S 登顶、A 第三幕、B 第二幕、C 第一幕
+    pub fn rank(&self)->char {if self.won {'S'}else{['C','B','A'][usize::from(self.act.min(3)-1)]}}
+    /// 比较纪录用：先比评级，再比评分，最后比走到第几幕
+    pub fn key(&self)->(u8,u32,u8) {(if self.won {4}else{self.act.min(3)},self.total(),self.act)}
     /// 旅程统计，按显示顺序：(名称, 数量)
     pub fn lines(&self)->[(&'static str,u32);4] {[("层数",self.floors),("Boss",self.bosses),("精英",self.elites),("战斗",self.battles)]}
 }
@@ -53,6 +63,20 @@ mod tests {
         assert_eq!(Score::of(&record(Outcome::Dead,2,9,0)).rank(),'B');
         let early=Score::of(&record(Outcome::Dead,1,5,0));assert_eq!((early.rank(),early.total(),early.floors),('C',0,5));
         assert_eq!(Score::of(&record(Outcome::Ended,2,3,0)).rank(),'B',"a paused run is ranked by where it stopped");
+    }
+    #[test]
+    fn going_deeper_after_the_summit_raises_the_score_and_never_loses_the_summit() {
+        let cleared=Score::of(&record(Outcome::Won,3,16,100));
+        let deep=|act:u8,layer:usize|{let mut r=record(Outcome::Dead,act,layer,100);r.endless=true;r.summited=true;Score::of(&r)};
+        // 选了继续深入，还没进第 4 幕就离开
+        let brink=deep(3,16);assert_eq!((brink.rank(),brink.total(),brink.bosses,brink.floors),('S',cleared.total(),3,48));
+        let fourth=deep(4,2);assert_eq!((fourth.rank(),fourth.total(),fourth.bosses,fourth.floors),('S',cleared.total(),3,50));
+        assert!(fourth.key()>cleared.key(),"the same law, but one act deeper");
+        let tenth=deep(10,5);assert_eq!((tenth.total(),tenth.bosses,tenth.floors),(cleared.total()+6*DEPTH_POINTS,9,48+6*8+5));
+        assert!(deep(20,1).key()>tenth.key());
+        // 旧版无尽记录：每幕 16 层，按实际走过的节点数算
+        let mut old=record(Outcome::Dead,6,3,0);old.endless=true;old.nodes=82;
+        assert_eq!((Score::of(&old).rank(),Score::of(&old).floors),('S',82));
     }
     #[test]
     fn best_ranks_before_score_and_skips_debug_runs_and_the_current_run() {

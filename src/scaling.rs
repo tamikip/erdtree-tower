@@ -2,9 +2,9 @@ use crate::Run;
 
 /// 本幕进度对应的递增档：首层 0，Boss 层 GROWTH_STEPS；仅新旅程启用
 pub const GROWTH_STEPS:u8=11;
-/// 无尽模式第 4 幕起每多一幕的敌人倍率（叠乘在第 3 幕基准与层内成长之上）：生命 ×1.30、攻击 ×1.15
-pub const ENDLESS_HP_STEP:f32=1.30;
-pub const ENDLESS_ATK_STEP:f32=1.15;
+/// 无尽模式第 4 幕起每多一幕的敌人倍率（叠乘在第 3 幕基准与层内成长之上）：生命 ×1.18、攻击 ×1.08
+pub const ENDLESS_HP_STEP:f32=1.18;
+pub const ENDLESS_ATK_STEP:f32=1.08;
 /// 写入游戏引擎 SpEffectParam 的安全上限：
 /// - 原始 maxHpRate 过高会超过法环血量上限，导致 Boss 出场右半段血条直接为空；超出部分改由全属性减伤承担，保持等效血量不变。
 /// - attackPowerRate 过高叠加律法/词条后会导致伤害计算溢出变成 0。
@@ -52,20 +52,22 @@ mod tests {
         run.scaling_rules=0;assert_eq!(growth_step(&run,boss),0);
     }
     #[test]
-    fn endless_unlock_requires_non_debug_win_at_280_law() {
+    fn endless_unlocks_after_any_real_summit() {
         use crate::journal::{Outcome,Record};
         let run=Run::new(7,Class::Samurai);
-        let mut won_low=Record::new(&run,vec![],vec![],0);won_low.result=Outcome::Won;
-        assert!(!crate::endless_unlocked(&[]));
-        assert!(!crate::endless_unlocked(std::slice::from_ref(&won_low)));
-        let full_law=(0..crate::law::NODES.len()).fold(crate::law::Law::default(),|l,id|if crate::law::Law::listed(id){l.toggle(id)}else{l});
-        assert!(full_law.score()>=crate::ENDLESS_UNLOCK_LAW);
-        let mut dead_high=won_low.clone();dead_high.law=full_law;dead_high.result=Outcome::Dead;
-        assert!(!crate::endless_unlocked(std::slice::from_ref(&dead_high)));
-        let mut debug_high=won_low.clone();debug_high.law=full_law;debug_high.debug=true;
-        assert!(!crate::endless_unlocked(std::slice::from_ref(&debug_high)));
-        let mut won_high=won_low.clone();won_high.law=full_law;
-        assert!(crate::endless_unlocked(std::slice::from_ref(&won_high)));
+        let lost=Record{result:Outcome::Dead,act:3,..Record::new(&run,vec![],vec![],0)};
+        assert!(!crate::endless_unlocked(&[])&&!crate::endless_unlocked(std::slice::from_ref(&lost)));
+        let won=Record{result:Outcome::Won,..lost.clone()};assert!(won.law.is_empty());
+        assert!(crate::endless_unlocked(std::slice::from_ref(&won)),"a summit without any law is enough");
+        assert!(!crate::endless_unlocked(&[Record{debug:true,..won}]));
+        let old_endless=Record{endless:true,act:5,..lost.clone()};
+        assert!(crate::endless_unlocked(&[old_endless]),"older endless runs that passed act 3 count");
+        assert!(!crate::endless_unlocked(&[Record{endless:true,..lost}]),"dying in act 3 of an endless run does not");
+    }
+    #[test]
+    fn endless_rates_match_the_published_table() {
+        let near=|act:u8,hp:f32,atk:f32|{let (h,a)=endless_rates(act).unwrap();assert!((h/hp-1.0).abs()<0.03&&(a/atk-1.0).abs()<0.03,"act {act}: {h} {a}");};
+        near(5,1.39,1.17);near(10,3.19,1.71);near(20,16.7,3.70);
     }
     #[test]
     fn endless_rates_and_multi_act_progression_work_past_act_three() {
@@ -73,10 +75,10 @@ mod tests {
         assert_eq!(endless_rates(2),None);
         assert_eq!(endless_rates(3),None);
         let (hp4,atk4)=endless_rates(4).unwrap();
-        assert!((hp4-1.30).abs()<1e-5 && (atk4-1.15).abs()<1e-5);
+        assert!((hp4-ENDLESS_HP_STEP).abs()<1e-5 && (atk4-ENDLESS_ATK_STEP).abs()<1e-5);
         let (hp6,atk6)=endless_rates(6).unwrap();
         assert!(hp6>hp4 && atk6>atk4);
-        let (raw_hp,cut,atk)=endless_effect_params(30).unwrap();
+        let (raw_hp,cut,atk)=endless_effect_params(60).unwrap();
         assert_eq!(raw_hp,ENDLESS_MAX_HP_RATE);
         assert!(cut>0.01 && cut<0.02,"deep endless splits overflow HP into damage cut");
         assert!((raw_hp/cut-1000.0).abs()<1.0,"effective HP stays 1000x");
@@ -122,6 +124,6 @@ mod tests {
         let score=crate::score::Score::of(&rec);
         assert_eq!(score.rank(),'S');
         assert_eq!(score.bosses,30);
-        assert!(score.floors>=30*crate::score::FLOORS);
+        assert_eq!(score.floors,3*crate::score::FLOORS+27*crate::DEEP_FLOORS as u32+1);
     }
 }

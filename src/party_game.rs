@@ -144,7 +144,9 @@ pub enum Order {
     EventHunt{epoch:u64,wave:u8},
     EventAborted{epoch:u64,wave:u8},
     EventDone{epoch:u64,wave:u8,killed:u8,owners:[u64;3]},
-    Spawn{epoch:u64},Engage{epoch:u64},Victory{epoch:u64},Rewards{epoch:u64},Defeat{epoch:u64},Stop(String),
+    Spawn{epoch:u64},Engage{epoch:u64},Victory{epoch:u64},
+    /// 全员进传送门后开奖；descend：第 3 幕 Boss 战后房主选了继续深入（全队一起转为无尽模式）
+    Rewards{epoch:u64,#[serde(default)] descend:bool},Defeat{epoch:u64},Stop(String),
     /// 全队的称号：(Steam ID, 称号编号)；不分轮次，随时覆盖
     Titles(Vec<(u64,u8)>),
     /// 全队最近丢下的动态词条装备：(丢的人 Steam ID, 装备)；随时覆盖
@@ -198,6 +200,8 @@ impl Gate {
     pub fn law_order(&self,run:&Run)->RuleResult<Option<Order>> {
         if !self.all(|r|r.seed==run.seed&&r.act==run.act&&r.visited==run.visited){return Ok(None);}
         if self.all(|r|r.law==run.law&&r.endless==run.endless){return Ok(None);}
+        // 登顶时继续深入：开奖指令先后到达，各人改成无尽模式会差一小会儿，等齐即可
+        if run.act==3&&self.all(|r|r.law==run.law){return Ok(None);}
         if run.act!=1||!run.visited.is_empty()||run.phase!=Phase::Map {return Err("队伍苦难律法不一致，请重新开始共同旅程".into());}
         Ok(Some(Order::Law{epoch:self.epoch,seed:run.seed,law:run.law,endless:run.endless}))
     }
@@ -461,7 +465,7 @@ impl Gate {
     /// 奖励传送门：每个活着的队员都交互过才发奖励（倒下的队员不用等），至少一人进入
     pub fn rewards(&self)->Option<Order> {
         (self.stage==Stage::Reward&&self.all(|r|r.bound&&(!r.alive||r.portal))
-            &&self.peers.iter().any(|(_,r)|r.as_ref().is_some_and(|r|r.alive&&r.portal))).then_some(Order::Rewards{epoch:self.epoch})
+            &&self.peers.iter().any(|(_,r)|r.as_ref().is_some_and(|r|r.alive&&r.portal))).then_some(Order::Rewards{epoch:self.epoch,descend:false})
     }
     /// 仍有非房主队员未离开战斗/领奖阶段（尚未回到路线图或大赐福）：供房主低频重发 Rewards 自愈静默丢包
     pub fn rewards_pending(&self,host:u64)->bool {
@@ -785,7 +789,7 @@ mod tests {
             for id in 1..count {gate.report(id,touched.clone()).unwrap();assert!(gate.rewards().is_none());}
             let mut dead=Report::new(&run,0,true,true,false);
             gate.report(count,dead.clone()).unwrap();
-            assert!(matches!(gate.rewards(),Some(Order::Rewards{epoch:0})));
+            assert!(matches!(gate.rewards(),Some(Order::Rewards{epoch:0,descend:false})));
             gate.report(count,touched.clone()).unwrap();assert!(gate.rewards().is_some());
             gate.disconnect(count);assert!(gate.rewards().is_none());
             for id in 1..=count {gate.report(id,dead.clone()).unwrap();}

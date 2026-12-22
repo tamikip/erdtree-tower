@@ -132,6 +132,11 @@ pub struct EventSync {
     /// 房主：最近一次广播 Victory / Rewards 的时刻（用于低频自愈重发，切房间随 EventSync 自动清空）
     victory_sent:Option<Instant>,
     rewards_sent:Option<Instant>,
+    /// 房主：这一场是第 3 幕 Boss，全员进入传送门后要先选结算还是继续深入，再开奖
+    at_summit:bool,
+    pub summit:erdtree_tower::summit::Choice,
+    /// 开奖指令带来的结果：全队继续深入
+    pub descend:bool,
     /// 房主：最近一次广播 SkipNode 的时刻。跳过后 victory 为 false，上面的 Victory / Rewards 重发不会触发，
     /// 这一包丢了队员就永远停在战斗平台，所以单独低频重发（队员对同一目标幂等）
     skip_sent:Option<Instant>,
@@ -680,11 +685,19 @@ impl Link {
     pub fn force_rewards(&mut self)->Result<(),String>{
         if let Some(error)=&self.stopped{return Err(error.clone());}
         if !self.host(){return Err("只有房主可以跳过本关".into());}
-        if self.victory&&!self.rewards {self.send(Send::Broadcast(Order::Rewards{epoch:self.epoch}))?;self.rewards=true;self.event.rewards_sent=Some(Instant::now());}Ok(())
+        if self.victory&&!self.rewards {self.broadcast_rewards()?;}Ok(())
+    }
+    /// 房主通知全队领奖。登顶那场要先等房主选好结算还是继续深入：没选时不发，返回 None
+    fn broadcast_rewards(&mut self)->Result<Option<Order>,String> {
+        let Some(descend)=self.event.summit.resolve(self.event.at_summit) else{return Ok(None);};
+        let order=Order::Rewards{epoch:self.epoch,descend};
+        self.send(Send::Broadcast(order.clone()))?;
+        self.rewards=true;self.event.descend=descend;self.event.rewards_sent=Some(Instant::now());
+        Ok(Some(order))
     }
     pub fn open_rewards(&mut self)->Result<(),String>{
         if let Some(error)=&self.stopped{return Err(error.clone());}
-        if self.host()&&!self.rewards&&self.gate.rewards().is_some() {self.send(Send::Broadcast(Order::Rewards{epoch:self.epoch}))?;self.rewards=true;self.event.rewards_sent=Some(Instant::now());}Ok(())
+        if self.host()&&!self.rewards&&self.gate.rewards().is_some() {self.broadcast_rewards()?;}Ok(())
     }
     /// 房主低频重发本场 Victory / Rewards：SteamNetworkingMessages 会话静默重建时会丢弃旧会话未 ACK 的可靠包，
     /// 导致存活队友不出传送门软锁或战死队友漏复活；客户端对同 epoch 重复指令完全幂等。
@@ -710,7 +723,7 @@ impl Link {
         } else if self.gate.rewards_pending(self.config.host)
             &&self.event.rewards_sent.is_none_or(|at|now.saturating_duration_since(at)>=VICTORY_RESEND_INTERVAL) {
             self.event.rewards_sent=Some(now);
-            if let Err(e)=self.send(Send::Broadcast(Order::Rewards{epoch:self.epoch})) {
+            if let Err(e)=self.send(Send::Broadcast(Order::Rewards{epoch:self.epoch,descend:self.event.descend})) {
                 ignored(0,&format!("领奖状态重发失败，稍后重试：{e}"));
             }
         }
@@ -875,10 +888,10 @@ impl Link {
             },
             // 战斗中若因 Steam 会话闪断/重建漏收了胜利指令，房主随后发来的领奖只可能发生在同一场胜利之后；
             // 已绑定本场战斗的队员收到同 epoch 领奖时补置 victory=true，避免误报指令失效导致全队炸房。
-            Order::Rewards{epoch} if *epoch==self.epoch&&(self.victory||self.bound&&!self.host())=>{
+            Order::Rewards{epoch,descend} if *epoch==self.epoch&&(self.victory||self.bound&&!self.host())=>{
                 if self.victory&&self.rewards {return Ok(false);}
                 if !self.victory {super::log(format!("PARTY_VICTORY implied by rewards epoch={epoch} (victory order was missed)"));self.victory=true;}
-                self.rewards=true;
+                self.rewards=true;self.event.descend=*descend;
             },
             Order::Defeat{epoch} if *epoch==self.epoch=>{
                 self.defeated=true;self.gate.stop();self.event=Default::default();
@@ -1142,9 +1155,12 @@ impl Link {
                     Ok(Some(order))=>if let Err(e)=self.send(Send::Broadcast(order.clone())){self.stop(e);}else{orders.push(order);},
                     Ok(None)=>{},Err(e)=>self.stop(e),
                 }
-                if self.victory&&!self.rewards&&let Some(order)=self.gate.rewards() {
-                    super::log(format!("PARTY_REWARD_PORTAL epoch={}; every living member entered",self.epoch));
-                    if let Err(e)=self.send(Send::Broadcast(order.clone())){self.stop(e);}else{self.rewards=true;self.event.rewards_sent=Some(Instant::now());orders.push(order);}
+                if let Some(run)=run {self.event.at_summit=run.summit_pending();}
+                if self.victory&&!self.rewards&&self.gate.rewards().is_some() {
+                    match self.broadcast_rewards() {
+                        Ok(Some(order))=>{super::log(format!("PARTY_REWARD_PORTAL epoch={}; every living member entered, descend={}",self.epoch,self.event.descend));orders.push(order);},
+                        Ok(None)=>{},Err(e)=>self.stop(e),
+                    }
                 }
                 self.resend_combat_outcome();
                 if self.spawn&&self.bound {self.event.host_bound_at.get_or_insert_with(Instant::now);}
@@ -1670,17 +1686,17 @@ mod tests {
         let (tx,_commands)=mpsc::sync_channel(64);let (_events,rx)=mpsc::sync_channel(64);
         let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
             law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
-        assert!(link.accept(&Order::Rewards{epoch:3}).is_err(),"rewards for another fight are still rejected");
-        assert!(link.accept(&Order::Rewards{epoch:4}).unwrap());
+        assert!(link.accept(&Order::Rewards{epoch:3,descend:false}).is_err(),"rewards for another fight are still rejected");
+        assert!(link.accept(&Order::Rewards{epoch:4,descend:false}).unwrap());
         assert!(link.victory&&link.rewards&&link.needs_new_run());
         // Duplicate Rewards and late Victory on the same epoch are idempotent no-ops.
-        assert!(!link.accept(&Order::Rewards{epoch:4}).unwrap());
+        assert!(!link.accept(&Order::Rewards{epoch:4,descend:false}).unwrap());
         assert!(!link.accept(&Order::Victory{epoch:4}).unwrap());
         link.bound=false;link.victory=false;link.rewards=false;
-        assert!(link.accept(&Order::Rewards{epoch:4}).is_err(),"a member that never joined this fight does not take its rewards");
+        assert!(link.accept(&Order::Rewards{epoch:4,descend:false}).is_err(),"a member that never joined this fight does not take its rewards");
         // Host still requires victory=true before accepting Rewards.
         link.config.player=1;link.bound=true;
-        assert!(link.accept(&Order::Rewards{epoch:4}).is_err(),"host must never imply victory from rewards");
+        assert!(link.accept(&Order::Rewards{epoch:4,descend:false}).is_err(),"host must never imply victory from rewards");
     }
     #[test]
     fn host_resends_skip_until_the_next_room_so_members_are_not_left_on_the_platform() {
@@ -1738,7 +1754,7 @@ mod tests {
         host.poll(Some(&run),true,false,false);
         let mut saw_rewards=false;
         while let Ok(cmd)=commands.try_recv() {
-            if matches!(cmd,Send::Broadcast(Order::Rewards{epoch}) if epoch==host.epoch) {saw_rewards=true;}
+            if matches!(cmd,Send::Broadcast(Order::Rewards{epoch,..}) if epoch==host.epoch) {saw_rewards=true;}
         }
         assert!(saw_rewards&&host.rewards);
         // Immediate poll does not spam Rewards.
@@ -1752,7 +1768,7 @@ mod tests {
         let mut resent_rewards=false;
         while let Ok(cmd)=commands.try_recv() {
             assert!(!matches!(cmd,Send::Broadcast(Order::Victory{..})));
-            if matches!(cmd,Send::Broadcast(Order::Rewards{epoch}) if epoch==host.epoch) {resent_rewards=true;}
+            if matches!(cmd,Send::Broadcast(Order::Rewards{epoch,..}) if epoch==host.epoch) {resent_rewards=true;}
         }
         assert!(resent_rewards,"host must resend Rewards while a peer has not reached map or hub");
         // Once guest finishes picking rewards (map_ready), host stops resending Rewards.
@@ -1762,6 +1778,35 @@ mod tests {
         host.poll(Some(&run),true,false,false);
         while let Ok(cmd)=commands.try_recv() {
             assert!(!matches!(cmd,Send::Broadcast(Order::Rewards{..})|Send::Broadcast(Order::Victory{..})));
+        }
+    }
+    #[test]
+    fn the_host_picks_at_the_summit_before_rewards_open_and_members_follow() {
+        for descend in [false,true] {
+            let (mut host,_events,commands)=test_link(1);
+            host.config.peers.push(erdtree_tower::party_game::Peer{player:2,token:String::new()});
+            let mut run=Run::new(42,erdtree_tower::Class::Samurai);
+            for act in 1..=3 {
+                if act>1 {run.debug_act(act).unwrap();}
+                let boss=run.nodes.iter().position(|n|n.kind==erdtree_tower::NodeKind::Boss).unwrap();
+                if act==3 {run.debug_jump(boss).unwrap();run.enter(boss).unwrap();}
+            }
+            assert!(run.summit_pending());
+            host.gate.epoch=host.epoch;host.gate.stage=erdtree_tower::party_game::Stage::Fighting;
+            host.bound=true;host.spawn=true;host.fighting=true;
+            let mut row=Report::new(&run,host.epoch,true,true,true);row.map_ready=false;
+            for id in [1,2] {host.gate.report(id,row.clone()).unwrap();}
+            host.result().unwrap();host.portal=true;row.portal=true;
+            for id in [1,2] {host.gate.report(id,row.clone()).unwrap();}
+            for _ in 0..3 {host.poll(Some(&run),true,false,false);}
+            while let Ok(cmd)=commands.try_recv() {assert!(!matches!(cmd,Send::Broadcast(Order::Rewards{..})),"rewards stay closed until the host picks");}
+            assert!(host.event.summit.waiting()&&!host.rewards);
+            host.event.summit.pick(descend);
+            let orders=host.poll(Some(&run),true,false,false);
+            let order=orders.into_iter().find(|o|matches!(o,Order::Rewards{..})).expect("rewards open once the host picked");
+            assert!(host.rewards&&host.event.descend==descend);
+            let (mut guest,_events2,_commands2)=test_link(2);guest.epoch=host.epoch;guest.bound=true;guest.victory=true;
+            assert!(guest.accept(&order).unwrap()&&guest.rewards&&guest.event.descend==descend);
         }
     }
     #[test]

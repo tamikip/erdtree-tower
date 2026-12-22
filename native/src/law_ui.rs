@@ -6,8 +6,8 @@ use erdtree_tower::law::{BRANCHES,GRADES,Law,NODES};
 
 pub enum LawAction {Start(Law,bool),Back,Archive}
 /// shown：分数显示值（追着真实分数滚动）；flash：刚选中的节点与时间（卡片闪一下、列表里那一行滑入）
-pub struct LawScreen {pub law:Law,pub endless:bool,pub endless_unlocked:bool,pub seed:Option<u64>,focus:usize,opened:Option<f64>,copied:Option<f64>,shown:Option<f32>,flash:Option<(usize,f64)>}
-impl LawScreen {pub fn new(law:Law)->Self {Self{law,endless:false,endless_unlocked:false,seed:None,focus:0,opened:None,copied:None,shown:None,flash:None}}}
+pub struct LawScreen {pub law:Law,pub endless:bool,pub endless_unlocked:bool,pub deepest:Option<u8>,pub seed:Option<u64>,focus:usize,opened:Option<f64>,copied:Option<f64>,shown:Option<f32>,flash:Option<(usize,f64)>}
+impl LawScreen {pub fn new(law:Law)->Self {Self{law,endless:false,endless_unlocked:false,deepest:None,seed:None,focus:0,opened:None,copied:None,shown:None,flash:None}}}
 
 const AMBER:[f32;4]=[0.91,0.71,0.29,1.0];const WHITE:[f32;4]=[0.93,0.92,0.88,1.0];const MUTED:[f32;4]=[0.58,0.57,0.53,1.0];
 const DIM:[f32;4]=[0.36,0.35,0.33,1.0];const INK:[f32;4]=[0.07,0.07,0.06,1.0];
@@ -120,6 +120,8 @@ pub fn draw(ui:&Ui,screen:&mut LawScreen,record:Option<(u32,&str)>)->Option<LawA
         // px 为设计稿里的字号：27 以上且字都在大标题字表里时用 48 像素的大标题黑体；否则用 26 像素的黑体；黑体缺字时退回宋体
         let font_for=|value:&str,px:f32|->(Option<hudhook::imgui::FontStackToken<'_>>,f32) {
             use crate::fancy_text as ft;
+            // 缺字按翻译后的文字判断：繁体字不在黑体子集里，要退回宋体
+            let value=&crate::i18n::t(value);
             if px>=27.0 {if let Some(font)=ft::heading_font().filter(|_|ft::heading_covers(value)) {return (Some(ui.push_font(font)),ft::HEADING_PIXELS);}}
             if let Some(font)=ft::button_font().filter(|_|ft::sans_covers(value)) {return (Some(ui.push_font(font)),ft::SANS_PIXELS);}
             if px>=24.0 {if let Some(font)=ft::title_font() {return (Some(ui.push_font(font)),32.0);}}
@@ -153,7 +155,7 @@ pub fn draw(ui:&Ui,screen:&mut LawScreen,record:Option<(u32,&str)>)->Option<LawA
         let (archive,hover)=hit("##law-archive",[174.0,26.0],[380.0,72.0]);if archive {action=Some(LawAction::Archive);}
         let w=badge(178.0,49.0,archive_key,crate::pad::Tone::Light,head);
         text(190.0+w,37.0,"旅程档案",fade(if hover{AMBER}else{WHITE},head),20.0,0.0);
-        // 无尽模式开关（通关一次 280 分以上苦难律法解锁）
+        // 无尽模式开关（登顶过一次解锁）：开着时打赢第 3 幕 Boss 不再询问，直接继续深入
         {
             let draw=ui.get_window_draw_list();
             draw.add_line(p(390.0,34.0),p(390.0,64.0),col(WHITE,0.18*head)).thickness(s).build();
@@ -181,9 +183,9 @@ pub fn draw(ui:&Ui,screen:&mut LawScreen,record:Option<(u32,&str)>)->Option<LawA
             if ehover {
                 ui.set_window_font_scale(s);
                 ui.tooltip_text(crate::i18n::t(if screen.endless_unlocked {
-                    "开启后第 3 幕 Boss 战后无限继续攀登，每幕从 1–3 幕池中随机出怪并持续提升强度（按 Tab / RB 切换）"
+                    "打赢第 3 幕 Boss 后不再询问，直接继续深入（按 Tab / RB 切换）"
                 } else {
-                    "通关一次 280 分以上苦难律法解锁无尽模式"
+                    "登顶一次后解锁。没解锁也能玩到：打赢第 3 幕 Boss 时可以选择继续深入"
                 }));
             }
         }
@@ -199,6 +201,8 @@ pub fn draw(ui:&Ui,screen:&mut LawScreen,record:Option<(u32,&str)>)->Option<LawA
             },
             None=>text(1556.0,40.0,"尚无纪录",fade(MUTED,head),19.0,1.0),
         }
+        // 这个职业在无尽模式里到过的最深一幕
+        if let Some(act)=screen.deepest {text(1556.0,82.0,&format!("最深抵达第 {act} 幕"),fade(AMBER,head),16.0,1.0);}
         // ── 左：分组与律法链 ──
         let rows_of=|b:usize|{let rows:Vec<usize>=(0..NODES.len()).filter(|&i|Law::listed(i)&&NODES[i].branch==b).map(|i|place(i).0).collect();(rows.iter().copied().min().unwrap_or(0),rows.iter().copied().max().unwrap_or(0))};
         let row_y=|row:usize,b:usize|124.0+row as f32*66.0+b as f32*28.0;
