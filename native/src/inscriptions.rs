@@ -54,6 +54,7 @@ pub fn prepare_spirit_rows()->bool {
 }
 
 pub fn sync_spirits(world:&mut eldenring::cs::WorldChrMan,wanted:u16) {
+    super::charms::prism::traits(wanted);
     let handles=super::spirits::local_living_handles(world);
     for handle in handles {
         let Some(chr)=world.chr_ins_by_handle_mut(&handle) else {continue;};
@@ -229,7 +230,7 @@ fn sample(world:&eldenring::cs::WorldChrMan,player:&eldenring::cs::PlayerIns,run
                 }
             }
         }
-        Class::Confessor=>s.groups=super::spirits::local_living_group_count(world),
+        Class::Confessor=>s.groups=super::spirits::local_living_group_count(world)+usize::from(super::charms::prism::active()),
         Class::DeadEye=>{
             s.bow=dark::is_bow_anim(anim);
             s.eyes=super::deadeye::eyes(Some(run));

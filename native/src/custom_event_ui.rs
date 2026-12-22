@@ -49,6 +49,11 @@ pub struct SurvivalOfferState {
     pub key: EventKey,
 }
 
+#[derive(Clone)]
+pub struct NaidanOfferState {
+    pub key: EventKey,
+}
+
 #[derive(Clone, Debug)]
 pub enum Request {
     EmberFurnace {
@@ -92,6 +97,15 @@ pub enum Request {
     SurvivalSkip {
         key: EventKey,
     },
+    NaidanWeapon {
+        key: EventKey,
+    },
+    NaidanCharm {
+        key: EventKey,
+    },
+    NaidanRunes {
+        key: EventKey,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -107,6 +121,7 @@ enum Event {
     Spirit(SpiritFurnaceState),
     Frenzy(FrenzyAltarState),
     Survival(SurvivalOfferState),
+    Naidan(NaidanOfferState),
 }
 
 #[derive(Clone, Copy)]
@@ -144,6 +159,7 @@ struct Session {
 const LABEL: i32 = 30_000_000;
 const EMBER_NAME: i32 = 30_000_100;
 const EMBER_INFO: i32 = 30_000_200;
+const NAIDAN_LABEL: i32 = 30_000_600;
 pub(crate) fn ash_name(id: u32) -> i32 {
     100_000_000 + (id & 0x0fffffff) as i32
 }
@@ -185,9 +201,28 @@ fn format_ember_talk(query: i32) -> Option<String> {
     }
     None
 }
+fn format_naidan_talk(query: i32) -> Option<String> {
+    let english = erdtree_tower::localization::english();
+    let (zh, en) = match query - NAIDAN_LABEL {
+        0 => ("拿一件泰拉武器", "Take a Terraria Weapon"),
+        1 => ("拿一件泰拉护符", "Take a Terraria Talisman"),
+        2 => ("拿 4000 卢恩", "Take 4,000 Runes"),
+        3 => ("从奶蛋这里领取一件随机泰拉瑞亚传说武器？", "Receive a random legendary Terraria weapon from Naidan?"),
+        4 => ("从奶蛋这里领取一件随机泰拉瑞亚传说护符？", "Receive a random legendary Terraria talisman from Naidan?"),
+        5 => ("从奶蛋这里领取 4000 卢恩？", "Receive 4,000 runes from Naidan?"),
+        _ => return None,
+    };
+    if english {
+        Some(en.to_owned())
+    } else {
+        Some(erdtree_tower::localization::text(zh).into_owned())
+    }
+}
 /// 为原版 `EventTextForTalk` 补全并同步余烬选项与确认说明（含后续新增余烬与最新数值文本）
 pub fn talk_text(table: usize, query: i32, original: &dyn Fn(usize, i32) -> *const u16) -> Option<*const u16> {
-    if !(EMBER_NAME..EMBER_INFO + 300).contains(&query) {
+    let is_ember = (EMBER_NAME..EMBER_INFO + 300).contains(&query);
+    let is_naidan = (NAIDAN_LABEL..NAIDAN_LABEL + 6).contains(&query);
+    if !is_ember && !is_naidan {
         return None;
     }
     if original(table, LABEL).is_null() {
@@ -200,7 +235,7 @@ pub fn talk_text(table: usize, query: i32, original: &dyn Fn(usize, i32) -> *con
     if let Some(cached) = cache.get(&(query, lang)) {
         return Some(cached.as_ptr());
     }
-    let text = format_ember_talk(query)?;
+    let text = if is_naidan { format_naidan_talk(query)? } else { format_ember_talk(query)? };
     Some(cache.entry((query, lang)).or_insert_with(|| text.encode_utf16().chain([0]).collect()).as_ptr())
 }
 
@@ -239,6 +274,9 @@ pub fn open_frenzy_altar(data: FrenzyAltarState) {
 }
 pub fn open_survival_offer(data: SurvivalOfferState) {
     open(Event::Survival(data));
+}
+pub fn open_naidan_offer(data: NaidanOfferState) {
+    open(Event::Naidan(data));
 }
 
 impl Session {
@@ -433,6 +471,20 @@ impl Session {
                 rows.push((
                     LABEL + 10,
                     Confirm(LABEL + 20, Request::SurvivalSkip { key: d.key }),
+                ));
+            }
+            (Event::Naidan(d), Page::Root) => {
+                rows.push((
+                    NAIDAN_LABEL,
+                    Confirm(NAIDAN_LABEL + 3, Request::NaidanWeapon { key: d.key }),
+                ));
+                rows.push((
+                    NAIDAN_LABEL + 1,
+                    Confirm(NAIDAN_LABEL + 4, Request::NaidanCharm { key: d.key }),
+                ));
+                rows.push((
+                    NAIDAN_LABEL + 2,
+                    Confirm(NAIDAN_LABEL + 5, Request::NaidanRunes { key: d.key }),
                 ));
             }
             _ => {}

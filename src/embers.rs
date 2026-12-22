@@ -4,7 +4,9 @@ use serde::{Deserialize,Serialize};
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,Serialize,Deserialize)]
 pub enum Ember {Execution,Bloodlord,Frost,Deathflame,Miquella,Rise,DragonHeart,Revenge,Frenzy,Echo,Feast,Thorns,SpiritLink,SpiritBurst,SpiritFeast,SpiritCommand,SpiritTwin,SoulEater,Chain,Godslayer,SpiritKeeper,Barrier,Meditation,Glintstone,FullMoon,Footwork,SpiritResonance,Pouch,Arts,Bulwark,Breaker,Harvest,LastStand,Martyr,Mercy,Battlemage,Stride,FrostShackle,Tent,Capture,Glintblade,Mind,Phalanx,HeavyCast,HunterMark,VenomFletch,Unseen,Plague,FatalDance,Mikiri,Shatter,
     // HansFix 死瞳专属
-    PhysicalArrow,CrossFletch,LightString,HawkLeap,DestinedEye,SilentEye,Seeker,Featherfall,Quiver}
+    PhysicalArrow,CrossFletch,LightString,HawkLeap,DestinedEye,SilentEye,Seeker,Featherfall,Quiver,
+    // 万法交汇（法魂特色重做：自动回蓝 + 双属性交汇爆裂 + 6 秒高速咏唱增伤）
+    Convergence}
 
 // 运行时数值（参数类的数值见 scene-builder/EmberAssets.cs，说明文字同步引用这些常量）
 pub const EXECUTION_SECONDS:u32=10;
@@ -117,6 +119,14 @@ pub fn phalanx_fp(max_fp:i32)->i32 {
 /// 重咏之威：法术与祷告基础消耗每有 1 点专注，法术/祷告伤害提高 1.5%（千分比 15，最多计 100 点专注即 +150%）
 pub const HEAVY_CAST_PERMILLE:u32=15;
 pub const HEAVY_CAST_MAX_FP:u32=100;
+/// 万法交汇：每秒自动回蓝、印记持续时间、交汇爆裂冷却、爆裂增伤、回蓝百分比、6 秒强化增伤
+pub const CONVERGENCE_FP_PER_SEC:f32=3.0;
+pub const CONVERGENCE_MARK_SECONDS:u64=10;
+pub const CONVERGENCE_COOLDOWN_SECONDS:u64=3;
+pub const CONVERGENCE_DETONATE_BONUS_PERCENT:u32=45;
+pub const CONVERGENCE_FP_RESTORE_PERCENT:u32=15;
+pub const CONVERGENCE_BUFF_SECONDS:u64=6;
+pub const CONVERGENCE_BUFF_DAMAGE_PERCENT:u32=20;
 pub fn heavy_cast_rate(base_fp:u32)->f32 {
     1.0+(base_fp.min(HEAVY_CAST_MAX_FP)*HEAVY_CAST_PERMILLE) as f32/1000.0
 }
@@ -209,21 +219,23 @@ pub fn shatter_damage(max_hp:i32,boss:bool)->i32 {
 }
 
 impl Ember {
-    pub const ALL:[Self;59]=[Self::Execution,Self::Bloodlord,Self::Frost,Self::Deathflame,Self::Miquella,Self::Rise,Self::DragonHeart,Self::Revenge,Self::Frenzy,Self::Echo,Self::Feast,Self::Thorns,
+    pub const ALL:[Self;60]=[Self::Execution,Self::Bloodlord,Self::Frost,Self::Deathflame,Self::Miquella,Self::Rise,Self::DragonHeart,Self::Revenge,Self::Frenzy,Self::Echo,Self::Feast,Self::Thorns,
         Self::SpiritLink,Self::SpiritBurst,Self::SpiritFeast,Self::SpiritCommand,Self::SpiritTwin,Self::SoulEater,Self::Chain,Self::Godslayer,Self::SpiritKeeper,
         Self::Barrier,Self::Meditation,Self::Glintstone,Self::FullMoon,Self::Footwork,Self::SpiritResonance,Self::Pouch,Self::Arts,Self::Bulwark,Self::Breaker,Self::Harvest,Self::LastStand,Self::Martyr,Self::Mercy,Self::Battlemage,Self::FrostShackle,Self::Tent,Self::Capture,Self::Glintblade,Self::Mind,Self::Phalanx,Self::HeavyCast,Self::HunterMark,Self::VenomFletch,Self::Unseen,Self::Plague,Self::FatalDance,Self::Mikiri,Self::Shatter,
-        Self::PhysicalArrow,Self::CrossFletch,Self::LightString,Self::HawkLeap,Self::DestinedEye,Self::SilentEye,Self::Seeker,Self::Featherfall,Self::Quiver];
+        Self::PhysicalArrow,Self::CrossFletch,Self::LightString,Self::HawkLeap,Self::DestinedEye,Self::SilentEye,Self::Seeker,Self::Featherfall,Self::Quiver,Self::Convergence];
     // Retained only for old saves and archived runs.
     pub fn retired(self)->bool {matches!(self,Self::Stride)}
     pub fn index(self)->usize {match self {Self::Stride=>36,Self::FrostShackle=>37,Self::Tent=>38,Self::Capture=>39,Self::Glintblade=>40,Self::Mind=>41,Self::Phalanx=>42,Self::HeavyCast=>43,Self::HunterMark=>44,Self::VenomFletch=>45,Self::Unseen=>46,Self::Plague=>47,Self::FatalDance=>48,Self::Mikiri=>49,Self::Shatter=>50,
-        Self::PhysicalArrow=>51,Self::CrossFletch=>52,Self::LightString=>53,Self::HawkLeap=>54,Self::DestinedEye=>55,Self::SilentEye=>56,Self::Seeker=>57,Self::Featherfall=>58,Self::Quiver=>59,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
+        Self::PhysicalArrow=>51,Self::CrossFletch=>52,Self::LightString=>53,Self::HawkLeap=>54,Self::DestinedEye=>55,Self::SilentEye=>56,Self::Seeker=>57,Self::Featherfall=>58,Self::Quiver=>59,Self::Convergence=>60,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
     /// 每枚余烬都有自己的徽记（奖励卡 990000+序号）与原生物品图标（65000+序号，由 ember-pickup-patch 打进菜单图集）。
-    pub fn emblem_index(self)->usize {self.index()}
+    pub fn emblem_index(self)->usize {match self {Self::Convergence=>43,_=>self.index()}}
     pub fn icon_index(self)->usize {match self {
-        // 死瞳专属余烬的原生拾取图标借用相近的已有图标（自己的图标要改菜单贴图：装进去后游戏开不了，见 r60 记录）
+        // 死瞳专属余烬与万法交汇借用相近的已有原生拾取图标
         Self::CrossFletch=>1,Self::PhysicalArrow|Self::LightString|Self::HawkLeap|Self::DestinedEye|Self::SilentEye|Self::Seeker|Self::Featherfall|Self::Quiver=>25,
+        Self::Convergence=>23,
         _=>self.index()}}
     pub fn name(self)->&'static str {match self {
+        Self::Convergence=>"万法交汇",
         Self::Unseen=>"无形之幕",
         Self::Plague=>"万疫之源",
         Self::FatalDance=>"致命舞步",
@@ -249,6 +261,10 @@ impl Ember {
         Self::Footwork=>"黑刀刺客的身法",Self::SpiritResonance=>"灵唤师的共鸣",Self::Pouch=>"行商的无底囊",Self::Arts=>"战技的精粹",Self::Bulwark=>"坩埚骑士的铁壁",Self::Breaker=>"鲜血骑士的破势",Self::Harvest=>"处刑者的血宴",Self::LastStand=>"红狮子的不退",Self::Martyr=>"殉道者的苦修",Self::Mercy=>"黄金树的恩泽",Self::Battlemage=>"战斗法师",Self::Stride=>"已移除的余烬",
     }}
     pub fn effect(self)->String {match self {
+        Self::Convergence=>format!("每秒自动回复 {} 点专注\n魔/火/雷/圣命中挂印记（{}秒）\n双属性引爆：伤+{}%，回{}%专注\n冷却{}秒，{}秒速咏且属性伤+{}%",
+            CONVERGENCE_FP_PER_SEC as u32,CONVERGENCE_MARK_SECONDS,
+            CONVERGENCE_DETONATE_BONUS_PERCENT,CONVERGENCE_FP_RESTORE_PERCENT,
+            CONVERGENCE_COOLDOWN_SECONDS,CONVERGENCE_BUFF_SECONDS,CONVERGENCE_BUFF_DAMAGE_PERCENT),
         Self::Unseen=>"魔法、祷告、箭矢与投掷道具\n不再触发敌人读指令闪避".into(),
         Self::Plague=>"破除敌人与 Boss 的异常免疫\n异常反复发作时抗性不再上涨".into(),
         Self::FatalDance=>format!("装备负重越轻，精力消耗越少\n空载时精力消耗减少 {FATAL_DANCE_MAX_PERCENT}%"),
@@ -312,7 +328,7 @@ impl Ember {
     }}
     /// 品质：余烬只有史诗（2）与传说（3），按强度定，决定抽到的概率与奖励卡的颜色
     pub fn quality(self)->u8 {match self {
-        Self::PhysicalArrow|Self::DestinedEye|Self::SilentEye|Self::Rise|Self::SpiritTwin|Self::SpiritKeeper|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind|Self::Unseen|Self::Plague|Self::Mikiri=>3,
+        Self::PhysicalArrow|Self::DestinedEye|Self::SilentEye|Self::Rise|Self::SpiritTwin|Self::SpiritKeeper|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind|Self::Unseen|Self::Plague|Self::Mikiri|Self::Convergence=>3,
         _=>2,
     }}
     /// 只影响敌人的余烬：联机客机上不生效（敌人由房主计算）
@@ -338,7 +354,7 @@ impl Ember {
     /// 召唤流余烬：只有身上带着骨灰时才会出现在奖励里
     pub fn needs_spirit(self)->bool {matches!(self,Self::SpiritLink|Self::SpiritBurst|Self::SpiritFeast|Self::SpiritCommand|Self::SpiritTwin|Self::SpiritKeeper|Self::SpiritResonance)}
     /// 法师余烬：只有身上带着法杖或圣印记时才会出现在奖励里
-    pub fn needs_casting(self)->bool {matches!(self,Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::HeavyCast)}
+    pub fn needs_casting(self)->bool {matches!(self,Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::HeavyCast|Self::Convergence)}
     /// 这局的构筑能不能抽到它
     /// 职业专属余烬（余烬规则 3 起）：只有这些职业抽得到；None 为通用余烬，所有职业都能抽到
     pub fn classes(self)->Option<&'static [crate::Class]> {
@@ -350,14 +366,16 @@ impl Ember {
             Self::Mercy=>Some(&[Prophet,Confessor]),
             Self::Stride=>Some(&[Astrologer,Prophet,Confessor]),
             Self::Frost|Self::Breaker=>Some(&[Samurai]),
-            // HansFix 死瞳：出血、步法与两枚弓箭余烬和影刃共用
-            Self::Bloodlord|Self::Footwork|Self::HunterMark|Self::VenomFletch=>Some(&[Samurai,DeadEye]),
-            Self::PhysicalArrow|Self::CrossFletch|Self::LightString|Self::HawkLeap|Self::DestinedEye|Self::SilentEye|Self::Seeker|Self::Featherfall|Self::Quiver=>Some(&[DeadEye]),
-            Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::Battlemage|Self::HeavyCast=>Some(&[Astrologer,Prophet]),
+            Self::Bloodlord|Self::Footwork=>Some(&[Samurai,DeadEye]),
+            Self::HunterMark|Self::VenomFletch|Self::PhysicalArrow|Self::CrossFletch|Self::LightString|Self::HawkLeap|Self::DestinedEye|Self::SilentEye|Self::Seeker|Self::Featherfall|Self::Quiver=>Some(&[DeadEye]),
+            Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::Battlemage|Self::HeavyCast|Self::Convergence=>Some(&[Astrologer,Prophet]),
             Self::Glintblade|Self::Phalanx=>Some(&[Astrologer]),
             Self::SpiritLink|Self::SpiritBurst|Self::SpiritFeast|Self::SpiritCommand|Self::SpiritTwin|Self::SpiritKeeper|Self::SpiritResonance|Self::Capture=>Some(&[Confessor]),
             _=>None,
         }
+    }
+    pub fn excluded_for_shadowblade(self,class:crate::Class)->bool {
+        class==crate::Class::Samurai && self.classes()==Some(&[crate::Class::DeadEye][..])
     }
     /// class：余烬规则 3 起按职业限制（None 不限职业，旧存档）
     pub(crate) fn fits_build(self,spirits:bool,casting:bool,class:Option<crate::Class>)->bool {
@@ -502,22 +520,20 @@ impl Stacks {
 }
 /// 按种子抽一张没拿过的余烬；spirits 为 false 时不出召唤流余烬，casting 为 false 时不出法师余烬
 pub fn offer(seed:u64,held:&[Ember],spirits:bool,casting:bool,class:Option<crate::Class>)->Option<Ember> {
-    offer_in(seed,held,spirits,casting,class,false)
+    pick(seed,&pool(held,spirits,casting,class,false))
 }
 fn pool(held:&[Ember],spirits:bool,casting:bool,class:Option<crate::Class>,legacy:bool)->Vec<Ember> {
     Ember::ALL.into_iter().chain(legacy.then_some(Ember::Stride)).filter(|e|(legacy||!e.retired())&&!held.contains(e)&&e.fits(spirits,casting,class)).collect()
 }
-fn offer_in(seed:u64,held:&[Ember],spirits:bool,casting:bool,class:Option<crate::Class>,legacy:bool)->Option<Ember> {
-    let pool=pool(held,spirits,casting,class,legacy);
+fn pick(seed:u64,pool:&[Ember])->Option<Ember> {
     (!pool.is_empty()).then(||pool[(crate::mix(seed^0xe3be_12a5) % pool.len() as u64) as usize])
 }
 /// 余烬规则 1 起按品质抽：先按 odds（普通、稀有、史诗、传说，合计 100）掷品质，再在这个品质里挑没拿过的；
 /// 这个品质已经没有可抽的，就依次往低一档、再往高一档找
 pub fn offer_by_quality(seed:u64,held:&[Ember],spirits:bool,casting:bool,class:Option<crate::Class>,odds:[u32;4])->Option<Ember> {
-    offer_quality_in(seed,held,spirits,casting,class,odds,false)
+    pick_quality(seed,&pool(held,spirits,casting,class,false),odds)
 }
-fn offer_quality_in(seed:u64,held:&[Ember],spirits:bool,casting:bool,class:Option<crate::Class>,odds:[u32;4],legacy:bool)->Option<Ember> {
-    let pool=pool(held,spirits,casting,class,legacy);
+fn pick_quality(seed:u64,pool:&[Ember],odds:[u32;4])->Option<Ember> {
     if pool.is_empty() {return None;}
     let roll=(crate::mix(seed^0x51a1_17e5)%100) as u32;
     let mut below=0;let rolled=odds.iter().position(|chance|{below+=chance;roll<below}).unwrap_or(3) as u8;
@@ -535,13 +551,37 @@ pub fn odds(items:[u32;4])->[u32;4] {
 }
 /// 普通战奖励有 1/4 的概率把最后一个奖励换成余烬，精英战必定有一张；Boss 与宝箱不出余烬
 pub const MONSTER_CHANCE:u64=4;
+
+#[derive(Clone,Copy,PartialEq)]
+enum RewardPool {Current,SharedBows,BeforeStride}
+
+fn run_pool(run:&crate::Run,version:RewardPool)->Vec<Ember> {
+    let class=class_pool(run);
+    let previous=version!=RewardPool::Current&&class==Some(crate::Class::Samurai);
+    let mut options=pool(&run.embers,carries_spirit(run),carries_catalyst(run),
+        if previous {None}else{class},version==RewardPool::BeforeStride);
+    if previous {
+        // Preserve the old order so unrelated pending cards keep their original roll.
+        options.retain(|e|matches!(e,Ember::HunterMark|Ember::VenomFletch)||e.fits(true,true,class));
+    }else if version==RewardPool::Current&&class.is_none(){
+        options.retain(|e|!e.excluded_for_shadowblade(run.class));
+    }
+    options
+}
 pub fn reward(run:&crate::Run,node:usize)->Option<Ember> {
-    reward_in(run,node,false)
+    if run.class==crate::Class::Samurai {
+        let original=before_bow_removal(run,node)?;
+        if !original.excluded_for_shadowblade(run.class) {return Some(original);}
+    }
+    reward_in(run,node,RewardPool::Current)
 }
 pub(crate) fn before_stride_removal(run:&crate::Run,node:usize)->Option<Ember> {
-    reward_in(run,node,true)
+    reward_in(run,node,RewardPool::BeforeStride)
 }
-fn reward_in(run:&crate::Run,node:usize,legacy:bool)->Option<Ember> {
+pub(crate) fn before_bow_removal(run:&crate::Run,node:usize)->Option<Ember> {
+    reward_in(run,node,RewardPool::SharedBows)
+}
+fn reward_in(run:&crate::Run,node:usize,version:RewardPool)->Option<Ember> {
     if !run.ember_rewards {return None;}
     let roll=crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^0xe3be_12a5);
     match run.nodes.get(node)?.kind {
@@ -550,15 +590,17 @@ fn reward_in(run:&crate::Run,node:usize,legacy:bool)->Option<Ember> {
         _=>return None,
     }
     // 规则 0（旧存档）不分品质，等概率
-    if run.ember_rules>=1 {offer_quality_in(roll>>8,&run.embers,carries_spirit(run),carries_catalyst(run),class_pool(run),odds(crate::affixes::quality_odds(run)),legacy)}
-    else {offer_in(roll>>8,&run.embers,carries_spirit(run),carries_catalyst(run),None,legacy)}
+    let options=run_pool(run,version);
+    let seed=if version==RewardPool::Current&&run.class==crate::Class::Samurai {crate::mix(roll)}else{roll>>8};
+    if run.ember_rules>=1 {pick_quality(seed,&options,odds(crate::affixes::quality_odds(run)))}
+    else {pick(seed,&options)}
 }
 /// 宝箱房（余烬规则 2 起）：打开宝箱直接得到一枚随机余烬（按品质概率，没拿过的，召唤流、法师余烬照常看构筑）；
 /// 能抽的都拿完了返回 None，宝箱照旧给物品
 pub fn chest_ember(run:&crate::Run,node:usize)->Option<Ember> {
     if !run.ember_rewards||run.ember_rules<2||run.nodes.get(node).is_none_or(|n|n.kind!=crate::NodeKind::Chest) {return None;}
     let seed=crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^0xc4e5_e3be);
-    offer_by_quality(seed,&run.embers,carries_spirit(run),carries_catalyst(run),class_pool(run),odds(crate::affixes::quality_odds(run)))
+    pick_quality(seed,&run_pool(run,RewardPool::Current),odds(crate::affixes::quality_odds(run)))
 }
 /// 余烬规则 3 起：只抽通用余烬与本职业的专属余烬
 fn class_pool(run:&crate::Run)->Option<crate::Class> {(run.ember_rules>=3).then_some(run.class)}
@@ -584,6 +626,7 @@ pub fn icon_talisman(ember:Ember)->u32 {match ember {
     Ember::Mind=>1010,
     Ember::Phalanx=>1010,
     Ember::HeavyCast=>1010,
+    Ember::Convergence=>1010,
     Ember::HunterMark=>2130,
     Ember::VenomFletch=>2160,
     Ember::PhysicalArrow|Ember::HawkLeap|Ember::Seeker|Ember::Quiver=>2130,Ember::CrossFletch=>2160,Ember::LightString|Ember::Featherfall=>5050,Ember::DestinedEye|Ember::SilentEye=>1190,
@@ -664,13 +707,13 @@ mod tests {
         assert!((heavy_cast_rate(200)-2.5).abs()<1e-5);
     }
     #[test]
-    fn bow_embers_have_stable_ids_math_and_samurai_class_pool() {
+    fn bow_embers_have_stable_ids_math_and_deadeye_class_pool() {
         use super::*;
         assert_eq!(Ember::HunterMark.index(),44);
         assert_eq!(Ember::HunterMark.emblem_index(),44);
         assert_eq!(Ember::HunterMark.icon_index(),44);
         assert_eq!(Ember::HunterMark.quality(),2);
-        assert_eq!(Ember::HunterMark.classes(),Some(&[crate::Class::Samurai,crate::Class::DeadEye][..]));
+        assert_eq!(Ember::HunterMark.classes(),Some(&[crate::Class::DeadEye][..]));
         assert!(Ember::HunterMark.affects_enemies()&&!Ember::HunterMark.needs_casting()&&!Ember::HunterMark.needs_spirit());
         assert_eq!(hunter_mark_restore(1000,HUNTER_MARK_HEAL_PERCENT),150);
         assert_eq!(hunter_mark_restore(200,HUNTER_MARK_FP_PERCENT),40);
@@ -679,7 +722,7 @@ mod tests {
         assert_eq!(Ember::VenomFletch.emblem_index(),45);
         assert_eq!(Ember::VenomFletch.icon_index(),45);
         assert_eq!(Ember::VenomFletch.quality(),2);
-        assert_eq!(Ember::VenomFletch.classes(),Some(&[crate::Class::Samurai,crate::Class::DeadEye][..]));
+        assert_eq!(Ember::VenomFletch.classes(),Some(&[crate::Class::DeadEye][..]));
         assert!(Ember::VenomFletch.affects_enemies()&&!Ember::VenomFletch.needs_casting()&&!Ember::VenomFletch.needs_spirit());
         assert!((venom_fletch_rate(0)-1.0).abs()<1e-5);
         assert!((venom_fletch_rate(1)-1.15).abs()<1e-5);
@@ -746,7 +789,7 @@ mod tests {
     fn every_quality_has_embers_and_rolls_follow_the_odds() {
         assert!(Ember::ALL.iter().all(|e|matches!(e.quality(),2|3)),"embers are only epic or legendary");
         assert_eq!(Ember::SpiritKeeper.quality(),3);
-        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),22);
+        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),23);
         assert_eq!(odds(crate::affixes::QUALITY_START),[0,0,85,15]);assert_eq!(odds(crate::affixes::QUALITY_END),[0,0,72,28]);
         let mut counts=[0u32;4];
         for seed in 0..20000u64 {counts[usize::from(offer_by_quality(seed,&[],true,true,None,[0,0,50,50]).unwrap().quality())]+=1;}
@@ -820,6 +863,57 @@ mod tests {
         let mut other=Stacks::default();assert!(other.gain(&[Ember::Chain],Gain::CriticalKill{rank:2}).is_empty(),"needs the ember");
         assert!(Ember::Harvest.stacking()&&Ember::Harvest.quality()==3&&Ember::Harvest.classes().is_none());
         assert_eq!(serde_json::to_string(&Stacks::default()).unwrap().contains("harvest"),false,"old saves stay unchanged");
+    }
+    #[test]
+    fn pending_shadowblade_rewards_migrate_without_losing_owned_embers() {
+        use crate::{Class,Run,NodeKind,Phase,Reward};
+        let mut changed=0;
+        for seed in 0..100 {
+            let mut run=Run::new(seed,Class::Samurai);
+            run.embers.push(Ember::HunterMark);
+            let Some(id)=run.nodes.iter().position(|n|n.kind==NodeKind::Elite) else{continue};
+            run.debug_jump(id).unwrap();run.enter(id).unwrap();run.win_combat().unwrap();
+            let old=before_bow_removal(&run,id).unwrap();
+            if old.excluded_for_shadowblade(run.class) {
+                assert_ne!(reward(&run,id),Some(old));
+                changed+=1;
+            }else{
+                assert_eq!(reward(&run,id),Some(old),"unrelated pending reward changed");
+            }
+            if let Phase::Reward{offers,..}=&mut run.phase {*offers.last_mut().unwrap()=Reward::Ember(old);}
+            let saved=serde_json::to_string(&run).unwrap();
+            let decoded=Run::decode(&saved).unwrap();
+            assert!(decoded.embers.contains(&Ember::HunterMark));
+            let Phase::Reward{ref offers,..}=decoded.phase else{panic!()};
+            assert_eq!(*offers,decoded.offers_for_test(id));
+        }
+        assert!(changed>0);
+    }
+    #[test]
+    fn shadowblade_drops_chests_and_furnace_exclude_bow_embers() {
+        use crate::{Class,Run,NodeKind};
+        let bows=[Ember::HunterMark,Ember::VenomFletch,Ember::PhysicalArrow,Ember::CrossFletch,Ember::LightString,Ember::HawkLeap,Ember::Seeker,Ember::Quiver];
+        for rules in 0..=3 {
+            let mut run=Run::new(42,Class::Samurai);
+            run.ember_rules=rules;
+            run.embers=Ember::ALL.into_iter().filter(|e|!bows.contains(e)).collect();
+            assert!(crate::new_events::ember_furnace_offers(&run,0,None,true,true).is_empty());
+            for id in 0..run.nodes.len() {
+                assert!(reward(&run,id).is_none()&&chest_ember(&run,id).is_none());
+            }
+        }
+        let mut run=Run::new(42,Class::DeadEye);
+        for e in bows {
+            run.embers=Ember::ALL.into_iter().filter(|&v|v!=e).collect();
+            assert_eq!(crate::new_events::ember_furnace_offers(&run,0,None,true,true),vec![e]);
+            for (id,node) in run.nodes.iter().enumerate(){
+                if node.kind==NodeKind::Elite {assert_eq!(reward(&run,id),Some(e));}
+                if node.kind==NodeKind::Chest {assert_eq!(chest_ember(&run,id),Some(e));}
+            }
+        }
+        for e in [Ember::Footwork,Ember::Bloodlord,Ember::Frost,Ember::Breaker,Ember::Unseen] {
+            assert!(e.fits(true,true,Some(Class::Samurai)));
+        }
     }
     #[test]
     fn class_embers_only_reach_their_own_classes() {
@@ -1006,7 +1100,7 @@ mod tests {
         let mut plain=vec![];
         while let Some(e)=offer(plain.len() as u64*17,&plain,true,false,None) {assert!(!e.needs_casting());plain.push(e);}
         assert_eq!(plain.len(),Ember::ALL.iter().filter(|e|!e.retired()&&!e.needs_casting()).count());
-        assert!(Ember::ALL.into_iter().filter(|e|e.needs_casting()).all(|e|e.quality()==if e==Ember::Meditation {3}else{2}&&!e.needs_spirit()&&!e.affects_enemies()));
+        assert!(Ember::ALL.into_iter().filter(|e|e.needs_casting()).all(|e|e.quality()==if matches!(e,Ember::Meditation|Ember::Convergence) {3}else{2}&&!e.needs_spirit()&&!e.affects_enemies()));
     }
     #[test]
     fn chain_room_limit_survives_reload_and_preserves_total() {

@@ -30,7 +30,7 @@ fn party()->bool {PARTY.load(std::sync::atomic::Ordering::Relaxed)}
 fn selectable(e:&Enemy,party:bool)->bool {!e.retired&&!(party&&(e.solo||e.extended&&!extended_flags_ready()))&&(!e.dlc||erdtree_tower::dlc::enemies_allowed())}
 /// 扩展联机实体用的旗标组（45018xxx、45019xxx、45027xxx、45028xxx、45029xxx）在游戏里存在才在联机里抽扩展怪池；
 /// 万一缺失，扩展敌人只在单人出现，联机照旧（双方读的是同一份游戏数据，结果一致）。检查一次后缓存
-fn extended_flags_ready()->bool {
+pub fn extended_flags_ready()->bool {
     #[cfg(test)] {true}
     #[cfg(not(test))] {
         use std::sync::atomic::{AtomicU8,Ordering};use fromsoftware_shared::FromStatic;
@@ -160,7 +160,7 @@ pub fn erte_text(id:i32)->bool {
     (ERTE_NAME_FIRST..ERTE_NAME_FIRST+10000).contains(&id)&&ERTE.iter().any(|e|ERTE_NAME_FIRST+e.model==id)
 }
 pub fn bar_text(spec:&Enemy)->Option<i32> {
-    if spec.solo && ERTE.iter().any(|e|e.npc==spec.npc && e.model==spec.model) {return Some(ERTE_NAME_FIRST+spec.model);}
+    if ERTE.iter().any(|e|e.npc==spec.npc && e.model==spec.model) {return Some(ERTE_NAME_FIRST+spec.model);}
     if spec.bar>0 {return Some(BOSS_NAME_FIRST+spec.bar as i32-1);}
     if boss_npc(spec.npc) {return Some(BOSS_NAME_FIRST+(spec.npc-950000000)/2);}
     POOL_NAMES.iter().position(|n|*n==spec.name).map(|i|POOL_NAME_FIRST+i as i32)
@@ -361,6 +361,21 @@ fn choose_elite(seed:u64,ordinal:usize,act:u8,party:bool)->Enemy {
     if act==1 {
         select(field_pool().filter(|e|e.act==1&&e.kind==NodeKind::Elite&&!ordinary_strong(e))
             .chain(BOSSES.iter().filter(|(_,e)|encounter_act(e)==1&&elite_only(e)&&!ordinary_strong(e)).map(|(_,e)|Enemy{act,npc:e.npc+1,kind:NodeKind::Elite,bar:0,..*e})).collect(),seed/4,ordinal,party)
+    } else if !party && cfg!(not(test)) {
+        let mut pool:Vec<Enemy>=field_pool().filter(|e|e.act==act&&e.kind==NodeKind::Elite&&!ordinary_strong(e)).collect();
+        if act==2&&erte_extra_ready() {
+            for &e in ERTE.iter().filter(|e|e.act==act&&ERTE_EXTRA_ELITE_MODELS.contains(&e.model)) {
+                pool.push(Enemy{kind:NodeKind::Elite,bar:0,solo:false,extended:true,..e});
+            }
+        }
+        pool.extend(crate::tarnished_foes::elites_for(act,erdtree_tower::dlc::enemies_allowed()));
+        select(pool,seed/4,draw/4,party)
+    } else if act==2&&(!party||extended_flags_ready())&&erte_extra_ready() {
+        let mut pool:Vec<Enemy>=field_pool().filter(|e|e.act==act&&e.kind==NodeKind::Elite&&!ordinary_strong(e)).collect();
+        for &e in ERTE.iter().filter(|e|e.act==act&&ERTE_EXTRA_ELITE_MODELS.contains(&e.model)) {
+            pool.push(Enemy{kind:NodeKind::Elite,bar:0,solo:false,extended:true,..e});
+        }
+        select(pool,seed/4,draw/4,party)
     } else {choose_in(NodeKind::Elite,seed/4,draw/4,act,party)}
 }
 
@@ -527,25 +542,48 @@ static MAP_ENTITIES:LazyLock<Vec<(Enemy,Vec<u32>)>>=LazyLock::new(||{
 pub fn map_entities(group:&[Enemy])->Result<Vec<u32>,String> {
     let mut used=std::collections::HashMap::new();
     group.iter().map(|spec|{
+        let slot=used.entry((map_source_act(spec),spec.npc)).or_insert(0usize);
+        if let Some(id)=extra_party_entity(spec,*slot) {
+            *slot+=1;
+            return Ok(id);
+        }
         let (_,ids)=MAP_ENTITIES.iter().find(|(candidate,_)|
             (candidate.act,candidate.npc,candidate.model,candidate.think)==(map_source_act(spec),spec.npc,spec.model,spec.think))
             .ok_or_else(||format!("缺少战斗实体配置：{}",spec.name))?;
         // 无尽模式里同一个事件房的几波守卫可能分别来自不同幕的怪池：槽位按「来源幕 + 怪物」分开计数
-        let slot=used.entry((map_source_act(spec),spec.npc)).or_insert(0usize);
         let id=*ids.get(*slot).ok_or_else(||format!("战斗实体数量超限：{}",spec.name))?;
         *slot+=1;Ok(id)
     }).collect()
 }
-/// 扩展联机实体：48040000 + e（e < 600，按 party-pool-slots.tsv 顺序跨幕编号）。旗标放在原先没有用到的几段：
+/// 额外多人实体槽位（48040599..=48040610）：ERTE 8 只新增怪 + 女武神二阶段 + 初始之王一阶段。
+fn extra_party_entity(spec:&Enemy,slot:usize)->Option<u32> {
+    match (spec.model,spec.npc,slot) {
+        (4901,49010010,0)=>Some(48040599),
+        (7511,75110010,0)=>Some(48040600),
+        (7521,75210000,0)=>Some(48040601),
+        (7660,76600000,0..=2)=>Some(48040602+slot as u32),
+        (7500,75000084,0)=>Some(48040605),
+        (7520,75200020,0)=>Some(48040606),
+        (7530,75300010,0)=>Some(48040607),
+        (7620,76200000,0)=>Some(48040608),
+        (2120,21202056,0)=>Some(48040609),
+        (4720,47200070,0)=>Some(48040610),
+        _=>None,
+    }
+}
+/// 扩展联机实体：48040000 + e（e < 700）。旗标放在已有旗标组 45018/45019/45027/45028/45029：
 /// e < 500：请求 45018000+e、就绪 45018500+e；站位 4 位，e < 250 在 45028000+e×4，250–449 在 45019000+(e-250)×4，450–499 在 45029000+(e-450)×4。
 /// 500–599：请求 45027000+(e-500)、就绪 45027100+(e-500)、站位 45027200+(e-500)×4。
-/// 与 scene-builder/PartyEnemyEvents 的扩展段一致
+/// 600–699：请求 45029200+(e-600)、就绪 45029300+(e-600)、站位 45029400+(e-600)×4。
+/// 与 scene-builder/PartyEnemyEvents 和 extensions/partysync 一致
 pub const EXTENDED_FIRST:u32=48040000;
-pub const EXTENDED_SLOTS:u32=600;
+pub const EXTENDED_SLOTS:u32=700;
 pub fn extended_slot(entity:u32)->Option<u32> {entity.checked_sub(EXTENDED_FIRST).filter(|e|*e<EXTENDED_SLOTS)}
-fn extended_position(e:u32)->u32 {match e {0..250=>45028000+e*4,250..450=>45019000+(e-250)*4,450..500=>45029000+(e-450)*4,_=>45027200+(e-500)*4}}
+fn extended_position(e:u32)->u32 {match e {0..250=>45028000+e*4,250..450=>45019000+(e-250)*4,450..500=>45029000+(e-450)*4,500..600=>45027200+(e-500)*4,_=>45029400+(e-600)*4}}
 pub fn map_controls(entity:u32)->Option<(u32,u32)> {
-    if let Some(e)=extended_slot(entity) {return Some(if e<500 {(45018000+e,45018500+e)}else{(45027000+e-500,45027100+e-500)});}
+    if let Some(e)=extended_slot(entity) {
+        return Some(if e<500 {(45018000+e,45018500+e)}else if e<600 {(45027000+e-500,45027100+e-500)}else{(45029200+e-600,45029300+e-600)});
+    }
     let relative=entity.checked_sub(48000000)?;
     let act=relative/10000;let slot=relative%10000;
     if !(1..=3).contains(&act)||slot>=300{return None;}
@@ -626,27 +664,28 @@ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
         assert!(survival_roster_in(seed,3,layer,act,party).iter().all(|e|!e.extended));
     }}}}
 }
-const SECOND_ACT_ELITES:[i32;4]=[950000056,950000060,950000064,950000074];
+const SECOND_ACT_ELITES:[i32;5]=[950000056,950000060,950000064,950000074,950000102];
 fn map_source_act(enemy:&Enemy)->u8 {
     // 跨幕抽取仍使用原地图实体编号。
     match enemy.npc {
-        942200000|950400000|959600000=>return 1,
+        942200000|950400000|959600000|950000334|950000335=>return 1,
         950810000|950000196|950000198|950000210|950000332=>return 2,
         _=>{}
     }
     if enemy.kind==NodeKind::Elite&&(enemy.act==2&&SECOND_ACT_ELITES.contains(&(enemy.npc-1))||enemy.act==3&&enemy.npc==950000109) {1}else{enemy.act}
 }
 fn encounter_act(e:&Enemy)->u8 {
-    match (e.npc-950000000)/2 {93|94|103=>1,28|30|32|37|111|114=>2,54|98|144|166|171=>3,_=>e.act}
+    match (e.npc-950000000)/2 {93|94=>1,28|30|32|37|51|111|114|167=>2,54|98|144|166|171=>3,_=>e.act}
 }
 fn elite_only(e:&Enemy)->bool {
     static INDICES:LazyLock<std::collections::HashSet<i32>>=LazyLock::new(||include_str!("../../scene-assets/elite-only-bosses.txt").lines().map(|s|s.parse().expect("Invalid elite index")).collect());
-    INDICES.contains(&((e.npc-950000000)/2))
+    let idx=(e.npc-950000000)/2;
+    matches!(idx,51|103)||INDICES.contains(&idx)
 }
 fn boss_eligible(kind:NodeKind,e:&Enemy)->bool {
     !e.retired && match kind {
         NodeKind::Elite=>elite_only(e),
-        NodeKind::Boss=>matches!((e.npc-950000000)/2,16|34|39|47|51|55|56|94|96|98|100|103|111|114|140|141|143..=158|160|164..=168|171),
+        NodeKind::Boss=>matches!((e.npc-950000000)/2,16|34|39|47|55|56|94|96|98|100|111|114|140|141|143..=158|160|164..=168|171),
         _=>false
     }
 }
@@ -671,9 +710,48 @@ fn boss_options(kind:NodeKind,act:u8,party:bool,dlc:bool)->Vec<Vec<usize>> {
     }).collect()}else{Vec::new()};
     for &id in &encounters {if !pairs.iter().any(|p|p.contains(&id)) {options.push(vec![id]);}}
     for pair in &pairs {options.push(pair.to_vec());}
+    if kind==NodeKind::Boss&&(!party||extended_flags_ready())&&erte_extra_ready() {
+        for (idx,e) in ERTE.iter().enumerate() {
+            if e.act==act&&ERTE_EXTRA_BOSS_MODELS.contains(&e.model) {
+                options.push(vec![ERTE_OPTION_BASE+idx]);
+            }
+        }
+    }
+    #[cfg(not(test))]
+    if kind==NodeKind::Boss&&!party {
+        for idx in crate::tarnished_foes::boss_indices_for(act,erdtree_tower::dlc::enemies_allowed()) {
+            options.push(vec![TARNISHED_OPTION_BASE+idx]);
+        }
+    }
     options
 }
+const ERTE_OPTION_BASE:usize=100_000;
+const TARNISHED_OPTION_BASE:usize=150_000;
+const ERTE_EXTRA_BOSS_MODELS:[i32;7]=[4901,7500,7511,7520,7521,7530,7620];
+const ERTE_EXTRA_ELITE_MODELS:[i32;1]=[7660];
+fn erte_extra_ready()->bool {
+    #[cfg(test)] {false}
+    #[cfg(not(test))] {
+        use std::sync::atomic::{AtomicU8,Ordering};
+        use fromsoftware_shared::FromStatic;
+        static STATE:AtomicU8=AtomicU8::new(0);
+        match STATE.load(Ordering::Relaxed) {1=>return true,2=>return false,_=>{}}
+        let Ok(params)=(unsafe {eldenring::cs::SoloParamRepository::instance()}) else{return false;};
+        let ready=[49010010u32,75000084,76600000].iter().all(|&id|params.get::<eldenring::cs::NpcParam>(id).is_some());
+        STATE.store(if ready {1}else{2},Ordering::Relaxed);
+        if ready {crate::log("ERTE extra enemies active in solo pools (7 bosses + 1 elite)");}
+        ready
+    }
+}
 fn boss_group(kind:NodeKind,act:u8,chosen:&[usize])->Vec<Enemy> {
+    if chosen.len()==1&&chosen[0]>=ERTE_OPTION_BASE {
+        if chosen[0]>=TARNISHED_OPTION_BASE {
+            return vec![crate::tarnished_foes::enemy_at(chosen[0]-TARNISHED_OPTION_BASE,act,kind)];
+        }
+        let mut e=ERTE[chosen[0]-ERTE_OPTION_BASE];
+        e.act=act;e.kind=kind;e.bar=u32::from(kind==NodeKind::Boss);e.solo=false;e.extended=true;
+        return vec![e];
+    }
     if chosen==[136] {return godskin_duo();}
     let group:Vec<Enemy>=chosen.iter().flat_map(|chosen|BOSSES.iter().filter(move |(id,e)|id==chosen&&boss_eligible(kind,e))).map(|(_,e)|*e).collect();
     group.into_iter().map(|mut enemy|{
@@ -1598,8 +1676,8 @@ mod tests {
     }
     #[test]
     fn curated_boss_indices_match_every_draw_with_and_without_dlc() {
-        let lists:[&[i32];3]=[&[16,34,39,47,51,55,56,94,103,140,141,167,168],
-            &[96,100,111,114,143,153,154,158,164,165],
+        let lists:[&[i32];3]=[&[16,34,39,47,55,56,94,140,141,168],
+            &[96,100,111,114,143,153,154,158,164,165,167],
             &[98,144,145,146,147,148,149,150,151,152,155,156,157,160,166,171]];
         for (i,list) in lists.iter().enumerate(){for dlc in [false,true]{for party in [false,true]{
             let expected:std::collections::BTreeSet<_>=list.iter().copied().filter(|&n|dlc||!BOSSES[n as usize].1.dlc).collect();

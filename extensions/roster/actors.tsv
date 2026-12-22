@@ -1,0 +1,185 @@
+#pack|source model|model|npc|think|act|tier|hp|title|english|slot
+erte|4342|4349|43420110|43400100|2|strong|420|骷髅南瓜头|Mad Pumpkin Head - Chainlink (Skeletal) (Ghostflame)|700
+erte|7560|7560|75600010|75600011|2|trial|2010|利布拉·普通|Libra, Creature of Night|747
+erte|7700|7700|77000010|77000001|3|boss|3150|贪食魔龙|Gaping Dragon|611
+erte|7710|7710|77100010|77100001|2|boss|2070|百足恶魔|Centipede Demon|722
+erte|7720|7720|77200010|77200010|3|boss|2450|骑士亚尔特留斯|Artorias|612
+erte|7800|7800|78000010|78000001|2|boss|1900|公爵的宠物芙蕾雅|Duke's Dear Freja|691
+erte|7810|7810|78100020|78100000|2|add|245|芙蕾雅幼蛛|Freja Spiderling|692
+erte|7820|7820|78200010|78200001|2|boss|2450|熔铁恶魔|Smelter Demon|613
+erte|7900|7900|79000000|79000000|3|phase|1780|无名王者·步战|Nameless King (Dismounted)|684
+erte|7910|7910|79100000|79100000|3|boss|1270|无名王者·风暴之王|Nameless King (Mounted, Dragon)|683
+erte|7920|7920|79200062|79200000|3|boss|2800|冷冽谷的舞娘|Dancer of the Boreal Valley|614
+erte|7930|7930|79301110|79300110|3|boss|2780|恶魔王子|Demon Prince - Demon From Below Ph 2|680
+erte|8500|8500|85000012|85000000|2|boss|1550|深渊监视者|Abyss Watcher - 2nd Phase|693
+erte|8510|8510|85100035|85100000|1|debug|510|宝箱怪·ERTE|Mimic|0
+erte|8561|8561|85610052|85610000|3|trial|2680|吞噬黑暗的米狄尔|Darkeater Midir - Main|724
+erte|8570|8570|85700035|85700000|3|boss|2800|教宗沙力万|Pontiff Sulyvahn|615
+erte|8580|8580|85800072|85800000|2|boss|1750|猎龙铠甲|Dragonslayer Armor|616
+erte|8600|8600|86000050|86000000|3|boss|2420|巨人尤姆|Yhorm Giant|721
+erte|8630|8630|86301090|86300000|1|strong|280|游魂仆役|Hollow Manservant - Pot (Shadow)|617
+erte|8640|8640|86400052|86400000|2|elite|1141|征战骑士|Boreal Outrider Knight (Boss)|618
+erte|8650|8650|86500050|86500000|1|boss|1835|冷冽谷的玻尔多|Vordt of the Boreal Valley|619
+erte|8660|8660|86600065|86600000|2|elite|1050|深邃诅咒者|Deep Accursed|620
+erte|8670|8670|86700070|86700000|3|phase|1740|奴隶骑士盖尔·后阶段|Slave Knight Gael P2|682
+erte|8671|8671|86710070|86710000|3|boss|1280|奴隶骑士盖尔|Slave Knight Gael P1|681
+erte|8680|8680|86801098|86801000|2|strong|322|鸦人骑士|Corvian Knight - Crow Talons|621
+erte|8690|8690|86900038|86900001|3|boss|3150|老恶魔王|Old Demon King|622
+erte|8700|8700|87000020|87000000|1|elite|744|贪食结晶蜥蜴|Ravenous Crystal Lizard A|623
+erte|8720|8720|87200040|87200000|2|elite|690|黑骑士|Black Knight - Greatsword|624
+erte|8730|8730|87302065|87302000|2|strong|322|银骑士|Silver Knight - Greatbow|625
+erte|8740|8740|87401034|87401000|3|strong|490|教堂骑士|Cathedral Knight - Greatsword|626
+erte|8750|8750|87500012|87500000|1|weak|105|猎杀游魂的猎人|Lycanthrope Hunter A|627
+erte|8760|8760|87600112|87600000|2|elite|690|狼人|Lycanthrope B|628
+erte|8770|8770|87700098|87700000|2|elite|690|罪业怪物|Monstrosity of Sin|629
+erte|8780|8780|87800014|87800000|2|strong|322|吸魂鬼|Darkwraith|630
+erte|8790|8790|87900014|87900000|2|elite|1050|羽翼骑士|Winged Knight - Halberd|631
+erte|8800|8800|88000098|88000000|2|debug|1238|下水道蜈蚣|Sewer Centipede|0
+erte|8810|8810|88100012|88100000|2|debug|1238|车轮骷髅|Bonewheel Skeleton|0
+erte|8840|8840|88400098|88400000|2|elite|690|哈兰德骑士|Harald Knight - Cloak|632
+erte|8850|8850|88500098|88500010|3|elite|1050|离群恶魔|Stray Demon - Farron Keep|633
+erte|8860|8860|88600040|88600000|2|weak|158|咕噜|Ghru - Spear|634
+erte|8870|8870|88700098|88700000|1|strong|210|幽邃教堂守墓人|Cathedral Grave Warden|635
+erte|9100|9100|91001014|91001000|1|strong|280|洛斯里克骑士|Lothric Knight A - Spear & Shield|636
+erte|9103|9103|91030098|91030000|3|strong|450|洛斯里克骑士·蔓生|Lothric Knight (Overgrown) D - Sword|637
+erte|9121|9121|91214020|92404000|1|weak|120|游魂学徒·剑盾|Hollow Sage Prentice - Sword|698
+erte|9125|9125|91250035|92450000|3|weak|214|大型幽邃信徒|Hollow Devout of the Deep (Large) - Great Axe|638
+erte|9126|9126|91260020|92452000|3|weak|214|大型游魂学徒|Hollow Sage Prentice (Large) - Staff|639
+erte|9130|9130|91300012|91300000|3|weak|214|卡萨斯守墓人|Carthus Grave Warden - Sword|640
+erte|9140|9140|91401010|91401000|3|weak|214|卡萨斯剑士|Carthus Swordsman - Twin Shotel|641
+erte|9150|9150|91500098|91500000|1|weak|105|奴隶小兵|Hollow Thrall - Axe|642
+erte|9160|9160|91600035|91600020|2|debug|1238|寄生尸体|Infested Corpse - Cathedral of the Deep|0
+erte|9180|9180|91800010|91800000|1|weak|105|游魂农夫|Hollow Peasant - Cleaver|643
+erte|9230|9230|92304006|92304000|1|weak|115|游魂教士|Hollow Undead Cleric - Sword - ERTE NEW|699
+erte|9240|9240|92400110|92400000|1|weak|105|游魂士兵|Hollow Soldier - Sword, Small Shield, Mail|644
+erte|9245|9245|92450014|92450000|2|weak|168|大型游魂士兵|Hollow Soldier (Large) - Greataxe|645
+erte|9250|9250|92501098|92501000|2|strong|322|石像鬼|Gargoyle - Spear|646
+erte|9280|9280|92800000|92800000|2|elite|1040|巨人奴隶|Giant Slave - Irithyll|723
+erte|9290|9290|92900098|92900001|3|elite|1674|火焰恶魔|Fire Demon|647
+erte|9300|9300|93000035|93000000|3|elite|1012|恶魔祭司|Demon Cleric|648
+erte|9310|9310|93100038|93100000|2|debug|1238|笼中游魂|Caged Hollow A|0
+erte|9320|9320|93200040|93200000|2|weak|158|毒角虫|Poisonhorn Bug|649
+erte|9340|9340|93400033|93400000|2|debug|1238|恶魔雕像|Demon Statue|0
+erte|9350|9350|93501008|93510000|2|boss|2666|英雄古达|Champion Gundyr (Boss)|650
+erte|9370|9370|93700186|93700010|3|trial|2500|咒蚀大树|Curse-rotted Greatwood - Heat Up|725
+erte|9380|9380|93800033|93800010|3|boss|2090|幽邃主教群|Deacons of the Deep - Archdeacon|694
+erte|9381|9381|93810033|93810010|3|add|400|幽邃主教群·胖主教|Deacons of the Deep - Fat - Priest Dagger|695
+erte|9382|9382|93820033|93820010|3|add|290|幽邃主教群·高主教|Deacons of the Deep - Tall - Priest Dagger|696
+erte|9383|9383|93830033|93830010|3|add|230|幽邃主教群·普通主教|Deacons of the Deep - Normal - Priest Dagger|697
+erte|9390|9390|93900038|93900000|3|strong|450|火焰魔女|Fire Witch - Irithyll|651
+erte|9410|9410|94100033|94100000|3|boss|2800|吞噬神明的艾尔德利奇|Aldrich, Devourer of Gods|652
+erte|9600|9600|96000034|96000501|3|trial|2850|蒙葛特·黑夜版|Morgott|742
+erte|9610|9610|96100072|96100000|3|trial|2390|龙装大树守卫·黑夜版|Draconic Tree Sentinel|743
+erte|9660|9660|96600000|96600000|3|trial|2600|接肢葛瑞克·黑夜版|Godrick the Grafted|744
+erte|9700|9700|97000098|97000000|1|weak|105|流浪游魂|Hollow Vagabond|653
+erte|9720|9720|97200198|97200100|1|weak|112|驼背游魂教士|Hollow Hunched Cleric|654
+erte|9750|9750|97500035|97500000|2|debug|1238|蠕动寄生尸体|Writhing Infested Corpse|0
+erte|9760|9760|97600035|97600000|2|weak|196|畸形者|Wretch|655
+erte|9780|9780|97800010|97800000|3|boss|2800|妖王欧斯罗艾斯|Oceiros, the Consumed King|656
+erte|9790|9790|97900038|97900000|2|debug|1238|狱卒|Jailer|0
+erte|9800|9800|98000040|98000000|3|strong|672|长老咕噜|Elder Ghru|657
+convergence|2035|2035|20350000|20350000|3|boss|3658|神皮主母|Godskin Matriarch|658
+convergence|2151|2151|21050001|21050000|2|debug|2046|水银躯壳·团块|Quicksilver Husk (Blob)|0
+convergence|2195|2195|21950001|21950000|1|boss|1835|宝石守卫|Jewel Guardian|659
+convergence|2278|2278|22700080|22700010|1|strong|347|巨型结晶蟹|Giant Crystal Crab|660
+convergence|2300|2300|23000005|23000000|1|debug|810|宝箱怪·法魂|Mimic Chest - Leyndell|0
+convergence|3015|3015|30151000|30151000|1|elite|744|焦黑失乡骑士|Banished Knight (Charred)|661
+convergence|3062|3062|30620000|30620000|1|elite|744|枯腐诺克斯先祖|Blighted Nox Ancestor - Deeproot|662
+convergence|3301|3301|33012000|33101100|2|boss|1745|黑夜女王提尔娜|Black Nox Night Maiden|663
+convergence|3302|3302|33001080|33100001|2|weak|260|诺克斯幽魂|Ghost Nox Swordstress|664
+convergence|3310|3310|33102030|33102000|3|weak|339|唤风者|Stormcaller Enemy|665
+convergence|3580|3580|35800081|35800000|3|elite|1674|黑焰指挥官|[Fog Rift Catacombs] Blackflame Commander|666
+convergence|3705|3705|37050920|37050920|3|strong|630|夏玻利利的选民|Shabriri's Chosen|667
+convergence|3755|3755|37550000|37550000|2|weak|260|树根人|Rootman - Sword|668
+convergence|3805|3805|38050100|38050000|2|strong|437|神秘女猎手|Mystic Huntress (Farum)|669
+convergence|3971|3971|39713172|39710000|2|weak|250|龙人实验体|Dragonkin Subject (DK Dungeon)|670
+convergence|4072|4072|40720000|40700005|2|add|310|凯玛尔召唤狼|Caimar Wolf Summon|690
+convergence|4135|4135|41350000|41350000|3|boss|1190|封印之神的子嗣|Scion of the Sealed God|687
+convergence|4242|4242|42428821|42400000|2|debug|1238|焦黑巨型指虫|Colossal Fingercreeper (East Mt. Gelmir boss)|0
+convergence|4251|4251|42500200|42500000|1|weak|105|焦黑小指虫|Charred Small Fingercreeper|671
+convergence|4261|4261|42600512|42600900|1|elite|744|癫火归树看门犬|Frenzy Burial Watchdog - Sword|672
+convergence|4271|4271|42710000|42710000|2|boss|2340|远古之刃希拉|Seera- Blade of the Ancients (boss)|673
+convergence|4357|4357|43571141|43571000|2|strong|533|格密尔骑士|Gelmir Knight (Volcano Manor)|674
+convergence|4390|4390|43900000|43900000|3|boss|1230|达格拉夫|Daergraf Human Form|685
+convergence|4391|4391|43910000|43910000|3|phase|1640|达格拉夫·兽形|Daergraf Beast Form|686
+convergence|4400|4400|44000001|44000010|3|phase|1650|封印之神的子嗣·二阶段|Scion of the Sealed God (2nd phase)|688
+convergence|4484|4484|44840000|44840000|2|elite|1141|鲜血米兰达花|Bloodied Giant Miranda Sprout|675
+convergence|4635|4635|46350000|46350000|3|elite|1674|梦魇灾厄戈拉斯|Spirit Runebear|676
+convergence|4740|4740|47400000|47400000|1|boss|1500|蛇人祭司维戈|Man-Serpent Sage|677
+convergence|4850|4850|48500000|48500000|2|boss|1720|塑灵者凯玛尔|Spiritshaper Caimar|689
+convergence|5662|5662|56620100|56610000|1|weak|153|幽影神皮民兵|Godskin Shadow Militia Fog Rift|678
+convergence|5861|5861|58610000|58610000|3|trial|2550|血焰龙|Bloodflame Dragon|727
+convergence|5885|5885|58850100|58850000|2|weak|210|结晶法师|Crystalia Sorcerer|679
+erte|4021|4021|40210000|40210000|2|debug|560|王室幽魂·大型|Royal Revenant Large|0
+erte|4900|4900|49000000|49000000|3|trial|2520|卡莉果·普通|Caligo, Miasma of Night|745
+erte|4961|4961|49610000|49610000|2|debug|560|骷髅巨人·躯干|Giant Skeleton Torso|0
+erte|7510|7510|75100000|75100000|3|trial|2500|艾德尔·普通|Adel, Baron of Night|746
+erte|7711|7711|77110000|77110000|2|debug|560|百足幼虫·甲|Centipede Grub|0
+erte|7712|7712|77120000|77120000|2|debug|560|百足幼虫·乙|Centipede Grub|0
+erte|7931|7931|79310000|79310000|3|debug|2250|恶魔王子·分体甲|Demon Prince|0
+erte|7932|7932|79320000|79320000|3|debug|2250|恶魔王子·分体乙|Demon Prince|0
+erte|8520|8520|85200000|85200000|3|boss|3020|薪王们的化身|Soul of Cinder|701
+erte|8530|8530|85300000|85300000|3|add|830|艾雷德尔神父|Father Ariandel|729
+erte|8550|8550|85500000|85500000|2|elite|930|米尔伍德骑士|Millwood Knight - Earthseeker|704
+erte|8560|8560|85600000|85600000|3|debug|2250|米狄尔·桥上|Darkeater Midir - Bridge Encounter|0
+erte|8590|8590|85900000|85900000|2|debug|560|蛆人|Man-Grub - Yellowfinger Heysel|0
+erte|8610|8610|86100000|86100000|3|trial|2550|霸王沃尼尔|High Lord Wolnir|726
+erte|8620|8620|86200000|86200000|3|elite|1320|环印骑士|Ringed Knight - Straight Sword and Shield - Ringed City|705
+erte|8710|8710|87100000|87100000|2|debug|560|骷髅·代理|Skeleton - Dummy|0
+erte|8820|8820|88200000|88200000|3|elite|1420|沙力万的野兽|Sulyvahn's Beast - Pontiff's Right Eye|707
+erte|8830|8830|88300000|88300000|2|elite|1110|守墓大狼|Gravetender's Greatwolf|708
+erte|8880|8880|88800000|88800000|2|strong|460|教宗骑士|Pontiff Knight - Curved Sword & Shield|706
+erte|9110|9110|91100000|91100000|2|elite|870|人之脓|Pus of Man - High Wall of Lothric|736
+erte|9120|9120|91200000|91200000|1|weak|118|幽邃信徒|Hollow Devout of the Deep - Sword & Shield|733
+erte|9170|9170|91700000|91700000|2|strong|390|教堂传教士|Cathedral Evangelist - Tome - Undead Settlement|710
+erte|9190|9190|91900000|91900000|2|boss|1900|结晶老者|Crystal Sage|703
+erte|9200|9200|92000000|92000000|2|weak|170|大书库贤者|Archive Scholar - Grand Archives|711
+erte|9210|9210|92100000|92100000|1|weak|110|伊鲁席尔奴隶|Irithyllian Slave - Irithyll of the Boreal Valley|734
+erte|9220|9220|92200000|92200000|2|strong|420|召蛇人|Summoner Serpent-man - Archdragon Peak|737
+erte|9270|9270|92700000|92700000|1|weak|130|鸦人游魂|Corvian Hollow - Dagger - Road of Sacrifices|712
+erte|9281|9281|92810000|92819800|3|debug|2250|巨人奴隶·超大型|Giant Slave|0
+erte|9330|9330|93300000|93300000|1|weak|135|岩石蜥蜴|Rock Lizard|709
+erte|9400|9400|94000000|94000000|3|boss|2430|洛里安王子|Lorian, Elder Prince|702
+erte|9420|9420|94200000|94200000|1|weak|120|北境狼|Northern Wolf|713
+erte|9430|9430|94300000|94300000|1|weak|115|鸦村村民|Corvian Villager|714
+erte|9431|9431|94310000|94310000|2|strong|340|鸦村村民·大型|Corvian Villager|715
+erte|9440|9440|94400000|94400000|2|debug|560|巨蝇|Giant Fly - Ariandel|0
+erte|9450|9450|94500000|94500000|2|weak|175|沾湿者·法杖|Murkman - Staff - Dreg Heap|735
+erte|9451|9451|94510000|94510000|2|debug|560|沾湿者·爬行|Crawling Murkman - Harpe - Dreg Heap|0
+erte|9460|9460|94600000|94600000|2|weak|190|小型蛇人|Small Serpent-man - Dagger|716
+erte|9461|9461|94610000|94610000|3|strong|540|蛇人·锁链斧|Large Serpent-man - Chainaxe|717
+erte|9480|9480|94800000|94800000|2|debug|560|巡礼蛹|Pilgrim Pupa - Path - Dreg Heap|0
+erte|9490|9490|94900000|94900300|2|debug|560|巡礼天使|Pilgrim Angel - Dreg Heap|0
+erte|9620|9620|96200000|96200000|3|debug|2250|神皮使徒·黑夜版|Godskin Apostle|0
+erte|9630|9630|96300000|96300000|3|debug|2250|神皮贵族·黑夜版|Godskin Noble|0
+erte|9710|9710|97100000|97100000|3|trial|2450|环印审判官|Judicator - Ringed City|738
+erte|9770|9770|97700000|97700000|2|debug|560|不死犬·异变|Pregnant Undead Dog|0
+erte|9810|9810|98100000|98100000|3|strong|510|树妖|Tree Woman|718
+erte|9850|9850|98500000|98500000|2|strong|395|北境狼·大型|Northern Wolf|719
+erte|3705|3709|37050010|37030000|2|debug|520|骷髅侍从|Skeletal Page|0
+erte|8540|8540|85400000|85400000|3|trial|1840|芙莉德修女|Sister Friede|728
+erte|8861|8861|88610000|88600000|2|debug|520|熏烟咕噜|Smouldering Ghru|0
+erte|8890|8890|88900000|88900000|2|strong|395|法兰幽魂|Farron Follower|730
+erte|9101|9101|91010000|91010000|1|variant|280|洛斯里克骑士·剑盾|Lothric Knight (Sword)|740
+erte|9102|9102|91020100|91020000|1|variant|280|洛斯里克骑士·红眼|Red-eyed Lothric Knight|741
+erte|9122|9122|91220000|92404000|2|debug|520|洛斯里克教士|Lothric Priest|0
+erte|9181|9181|91810000|91800000|2|debug|520|持斧游魂狱卒|Hollow Jailer|0
+erte|9241|9241|92410000|92410000|2|debug|520|洛斯里克游魂士兵|Castle Soldier|0
+erte|9242|9242|92420000|92400000|2|debug|520|大书库游魂士兵|Archives Soldier|0
+erte|9246|9246|92460000|92450000|2|debug|520|洛斯里克重斧兵|Castle Greataxe Soldier|0
+erte|9260|9260|92600000|92610000|2|debug|520|卡萨斯沙虫|Carthus Sandworm|0
+erte|9385|9385|93850000|93810000|2|debug|520|伊鲁席尔胖主教|Irithyll Deacon (Heavy)|0
+erte|9386|9386|93860000|93820000|2|debug|520|伊鲁席尔高主教|Irithyll Deacon (Tall)|0
+erte|9387|9387|93870000|93830000|2|debug|520|亚诺尔隆德主教|Anor Londo Deacon|0
+erte|9401|9401|94000100|94010000|3|add|820|洛斯里克王子|Lothric, Younger Prince|739
+erte|9452|9452|94520000|94520000|2|debug|520|沾湿者幽魂|Murkman Spirit|0
+convergence|4494|4494|44940000|44910000|1|weak|115|小型鲜血壶|Small Bloodied Pot|732
+convergence|5252|5252|52521100|52521100|2|elite|950|查德里克的士兵|Soldier of Chadrick|731
+convergence|4435|4435|44350000|44910000|2|debug|520|主母之蛇|Matriarch Snake|0
+erte|1410|1410|87300000|87300000|2|debug|400|银骑士·旧型|Silver Knight (legacy)|0
+convergence|3365|3365|33600000|33600000|2|debug|390|祖灵猎人|Ancestral Hunter|0
+convergence|5253|5253|52500000|52500000|3|trial|2140|角战士·法魂|Horned Warrior (Convergence)|748
+convergence|5835|5835|58300000|58300000|2|trial|1840|梅瑟莫军斧兵·法魂|Messmer Axeman (Convergence)|749
+erte|7110|7110|71100001|87500000|1|weak|135|百足众·钩爪|Centipede Warrior - Claws|750
+erte|7111|7111|71110000|87600000|2|strong|435|长手百足众|Long-arm Centipede Warrior|751
+convergence|8903|8903|20350000|20350000|3|trial|2350|月之剑士·试作|Moonlit Duelist (Trial)|752

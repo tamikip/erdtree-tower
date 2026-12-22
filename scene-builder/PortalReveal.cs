@@ -2,7 +2,7 @@ using SoulsFormats;
 using System.Numerics;
 
 static class PortalReveal {
-    public const string ArchModel=PortalVisualAssets.Model,CarrierModel="AEG099_001",RuneModel="AEG099_991";
+    public const string ArchModel=PortalVisualAssets.Model,CarrierModel="AEG099_991",RuneModel="AEG099_991";
     public const int Steps=24,EffectDummy=100,RuneEffect=806932;
     public const int FlowDummy=101,FlowEffect=AuraFfxAssets.Gold;
     public const float RiseDelay=.35f,Depth=6.5f,StepSeconds=.04f;

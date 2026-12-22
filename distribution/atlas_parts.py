@@ -27,9 +27,10 @@ def part_path(base, index):
 def split(root, size=PART_SIZE):
     parts = root / 'atlas-parts'
     manifest = {}
+    active = [name for name in TARGETS if (root / 'scene-assets' / name).is_file() or not name.startswith('locales/')]
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp)
-        for name in TARGETS:
+        for name in active:
             base = stage / name
             base.parent.mkdir(parents=True, exist_ok=True)
             total = hashlib.sha256()
@@ -43,7 +44,7 @@ def split(root, size=PART_SIZE):
                 raise ValueError(f'Empty atlas: {name}')
             manifest[name] = dict(sha256=total.hexdigest(), parts=hashes)
         (stage / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
-        for name in TARGETS:
+        for name in active:
             base = parts / name
             base.parent.mkdir(parents=True, exist_ok=True)
             count = len(manifest[name]['parts'])
@@ -58,9 +59,9 @@ def split(root, size=PART_SIZE):
 def restore(root):
     parts = root / 'atlas-parts'
     manifest = json.loads((parts / 'manifest.json').read_text(encoding='utf-8'))
-    if set(manifest) != set(TARGETS):
+    if not manifest or not set(manifest).issubset(set(TARGETS)) or TARGETS[0] not in manifest:
         raise ValueError('Unexpected HD atlas manifest')
-    for name in TARGETS:
+    for name in manifest:
         entry = manifest[name]
         dest = root / 'scene-assets' / name
         old = digest(dest) if dest.is_file() else None

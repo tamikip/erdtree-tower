@@ -80,7 +80,7 @@ fn glowing_hands(data:&PlayerGameData,params:&SoloParamRepository,preview:bool)-
         let Some(id)=asm.equipment_param_ids.get(slots[hand]).copied().filter(|id|*id>0) else {return false};
         let base=id as u32/100*100;
         held[hand]&&has_blade(base)&&params.get::<EquipParamWeapon>(base).is_some()
-            &&(preview||erdtree_tower::affixes::tier(base)==Some(3))
+            &&(preview||super::reward_ui::known_weapon_quality(base)==Some(3))
     })
 }
 

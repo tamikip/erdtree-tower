@@ -103,8 +103,10 @@ mod dance_camera;
 mod dance_motion;
 mod dance_stage;
 mod dance_art;
+mod terra_fx;
 mod notice_ui;
 mod reward_ui;
+mod terra_legendary;
 mod random_ashes;
 mod ashes;
 mod contracts;
@@ -118,6 +120,14 @@ mod smith;
 mod whetblades;
 mod parkour_barrier;
 mod event_hosts;
+mod boss_phases;
+mod boss_summons;
+mod fool;
+mod possess;
+mod tarnished_foes;
+mod title_bgm;
+mod title_fx;
+mod title_info;
 mod spirits;
 mod bloodstain;
 mod plugin_host;
@@ -145,6 +155,7 @@ mod deadeye_embers;
 mod deadeye_ids;
 mod deadeye_rune;
 mod star_stream;
+mod charms;
 mod bgm;
 mod ailments;
 mod diagnostics;
@@ -602,6 +613,8 @@ impl ImguiRenderLoop for TowerPreview {
         oath_art::initialize(renderer);
         law_art::initialize(renderer);
         dance_art::initialize(renderer);
+        terra_fx::initialize(renderer);
+        title_fx::initialize(renderer);
         plugin_art::reset();
         log("DX12 renderer initialized");
         // 正文与标题字体都只加载界面字表里的字（缺字表时退回原来的范围），字体贴图不会因为多一套字体而翻倍
@@ -677,6 +690,9 @@ impl ImguiRenderLoop for TowerPreview {
     fn render(&mut self, ui: &mut Ui) {
         let mut menu_input=input::menu_frame();
         diagnostics::frame();
+        title_fx::draw(ui);
+        terra_fx::draw(ui);
+        title_bgm::tick();
         if self.chat.draw(ui) {
             dance_ui::draw(ui);
             return;
@@ -730,6 +746,8 @@ impl ImguiRenderLoop for TowerPreview {
         // HansFix 惜别泪滴：左上角状态小图标（画在最上层，全屏面板 / 路线图预览打开时不画）。
         // 身上的特效由游戏原生渲染（regulation 里 SpEffectVfx 1699000 / 1699001），不用叠加层画。
         tears::draw_hud(ui,&mut |icon|rewards.icon(icon),!run_screen&&!self.map_preview);
+        fool::draw_hud(ui,!run_screen&&!self.map_preview);
+        possess::draw_hud(ui,!run_screen&&!self.map_preview,runtime::PLAYER_READY.load(Ordering::Relaxed));
         if options::pressed(ui,Hotkey::Debug) {debug_menu::toggle();}
         self.debug.draw(ui,view.as_ref());
         // HansFix 固有战技测试：PgUp/PgDn 等热键与屏幕提示（只在调试模式下开启测试后生效）
@@ -862,6 +880,7 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         crash_guard::install();
         options::init(diagnostics::module_path(address));
         diagnostics::watchdog();
+        fool::register();
         // 加载器在游戏启动阶段加载插件；稍等片刻再扫描并初始化导出 erdtree_tower_plugin_init 的插件 DLL
         std::thread::spawn(||{std::thread::sleep(std::time::Duration::from_secs(20));plugins::loaded();plugin_host::init_loaded_plugins();});
         if std::env::var("ERDTREE_TOWER_PREVIEW").as_deref() != Ok("1") {
@@ -926,6 +945,8 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         if let Err(error)=unsafe {level_cost::install()} {log(format!("Linear leveling unavailable: {error}"));}
         if let Err(error)=unsafe {smith::install()} {log(format!("Smith reinforcement unavailable: {error}"));}
         if let Err(error)=instance_description::install() {log(format!("Instance descriptions unavailable: {error}"));}
+        if let Err(error)=weapon_bg::install_solo_icon_hooks() {log(format!("Solo icon remap unavailable: {error}"));}
+        if let Err(error)=title_info::install(address) {log(format!("Title info unavailable: {error}"));}
         weapon_panel::install();
         if let Err(error)=unsafe {spirits::install()} {log(format!("Spirit use trace unavailable: {error}"));}
         if let Err(error)=unsafe {star_stream::install()} {log(format!("Star stream unavailable: {error}"));}
@@ -973,7 +994,9 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         log("Character capture task registered");
         // HansFix 死瞳：角色行为（c0000.hks）更新之前处理「左手弓 + 右手匕首按 L2」
         std::mem::forget(task.run_recurring(deadeye::pre_behavior_early as fn(&FD4TaskData),CSTaskGroupIndex::ChrIns_PreBehavior));
+        std::mem::forget(task.run_recurring(possess::pre_behavior as fn(&FD4TaskData),CSTaskGroupIndex::ChrIns_PreBehavior));
         std::mem::forget(task.run_recurring(deadeye::pre_behavior_safe as fn(&FD4TaskData),CSTaskGroupIndex::ChrIns_PreBehaviorSafe));
+        std::mem::forget(task.run_recurring(possess::pre_behavior_safe as fn(&FD4TaskData),CSTaskGroupIndex::ChrIns_PreBehaviorSafe));
         let camera_task=task.run_recurring(dance_camera::tick as fn(&FD4TaskData),CSTaskGroupIndex::CameraStep);
         std::mem::forget(camera_task);
         let name_task=task.run_recurring(name_tags::late_tick as fn(&FD4TaskData),CSTaskGroupIndex::GameFlowStep_Post);

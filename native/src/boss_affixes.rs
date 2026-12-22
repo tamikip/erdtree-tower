@@ -80,6 +80,7 @@ pub fn set_bar_tag_test(on:bool) {BAR_TAG_TEST.store(on,std::sync::atomic::Order
 /// text-update 写入带词条的血条名称时，同时在 regulation 中加入标记行；没有标记（或新组合还没生成名称）就沿用原名，避免名称缺失
 pub fn bar_name(affixes:&[Affix],name:i32)->i32 {
     if bar_tag_test() {return BAR_TAG_TEST_NAME;}
+    if super::boss_phases::is_bar_name(name) || super::enemies::erte_text(name) {return name;}
     if affixes.is_empty() {return name;}
     let version=bar_names_version();
     if affixes.contains(&Affix::Adaptive)&&version<5 {return name;}

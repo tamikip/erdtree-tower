@@ -24,10 +24,10 @@ use eldenring::cs::{
     BehaviorParam_PC, Bullet, CSBulletManager, ChrAsmArmStyle, ChrAsmHand, ChrIns, ChrInsExt,
     EquipParamAccessory, EquipParamGoods, EquipParamProtector, EquipParamWeapon, FieldInsHandle,
     ItemCategory, Magic, NpcParam, PlayerGameData, PlayerIns, ResistCorrectParam,
-    SoloParam, SoloParamRepository, WorldChrMan,
+    SoloParam, SoloParamRepository, SpEffectParam, WorldChrMan,
 };
 use eldenring::fd4::FD4TaskData;
-use eldenring::param::RESIST_CORRECT_PARAM_ST;
+use eldenring::param::{RESIST_CORRECT_PARAM_ST, SP_EFFECT_PARAM_ST};
 use erdtree_tower::armor_prefix::ArmorPrefix;
 use erdtree_tower::embers::{self, Ember};
 use erdtree_tower::weapon_rolls::{
@@ -62,7 +62,7 @@ pub fn pre_physics(_: &FD4TaskData) {
     let flags = &mut player.chr_ins.modules.action_flag.action_modifiers_flags;
     let vanilla = flags.dodging();
     VANILLA_DODGING.store(vanilla, Ordering::Relaxed);
-    if CUSTOM_IFRAME.load(Ordering::Relaxed) {
+    if CUSTOM_IFRAME.load(Ordering::Relaxed)||super::charms::ward() {
         flags.set_dodging(true);
     } else if STRIP_ROLL_IFRAME.load(Ordering::Relaxed) {
         flags.set_dodging(false);
@@ -198,6 +198,32 @@ const IMMUNITY_SPEFFECTS: [i32; 6] = [90000, 90010, 90020, 90040, 90060, 90300];
 const NO_GROWTH: [f32; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
 const PLAGUE_RESIST_CAP: u16 = 320;
 const IMMUNE_RESIST_FLOOR: u16 = 999;
+static PLAGUE_IMMUNITY_IDS: OnceLock<HashSet<i32>> = OnceLock::new();
+
+fn has_status_immunity_flag(r: &SP_EFFECT_PARAM_ST) -> bool {
+    r.disable_poison()
+        || r.disable_disease()
+        || r.disable_blood()
+        || r.disable_freeze()
+        || r.disable_sleep()
+        || r.disable_madness()
+}
+
+fn immunity_speffect_ids(repo: &SoloParamRepository) -> &'static HashSet<i32> {
+    PLAGUE_IMMUNITY_IDS.get_or_init(|| {
+        let mut ids: HashSet<i32> = IMMUNITY_SPEFFECTS.into_iter().collect();
+        for (id, row) in repo.rows::<SpEffectParam>() {
+            if (90_000..=90_999).contains(&id) && has_status_immunity_flag(row) {
+                ids.insert(id as i32);
+            }
+        }
+        ids
+    })
+}
+
+fn handle_bits(h: FieldInsHandle) -> u64 {
+    (u64::from(h.block_id.0 as u32) << 32) | u64::from(h.selector.0)
+}
 
 fn growth_row(r: &RESIST_CORRECT_PARAM_ST) -> [f32; 10] {
     [
@@ -233,57 +259,96 @@ struct PlagueState {
     growth: HashMap<u32, [f32; 10]>,
     npc_resists: HashMap<u32, [u16; 6]>,
     stripped: Vec<(FieldInsHandle, usize, i32)>,
+    stripped_keys: HashSet<(u64, usize, i32)>,
     next_scan: Option<Instant>,
 }
 
 impl PlagueState {
-    fn sync(&mut self, world: &mut WorldChrMan, want: bool, now: Instant, immune_dummy:Option<FieldInsHandle>) {
-        if want {
-            if !self.active {
-                if let Ok(repo) = unsafe { SoloParamRepository::instance_mut() } {
-                    for (id, row) in repo.rows_mut::<ResistCorrectParam>() {
-                        let orig = growth_row(row);
-                        if orig != NO_GROWTH {
-                            self.growth.insert(id, orig);
-                            set_growth_row(row, &NO_GROWTH);
-                        }
-                    }
-                    for (id, row) in repo.rows_mut::<NpcParam>() {
-                        let orig = [
-                            row.resist_poison(),
-                            row.resist_desease(),
-                            row.resist_blood(),
-                            row.resist_freeze(),
-                            row.resist_sleep(),
-                            row.resist_madness(),
-                        ];
-                        if orig.iter().any(|&v| v >= IMMUNE_RESIST_FLOOR) {
-                            self.npc_resists.insert(id, orig);
-                            if orig[0] >= IMMUNE_RESIST_FLOOR { row.set_resist_poison(PLAGUE_RESIST_CAP); }
-                            if orig[1] >= IMMUNE_RESIST_FLOOR { row.set_resist_desease(PLAGUE_RESIST_CAP); }
-                            if orig[2] >= IMMUNE_RESIST_FLOOR { row.set_resist_blood(PLAGUE_RESIST_CAP); }
-                            if orig[3] >= IMMUNE_RESIST_FLOOR { row.set_resist_freeze(PLAGUE_RESIST_CAP); }
-                            if orig[4] >= IMMUNE_RESIST_FLOOR { row.set_resist_sleep(PLAGUE_RESIST_CAP); }
-                            if orig[5] >= IMMUNE_RESIST_FLOOR { row.set_resist_madness(PLAGUE_RESIST_CAP); }
-                        }
-                    }
-                }
-                self.active = true;
-                super::log(format!(
-                    "DARK_MOD plague enabled: froze {} ResistCorrect rows, lowered {} immune NpcParam rows",
-                    self.growth.len(),
-                    self.npc_resists.len()
-                ));
+    fn apply_params(&mut self, repo: &mut SoloParamRepository) {
+        for (id, row) in repo.rows_mut::<ResistCorrectParam>() {
+            let orig = growth_row(row);
+            if orig != NO_GROWTH {
+                self.growth.entry(id).or_insert(orig);
+                set_growth_row(row, &NO_GROWTH);
             }
-            if self.next_scan.is_some_and(|t| now < t) {
+        }
+        for (id, row) in repo.rows_mut::<NpcParam>() {
+            let orig = [
+                row.resist_poison(),
+                row.resist_desease(),
+                row.resist_blood(),
+                row.resist_freeze(),
+                row.resist_sleep(),
+                row.resist_madness(),
+            ];
+            if orig.iter().any(|&v| v >= IMMUNE_RESIST_FLOOR) {
+                self.npc_resists.entry(id).or_insert(orig);
+                if orig[0] >= IMMUNE_RESIST_FLOOR { row.set_resist_poison(PLAGUE_RESIST_CAP); }
+                if orig[1] >= IMMUNE_RESIST_FLOOR { row.set_resist_desease(PLAGUE_RESIST_CAP); }
+                if orig[2] >= IMMUNE_RESIST_FLOOR { row.set_resist_blood(PLAGUE_RESIST_CAP); }
+                if orig[3] >= IMMUNE_RESIST_FLOOR { row.set_resist_freeze(PLAGUE_RESIST_CAP); }
+                if orig[4] >= IMMUNE_RESIST_FLOOR { row.set_resist_sleep(PLAGUE_RESIST_CAP); }
+                if orig[5] >= IMMUNE_RESIST_FLOOR { row.set_resist_madness(PLAGUE_RESIST_CAP); }
+            }
+        }
+    }
+
+    fn params_stale(&self) -> bool {
+        let Ok(repo) = (unsafe { SoloParamRepository::instance() }) else { return false };
+        if let Some(&id) = self.growth.keys().next()
+            && repo.get::<ResistCorrectParam>(id).is_some_and(|r| growth_row(r) != NO_GROWTH)
+        {
+            return true;
+        }
+        if let Some(&id) = self.npc_resists.keys().next()
+            && repo.get::<NpcParam>(id).is_some_and(|r| {
+                [
+                    r.resist_poison(),
+                    r.resist_desease(),
+                    r.resist_blood(),
+                    r.resist_freeze(),
+                    r.resist_sleep(),
+                    r.resist_madness(),
+                ]
+                .iter()
+                .any(|&v| v >= IMMUNE_RESIST_FLOOR)
+            })
+        {
+            return true;
+        }
+        false
+    }
+
+    fn sync(&mut self, world: &mut WorldChrMan, want: bool, now: Instant, immune_dummy: Option<FieldInsHandle>) {
+        if want {
+            let need_scan = !self.next_scan.is_some_and(|t| now < t);
+            if !self.active || (need_scan && self.params_stale()) {
+                if let Ok(repo) = unsafe { SoloParamRepository::instance_mut() } {
+                    let was_active = self.active;
+                    self.apply_params(repo);
+                    self.active = true;
+                    super::log(format!(
+                        "DARK_MOD plague {}: froze {} ResistCorrect rows, lowered {} immune NpcParam rows, {} immunity SpEffect IDs",
+                        if was_active { "reapplied" } else { "enabled" },
+                        self.growth.len(),
+                        self.npc_resists.len(),
+                        immunity_speffect_ids(repo).len(),
+                    ));
+                }
+            }
+            if !need_scan {
                 return;
             }
             self.next_scan = Some(now + Duration::from_millis(500));
+            let immunity_ids = unsafe { SoloParamRepository::instance() }
+                .ok()
+                .map(immunity_speffect_ids);
             let local = world.main_player.as_ref().map(|p| p.chr_ins.field_ins_handle);
             let mut stripped_now = 0usize;
             for chr in world.chr_sets.iter_mut().flatten().flat_map(|s| s.characters()) {
                 if Some(chr.field_ins_handle) == local
                     || Some(chr.field_ins_handle) == immune_dummy
+                    || is_friendly_team(chr.team_type)
                     || chr.npc_id == 1000
                     || chr.modules.data.hp <= 0
                     || chr.chr_flags1c5.death_flag()
@@ -295,12 +360,18 @@ impl PlagueState {
                     .special_effect
                     .entries()
                     .map(|e| e.param_id)
-                    .filter(|id| IMMUNITY_SPEFFECTS.contains(id))
+                    .filter(|id| {
+                        immunity_ids.map_or_else(
+                            || IMMUNITY_SPEFFECTS.contains(id),
+                            |set| set.contains(id),
+                        )
+                    })
                     .collect();
                 let addr = chr as *mut ChrIns as usize;
+                let hbits = handle_bits(chr.field_ins_handle);
                 for sp in present {
                     chr.remove_speffect(sp);
-                    if self.stripped.len() < 4096 {
+                    if self.stripped.len() < 4096 && self.stripped_keys.insert((hbits, addr, sp)) {
                         self.stripped.push((chr.field_ins_handle, addr, sp));
                     }
                     stripped_now += 1;
@@ -338,6 +409,7 @@ impl PlagueState {
                     chr.apply_speffect(sp, false);
                 }
             }
+            self.stripped_keys.clear();
             self.active = false;
             super::log("DARK_MOD plague disabled: restored status immunities and resistance growth");
         }
@@ -728,12 +800,19 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
 }
 
 /// 每帧同步玩家侧余烬（无形、万疫、致命舞步、见切）与武器机制词条（寸劲、飞鸿、转念、巧手）
-pub fn sync_player(world: &mut WorldChrMan, held_embers: &[Ember], in_active_run: bool, modifiers: &mut erdtree_tower::inscription::Modifiers, immune_dummy:Option<FieldInsHandle>) {
+pub fn sync_player(
+    world: &mut WorldChrMan,
+    held_embers: &[Ember],
+    in_active_run: bool,
+    modifiers: &mut erdtree_tower::inscription::Modifiers,
+    immune_dummy: Option<FieldInsHandle>,
+    party_plague: bool,
+) {
     let now = Instant::now();
     with_engine(|eng| {
         let has = |e: Ember| in_active_run && held_embers.contains(&e);
         eng.unseen.sync(has(Ember::Unseen), now);
-        eng.plague.sync(world, has(Ember::Plague), now, immune_dummy);
+        eng.plague.sync(world, has(Ember::Plague) || (in_active_run && party_plague), now, immune_dummy);
 
         let Some(player) = world.main_player.as_ref() else {
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
@@ -1095,5 +1174,23 @@ mod tests {
         assert!(is_enemy_attack_anim(3005));
         assert!(is_enemy_attack_anim(23_032000));
         assert!(!is_enemy_attack_anim(1000));
+    }
+
+    #[test]
+    fn plague_immunity_flag_and_team_filter_behave_as_expected() {
+        let mut sp: SP_EFFECT_PARAM_ST = unsafe { std::mem::zeroed() };
+        assert!(!has_status_immunity_flag(&sp));
+        sp.set_disable_blood(true);
+        assert!(has_status_immunity_flag(&sp));
+        sp.set_disable_blood(false);
+        sp.set_disable_madness(true);
+        assert!(has_status_immunity_flag(&sp));
+
+        // 玩家/联机队友/骨灰/中立 NPC 必须被跳过，敌对阵营(如 6/26)放行
+        for team in [0u8, 1, 2, 3, 4, 5, 47, 48] {
+            assert!(is_friendly_team(team));
+        }
+        assert!(!is_friendly_team(6));
+        assert!(!is_friendly_team(26));
     }
 }

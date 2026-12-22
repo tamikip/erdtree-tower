@@ -48,7 +48,7 @@ fn world_marks(world:&eldenring::cs::WorldChrMan)->Vec<(u64,[f32;3],bool,bool)> 
 struct Mark {handle:u64,pos:[f32;3],active:bool,broken_at:u64}
 static MARKS:std::sync::Mutex<Vec<Mark>>=std::sync::Mutex::new(Vec::new());
 /// 相机：右、上、前、位置（游戏线程每帧拷一份给画面线程用）+ 纵向视角、宽高比
-static CAMERA:std::sync::Mutex<Option<([[f32;3];4],f32,f32)>>=std::sync::Mutex::new(None);
+pub(crate) static CAMERA:std::sync::Mutex<Option<([[f32;3];4],f32,f32)>>=std::sync::Mutex::new(None);
 
 fn track(now_marks:Vec<(u64,[f32;3],bool,bool)>) {
     let now=now_ms();
@@ -75,7 +75,7 @@ fn track(now_marks:Vec<(u64,[f32;3],bool,bool)>) {
     }
 }
 
-fn project(pos:[f32;3],cam:&([[f32;3];4],f32,f32),screen:[f32;2])->Option<([f32;2],f32)> {
+pub(crate) fn project(pos:[f32;3],cam:&([[f32;3];4],f32,f32),screen:[f32;2])->Option<([f32;2],f32)> {
     let ([right,up,forward,eye],fov,_)=*cam;
     let d=[pos[0]-eye[0],pos[1]-eye[1],pos[2]-eye[2]];
     let dot=|a:[f32;3]|a[0]*d[0]+a[1]*d[1]+a[2]*d[2];

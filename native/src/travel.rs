@@ -3,6 +3,25 @@ use std::time::Duration;
 pub const PREPARATION: Duration = Duration::from_secs(3);
 pub const RESET_REQUEST:u32=45007890;
 pub const RESET_CLEARED:u32=45007892;
+// Local map events 45027950/51. Only the authority arms the native button.
+const SWITCH_VISIBLE:u32=45007893;
+const SWITCH_ARMED:u32=45007894;
+pub const SWITCH_PRESSED:u32=45007895;
+#[derive(Default,Clone,Copy)]
+pub struct SwitchFrame {
+    pub visible:bool,pub armed:bool,pub report:bool,pub begin:bool,
+}
+impl SwitchFrame {
+    pub fn publish(self)->Result<(),String> {
+        use super::native_talk::{flag,set_flag};
+        if (!self.armed||!flag(SWITCH_ARMED)?)&&flag(SWITCH_PRESSED)? {set_flag(SWITCH_PRESSED,false)?;}
+        for (id,on) in [(SWITCH_VISIBLE,self.visible),(SWITCH_ARMED,self.armed)] {
+            if flag(id)?!=on {set_flag(id,on)?;}
+        }
+        Ok(())
+    }
+}
+pub fn clear_switch()->Result<(),String>{SwitchFrame::default().publish()}
 const TIMEOUT: Duration = Duration::from_secs(60);
 const SETTLE: Duration = Duration::from_millis(500);
 
@@ -54,6 +73,8 @@ pub struct Travel {
     stable_since: Option<Duration>,
     ready_since: Option<Duration>,
     circle_entered: Option<Duration>,
+    switch_armed:bool,
+    pub activated:bool,
 }
 
 impl Travel {
@@ -70,7 +91,22 @@ impl Travel {
             stable_since: None,
             ready_since: None,
             circle_entered: None,
+            switch_armed:false,activated:false,
         }
+    }
+    pub fn switch_frame(&mut self,placed:bool,grounded:bool,ready:bool,party:Option<(bool,bool)>,pressed:bool)->SwitchFrame {
+        if !placed || self.reused_scene&&!self.reuse_ready {
+            self.switch_armed=false;
+            self.activated=false;
+            return SwitchFrame::default();
+        }
+        let (authority,released)=party.unwrap_or((true,true));
+        if authority&&self.switch_armed&&pressed&&grounded&&ready {self.activated=true;}
+        let confirmed=!authority||self.activated;
+        let begin=confirmed&&released;
+        let visible=!self.activated&&!begin;
+        self.switch_armed=authority&&visible&&ready&&(grounded||self.switch_armed);
+        SwitchFrame{visible,armed:self.switch_armed,report:confirmed&&ready&&grounded,begin}
     }
     pub fn is_preparing(&self) -> bool {
         self.ready_since.is_some()
@@ -130,6 +166,49 @@ impl Travel {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn challenge_requires_an_armed_press_and_keeps_the_original_delay(){
+        let mut t=Travel::new(3);
+        let stale=t.switch_frame(true,true,true,None,true);
+        assert!(stale.visible&&stale.armed&&!stale.begin);
+        for now in [1000,60000,180000] {
+            let frame=t.switch_frame(true,true,true,None,false);
+            assert!(frame.armed&&!frame.begin);
+            assert_eq!(t.poll_entry(ms(now),true,true,true,frame.begin,true),Progress::Fog);
+        }
+        for (now,expected) in [(180010,Progress::Loading),(180510,Progress::Countdown(3)),(182510,Progress::Countdown(1)),(183510,Progress::Spawn)]{
+            let frame=t.switch_frame(true,true,true,None,now<=180510);
+            assert!(frame.begin&&!frame.visible&&!frame.armed);
+            assert_eq!(t.poll_entry(ms(now),true,true,true,frame.begin,true),expected);
+        }
+    }
+    #[test]
+    fn switch_is_host_only_and_requires_party_release(){
+        let mut host=Travel::new(4);
+        let mut guest=Travel::new(4);
+        let h=host.switch_frame(true,true,true,Some((true,false)),false);
+        let g=guest.switch_frame(true,true,true,Some((false,false)),true);
+        assert!(h.armed&&!h.report&&!h.begin);
+        assert!(g.visible&&!g.armed&&g.report&&!g.begin);
+        let pending=host.switch_frame(true,true,true,Some((true,false)),true);
+        assert!(pending.report&&!pending.visible&&!pending.begin);
+        assert!(!guest.switch_frame(true,false,true,Some((false,false)),false).report);
+        for (t,local_host) in [(&mut host,true),(&mut guest,false)]{
+            let frame=t.switch_frame(true,true,true,Some((local_host,true)),false);
+            assert!(frame.begin&&!frame.visible&&!frame.armed);
+        }
+    }
+    #[test]
+    fn switch_cannot_survive_unload_or_be_armed_during_scene_reset(){
+        let mut t=Travel::new(8);
+        t.reused_scene=true;
+        assert!(!t.switch_frame(true,true,true,None,true).armed);
+        t.reuse_ready=true;
+        assert!(!t.switch_frame(true,true,true,None,true).begin);
+        assert!(t.switch_frame(true,true,true,None,true).begin);
+        assert!(!t.switch_frame(false,false,false,None,false).begin);
+        assert!(!t.switch_frame(true,true,true,None,true).begin);
+    }
+    #[test]
     fn summon_stone_opens_before_circle_and_waits_for_scene_reset() {
         let mut travel=super::Travel::new(7);
         assert!(!travel.summon_stone_ready());
@@ -164,7 +243,7 @@ mod tests {
         assert_eq!(travel.poll_entry(ms(4700),true,true,true,false,false),Progress::Fog);
     }
     #[test]
-    fn retained_dragonlord_scene_waits_for_center_instead_of_loading_region() {
+    fn retained_dragonlord_scene_waits_for_activation_instead_of_loading_region() {
         let mut travel=Travel::new(5);travel.reused_scene=true;travel.reuse_ready=true;
         assert_eq!(travel.poll_entry(ms(120000),true,true,false,false,true),Progress::Fog);
         assert_eq!(travel.poll_entry(ms(121000),true,true,false,true,true),Progress::Loading);

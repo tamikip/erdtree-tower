@@ -560,6 +560,23 @@ fn additional_stock(run:&Run,visit:usize,existing:&[Stock])->Vec<Stock> {
         .map(|i|Stock{kind:1,id:(i.id&0x0fffffff) as i32,price:1500,quantity:1}).collect();
     rows.extend(select(armor,3,seed,visit));rows
 }
+fn shop_ember_allowed(run:&Run,ember:erdtree_tower::embers::Ember)->bool {
+    !ember.excluded_for_shadowblade(run.class)
+}
+#[test]
+fn shadowblade_shop_excludes_bows_and_preserves_deadeye_stock(){
+    use erdtree_tower::{Class,embers::Ember};
+    for e in [Ember::HunterMark,Ember::VenomFletch] {
+        for class in [Class::Samurai,Class::DeadEye] {
+            let mut run=Run::new(17,class);
+            run.embers=Ember::ALL.into_iter().filter(|&v|v!=e).collect();
+            assert_eq!(shop_ember_allowed(&run,e),class==Class::DeadEye);
+            let stock=additional_stock(&run,0,&[]);
+            let offers=stock.iter().filter(|i|i.kind==3&&i.quantity>0).filter_map(|i|shop_ember(i.id)).collect::<Vec<_>>();
+            if class==Class::DeadEye {assert_eq!(offers,[e]);}else{assert!(offers.is_empty());}
+        }
+    }
+}
 fn shop_ember(id:i32)->Option<erdtree_tower::embers::Ember>{
     let index=(id as u32).checked_sub(super::ember_notice::GOODS_BASE)?;
     erdtree_tower::embers::Ember::ALL.into_iter().find(|e|e.index()==index as usize)
@@ -750,18 +767,19 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
     // 换成一枚资源齐全的余烬；都不行就标售罄，不再因此整个商店进不去
     let ember_id=|e:&erdtree_tower::embers::Ember|(super::ember_notice::GOODS_BASE+e.index() as u32) as i32;
     let ember_ready=|id:i32|params.get::<EquipParamGoods>(id as u32).is_some()&&params.get::<EquipParamGoods>(ember_receipt(id as u32)).is_some();
-    if stock.iter().any(|i|i.kind==3&&shop_ember(i.id).is_some()&&!ember_ready(i.id)) {
+    let replace_ember=|i:&Stock|i.kind==3&&shop_ember(i.id).is_some_and(|e|!shop_ember_allowed(run,e)||!ember_ready(i.id));
+    if stock.iter().any(replace_ember) {
         let held:Vec<i32>=stock.iter().filter(|i|i.kind==3).map(|i|i.id).collect();
-        let mut spare:Vec<i32>=erdtree_tower::embers::Ember::ALL.iter().filter(|e|run.ember_rewards&&!run.embers.contains(e)&&!e.retired())
+        let mut spare:Vec<i32>=erdtree_tower::embers::Ember::ALL.iter().filter(|e|run.ember_rewards&&!run.embers.contains(e)&&!e.retired()&&shop_ember_allowed(run,**e))
             .map(ember_id).filter(|id|ember_ready(*id)&&!held.contains(id)).collect();
-        let placeholder=erdtree_tower::embers::Ember::ALL.iter().map(ember_id).find(|id|ember_ready(*id));
-        for item in stock.iter_mut().filter(|i|i.kind==3&&shop_ember(i.id).is_some()&&!ember_ready(i.id)) {
+        let placeholder=erdtree_tower::embers::Ember::ALL.iter().filter(|e|shop_ember_allowed(run,**e)).map(ember_id).find(|id|ember_ready(*id));
+        for item in stock.iter_mut().filter(|i|replace_ember(i)) {
             let old=item.id;
             if item.quantity>0&&!spare.is_empty() {
                 let id=spare.remove(0);
                 item.id=id;item.price=final_price(run,weapon_price(shop_ember(id).map_or(0,|e|e.quality())));
-            } else if let Some(id)=placeholder {item.id=id;item.quantity=0;}
-            super::log(format!("SHOP_EMBER missing receipt for {old}; replaced with {} quantity={}",item.id,item.quantity));
+            } else {item.id=placeholder.unwrap_or(old);item.quantity=0;}
+            super::log(format!("SHOP_EMBER unavailable {old}; replaced with {} quantity={}",item.id,item.quantity));
         }
     }
     if stock.len()>MAX_STOCK as usize {return Err("商店货单数量与原生商品槽位不符".into());}

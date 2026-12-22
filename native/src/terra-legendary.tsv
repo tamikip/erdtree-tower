@@ -1,0 +1,21 @@
+7990000	49371	传说·泰拉刃	重攻击发出能贯穿敌人的宽幅剑气。	傳說·泰拉刃	重攻擊發出能貫穿敵人的寬幅劍氣。	Legendary · Terra Blade	Heavy attacks launch a wide piercing wave.
+7980000	49372	传说·星怒	重攻击抛出三颗星弹，沿弧线落向前方。	傳說·星怒	重攻擊拋出三顆星彈，沿弧線落向前方。	Legendary · Starfury	Heavy attacks send three stars arcing down ahead of you.
+7970000	49373	传说·波涌之刃	重攻击连续射出三道带有追踪能力的剑气。	傳說·波湧之刃	重攻擊連續射出三道帶有追蹤能力的劍氣。	Legendary · Influx Waver	Heavy attacks release three homing waves in succession.
+1990000	49400	传说·吸血鬼刀	挥出三把飞刀，重攻击增至五把。飞刀命中回复少量生命。	傳說·吸血鬼刀	揮出三把飛刀，重攻擊增至五把。飛刀命中回復少量生命。	Legendary · Vampire Knives	Throws three knives, or five on heavy attacks. Knife hits restore a little HP.
+19990000	49401	传说·死神镰刀	发出缓行的贯穿刀轮，重攻击的刀轮更大、停留更久。	傳說·死神鐮刀	發出緩行的貫穿刀輪，重攻擊的刀輪更大、停留更久。	Legendary · Death Sickle	Launches a slow piercing disc. Heavy attacks enlarge the disc and extend its lifetime.
+16990000	49402	传说·破晓之光	投射日矛。6秒内对同一敌人积累三层后引爆，重攻击积累两层。	傳說·破曉之光	投射日矛。6秒內對同一敵人累積三層後引爆，重攻擊累積兩層。	Legendary · Daybreak	Solar spears explode at three stacks on the same enemy. Heavy hits build two stacks. Stacks expire after 6s.
+3990000	49403	传说·无头骑士剑	近战命中召来追踪目标的火焰怨魂。重攻击命中召来三个。	傳說·無頭騎士劍	近戰命中召來追蹤目標的火焰怨魂。重攻擊命中召來三個。	Legendary · The Horseman's Blade	Melee hits call a homing fiery spirit. Heavy hits call three.
+3980000	49404	传说·喵刀	发射弹跳光弹，重攻击增加一次弹跳。	傳說·喵刀	發射彈跳光彈，重攻擊增加一次彈跳。	Legendary · Meowmere	Fires a bouncing orb. Heavy attacks add one bounce.
+2990000	49405	传说·种子弯刀	射出种荚，破裂时向四周散射六枚碎片，重攻击增加到十枚。	傳說·種子彎刀	射出種莢，破裂時向四周散射六枚碎片，重攻擊增加到十枚。	Legendary · Seedler	Fires a pod that bursts into six fragments, or ten on heavy attacks.
+20990000	49406	传说·日耀喷发剑	鞭击沿前方引发三段火焰爆炸。重攻击延伸至五段。	傳說·日耀噴發劍	鞭擊沿前方引發三段火焰爆炸。重攻擊延伸至五段。	Legendary · Solar Eruption	Whip strikes erupt in three bursts of flame. Heavy attacks extend the line to five.
+2970000	49407	传说·天顶剑	召唤三道剑光环绕目标交错斩击，重攻击召唤六道。	傳說·天頂劍	召喚三道劍光環繞目標交錯斬擊，重攻擊召喚六道。	Legendary · Zenith	Summons three crossing blades around a target. Heavy attacks summon six.
+2960000	49408	传说·泰拉棱镜	每次挥剑召唤一把棱镜，最多九把。飞剑连续穿刺附近敌人，无目标时才回到身后。换武器保留，死亡或传送后消散。	傳說·泰拉稜鏡	每次揮劍召喚一把稜鏡，最多九把。飛劍連續穿刺附近敵人，無目標時才回到身後。換武器保留，死亡或傳送後消散。	Legendary · Terraprisma	Each swing summons a prism blade, up to nine. Blades keep striking nearby foes and return only when none remain. They persist when switching weapons and vanish on death or warp.
+537848012	49380	传说·星星斗篷	遭敌人击伤时，向攻击者降下3颗星。冷却4秒。	傳說·星星斗篷	遭敵人擊傷時，向攻擊者降下3顆星。冷卻4秒。	Legendary · Star Cloak	When struck, drop three stars on the attacker. Cooldown: 4s.
+537848013	49381	传说·孢子囊	战斗中每2秒生成一枚孢子，最多6枚。自动追击15米内的敌人。	傳說·孢子囊	戰鬥中每2秒生成一枚孢子，最多6枚。自動追擊15米內的敵人。	Legendary · Spore Sac	Stores a spore every 2s in battle, up to 6. Automatically pursues enemies within 15 m.
+537848014	49382	传说·星星面纱	受击落星，与星星斗篷共用4秒冷却。另获得0.8秒无敌，冷却6秒。	傳說·星星面紗	受擊落星，與星星斗篷共用4秒冷卻。另獲得0.8秒無敵，冷卻6秒。	Legendary · Star Veil	Shares Star Cloak’s falling stars and 4s cooldown. Also grants 0.8s invulnerability when hit, once every 6s.
+537848015	49383	传说·恐慌项链	遭敌人击伤后，精力恢复速度增加18，持续5秒。	傳說·恐慌項鍊	遭敵人擊傷後，精力恢復速度增加18，持續5秒。	Legendary · Panic Necklace	Taking a hit grants +18 stamina recovery speed for 5s.
+537848016	49384	传说·天界壳	生命高于50%时攻击提高10%，否则受到的伤害降低12%。	傳說·天界殼	生命高於50%時攻擊提高10%，否則受到的傷害降低12%。	Legendary · Celestial Shell	Above half HP, deal 10% more damage. Otherwise, take 12% less damage.
+537848017	49385	传说·再生手环	每秒恢复最大生命的0.5%。	傳說·再生手環	每秒恢復最大生命的0.5%。	Legendary · Band of Regeneration	Restores 0.5% of maximum HP per second.
+537848018	49386	传说·圣骑士护盾	联机时，生命高于50%可替15米内队友分担20%伤害。最多留1点生命。	傳說·聖騎士護盾	連線時，生命高於50%可替15米內隊友分擔20%傷害。至少保留1點生命。	Legendary · Paladin's Shield	In co-op above half HP, absorb 20% of damage to allies within 15 m. Cannot reduce you below 1 HP.
+537848019	49387	传说·甲虫莎草纸	己方骨灰连续命中同一敌人时，每次增伤5%，最多5层。换目标或中断4秒后重置。	傳說·甲蟲莎草紙	己方骨灰連續命中同一敵人時，每次增傷5%，最多5層。換目標或中斷4秒後重置。	Legendary · Papyrus Scarab	Spirit Ash hits on the same enemy build 5% damage per hit, up to 25%. Resets on target change or after 4s.
+537848020	49388	传说·熔岩石	近战命中使敌人灼烧3秒，每秒损失12点生命。重复命中刷新持续时间。	傳說·熔岩石	近戰命中使敵人灼燒3秒，每秒損失12點生命。重複命中刷新持續時間。	Legendary · Magma Stone	Melee hits burn enemies for 12 HP per second for 3s. Further hits refresh the duration.

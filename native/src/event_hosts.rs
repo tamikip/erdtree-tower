@@ -2,7 +2,7 @@ use erdtree_tower::events::Draw;
 pub struct Host {pub draw:Draw,pub entity:u32,pub flag:u32,pub npc:i32,pub name_id:i32}
 pub static HOSTS:std::sync::LazyLock<Vec<Host>>=std::sync::LazyLock::new(||include_str!("../../scene-assets/event-hosts.txt").lines().map(|line|{
     let p:Vec<_>=line.split('|').collect();
-    let draw=match p[0]{"Trial"=>Draw::Trial,"Chests"=>Draw::Chests,"Altar"=>Draw::Altar,"Locked"=>Draw::Locked,"Scarabs"=>Draw::Scarabs,"Spring"=>Draw::Spring,"Dice"=>Draw::Dice,"Mystery"=>Draw::Mystery,"Reforge"=>Draw::Reforge,_=>panic!("Invalid event host")};
+    let draw=match p[0]{"Trial"=>Draw::Trial,"Chests"=>Draw::Chests,"Altar"=>Draw::Altar,"Locked"=>Draw::Locked,"Scarabs"=>Draw::Scarabs,"Spring"=>Draw::Spring,"Dice"=>Draw::Dice,"Mystery"=>Draw::Mystery,"Reforge"=>Draw::Reforge,"Naidan"=>Draw::Naidan,_=>panic!("Invalid event host")};
     let flag:u32=p[4].parse().unwrap();
     Host{draw,entity:p[1].parse().unwrap(),flag,npc:95016000+(flag-45011840) as i32,name_id:p[5].parse().unwrap()}
 }).collect());
@@ -13,7 +13,7 @@ pub fn index(draw:Draw)->usize {
         Draw::Mausoleum|Draw::SpiritFurnace|Draw::FrenzyAltar=>Draw::Altar,
         Draw::Dance=>Draw::Spring,
         Draw::Survival=>Draw::Trial,
-        Draw::Trial|Draw::Chests|Draw::Altar|Draw::Locked|Draw::Scarabs|Draw::Spring|Draw::Dice|Draw::Mystery|Draw::Reforge=>draw,
+        Draw::Trial|Draw::Chests|Draw::Altar|Draw::Locked|Draw::Scarabs|Draw::Spring|Draw::Dice|Draw::Mystery|Draw::Reforge|Draw::Naidan=>draw,
     };
     HOSTS.iter().position(|h|h.draw==draw).expect("Event host catalog incomplete")
 }
@@ -23,7 +23,7 @@ pub fn visibility_flag(entity:u32)->u32 {HOSTS.iter().find(|h|h.entity==entity).
 mod tests {
     use super::*;
     #[test]fn all_event_draws_resolve_even_after_regional_progress_is_cleared(){
-        for draw in [Draw::Trial,Draw::Chests,Draw::Altar,Draw::Locked,Draw::Scarabs,Draw::Spring,Draw::Dice,Draw::Mystery,Draw::Reforge,Draw::Mausoleum,Draw::Furnace,Draw::Dance,Draw::EmberFurnace,Draw::SpiritFurnace,Draw::FrenzyAltar,Draw::Survival] {
+        for draw in [Draw::Trial,Draw::Chests,Draw::Altar,Draw::Locked,Draw::Scarabs,Draw::Spring,Draw::Dice,Draw::Mystery,Draw::Reforge,Draw::Mausoleum,Draw::Furnace,Draw::Dance,Draw::EmberFurnace,Draw::SpiritFurnace,Draw::FrenzyAltar,Draw::Survival,Draw::Naidan] {
             assert!(!service(index(draw)).is_empty());
         }
         assert_eq!(index(Draw::Mausoleum),index(Draw::Altar));

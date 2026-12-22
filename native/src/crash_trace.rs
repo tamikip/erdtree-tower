@@ -19,9 +19,31 @@ unsafe extern "system" {
 static PATH:OnceLock<PathBuf>=OnceLock::new();
 static OUR_BASE:AtomicUsize=AtomicUsize::new(0);
 static OUR_SIZE:AtomicUsize=AtomicUsize::new(0);
-static LOGGED:AtomicU32=AtomicU32::new(0);
-/// 最多记这么多次异常（游戏偶尔会自己触发并处理掉一些异常）
-const MAX_EXCEPTIONS:u32=12;
+static LOGGED_CORE:AtomicU32=AtomicU32::new(0);
+static LOGGED_EXTERNAL:AtomicU32=AtomicU32::new(0);
+/// 外部第三方 DLL 去重缓存：同一个地址只记一次，避免解帧插件刷屏顶掉真正的崩溃栈
+static SEEN_EXTERNAL:[AtomicUsize;16]=[const {AtomicUsize::new(0)};16];
+/// 核心模块（游戏本体 / 无缝联机 / 爬塔 DLL）与第三方 DLL 各自独立的异常配额
+const MAX_CORE_EXCEPTIONS:u32=24;
+const MAX_EXTERNAL_EXCEPTIONS:u32=8;
+
+fn is_core_module(module:Option<&str>)->bool {
+    let Some(name)=module else {return true;};
+    let low=name.to_ascii_lowercase();
+    low.ends_with(".exe")||low.starts_with("ersc")||low.starts_with("erdtree_tower")
+}
+
+fn should_log_external(address:usize)->bool {
+    if address==0 {return false;}
+    for slot in &SEEN_EXTERNAL {
+        let cur=slot.load(Ordering::Relaxed);
+        if cur==address {return false;}
+        if cur==0 && slot.compare_exchange(0,address,Ordering::AcqRel,Ordering::Relaxed).is_ok() {
+            return LOGGED_EXTERNAL.fetch_add(1,Ordering::Relaxed)<MAX_EXTERNAL_EXCEPTIONS;
+        }
+    }
+    false
+}
 
 pub fn install(module_base:usize,log_dir:PathBuf) {
     if PATH.set(log_dir.join("crash-trace.txt")).is_err() {return;}
@@ -77,13 +99,18 @@ unsafe extern "system" fn handler(pointers:*mut c_void)->i32 {
     let code=unsafe {(record as *const u32).read_unaligned()};
     // 只关心真正会导致闪退的：访问违例、非法指令、除零、栈溢出、堆损坏、快速失败
     if !matches!(code,0xC0000005|0xC000001D|0xC0000094|0xC0000374|0xC0000409|0xC0000096) {return CONTINUE_SEARCH;}
-    if LOGGED.fetch_add(1,Ordering::Relaxed)>=MAX_EXCEPTIONS {return CONTINUE_SEARCH;}
     let address=unsafe {(record.add(0x10) as *const usize).read_unaligned()};
+    let mod_info=module_of(address);
+    if is_core_module(mod_info.as_ref().map(|(n,_)|n.as_str())) {
+        if LOGGED_CORE.fetch_add(1,Ordering::Relaxed)>=MAX_CORE_EXCEPTIONS {return CONTINUE_SEARCH;}
+    } else if !should_log_external(address) {
+        return CONTINUE_SEARCH;
+    }
     let params=unsafe {(record.add(0x18) as *const u32).read_unaligned()};
     let info:[usize;2]=unsafe {[(record.add(0x20) as *const usize).read_unaligned(),(record.add(0x28) as *const usize).read_unaligned()]};
     let rip=unsafe {(context.add(0xF8) as *const usize).read_unaligned()};
     let rsp=unsafe {(context.add(0x98) as *const usize).read_unaligned()};
-    let mut text=format!("EXCEPTION code={code:#x} tid={} address={address:#x} module={:?}",unsafe {GetCurrentThreadId()},module_of(address));
+    let mut text=format!("EXCEPTION code={code:#x} tid={} address={address:#x} module={:?}",unsafe {GetCurrentThreadId()},mod_info);
     if code==0xC0000005&&params>=2 {text+=&format!(" access={} target={:#x}",match info[0]{0=>"read",1=>"write",8=>"execute",_=>"?"},info[1]);}
     text+=&format!(" rip={rip:#x}\n");
     // 栈上属于本 DLL 的返回地址（从近到远），以及前几个属于其它模块的
@@ -100,4 +127,27 @@ unsafe extern "system" fn handler(pointers:*mut c_void)->i32 {
     text+=&format!("  our_dll_offsets={:x?}\n  exe_offsets={:x?}\n",ours,others);
     write(&text);
     CONTINUE_SEARCH
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separates_core_modules_from_third_party_dlls() {
+        assert!(is_core_module(Some("eldenring.exe")));
+        assert!(is_core_module(Some("ersc.dll")));
+        assert!(is_core_module(Some("erdtree_tower_preview_v146.dll")));
+        assert!(is_core_module(None));
+        assert!(!is_core_module(Some("Solid Uncapper.dll")));
+        assert!(!is_core_module(Some("dinput8.dll")));
+    }
+
+    #[test]
+    fn external_dedup_logs_noisy_address_only_once() {
+        assert!(should_log_external(0x7ff9_a066_e840));
+        assert!(!should_log_external(0x7ff9_a066_e840));
+        assert!(should_log_external(0x7ff9_a068_bad4));
+        assert!(!should_log_external(0x7ff9_a068_bad4));
+    }
 }

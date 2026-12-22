@@ -135,6 +135,7 @@ fn equipped(data:&PlayerGameData,params:&SoloParamRepository)->Vec<i32> {
 }
 /// 每帧：按身上的重复词条挂上或撤下复制效果（参数缺失时不挂）
 pub fn sync(chr:&mut ChrIns,data:&PlayerGameData) {
+    super::charms::shell(chr,&data.equipment.chr_asm.equipment_param_ids);
     if chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag() {return;}
     let Ok(params)=(unsafe {SoloParamRepository::instance()}) else{return};
     let active:Vec<i32>=chr.special_effect.entries().map(|e|e.param_id).collect();

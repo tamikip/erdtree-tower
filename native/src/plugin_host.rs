@@ -769,6 +769,29 @@ pub fn custom_class_art(id: &str) -> Option<usize> {
     REGISTRY.lock().ok()?.class_art.get(id).copied()
 }
 
+/// 注册内置职业（如「愚者」）：复用完整选人/起手/立绘管线，不写入 `mods` 以保持联机指纹兼容
+pub fn register_builtin_class(def: CustomClassDef, art: Option<(u32, u32, &'static [u8])>) {
+    if def.validate().is_err() {
+        return;
+    }
+    let Ok(mut reg) = REGISTRY.lock() else { return };
+    if reg.classes.iter().any(|c| c.id == def.id) {
+        return;
+    }
+    if let Some((w, h, rgba)) = art {
+        let index = reg.images.len();
+        reg.images.push(PluginImage {
+            name: format!("builtin:{}", def.id),
+            width: w,
+            height: h,
+            rgba: std::sync::Arc::from(rgba),
+        });
+        reg.class_art.insert(def.id.clone(), index);
+    }
+    super::log(format!("BUILTIN_CLASS registered id={} name={} base={:?}", def.id, def.name, def.base_class));
+    reg.classes.push(def);
+}
+
 /// 列出全部已注册的自定义职业（供选职业界面渲染）
 pub fn custom_classes() -> Vec<CustomClassDef> {
     REGISTRY.lock().map_or_else(|_| Vec::new(), |r| r.classes.clone())

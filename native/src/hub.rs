@@ -517,6 +517,9 @@ impl Hub {
             return Ok(None);
         }
         room.poll(world,game)?;
+        if !room.view.loading {
+            suppress_vanilla_hub_npcs(world);
+        }
         if let Some((npc,choice))=room.hub_choice() {
             if npc==0 && matches!(choice,1..=3) && journey::pending(self.owner) {
                 super::run_screen::party_notice("已选择其他存档位。请正常退出并重启游戏，或在旅程存档管理中重新选择当前槽位。".into());
@@ -557,5 +560,26 @@ impl Hub {
             }
         }
         Ok(None)
+    }
+}
+
+/// 大赐福内移除原版 NPC（11100700..=11100799、11100900），仅保留爬塔自有服务 NPC（45001800 / 45001801）与系统隐藏脚本载体。
+/// 必须在房间就绪（!room.view.loading）且 NPC 已完成加载（Active / ReadyForActivation）后执行，且不设 disabled_updates / force_unloaded，
+/// 避免读图期间阻塞引擎加载完成判定导致卡在 100% 加载画面。
+pub fn suppress_vanilla_hub_npcs(world:&mut WorldChrMan) {
+    use eldenring::cs::ChrLoadStatus;
+    let Some(block)=world.main_player.as_ref().map(|p|i32::from(p.current_block_id)) else{return};
+    if block!=BLOCK {return;}
+    for chr in world.chr_sets.iter_mut().flatten().flat_map(|set|set.characters()) {
+        let id=chr.event_entity_id;
+        if !(11100700..=11100799).contains(&id) && id!=11100900 {continue;}
+        let status=unsafe {chr.chr_set_entry.as_ref()}.chr_load_status;
+        if !matches!(status, ChrLoadStatus::Active | ChrLoadStatus::ReadyForActivation) {continue;}
+        chr.debug_flags.set_disabled_hit(true);
+        chr.debug_flags.set_character_disabled(true);
+        chr.chr_ctrl.flags.set_disable_player_collision(true);
+        chr.chr_ctrl.flags.set_disable_character_capsule_collision(true);
+        chr.base_transparency=0.0;
+        chr.base_transparency_modifier=0.0;
     }
 }

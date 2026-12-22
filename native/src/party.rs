@@ -961,7 +961,9 @@ impl Link {
         if let Some(steam)=&mut self.steam {
                 use erdtree_tower::party_handshake::Payload;
                 let host=self.config.host;let guest=self.config.player!=host;
+                super::charms::send(&steam.transport,self.config.session,&steam.roster);
                 for (peer,bytes) in steam.transport.receive()? {
+                    if super::charms::receive(peer,self.config.session,&bytes){continue;}
                     if guest&&peer!=host {ignored(peer,"非房主队员向队友发送消息");continue;}
                     if guest&&peer==host {heard_host=true;}
                     let packet=match Payload::decode(&bytes){Ok(packet)=>packet,Err(e)=>{ignored(peer,&e);continue;}};

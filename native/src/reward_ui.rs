@@ -8,7 +8,7 @@ struct Detail {icon:u32,name:String,info:String,caption:String,stats:String,skil
 static RARITIES:LazyLock<HashMap<u32,u8>>=LazyLock::new(||include_str!("../../scene-assets/reward-rarities.tsv").lines().chain(include_str!("../../scene-assets/affix-rarities.tsv").lines()).chain(include_str!("../../scene-assets/affix-v2-rarities.tsv").lines()).chain(include_str!("../../scene-assets/talisman-rarities.tsv").lines()).map(|line| {
     let (id,rarity)=line.split_once('\t').unwrap();(id.parse().unwrap(),rarity.parse().unwrap())
 }).chain(include_str!("../../scene-assets/spell-affix-rarities.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-rarities.tsv").lines()).map(|line|{let(id,tier)=line.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())})).chain(std::iter::once((0x40000000|super::smith::VOUCHER,0))).collect());
-pub fn item_quality(id:u32)->u8 {erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)}
+pub fn item_quality(id:u32)->u8 {if super::terra_legendary::legendary(id){return 3;}erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)}
 #[test]
 fn equipment_style_ignores_reward_rarity_without_affixes() {
     assert_eq!(item_quality(31230000),1);
@@ -22,6 +22,7 @@ fn equipment_style_ignores_reward_rarity_without_affixes() {
 }
 
 pub fn known_weapon_quality(id:u32)->Option<u8> {
+    if id>>28==0&&super::terra_legendary::legendary(id){return Some(3);}
     if id>>28!=0 {return None;}
     erdtree_tower::affixes::tier(id)
 }
@@ -31,6 +32,7 @@ pub fn known_armor_quality(id:u32)->Option<u8> {
 }
 pub fn known_talisman_quality(id:u32)->Option<u8> {
     let tagged=0x20000000|(id&0x0fffffff);
+    if super::terra_legendary::legendary(tagged){return Some(3);}
     erdtree_tower::talismans::tier(tagged)
 }
 pub(crate) fn rarity_color(tier:usize)->[f32;4] {
@@ -272,6 +274,7 @@ pub fn weapon_summary(roll: super::affix_stack::WeaponInstance) -> Option<Gear> 
 }
 
 pub fn affix_summary(id:u32)->Option<Gear> {
+    if let Some(gear)=super::terra_legendary::summary(id){return Some(gear);}
     let id=if id>>28==0 {id/10000*10000}else{id};
     let quality=erdtree_tower::affixes::tier(id)?;
     let detail=DETAILS.get(&id)?;
@@ -304,7 +307,7 @@ pub fn affix_names()->&'static [String] {
     &NAMES
 }
 /// 护符赐福的护符图标
-pub fn talisman_icon(id:u32)->Option<u32> {DETAILS.get(&(0x20000000|id)).map(|detail|detail.icon)}
+pub fn talisman_icon(id:u32)->Option<u32> {if let Some(g)=super::terra_legendary::summary(0x20000000|id){return Some(g.icon);}DETAILS.get(&(0x20000000|id)).map(|detail|detail.icon)}
 pub fn weapon_type_icon(kind:u8)->Option<u32> {
     erdtree_tower::rewards::CATALOG.iter().filter(|i|i.kind==erdtree_tower::rewards::ItemKind::Weapon&&i.id/1_000_000==u32::from(kind))
         .find_map(|i|DETAILS.get(&i.id).map(|d|d.icon))
@@ -409,6 +412,7 @@ fn item_search_accepts_pinyin_initials_and_keeps_chinese() {
     assert!(search_items("LONG SWORD",usize::MAX).iter().any(|(id,_)|*id==2_000_000));
 }
 pub fn talisman_description(id:u32)->(String,String) {
+    if let Some(g)=super::terra_legendary::summary(0x20000000|id){return (g.name,g.lines.join("\n"));}
     DETAILS.get(&(0x20000000|id)).map(|d|(d.name.clone(),d.info.clone()))
         .unwrap_or_else(||(erdtree_tower::rewards::lookup(0x20000000|id).map_or("护符赐福",|i|i.name).into(),String::new()))
 }

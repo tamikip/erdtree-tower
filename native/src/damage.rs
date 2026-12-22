@@ -7,6 +7,8 @@ static ORIGINAL:AtomicUsize=AtomicUsize::new(0);
 static AFTER_ORIGINAL:AtomicUsize=AtomicUsize::new(0);
 static FILTER:AtomicUsize=AtomicUsize::new(0);
 pub(super) static DEATHFLAME_ACTIVE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+pub(super) static CONVERGENCE_ACTIVE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+pub static TRAINING_UNDYING_PLAYER:AtomicUsize=AtomicUsize::new(0);
 /// HansFix 死瞳专属余烬：在上面的过滤之后再改一次伤害，可以加，也可以减到 0（静默之瞳）
 static DEADEYE_FILTER:AtomicUsize=AtomicUsize::new(0);
 static OBSERVER:AtomicUsize=AtomicUsize::new(0);
@@ -60,14 +62,22 @@ unsafe extern "C" fn before_hp(module:usize,packet:usize,hp:i32,attacker:usize) 
         if value>0&&let Ok(Some(v))=std::panic::catch_unwind(||super::tears::lethal(target,hp,value)) {
             unsafe {((packet+0x228) as *mut i32).write_unaligned(v)};
         }
+        let undying=TRAINING_UNDYING_PLAYER.load(Ordering::Acquire);
+        if undying!=0&&target==undying {
+            let cur=unsafe {((packet+0x228) as *const i32).read_unaligned()};
+            if cur>=hp {
+                unsafe {((packet+0x228) as *mut i32).write_unaligned(hp.saturating_sub(1))};
+            }
+        }
     }
 }
 unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     let filter=FILTER.load(Ordering::Acquire);
     let deadeye=DEADEYE_FILTER.load(Ordering::Acquire);
     let deathflame=DEATHFLAME_ACTIVE.load(Ordering::Acquire);
+    let convergence=CONVERGENCE_ACTIVE.load(Ordering::Acquire);
     let revival=super::spirits::revival::ACTIVE.load(Ordering::Acquire);
-    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!deathflame&&!revival&&!*TRACE {return;}
+    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!deathflame&&!convergence&&!revival&&!*TRACE&&!super::charms::filtering() {return;}
     let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
     let Some(chr)=(unsafe {target.as_ref()}) else{return;};
     let value=unsafe {((packet+0x228) as *const i32).read_unaligned()};
@@ -82,12 +92,14 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     };
     let mut damage=reduced(value,request);
     if deathflame {damage=super::embers::deathflame_hit(&hit,chr.modules.data.max_hp,damage);}
+    if convergence {damage=super::embers::convergence_hit(&hit,damage);}
     if deadeye!=0 {
         let callback:Filter=unsafe {std::mem::transmute(deadeye)};
         let hit=Hit{damage,..hit};
         if let Some(v)=std::panic::catch_unwind(||callback(&hit)).ok().flatten() {damage=v.clamp(0,damage.saturating_mul(20));}
     }
     if revival&&let Some(v)=super::spirits::revival::damage(&hit,damage) {damage=v;}
+    damage=super::charms::damage(&hit,damage);
     if damage!=value {unsafe {((packet+0x228) as *mut i32).write_unaligned(damage)};}
     if *TRACE&&LINES.fetch_add(1,Ordering::Relaxed)<256 {
         super::log(format!("DAMAGE_HIT target={} model={} hp={} power={:?} percent={:?} pure={:?} final={} applied={damage}",
@@ -113,6 +125,8 @@ unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
     let damage=hp.saturating_sub(chr.modules.data.hp);
     if damage<=0 {return;}
     let attacker_handle=if attacker==0 {None}else{Some(unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()})};
+    super::charms::observe(attacker_handle,chr.field_ins_handle,ids(packet).1);
+    if chr.modules.data.hp<=0&&ids(packet).1==super::charms::prism::ID {super::charms::prism::kill(attacker_handle,chr.field_ins_handle);}
     let _=std::panic::catch_unwind(||super::plugin_host::on_damage_hit(chr.field_ins_handle,attacker_handle,damage,hp));
     if attacker_handle.is_none()||!has_observer(observer,deadeye) {return;}
     let hit=Hit{attacker:attacker_handle,

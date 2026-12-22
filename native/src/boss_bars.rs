@@ -29,6 +29,7 @@ fn ours(name:i32)->bool {
         ||erdtree_tower::boss_affixes::bar_name_range().contains(&name)
         ||erdtree_tower::boss_affixes::is_pool_bar_name(name)
         ||crate::enemies::erte_text(name)
+        ||crate::boss_phases::is_bar_name(name)
         ||name==crate::boss_affixes::BAR_TAG_TEST_NAME
 }
 pub fn sync(active:Vec<(usize,i32,eldenring::cs::FieldInsHandle)>) {

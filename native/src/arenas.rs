@@ -22,8 +22,7 @@ static ARENAS:std::sync::LazyLock<Vec<Arena>>=std::sync::LazyLock::new(||include
 }).collect());
 impl Arena {
     pub fn uses_circle(self)->bool {self.block==0x0d000000&&is_built(self.block)}
-    /// 走进圈开战的场地：本机角色是否已在中心圈内（与地图里的中心区域同为半径 CIRCLE_RADIUS 的球，scene-builder DragonlordEntrance）。
-    /// 地图事件按实体 10000 判断，联机时对队员来说那是房主，队员要等房主进圈才触发；这里按本机位置判断
+    /// Local placement fallback only. The center rune, not this radius, authorizes combat.
     pub fn inside_circle(self,block_position:[f32;3])->bool {
         let center=self.position([0.0,0.15,0.0]);
         self.uses_circle()&&(block_position[0]-center[0]).hypot(block_position[2]-center[2])<=CIRCLE_RADIUS&&(block_position[1]-center[1]).abs()<=CIRCLE_RADIUS

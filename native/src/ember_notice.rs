@@ -2,22 +2,79 @@ use erdtree_tower::embers::Ember;
 static PREVIEW:std::sync::Mutex<Option<Ember>>=std::sync::Mutex::new(None);
 pub fn preview(ember:Ember) {if let Ok(mut request)=PREVIEW.lock(){*request=Some(ember);}}
 
+use std::time::{Duration,Instant};
+
 #[derive(Default)]
-pub struct Notice { pending:Option<((u64,u8),Ember)>, last_error:Option<String> }
+pub struct Notice {
+    pending:Option<((u64,u8),Ember)>,
+    last_error:Option<String>,
+    party_node:Option<usize>,
+    last_claim:Option<(u64,u8,usize)>,
+    stable:Option<(Instant,Instant)>,
+    trace:Option<(usize,Instant,u64)>,
+}
 
 impl Notice {
-    pub fn queue(&mut self,seed:u64,act:u8,ember:Ember) {self.pending=Some(((seed,act),ember));}
-    pub fn tick(&mut self,scope:Option<(u64,u8)>,ready:bool) {
+    pub fn queue(&mut self,seed:u64,act:u8,ember:Ember) {
+        self.pending=Some(((seed,act),ember));
+        self.party_node=None;
+        self.stable=None;
+        self.last_error=None;
+    }
+    pub fn queue_party(&mut self,seed:u64,act:u8,node:usize,ember:Ember) {
+        if self.last_claim==Some((seed,act,node)){return;}
+        self.queue(seed,act,ember);
+        self.last_claim=Some((seed,act,node));
+        self.party_node=Some(node);
+        super::log(format!("CHEST_EMBER pending act={act} node={node} ember={ember:?}"));
+    }
+    pub fn tick(&mut self,scope:Option<(u64,u8)>,ready:bool,room:Option<&super::rooms::Room>,party_ready:bool) {
+        let now=Instant::now();
+        if scope.is_none(){self.last_claim=None;}
+        if let Some((node,at,sec))=self.trace && now.duration_since(at)>=Duration::from_secs(sec) {
+            super::log(format!("CHEST_EMBER post node={node} ms={} ready={ready} party_ready={party_ready} room={:?}",now.duration_since(at).as_millis(),room.map(|r|(r.block,r.node,r.view.loading,r.dialog_active()))));
+            self.trace=if sec<5{Some((node,at,sec+2))}else{None};
+        }
         if ready&&self.pending.is_none()&&let Some((seed,act))=scope&&let Some(ember)=PREVIEW.lock().ok().and_then(|mut r|r.take()) {self.queue(seed,act,ember);}
-        let mut error=None;
-        self.deliver(scope,ready,|ember|match popup(ember){Ok(shown)=>shown,Err(e)=>{error=Some(e);false}});
+        if self.pending.is_none(){return;}
+        let party=self.party_node.is_some();
+        let chest=room.filter(|r|r.kind==erdtree_tower::NodeKind::Chest);
+        let stable=ready&&(!party||party_ready&&chest.is_some_and(|r|r.pickup_ready())&&menu_ready());
+        self.advance(scope,chest.map(|r|r.node),stable,now,|ember|popup(ember,party));
+    }
+    fn advance(&mut self,scope:Option<(u64,u8)>,node:Option<usize>,ready:bool,now:Instant,show:impl FnOnce(Ember)->Result<bool,String>){
+        let Some((owner,ember))=self.pending else{return;};
+        if scope!=Some(owner)||self.party_node.is_some()&&node!=self.party_node{
+            if let Some(id)=self.party_node.take(){super::log(format!("CHEST_EMBER expired node={id} room={node:?}"));}
+            self.pending=None;self.stable=None;return;
+        }
+        if !ready{self.stable=None;return;}
+        if self.party_node.is_some(){
+            // A loading stall must not count as consecutive ready frames.
+            let (start,last)=self.stable.get_or_insert((now,now));
+            if now.duration_since(*last)>Duration::from_millis(250){*start=now;}
+            *last=now;
+            if now.duration_since(*start)<Duration::from_secs(1){return;}
+        }
+        let error=match show(ember){
+            Ok(true)=>{
+                self.pending=None;
+                if let Some(id)=self.party_node.take(){self.trace=Some((id,now,1));}
+                None
+            },
+            Ok(false)=>Some("物品显示队列忙".to_owned()),
+            Err(e)=>Some(e)
+        };
         if error!=self.last_error {if let Some(e)=&error {super::log(format!("CHEST_EMBER native pickup waiting: {e}"));}self.last_error=error;}
     }
-    fn deliver(&mut self,scope:Option<(u64,u8)>,ready:bool,mut show:impl FnMut(Ember)->bool) {
-        let Some((owner,ember))=self.pending else{return;};
-        if scope!=Some(owner) {self.pending=None;return;}
-        if ready&&show(ember) {self.pending=None;}
-    }
+}
+
+fn menu_ready()->bool{
+    use eldenring::cs::{CSMenuManImp,GameMan};
+    use fromsoftware_shared::FromStatic;
+    unsafe{GameMan::instance()}.is_ok_and(|g|!g.warp_requested&&g.save_slot>=0)
+        &&unsafe{CSMenuManImp::instance()}.is_ok_and(|menu|menu.ui_states.iter().all(|s|!s.visible()||s.created()))
+        &&!super::native_talk::owned_menu_open()
 }
 
 pub const GOODS_BASE:u32=9900000;
@@ -88,7 +145,7 @@ impl Acquisition {
     fn ember(ember:Ember)->Self {Self {item:0x40000000|GOODS_BASE+ember.index() as u32,quantity:1,gem:-1,storage:0,new_item:1,silent:0,padding:0}}
 }
 
-fn popup(ember:Ember)->Result<bool,String> {
+fn popup(ember:Ember,party:bool)->Result<bool,String> {
     use eldenring::cs::{MapItemMan,SoloParamRepository,EquipParamGoods,CSMenuManImp};
     use fromsoftware_shared::FromStatic;
     // The verified game's acquisition queue is separate from inventory insertion.
@@ -103,16 +160,48 @@ fn popup(ember:Ember)->Result<bool,String> {
     let manager=unsafe {MapItemMan::instance_mut()}.map_err(|_|"物品显示队列尚未就绪")? as *mut MapItemMan as *mut u8;
     let count=unsafe {manager.add(0x148).cast::<u64>().read()};
     if count>10 {return Err("物品显示队列布局不匹配".into());}
-    if count==10 {return Ok(false);}
+    if count==10||party&&count!=0 {return Ok(false);}
     let record=Acquisition::ember(ember);
     let append:unsafe extern "C" fn(*mut u8,*const Acquisition)=unsafe {std::mem::transmute(append)};
     unsafe {append(manager.add(0xa0),&record);}
-    super::log(format!("CHEST_EMBER native acquisition queued: {ember:?} item={} inventory_grant=false",record.item));
+    super::log(format!("CHEST_EMBER native acquisition queued: {ember:?} item={} inventory_grant=false party={party} queue_before={count}",record.item));
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn coop_waits_for_a_continuous_quiet_window(){
+        let mut n=Notice::default();
+        n.queue_party(7,3,11,Ember::Phalanx);
+        let start=Instant::now();
+        let mut shown=0;
+        for ms in (0..=3000).step_by(100){
+            n.advance(Some((7,3)),Some(11),ms!=700,start+Duration::from_millis(ms),|e|{
+                assert_eq!(e,Ember::Phalanx);assert!(ms>=1800);
+                if ms==1800{return Ok(false);}
+                shown+=1;Ok(true)
+            });
+            if ms==1000||ms==2300{n.queue_party(7,3,11,Ember::Phalanx);}
+        }
+        assert_eq!(shown,1);
+        assert!(n.pending.is_none());
+    }
+    #[test]
+    fn coop_discards_stale_room_and_restarts_after_loading(){
+        let mut n=Notice::default();
+        let now=Instant::now();
+        n.queue_party(1,3,13,Ember::Battlemage);
+        for ms in [0,100,2500]{
+            n.advance(Some((1,3)),Some(13),true,now+Duration::from_millis(ms),|_|panic!("not stable"));
+        }
+        n.advance(Some((1,3)),Some(14),true,now+Duration::from_secs(3),|_|panic!("wrong room"));
+        assert!(n.pending.is_none());
+        n.queue_party(1,3,14,Ember::Battlemage);
+        assert!(n.pending.is_some());
+        n.advance(None,None,false,now+Duration::from_secs(4),|_|panic!("wrong run"));
+        assert!(n.pending.is_none());
+    }
     use super::*;
     #[test]
     fn records_match_verified_native_layout_and_use_distinct_display_goods() {
@@ -125,18 +214,18 @@ mod tests {
     fn waits_for_menu_and_delivers_once_without_granting_again() {
         let mut notice=Notice::default();notice.queue(7,1,Ember::Chain);
         let scope=Some((7,1));
-        notice.deliver(scope,false,|_|panic!("loading must not open a popup"));
-        notice.deliver(scope,true,|_|false);
+        notice.advance(scope,None,false,Instant::now(),|_|panic!("loading must not open a popup"));
+        notice.advance(scope,None,true,Instant::now(),|_|Ok(false));
         assert!(notice.pending.is_some());
         let mut calls=0;
-        for _ in 0..3 {notice.deliver(scope,true,|ember|{assert_eq!(ember,Ember::Chain);calls+=1;true});}
+        for _ in 0..3 {notice.advance(scope,None,true,Instant::now(),|ember|{assert_eq!(ember,Ember::Chain);calls+=1;Ok(true)});}
         assert_eq!(calls,1);
     }
     #[test]
     fn stale_reward_does_not_show_in_another_run() {
         for scope in [None,Some((8,1)),Some((7,2))] {
             let mut notice=Notice::default();notice.queue(7,1,Ember::Chain);
-            notice.deliver(scope,true,|_|panic!("stale notice"));
+            notice.advance(scope,None,true,Instant::now(),|_|panic!("stale notice"));
             assert!(notice.pending.is_none());
         }
     }

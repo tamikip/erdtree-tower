@@ -543,6 +543,9 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if let Some(text) = super::plugin_host::fmg_text(query) {
         return text;
     }
+    if let Some(text) = super::boss_phases::fmg_text(query) {
+        return text;
+    }
     // HansFix 惜别泪滴：新增祷告在原版文本表里没有条目
     if raw.is_null() && query == super::tears::SPELL {
         if let Some(text) = super::tears::text(table, &|t, q| unsafe { original(t, q) }) {
@@ -554,6 +557,9 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     }
     // 余烬物品的名字与说明按当前余烬数据重写（文本包里是生成时的旧数值）
     if let Some(text) = super::ember_notice::item_text_hook(query, raw) {
+        return text;
+    }
+    if let Some(text) = super::title_info::text_hook(query, raw) {
         return text;
     }
     let id = query as u32;

@@ -129,6 +129,10 @@ impl Room {
     }
     fn map_backed(&self)->bool {self.hub||self.kind==NodeKind::Camp||!conditional_services(self.block,self.kind).is_empty()}
     pub fn dialog_active(&self)->bool {self.talks.iter().any(|t|t.active())}
+    pub fn pickup_ready(&self)->bool {
+        self.view.completed&&!self.view.loading&&!self.dialog_active()&&!self.handles.is_empty()
+            &&self.settled.is_some_and(|at|at.elapsed()>=SPAWN_SETTLE)
+    }
     pub fn suspend_dialogues(&mut self)->Result<(),String> {
         for talk in &mut self.talks {talk.suspend()?;}
         Ok(())
@@ -158,7 +162,7 @@ impl Room {
         let progress=&run.regional_event;
         self.patches_angry|=progress.patches_angry;self.patches_dead|=progress.patches_dead;
         let draw=run.event_draw(self.node);
-        let custom_panel=matches!(draw,erdtree_tower::events::Draw::EmberFurnace|erdtree_tower::events::Draw::SpiritFurnace|erdtree_tower::events::Draw::FrenzyAltar|erdtree_tower::events::Draw::Survival);
+        let custom_panel=matches!(draw,erdtree_tower::events::Draw::EmberFurnace|erdtree_tower::events::Draw::SpiritFurnace|erdtree_tower::events::Draw::FrenzyAltar|erdtree_tower::events::Draw::Survival|erdtree_tower::events::Draw::Naidan);
         self.event_hostless=progress.mausoleum.is_none()&&!progress.trial&&progress.stormveil.is_none()&&!progress.descent&&!progress.recovery
             &&!progress.scarabs&&!progress.locked&&draw!=erdtree_tower::events::Draw::Dance&&!custom_panel&&run.gamble(self.node).filter(|_|solo).is_none()&&!run.altar(self.node);
         // 死亡重试回到已结束的事件：引导者不再提供任何选项
@@ -506,8 +510,9 @@ impl Room {
                     self.merchant_hit_logged=true;
                 }
             }else if !patches{
-                chr.chr_ctrl.flags.set_disable_player_collision(true);
-                chr.chr_ctrl.flags.set_disable_character_capsule_collision(true);
+                let hidden=self.kind==NodeKind::Event&&index==0&&super::dance_ui::active();
+                chr.chr_ctrl.flags.set_disable_player_collision(hidden);
+                chr.chr_ctrl.flags.set_disable_character_capsule_collision(hidden);
             }
         }
         self.view.loading = self.handles.len() < specs.len();

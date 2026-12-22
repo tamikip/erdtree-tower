@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+ <ItemGroup>
+  <Reference Include="$(SFROOT)/SoulsFormats.dll"/>
+  <Reference Include="$(SFROOT)/BouncyCastle.Cryptography.dll"/>
+  <Reference Include="$(SFROOT)/ZstdNet.dll"/>
+  <Compile Include="../../scene-builder/WeaponBgAssets.cs"/>
+ </ItemGroup>
+</Project>

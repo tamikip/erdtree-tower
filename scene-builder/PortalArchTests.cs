@@ -15,11 +15,11 @@ static class PortalArchTests {
         PortalReveal.AddRegion(map,portal);
         var copy=MSBE.Read(map.Write());
         var carrier=copy.Parts.Assets.Single(a=>a.EntityID==portal);
-        if(carrier.ModelName!="AEG099_001")throw new Exception("Expected native fog carrier at the original interaction entity");
+        if(carrier.ModelName!="AEG099_991")throw new Exception("Expected collisionless carrier at the original interaction entity");
         var ring=copy.Parts.Assets.Single(a=>a.EntityID==portal+2101);
         var rune=copy.Parts.Assets.Single(a=>a.EntityID==portal+2102);
         if(rune.Position!=carrier.Position+new Vector3(0,1.15f,0)||rune.Scale!=new Vector3(1.3f)||rune.ModelName!="AEG099_991")throw new Exception("Rune must be enlarged and lowered into the doorway");
-        if(ring.Rotation.X!=90||ring.Rotation.Y!=carrier.Rotation.Y||ring.ModelName!="AEG099_001")throw new Exception("Inner flow must be upright in the doorway plane");
+        if(ring.Rotation.X!=90||ring.Rotation.Y!=carrier.Rotation.Y||ring.ModelName!="AEG099_991")throw new Exception("Inner flow must be upright in the doorway plane");
         if(copy.Regions.SFX.Any(r=>r.EntityID==PortalReveal.RingRegion(portal)))throw new Exception("Obsolete upright ground-ring effect remains");
         var arch=copy.Parts.Assets.Single(a=>a.EntityID==PortalReveal.ArchEntity(portal));
         if(arch.ModelName!=PortalReveal.ArchModel||arch.Position!=carrier.Position||arch.Rotation!=carrier.Rotation||arch.Scale!=PortalReveal.DoorScale)

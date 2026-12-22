@@ -9,6 +9,16 @@ struct Aim {owner:u64,direction:[f32;3],updated:Instant}
 static AIM:Mutex<Option<Aim>>=Mutex::new(None);
 static ORIGINAL:AtomicUsize=AtomicUsize::new(0);
 static POINT_TARGET:AtomicUsize=AtomicUsize::new(0);
+pub(crate) fn trial_point(data: &mut [u8; 0x110], end: [f32; 3]) {
+    let address = POINT_TARGET.load(Ordering::Acquire);
+    if address == 0 {
+        return;
+    }
+    let point = [end[0], end[1], end[2], 1.];
+    let target: PointTarget = unsafe { std::mem::transmute(address) };
+    unsafe { target(data.as_mut_ptr().add(0xb0), &point) };
+}
+
 #[repr(C,align(16))]
 #[derive(Clone)]
 struct SpawnData([u8;0x110]);
@@ -60,6 +70,7 @@ unsafe extern "C" fn spawn(manager:*mut c_void,out:*mut i32,data:*const SpawnDat
     if !data.is_null() {
         let mut local=unsafe {(*data).clone()};
         if super::deadeye::rewrite_spawn(&mut local.0) {return unsafe {original(manager,out,&local,error)};}
+        if super::charms::aim(&mut local.0){return unsafe {original(manager,out,&local,error)};}
     }
     let aim=AIM.try_lock().ok().and_then(|s|*s).filter(|a|a.updated.elapsed()<Duration::from_millis(100));
     if let Some(aim)=aim.filter(|_|!data.is_null()&&!super::input::CAPTURE.load(Ordering::Relaxed)) {

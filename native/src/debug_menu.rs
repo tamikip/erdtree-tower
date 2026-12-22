@@ -360,6 +360,7 @@ impl Menu {
         if !keep {close();}
     }
     fn overview(&self,ui:&Ui,view:&crate::runtime::View,run:&Run) {
+        if !solo(){crate::charms::menu(ui);}
         ui.text_wrapped(crate::i18n::t(&view.status));
         ui.separator();
         ui.text_colored(GOLD,"旅程");
@@ -418,7 +419,7 @@ impl Menu {
         let width=ui.content_region_avail()[0];
         let columns=if width>=ui.current_font_size()*19.0 {2}else{1};
         let cell=width/columns as f32-ui.current_font_size()*0.5;
-        for (i,(label,draw)) in [("余烬熔炉",Draw::EmberFurnace),("骨灰融合炉",Draw::SpiritFurnace),("癫火祭坛",Draw::FrenzyAltar),("大混战 · 30 秒",Draw::Survival),("舞会",Draw::Dance),("试炼岔路 · 隐形桥",Draw::Trial),("恢复泉水",Draw::Spring),("骰子赌徒",Draw::Dice),("盲盒商人",Draw::Mystery),("词条重铸",Draw::Reforge),("重练炉",Draw::Furnace),("粪金龟",Draw::Scarabs),("灵庙引路人",Draw::Mausoleum),("多宝箱",Draw::Chests),("祭坛",Draw::Altar)].into_iter().enumerate() {
+        for (i,(label,draw)) in [("奶蛋 · 泰拉事件",Draw::Naidan),("余烬熔炉",Draw::EmberFurnace),("骨灰融合炉",Draw::SpiritFurnace),("癫火祭坛",Draw::FrenzyAltar),("大混战 · 30 秒",Draw::Survival),("舞会",Draw::Dance),("试炼岔路 · 隐形桥",Draw::Trial),("恢复泉水",Draw::Spring),("骰子赌徒",Draw::Dice),("盲盒商人",Draw::Mystery),("词条重铸",Draw::Reforge),("重练炉",Draw::Furnace),("粪金龟",Draw::Scarabs),("灵庙引路人",Draw::Mausoleum),("多宝箱",Draw::Chests),("祭坛",Draw::Altar)].into_iter().enumerate() {
             if i%columns!=0 {ui.same_line();}
             if ui.button_with_size(crate::i18n::t(label),[cell,ui.current_font_size()*1.9]) {send(Command::EventTest(draw));}
         }
@@ -506,6 +507,9 @@ impl Menu {
             if act>1 {ui.same_line();}
             if ui.button(format!("第 {act} 幕起点")) {send(Command::Act(act));}
         }
+        ui.same_line();
+        let p_label=if crate::possess::active(){"解除熔炉骑士附身 [N]"}else{"附身熔炉骑士测试 [N]"};
+        if ui.button(p_label) {crate::possess::request_toggle();}
         ui.separator();
         let mut free=free_route();
         if ui.checkbox("路线图可选任意房间",&mut free) {FREE_ROUTE.store(free,Ordering::Relaxed);}
@@ -544,6 +548,15 @@ impl Menu {
                 for e in crate::enemies::ERTE.iter() {
                     if (self.enemy_act!=0 && self.enemy_act!=e.act as usize) || !crate::enemies::erte_matches(e,&filter) {continue;}
                     if ui.selectable(format!("c{}  {}  ·  {}##erte-{}",e.model,crate::i18n::t(e.name),e.npc,e.model)) {clear_roster();set_roster(vec![*e]);}
+                }
+                ui.separator();
+                ui.text_colored(GOLD,crate::i18n::t("褪色者 NPC · 原版与 DLC（每次生成一只）"));
+                for t in crate::tarnished_foes::TARNISHED.iter() {
+                    if self.enemy_act!=0 && self.enemy_act!=t.act as usize {continue;}
+                    let tag=if t.dlc {"DLC"}else{"原版"};
+                    let role=if matches!(t.kind,erdtree_tower::NodeKind::Boss) {"Boss"}else{"精英"};
+                    if !filter.is_empty() && !crate::i18n::matches(t.name,&filter) && !t.npc.to_string().contains(&filter) && !tag.to_ascii_lowercase().contains(&filter.to_ascii_lowercase()) {continue;}
+                    if ui.selectable(format!("[{tag}·第{}幕·{role}]  {}##tarnished-{}",t.act,crate::i18n::t(t.name),t.npc)) {clear_roster();set_roster(vec![t.to_enemy()]);}
                 }
                 if self.enemy_tier==5 {return;}
             }
@@ -611,6 +624,12 @@ impl Menu {
         }
     }
     fn items(&mut self,ui:&Ui) {
+        ui.text("泰拉瑞亚 · 试用武器");
+        for (id,label) in [7990000,7980000,7970000].into_iter().zip("领取泰拉刃|领取星怒|领取波涌之刃".split("|")) {
+            if ui.button(label) {send(Command::Item(id));}
+        }
+        ui.separator();
+        crate::charms::menu(ui);
         if self.weapon.draw(ui) {return;}
         ui.set_next_item_width(-1.0);
         ui.input_text("##item-query",&mut self.item_query).hint("搜索名称、拼音、首字母或说明").build();ime_here(ui);

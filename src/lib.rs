@@ -817,7 +817,7 @@ impl Run {
             boss_test: None,
             mausoleum_test: None,
             event_test: None,
-            event_rules: 8,
+            event_rules: 9,
             act:1,
             seed,
             initial_seed: Some(seed),
@@ -1407,6 +1407,11 @@ impl Run {
         let old_rewards=if let Phase::Reward{id,offers}=&run.phase {
             let mut previous=run.offers(*id);
             if let Some(ember)=embers::before_stride_removal(&run,*id) {if let Some(last)=previous.last_mut(){*last=Reward::Ember(ember);}}
+            if previous!=*offers && run.class==Class::Samurai {
+                if let (Some(ember),Some(last))=(embers::before_bow_removal(&run,*id),previous.last_mut()) {
+                    *last=Reward::Ember(ember);
+                }
+            }
             (previous==*offers).then_some(*id)
         }else{None};
         run.embers.retain(|ember|!ember.retired());
@@ -1469,7 +1474,7 @@ impl Run {
             || !self.valid_start_talisman()
             || self.weapon_preference.is_some_and(|p|!p.valid())
             || !weapon_training::valid_preferences(&self.weapon_preferences)
-            || self.event_rules>8
+            || self.event_rules>9
             || self.frenzy_flask_cut>8
             || (!self.ember_rewards&&!self.embers.is_empty())
             || self.embers.iter().enumerate().any(|(i,e)|self.embers[..i].contains(e))
@@ -1498,9 +1503,9 @@ impl Run {
         for (i,id) in self.delivered_talismans.iter().enumerate() {
             if *id==0 || *id>999999 || self.delivered_talismans[..i].contains(id) {return fail();}
         }
-        if self.claimed_items.len()>rewards::CATALOG.len()+affixes::CATALOG.len() {return fail();}
+        if self.claimed_items.len()>rewards::CATALOG.len()+affixes::CATALOG.len()+21 {return fail();}
         for (i,id) in self.claimed_items.iter().enumerate() {
-            if !(rewards::lookup(*id).is_some_and(|item|item.kind.allowed(self.class)||elite::LEGENDARY.contains(&affixes::base(*id)))||rewards::RETIRED_SPELLS.contains(id))||self.claimed_items[..i].contains(id) {return fail();}
+            if !(rewards::lookup(*id).is_some_and(|item|item.kind.allowed(self.class)||elite::LEGENDARY.contains(&affixes::base(*id)))||rewards::RETIRED_SPELLS.contains(id)||new_events::is_naidan_item(*id))||self.claimed_items[..i].contains(id) {return fail();}
         }
         let mut route = self.start_nodes();
         for id in &self.visited {

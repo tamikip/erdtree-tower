@@ -29,6 +29,7 @@ pub fn ember_furnace_offers(
         .filter(|&e| {
             e != Ember::Stride
                 && !excluded.contains(&e)
+                && !e.excluded_for_shadowblade(run.class)
                 && e.fits_build(spirits, casting, class)
         })
         .collect();
@@ -389,6 +390,66 @@ impl Run {
         *self = next;
         Ok(reward)
     }
+
+    pub fn resolve_naidan(&mut self, bonus_runes: u32, claimed_item: Option<u32>) -> RuleResult<()> {
+        let id = self.active_node(NodeKind::Event)?;
+        if self.event_draw(id) != Draw::Naidan || self.regional_event.settled {
+            return Err("当前不是可用的奶蛋事件".into());
+        }
+        if self.regional_event.opened != 0 {
+            return Err("已经从奶蛋这里领取过礼物".into());
+        }
+        let mut next = self.clone();
+        if bonus_runes > 0 {
+            next.gold = next.gold.checked_add(bonus_runes).ok_or("卢恩数量超限")?;
+        }
+        if let Some(item) = claimed_item
+            && !next.claimed_items.contains(&item)
+        {
+            next.claimed_items.push(item);
+        }
+        next.regional_event.opened = 3;
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+}
+
+// ── 5. 奶蛋（泰拉瑞亚奇遇） ──
+pub const NAIDAN_RUNES: u32 = 4000;
+pub const NAIDAN_WEAPONS: [u32; 12] = [
+    7990000, 7980000, 7970000, 1990000, 19990000, 16990000,
+    3990000, 3980000, 2990000, 20990000, 2970000, 2960000,
+];
+pub const NAIDAN_CHARMS: [u32; 9] = [
+    977100, 977101, 977102, 977103, 977104, 977105, 977106, 977107, 977108,
+];
+
+pub fn is_naidan_item(id: u32) -> bool {
+    NAIDAN_WEAPONS.contains(&id)
+        || (id >> 28 == 2 && NAIDAN_CHARMS.contains(&(id & 0x0fff_ffff)))
+}
+
+pub fn naidan_weapon(run: &Run, node: usize, owned_bases: &[u32]) -> u32 {
+    let salt = run.reward_seed() ^ (node as u64).wrapping_mul(7919) ^ 0x4a1d_a101;
+    let unowned: Vec<u32> = NAIDAN_WEAPONS
+        .iter()
+        .copied()
+        .filter(|w| !owned_bases.contains(w))
+        .collect();
+    let pool = if unowned.is_empty() { &NAIDAN_WEAPONS[..] } else { &unowned[..] };
+    pool[(crate::mix(salt) as usize) % pool.len()]
+}
+
+pub fn naidan_charm(run: &Run, node: usize, owned_charms: &[u32]) -> u32 {
+    let salt = run.reward_seed() ^ (node as u64).wrapping_mul(7919) ^ 0x4a1d_a102;
+    let unowned: Vec<u32> = NAIDAN_CHARMS
+        .iter()
+        .copied()
+        .filter(|c| !owned_charms.contains(c))
+        .collect();
+    let pool = if unowned.is_empty() { &NAIDAN_CHARMS[..] } else { &unowned[..] };
+    pool[(crate::mix(salt) as usize) % pool.len()]
 }
 
 #[cfg(test)]

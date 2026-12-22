@@ -511,6 +511,137 @@ pub fn deathflame_hit(hit:&super::damage::Hit,max:i32,damage:i32)->i32 {
     if boosted!=damage&&hit.attacker.is_some()&&DEATHFLAME.try_lock().is_ok_and(|s|s.0==hit.attacker&&s.1.contains(&hit.target)) {boosted}else{damage}
 }
 
+/// 万法交汇（Ember::Convergence）运行时状态：
+/// - 追踪每个敌人身上的 4 种属性印记（魔/火/雷/圣，各持续 10 秒）
+/// - 同一目标集齐 >=2 种属性印记时触发「交汇爆裂」（冷却 3 秒）：本次伤害 +45%、回复 15% 最大专注、6 秒高速咏唱 + 属性伤害 +20%
+const RADAGON_ICON_SPEFFECT:i32=311700;
+
+#[derive(Default)]
+struct ConvergenceState {
+    player:Option<FieldInsHandle>,
+    foes:Vec<FieldInsHandle>,
+    marks:std::collections::HashMap<FieldInsHandle,[Option<Instant>;4]>,
+    cooldown_until:Option<Instant>,
+    buff_until:Option<Instant>,
+    pending_fp_restores:u32,
+    fp_regen_accum:f32,
+    last_sync:Option<Instant>,
+    applied_fast_cast:bool,
+}
+
+impl ConvergenceState {
+    fn on_hit(&mut self,attacker:Option<FieldInsHandle>,target:FieldInsHandle,power:[f32;5],percent:[f32;5],damage:i32,now:Instant)->i32 {
+        if damage<=0||attacker.is_none()||attacker!=self.player||!self.foes.contains(&target) {return damage;}
+        // Channels 1..=4: magic, fire, lightning, holy
+        let mut mask=0u8;
+        for i in 0..4usize {
+            if power[i+1]>0.0||percent[i+1]>0.0 {mask|=1<<i;}
+        }
+        if mask==0 {return damage;}
+
+        let mut out=damage;
+        // 6s convergence buff: +20% elemental damage
+        if self.buff_until.is_some_and(|until|now<until) {
+            out=((i64::from(out)*(100+i64::from(embers::CONVERGENCE_BUFF_DAMAGE_PERCENT))+50)/100) as i32;
+        }
+
+        let mark_ttl=Duration::from_secs(embers::CONVERGENCE_MARK_SECONDS);
+        let entry=self.marks.entry(target).or_insert([None;4]);
+        for i in 0..4usize {
+            if let Some(at)=entry[i] {
+                if now.saturating_duration_since(at)>=mark_ttl {entry[i]=None;}
+            }
+            if (mask&(1<<i))!=0 {entry[i]=Some(now);}
+        }
+
+        let distinct=entry.iter().filter(|m|m.is_some()).count();
+        let ready=self.cooldown_until.is_none_or(|cd|now>=cd);
+        if distinct>=2&&ready {
+            *entry=[None;4];
+            self.cooldown_until=Some(now+Duration::from_secs(embers::CONVERGENCE_COOLDOWN_SECONDS));
+            self.buff_until=Some(now+Duration::from_secs(embers::CONVERGENCE_BUFF_SECONDS));
+            self.pending_fp_restores=self.pending_fp_restores.saturating_add(1);
+            out=((i64::from(out)*(100+i64::from(embers::CONVERGENCE_DETONATE_BONUS_PERCENT))+50)/100) as i32;
+        }
+        out.max(damage)
+    }
+}
+
+static CONVERGENCE:std::sync::Mutex<Option<ConvergenceState>>=std::sync::Mutex::new(None);
+
+pub fn convergence_hit(hit:&super::damage::Hit,damage:i32)->i32 {
+    if let Ok(mut guard)=CONVERGENCE.try_lock() {
+        if let Some(st)=guard.as_mut() {
+            return st.on_hit(hit.attacker,hit.target,hit.power,hit.percent,damage,Instant::now());
+        }
+    }
+    damage
+}
+
+fn sync_convergence(chr:&mut ChrIns,held:bool,fight:&Fight,present:&[i32]) {
+    let alive=chr.modules.data.hp>0;
+    let active=held&&alive;
+    super::damage::CONVERGENCE_ACTIVE.store(active&&!fight.foes.is_empty(),Ordering::Release);
+
+    let Ok(mut guard)=CONVERGENCE.lock() else {return;};
+    if !held {
+        if let Some(st)=guard.as_mut() {
+            if st.applied_fast_cast&&present.contains(&RADAGON_ICON_SPEFFECT) {
+                chr.remove_speffect(RADAGON_ICON_SPEFFECT);
+            }
+        }
+        *guard=None;
+        return;
+    }
+
+    let st=guard.get_or_insert_with(ConvergenceState::default);
+    let now=Instant::now();
+    st.player=active.then_some(chr.field_ins_handle);
+    st.foes.clear();
+    if active {
+        st.foes.extend(fight.foes.iter().filter(|f|f.alive).map(|f|f.handle));
+        st.marks.retain(|h,_|st.foes.contains(h));
+    } else {
+        st.marks.clear();
+    }
+
+    // 1. Passive FP regen: 3 FP/sec while alive
+    let dt=st.last_sync.map_or(0.0,|prev|now.saturating_duration_since(prev).as_secs_f32().clamp(0.0,0.5));
+    st.last_sync=Some(now);
+    if active&&chr.modules.data.max_fp>0 {
+        st.fp_regen_accum+=embers::CONVERGENCE_FP_PER_SEC*dt;
+        let whole=st.fp_regen_accum.floor() as i32;
+        if whole>0 {
+            st.fp_regen_accum-=whole as f32;
+            chr.modules.data.fp=(chr.modules.data.fp+whole).min(chr.modules.data.max_fp);
+        }
+        // 2. Consume pending detonation 15% max FP restores
+        if st.pending_fp_restores>0 {
+            let n=st.pending_fp_restores;
+            st.pending_fp_restores=0;
+            let restore=((i64::from(chr.modules.data.max_fp)*i64::from(embers::CONVERGENCE_FP_RESTORE_PERCENT)*i64::from(n))/100).max(1) as i32;
+            chr.modules.data.fp=(chr.modules.data.fp+restore).min(chr.modules.data.max_fp);
+        }
+    } else {
+        st.fp_regen_accum=0.0;
+        st.pending_fp_restores=0;
+    }
+
+    // 3. 6s fast casting (Radagon Icon SpEffect 311700), never stripping player's own equipped talisman
+    let buff_on=active&&st.buff_until.is_some_and(|until|now<until);
+    if buff_on {
+        if !present.contains(&RADAGON_ICON_SPEFFECT) {
+            chr.apply_speffect(RADAGON_ICON_SPEFFECT,false);
+            st.applied_fast_cast=true;
+        }
+    } else if st.applied_fast_cast {
+        if present.contains(&RADAGON_ICON_SPEFFECT) {
+            chr.remove_speffect(RADAGON_ICON_SPEFFECT);
+        }
+        st.applied_fast_cast=false;
+    }
+}
+
 pub fn sync(chr:&mut ChrIns,run:Option<&Run>,fight:&Fight,spirit_alive:bool,spirit_link:bool,greatshield_guard:bool) {
     let mut want=Vec::new();
     let embers=held(run);
@@ -540,10 +671,11 @@ pub fn sync(chr:&mut ChrIns,run:Option<&Run>,fight:&Fight,spirit_alive:bool,spir
         if embers.contains(&Ember::Meditation) {want.push(MEDITATION);}
     }
     if fight.full_moon {want.push(FULL_MOON);}
-    if resonance_active(&embers,spirit_alive) {want.push(SPIRIT_RESONANCE);}
+    if resonance_active(&embers,spirit_alive||super::charms::prism::active()) {want.push(SPIRIT_RESONANCE);}
     if embers.contains(&Ember::SpiritLink)&&spirit_link {want.push(SPIRIT_LINK);}
     if fight.frenzy>0 {want.push(frenzy_effect(fight.frenzy));}
     let present:Vec<_>=chr.special_effect.entries().map(|e|e.param_id).collect();
+    sync_convergence(chr,embers.contains(&Ember::Convergence),fight,&present);
     let stacks=run.map(|r|r.ember_stacks).unwrap_or_default();
     let mut attack_budget=SAFE_ATTACK_RATE_CAP;
     let mut hp_budget=SAFE_HP_RATE_CAP;
@@ -727,6 +859,8 @@ impl Fight {
         let drank=matches!((self.flasks,flasks),(Some(before),Some(after)) if after<before);self.flasks=flasks;
         let mut events=Events::default();
         if !held.contains(&Ember::Capture) {super::capture::deactivate();}
+        super::charms::tick(world,key,foes,party);
+        super::charms::prism::combat(world,foes,held,keeper);
         if held.is_empty()&&!track_kills {return events;}
         let has=|e:Ember|held.contains(&e);
         let now=Instant::now();
@@ -935,7 +1069,7 @@ impl Fight {
             }
             dealt+=i64::from(lost);
             if died {
-                let by_spirit=killed_by_spirit(attacker.is_empty(),spirit_handles.contains(&attacker),nearest_bullet,pos,&spirit_at,&non_spirit_at);
+                let by_spirit=super::charms::prism::take_kill(handle)||killed_by_spirit(attacker.is_empty(),spirit_handles.contains(&attacker),nearest_bullet,pos,&spirit_at,&non_spirit_at);
                 deaths.push((index,by_spirit));
             } else if hit {hits.push((index,drop));}
         }
@@ -1037,7 +1171,7 @@ impl Fight {
             }
         }
         // 众灵的盛宴、孤王的契约、替身的分担：都作用在本机召唤物上
-        let lone_king=has(Ember::SpiritCommand)&&super::spirits::local_living_group_count(world)==1;
+        let lone_king=has(Ember::SpiritCommand)&&!super::charms::prism::active()&&super::spirits::local_living_group_count(world)==1;
         if !local_spirits.is_empty()&&(spirit_loss>0||has(Ember::SpiritCommand)||has(Ember::SpiritFeast)&&!deaths.is_empty()) {
             let feast_heal=if has(Ember::SpiritFeast) {deaths.len() as i64}else{0};
             let mut order:Vec<_>=local_spirits.iter().copied().collect();
@@ -1586,5 +1720,30 @@ mod tests {
         assert!((r1.hp*r2.hp*r3.hp-SAFE_HP_RATE_CAP).abs()<1e-4);
         assert_eq!(r3.attack,1.0);
         assert_eq!(r3.hp,1.0);
+    }
+    #[test]
+    fn convergence_detonates_on_two_elements_with_cooldown_and_buff() {
+        use eldenring::cs::{FieldInsSelector,BlockId};
+        let h=|n:u32|FieldInsHandle{selector:FieldInsSelector(0x17200000+n),block_id:BlockId::from(-1)};
+        let mut st=ConvergenceState::default();
+        let player=h(1);
+        let foe=h(2);
+        st.player=Some(player);
+        st.foes=vec![foe];
+        let t0=Instant::now();
+        // Pure physical hit does not mark or boost
+        assert_eq!(st.on_hit(Some(player),foe,[100.0,0.0,0.0,0.0,0.0],[0.0;5],100,t0),100);
+        // Magic hit applies mark #1 (no detonation yet)
+        assert_eq!(st.on_hit(Some(player),foe,[0.0,100.0,0.0,0.0,0.0],[0.0;5],100,t0),100);
+        assert_eq!(st.pending_fp_restores,0);
+        // Fire hit applies mark #2 -> detonates (+45%), queues 15% FP restore, activates 6s +20% buff
+        assert_eq!(st.on_hit(Some(player),foe,[0.0,0.0,100.0,0.0,0.0],[0.0;5],100,t0+Duration::from_secs(1)),145);
+        assert_eq!(st.pending_fp_restores,1);
+        // Within 3s cooldown & 6s buff: lightning + holy hit gets +20% buff but does not re-detonate yet
+        assert_eq!(st.on_hit(Some(player),foe,[0.0,0.0,0.0,50.0,50.0],[0.0;5],100,t0+Duration::from_secs(2)),120);
+        assert_eq!(st.pending_fp_restores,1);
+        // After 3s cooldown (still inside 6s buff): 2nd element triggers detonation ON TOP of +20% buff (120 * 1.45 = 174)
+        assert_eq!(st.on_hit(Some(player),foe,[0.0,100.0,0.0,0.0,0.0],[0.0;5],100,t0+Duration::from_secs(5)),174);
+        assert_eq!(st.pending_fp_restores,2);
     }
 }
