@@ -2,8 +2,9 @@ using SoulsFormats;
 using SoulsFormats.Cryptography;
 using System.Text;
 
-if(args.Length!=7)throw new ArgumentException("Pools <pack> <source pack> <base assets> <donor> <defs> <output assets> <build|check|supplies|switch>");
+if(args.Length!=7)throw new ArgumentException("Pools <pack> <source pack> <base assets> <donor> <defs> <output assets> <build|check|supplies|switch|motions>");
 if(args[6]=="switch"){ChallengeSwitch.Build(Path.Combine(args[1],"scene-assets"),args[4],args[5],args[0]=="erte-convergence-shs");return;}
+if(args[6]=="motions"){Motions.Build(Path.Combine(args[1],"scene-assets"),args[2],args[4],args[5]);return;}
 var ctx=new Pools(args[0],args[1],args[2],args[3],args[4],args[5]);
 if(args[6]=="supplies"){ctx.BuildSupplies(args[3]);return;}
 if(args[6]=="check"){ctx.Verify();return;}
@@ -19,7 +20,7 @@ sealed class Tables(string dir,string defs)
     public Table Get(string key,HashSet<int> keys=null)
     {
         if(open.TryGetValue(key,out var t))return t;
-        string xml=key switch{"AtkParam_Npc"=>"AtkParam","SpEffectParam"=>"SpEffect","Bullet"=>"BulletParam",_=>key};
+        string xml=key switch{"AtkParam_Npc"=>"AtkParam","SpEffectParam"=>"SpEffect","Bullet"=>"BulletParam","Magic"=>"MagicParam",_=>key};
         var p=PARAM.Read(Entry(key).Bytes);
         if(keys!=null)p.Rows.RemoveAll(r=>!keys.Contains(r.ID));
         p.ApplyParamdef(PARAMDEF.XmlDeserialize(Path.Combine(defs,xml+".xml")));

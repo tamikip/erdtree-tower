@@ -30,7 +30,7 @@ sealed partial class Pools
             .Where(l=>!l.StartsWith('#')).Select(Encounter.Parse).Where(x=>pack.Split('-').Contains(x.Pack)).ToList();
         int index=Read(baseline,"boss-pool.txt").Length;
         int slot=Read(baseline,"party-pool-slots.tsv").Length;
-        Require(index==172&&slot==540,"Expected tower 6346d07");
+        Require(index==172&&slot==540,"Unexpected tower enemy tables");
         var reserved=Read(baseline,"enemy-pools.txt").Select(l=>int.Parse(l.Split('|')[2]))
             .Concat(Read(baseline,"boss-pool.txt").Select(l=>int.Parse(l.Split('|')[3]))).ToHashSet();
         foreach(var x in list){

@@ -92,7 +92,10 @@ try {
             if((Get-FileHash -LiteralPath $dll).Hash -ne $row.sha256){throw 'Candidate hash mismatch'}
             $bytes=[Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($dll))
             $row.build=[regex]::Match($bytes,'SESSION_START build=([a-f0-9]{16}) protocol=').Groups[1].Value
-            if(!$row.build -or !$bytes.Contains('PRACTICE ')){throw 'Wrong runtime flavor'}
+            # Main has its own training ground (PRACTICE); older snapshots only get one from legacy/training-opt.patch (TRAINING).
+            $practice=Test-Path -LiteralPath "$source/native/src/training.rs" -PathType Leaf
+            if(!$row.build -or $bytes.Contains('PRACTICE ') -ne $practice -or
+               $bytes.Contains('TRAINING ') -ne (!$practice -and $pack -eq 'erte-convergence-shs')){throw 'Wrong runtime flavor'}
             foreach($file in 'changes.tsv','scene-assets/reward-catalog.txt','scene-assets/boss-pool.txt'){
                 if($pack -eq 'base' -and $file -eq 'changes.tsv'){continue}
                 $expected=[Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$reference/$file"))

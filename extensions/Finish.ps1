@@ -26,6 +26,11 @@ dotnet "$PSScriptRoot/pools/bin/Release/net10.0/Pools.dll" $Pack $stage "$Main/s
 if($LASTEXITCODE){throw 'Challenge switch generation failed'}
 robocopy $switchOut "$stage/scene-assets" /E /IS /IT /MOV /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
 if($LASTEXITCODE -ge 8){throw 'Copying challenge switch failed'}
+$motions="$stage/.motions"
+dotnet "$PSScriptRoot/pools/bin/Release/net10.0/Pools.dll" $Pack $stage "$Main/scene-assets" - $Defs $motions motions
+if($LASTEXITCODE){throw 'Cast motion check failed'}
+robocopy $motions "$stage/scene-assets" /E /IS /IT /MOV /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+if($LASTEXITCODE -ge 8){throw 'Copying the reward catalog failed'}
 & "$PSScriptRoot/InstallGoals.ps1" -Stage $stage -Pack $Pack
 & "$PSScriptRoot/BuildNative.ps1" $stage $Main $Pack
 Copy-Item -LiteralPath "$target/release/erdtree_tower_preview.dll" -Destination "$stage/erdtree_tower_preview_v146.dll"

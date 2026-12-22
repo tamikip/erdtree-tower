@@ -1,5 +1,5 @@
 diff --git a/native/src/instance_description.rs b/native/src/instance_description.rs
-index 3fba66d..172f692 100644
+index 1b78a3c..e622cfc 100644
 --- a/native/src/instance_description.rs
 +++ b/native/src/instance_description.rs
 @@ -530,2 +530,25 @@ fn legacy_defense(raw: *const u16, id: u32) -> *const u16 {
@@ -28,7 +28,7 @@ index 3fba66d..172f692 100644
 +    format!("{extra}\n\n{text}")
 +}
  unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
-@@ -580,2 +603,20 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
+@@ -588,2 +611,20 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
      }
 +    if erdtree_tower::talisman_passives::is_jewel(0x20000000|id) {
 +        let Some(sample)=(unsafe {fmg_string(original(table,1_100_003))}) else{return raw};
@@ -49,7 +49,7 @@ index 3fba66d..172f692 100644
 +        return cache.entry(key).or_insert_with(||value.encode_utf16().chain([0]).collect()).as_ptr();
 +    }
      let is_weapon = erdtree_tower::weapon_rolls::slot_count(id / 10000 * 10000).is_some();
-@@ -750,2 +791,16 @@ mod tests {
+@@ -758,2 +799,16 @@ mod tests {
  
 +    #[test]
 +    fn jewel_text_preserves_intrinsics_and_never_tags_other_tables() {
@@ -67,7 +67,7 @@ index 3fba66d..172f692 100644
 +    }
      #[test]
 diff --git a/native/src/native_shop.rs b/native/src/native_shop.rs
-index 7e95a47..c9b19c1 100644
+index 391b51d..0a483a8 100644
 --- a/native/src/native_shop.rs
 +++ b/native/src/native_shop.rs
 @@ -325,3 +325,6 @@ fn randomized_talismans_reach_the_shop_with_matching_quality_prices() {
@@ -96,18 +96,18 @@ index 7e95a47..c9b19c1 100644
 +}
  fn is_spell(item:&Stock)->bool {
 diff --git a/native/src/reward_ui.rs b/native/src/reward_ui.rs
-index 26d4921..78eafa3 100644
+index c33f973..cf85f65 100644
 --- a/native/src/reward_ui.rs
 +++ b/native/src/reward_ui.rs
 @@ -34,3 +34,6 @@ static RARITIES:LazyLock<HashMap<u32,u8>>=LazyLock::new(||erdtree_tower::rewards
  })).chain(include_str!("../../scene-assets/spell-affix-rarities.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-rarities.tsv").lines()).map(|line|{let(id,tier)=line.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())})).chain(std::iter::once((0x40000000|super::smith::VOUCHER,0))).collect());
--pub fn item_quality(id:u32)->u8 {erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)}
-+pub fn item_quality(id:u32)->u8 {
+-pub fn item_quality(id:u32)->u8 {if super::terra_legendary::legendary(id){return 3;}erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)}
++pub fn item_quality(id:u32)->u8 {if super::terra_legendary::legendary(id){return 3;}
 +    if erdtree_tower::talisman_passives::is_jewel(id) {return 3;}
 +    erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)
 +}
  #[test]
-@@ -250,7 +253,12 @@ impl Details {
+@@ -252,7 +255,12 @@ impl Details {
          }
 -        if id>>28==2 && let Some(v)=erdtree_tower::talisman_passives::variant(id)
 -            && v.base!=id && let Some(base)=self.get(&v.base) {
@@ -124,7 +124,7 @@ index 26d4921..78eafa3 100644
 +                d.caption=format!("{}\n\n{}",base.caption,note);
 +            }
          }
-@@ -556,2 +564,27 @@ fn offer_detail(run:&Run,node:usize,slot:usize,reward:&Reward)->Option<Detail> {
+@@ -578,2 +586,27 @@ fn offer_detail(run:&Run,node:usize,slot:usize,reward:&Reward)->Option<Detail> {
  #[test]
 +fn jewels_preview_the_exact_three_bound_lines_without_losing_intrinsic_text() {
 +    let run=Run::new_personal(21,erdtree_tower::Class::Samurai,5);
@@ -153,7 +153,7 @@ index 26d4921..78eafa3 100644
 +#[test]
  fn card_preview_matches_bound_copy_for_reward_and_contract() {
 diff --git a/src/talisman_passives.rs b/src/talisman_passives.rs
-index caccb8e..1439e75 100644
+index d089060..cf0904f 100644
 --- a/src/talisman_passives.rs
 +++ b/src/talisman_passives.rs
 @@ -11,3 +11,15 @@ static BASES:LazyLock<HashMap<u32,[u32;4]>>=LazyLock::new(||{

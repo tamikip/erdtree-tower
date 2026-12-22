@@ -1,4 +1,4 @@
-黄金树爬塔 · 拓展包转换工具　main 6346d07 实验版
+黄金树爬塔 · 拓展包转换工具　实验版
 
 启动器与切换
 关闭启动器，备份原 ErdtreeTowerLauncher.exe 和 launcher/ui，解压本包到已完整还原资源的 2.6.1 v146 启动器根目录。不会自动下载原 Mod。
@@ -18,7 +18,12 @@ https://www.bilibili.com/video/BV1CxqBBzEGF/
 剑心修罗链接为作者的 V0.4.0 正式发布视频，获取方式见视频简介。本机转换使用的 v0.5 v4 测试版与该视频版本不同。
 
 生成要求
-这是开发测试工具。普通 v146 整合包还需要额外的 main 6346d07 干净源码及其 scene-assets，转换后要在本机编译对应的爬塔 DLL。压缩包没有附带原 Mod、游戏资源、第三方插件、源码快照或依赖库。
+这是开发测试工具。普通 v146 整合包还需要额外的 main 干净源码及其 scene-assets，转换后要在本机编译对应的爬塔 DLL。压缩包没有附带原 Mod、游戏资源、第三方插件、源码快照或依赖库。
+main 源码可以用最新 main，也可以用旧快照 6346d07，能用的版本列在 extensions/main-regulations.txt。
+最新 main 带训练场、无尽第一批等新内容。第一次使用前，先在源码目录运行 python distribution/atlas_parts.py restore 还原图标图集。
+换源码时，每个单包都要移走旧目录重新转换，再重新生成组合。新旧两种单包不能合并，工具会拒绝。
+最新 main 有 66 个法术用的是爬塔自带的施法动作，而拓展包使用原 Mod 的动作和行为图，放不出来，所以这些法术不会出现在拓展包的奖励里。名单在生成目录的 scene-assets/dropped-spells.tsv。其余 67 个新法术保留。
+scene-assets/import-clashes.tsv 列出原 Mod 与爬塔编号相同、内容不同的参数行，以爬塔为准。某件原 Mod 装备效果不对时先查这里。
 需要 Windows x64、NTFS、本机已完成资源还原的 v146、与实测一致的本体 regulation.bin、PowerShell 7、.NET 10 SDK、Python 3 和支持 BC7 的 Pillow、Rust MSVC 工具链、Visual Studio C++ Build Tools 与 Windows SDK。首次编译可能需要下载依赖。建议预留 30 GB 以上空间。
 还需要 SceneBuilder 工具目录，内含 SoulsFormats.dll、BouncyCastle.Cryptography.dll、ZstdNet.dll 和对应 x64 依赖，以及 fromsoftware-rs 的 tools/param-generator/params/eldenring 参数定义目录。
 请从原作者处取得有权使用和修改的原包。仅使用可信输入，剑心会从原包复制并加载 4 个 DLL。不要分发生成目录。
@@ -32,7 +37,7 @@ https://www.bilibili.com/video/BV1CxqBBzEGF/
 6. 各包的 changes.tsv 列出本次加入奖励目录的项目。已安装全部三包时，可在启动器目录运行 pwsh -File extensions/Test.ps1 ./expansions。缓存以组合名为准，重新转换单包不会自动覆盖旧组合和存档，更新时应先备份并移走对应组合目录。
 
 命令行示例
-pwsh -File .\extensions\Convert.ps1 -Pack erte -Source "D:\ERTE SOTE" -Tower "D:\Tower" -Game "D:\ELDEN RING\Game" -Main "D:\main-6346d07" -Tools "D:\SceneBuilder" -Defs "D:\params\eldenring"
+pwsh -File .\extensions\Convert.ps1 -Pack erte -Source "D:\ERTE SOTE" -Tower "D:\Tower" -Game "D:\ELDEN RING\Game" -Main "D:\erdtree-tower" -Tools "D:\SceneBuilder" -Defs "D:\params\eldenring"
 -Pack 另可填 convergence、shs。每次运行只转换一个包。
 手动生成三包组合可运行 pwsh -File .\extensions\Combine.ps1 -Pack erte-convergence-shs
 组合还可填 erte-convergence、erte-shs 或 convergence-shs。只有在首次单包转换后或配置了工具路径时才可用。

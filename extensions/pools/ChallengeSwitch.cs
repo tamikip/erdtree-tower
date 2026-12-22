@@ -125,8 +125,8 @@ static class ChallengeSwitch
         var ready=map.Parts.Assets.Any(p=>p.EntityID==Anchor&&p.Name=="tower_start_button");
         foreach(var (source,id,name) in new[]{(45021900u,Anchor,"tower_start_button"),(45024002u,Rune,"tower_start_rune")}){
             var donor=map.Parts.Assets.Single(p=>p.EntityID==source);
-            Require(donor.ModelName==(id==Anchor?"AEG099_001":"AEG099_991"),"Unexpected carrier");
             if(ready)continue;
+            Require(donor.ModelName==(id==Anchor?"AEG099_001":"AEG099_991"),"Unexpected carrier");
             Require(!map.Parts.GetEntries().Any(p=>p.EntityID==id)&&!map.Regions.GetEntries().Any(p=>p.EntityID==id),"Occupied switch ID");
             var part=(MSBE.Part.Asset)donor.DeepCopy();
             part.EntityID=id;part.Name=name;

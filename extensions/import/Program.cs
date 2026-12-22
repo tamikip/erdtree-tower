@@ -55,6 +55,7 @@ var spells=new HashSet<int>();
 var checkedIds=new Dictionary<string,HashSet<int>>();
 var existing=File.ReadLines(dst+"/reward-details.tsv").Select(l=>int.Parse(l.Split('\t')[0])).ToHashSet();
 var parts=new HashSet<int>();
+var clashes=new List<string>();
 foreach(var name in tables.OrderBy(n=>n=="Magic"?0:1)){
  if(name=="NpcThinkParam")continue;
  var files=regs.Select(b=>FileOf(b,name)).ToArray();
@@ -75,6 +76,10 @@ foreach(var name in tables.OrderBy(n=>n=="Magic"?0:1)){
  for(int i=0;i<ep.DetectedSize;i+=4)def.Fields.Add(new PARAMDEF.Field(def,PARAMDEF.DefType.u32,$"u{i}"));
  }
  p[1].ApplyParamdef(def);p[2].ApplyParamdef(def);
+ // The tower keeps its own row when both use an ID. Items of the original mod that point there may misbehave.
+ var tower=p[2].Rows.GroupBy(r=>r.ID).ToDictionary(g=>g.Key,g=>g.First());
+ foreach(var r in p[1].Rows.Where(r=>!vanilla.Contains(r.ID)&&occupied.Contains(r.ID)))
+ if(!r.Cells.Zip(tower[r.ID].Cells).All(c=>System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(c.First.Value,c.Second.Value)))clashes.Add($"{name}\t{r.ID}\t{r.Name}");
  var ids=new HashSet<int>();
  foreach(var row in add){
  int id=row.ID;
@@ -132,6 +137,8 @@ foreach(var name in tables.OrderBy(n=>n=="Magic"?0:1)){
  files[2].Bytes=p[2].Write();checkedIds[name]=ids;
  Console.WriteLine($"{name} +{ids.Count}");
 }
+File.WriteAllLines(dst+"/import-clashes.tsv",clashes);
+Console.WriteLine($"Different rows under the same ID, tower kept: {clashes.Count}");
 RegulationDecryptor.EncryptERRegulation(dst+"/regulation.bin",regs[2]);
 var check=RegulationDecryptor.DecryptERRegulation(dst+"/regulation.bin");
 foreach(var (name,ids) in checkedIds)

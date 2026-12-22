@@ -19,12 +19,19 @@ if(!$Main){
  $cfg=Get-Content -LiteralPath "$root/build-paths.json" -Raw -Encoding utf8 | ConvertFrom-Json
  $Main=$cfg.Main;$Game=$cfg.Game;$Tools=$cfg.Tools;$Defs=$cfg.Defs
 }
-if((Get-FileHash -LiteralPath "$Main/scene-assets/regulation.bin").Hash -ne 'D14E9E8B9A1D6D6CAE35B0172F308FA162773F0E749A486C7EF5E35B018D8105'){throw 'Expected main 6346d07'}
+$known=@(Get-Content -LiteralPath "$PSScriptRoot/main-regulations.txt" | ForEach-Object {$_.Split(' ')[0]})
+$mainHash=(Get-FileHash -LiteralPath "$Main/scene-assets/regulation.bin").Hash
+if($mainHash -notin $known){throw "Unsupported main source: $Main"}
+# Packs converted before main.sha256 existed all come from 6346d07.
+function Get-PackMain($dir){
+ if(Test-Path -LiteralPath "$dir/main.sha256" -PathType Leaf){[IO.File]::ReadAllText("$dir/main.sha256").Trim()}else{$known[0]}
+}
 $packs=@('shs','erte','convergence' | Where-Object {$_ -in $Pack.Split('-')})
 $inputs=$root
 if(Test-Path -LiteralPath "$root/.merge-inputs" -PathType Container){$inputs="$root/.merge-inputs"}
 foreach($id in $packs){
  if((Get-Content -LiteralPath "$inputs/$id/pack.id" -Raw) -cne $id){throw "Incomplete pack $id"}
+ if((Get-PackMain "$inputs/$id") -ne $mainHash){throw "Pack $id was converted from another main source. Convert it again with $Main first"}
 }
 $env:SFROOT=$Tools
 $env:PATH="$Game;$Tools/x64;"+$env:PATH
@@ -33,7 +40,7 @@ try {
 $stage=$final+'.partial-'+[guid]::NewGuid().ToString('N')
 $primary=$packs[0]
 $donors=@($packs | Select-Object -Skip 1)
-if($Pack -eq 'erte-convergence-shs' -and (Test-Path -LiteralPath "$inputs/erte-shs/pack.id") -and (Get-Content -LiteralPath "$inputs/erte-shs/pack.id" -Raw) -ceq 'erte-shs'){
+if($Pack -eq 'erte-convergence-shs' -and (Test-Path -LiteralPath "$inputs/erte-shs/pack.id") -and (Get-Content -LiteralPath "$inputs/erte-shs/pack.id" -Raw) -ceq 'erte-shs' -and (Get-PackMain "$inputs/erte-shs") -eq $mainHash){
  $primary='erte-shs';$donors=@('convergence')
 }
 $base="$inputs/$primary"
@@ -42,6 +49,7 @@ Write-Output 'PACK_STEP copy'
 dotnet build "$PSScriptRoot/combine/Combine.csproj" -c Release --nologo
 if($LASTEXITCODE){throw 'Build failed'}
 New-Item -ItemType Directory -Path $stage | Out-Null
+[IO.File]::WriteAllText("$stage/main.sha256",$mainHash)
 foreach($dir in 'scene-assets','loader','dll'){
  if(!(Test-Path -LiteralPath "$base/$dir")){continue}
  robocopy "$base/$dir" "$stage/$dir" /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null

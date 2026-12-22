@@ -28,8 +28,18 @@ $final=Join-Path $Destination $Pack
 if(Test-Path -LiteralPath $final){throw "Pack exists. Move it aside with its saves first: $final"}
 if(Get-Process eldenring -ErrorAction SilentlyContinue){throw 'Exit Elden Ring before converting'}
 $hashes=@{erte='B5A365E9411F190418FC54724538C7BD15C43C96F9EC69ADCE0C26F192182B61';convergence='548BF324D608FB7B48F28B3657FCD2AD41B08B251858847D6CE89663676DD226';shs='C8A8EDAD8DA694F8D4211E1818DFB0A085B111CBE6A0E6E15E83E819B2E37CA1'}
-foreach($pair in @(@($Source,$hashes[$Pack]),@("$Main/scene-assets",'D14E9E8B9A1D6D6CAE35B0172F308FA162773F0E749A486C7EF5E35B018D8105'),@($Game,'B8CDAB84C0772F66811FDC5176A381877CA6657B37D420CC2C1562A90D63870E'))){
+foreach($pair in @(@($Source,$hashes[$Pack]),@($Game,'B8CDAB84C0772F66811FDC5176A381877CA6657B37D420CC2C1562A90D63870E'))){
  if((Get-FileHash -LiteralPath "$($pair[0])/regulation.bin").Hash -ne $pair[1]){throw "Unsupported regulation: $($pair[0])"}
+}
+$mainHash=(Get-FileHash -LiteralPath "$Main/scene-assets/regulation.bin").Hash
+if($mainHash -notin @(Get-Content -LiteralPath "$PSScriptRoot/main-regulations.txt" | ForEach-Object {$_.Split(' ')[0]})){throw "Unsupported main source: $Main"}
+if(Test-Path -LiteralPath "$Main/atlas-parts/manifest.json" -PathType Leaf){
+ foreach($atlas in (Get-Content -Raw -LiteralPath "$Main/atlas-parts/manifest.json" | ConvertFrom-Json).PSObject.Properties){
+  $file="$Main/scene-assets/$($atlas.Name)"
+  if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file).Hash -ne $atlas.Value.sha256){
+   throw "Icon atlas missing or outdated: $file. Run 'python distribution/atlas_parts.py restore' in the main source first."
+  }
+ }
 }
 function Copy-Tree($from,$to){
  robocopy $from $to /E /XJ /IS /IT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -48,6 +58,8 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 Write-Host $stage
 foreach($d in 'scene-assets','loader'){Copy-Tree "$Tower/$d" "$stage/$d"}
 Copy-Tree "$Main/scene-assets" "$stage/scene-assets"
+# A pack runs on the original mod's behavior graph and motions. Main's own set (since 15bdd90) does not match it, see pools/Motions.cs.
+Get-ChildItem -LiteralPath "$stage/scene-assets/chr" -File | Where-Object {$_.Name -match '^c0000(\.behbnd|_a[0-9]x\.anibnd)\.dcx$'} | Remove-Item
 foreach($f in 'Tower.IconCodec.dll','preview.me3'){Copy-Item -LiteralPath "$Tower/$f" -Destination $stage}
 Copy-Item -LiteralPath "$Main/Launch-Preview.ps1","$Main/distribution/Tower-Loader.ps1" -Destination $stage
 $utf=New-Object System.Text.UTF8Encoding($false)
@@ -55,6 +67,7 @@ $profile=[IO.File]::ReadAllText("$stage/preview.me3")
 if(!$profile.Contains('ER_TOWER_PREVIEW.sl2') -or !$profile.Contains("erdtree_tower_preview_v146.dll") -or !$profile.Contains("start_online = false")){throw 'Expected clean v146 preview profile'}
 [IO.File]::WriteAllText("$stage/preview.me3",$profile.Replace('ER_TOWER_PREVIEW.sl2',"ER_TOWER_$($Pack.ToUpperInvariant()).sl2"),$utf)
 [IO.File]::WriteAllText("$stage/asset-mode.txt",'full',$utf)
+[IO.File]::WriteAllText("$stage/main.sha256",$mainHash,$utf)
 $env:SFROOT=$Tools
 $env:PATH="$Game;$Tools/x64;"+$env:PATH
 if($Pack -eq 'shs'){

@@ -1,5 +1,5 @@
 diff --git a/native/src/arenas.rs b/native/src/arenas.rs
-index 4123da3..44daf01 100644
+index 7d2159b..5271bac 100644
 --- a/native/src/arenas.rs
 +++ b/native/src/arenas.rs
 @@ -42,9 +42,11 @@ pub fn for_act(act: u8) -> Arena {
@@ -81,10 +81,10 @@ index 0000000..cd05214
 +    assert!(digest(&path).is_err());
 +}
 diff --git a/native/src/damage.rs b/native/src/damage.rs
-index 889dfb4..3cd9642 100644
+index eb459a8..78dec14 100644
 --- a/native/src/damage.rs
 +++ b/native/src/damage.rs
-@@ -166,10 +166,11 @@ fn hook_site(func:usize,rva:usize,signature:&[u8])->Result<usize,String> {
+@@ -180,10 +180,11 @@ fn hook_site(func:usize,rva:usize,signature:&[u8])->Result<usize,String> {
  fn module_of(address:usize)->String {
 +    use std::ffi::c_void;
      #[link(name="kernel32")]
@@ -100,13 +100,13 @@ index 889dfb4..3cd9642 100644
 -    if unsafe {GetModuleHandleExW(0x4|0x2,address as *const u16,&mut module)}==0 {return " (not in a module)".into();}
 +    if unsafe {GetModuleHandleExW(0x4|0x2,address as *const c_void,&mut module)}==0 {return " (not in a module)".into();}
      let mut name=[0u16;260];
-@@ -177,3 +178,3 @@ fn module_of(address:usize)->String {
+@@ -191,3 +192,3 @@ fn module_of(address:usize)->String {
      let path=String::from_utf16_lossy(&name[..n.min(260)]);
 -    format!(" ({}+{:x})",path.rsplit('\\').next().unwrap_or(&path),address-module)
 +    format!(" ({}+{:x})",path.rsplit('\\').next().unwrap_or(&path),address-module as usize)
  }
 diff --git a/native/src/deadeye_lab.rs b/native/src/deadeye_lab.rs
-index d86d1b5..f90bf31 100644
+index 50737b0..0ef4c60 100644
 --- a/native/src/deadeye_lab.rs
 +++ b/native/src/deadeye_lab.rs
 @@ -12,3 +12,3 @@ use fromsoftware_shared::FromStatic;
@@ -196,26 +196,26 @@ index d86d1b5..f90bf31 100644
 +        assert!(!parse_trace("trace=unknown"));assert!(parse_trace(" trace = TRUE\r\n"));
          assert!(!parse_trace("trace=0\nult=1\n"));assert!(parse_trace("trace=1"));
 diff --git a/native/src/debug_menu.rs b/native/src/debug_menu.rs
-index 64dac9a..55ae64e 100644
+index f783d41..cd860ef 100644
 --- a/native/src/debug_menu.rs
 +++ b/native/src/debug_menu.rs
-@@ -22,3 +22,3 @@ static NEAREST:Mutex<Option<String>>=Mutex::new(None);
+@@ -23,3 +23,3 @@ static NEAREST:Mutex<Option<String>>=Mutex::new(None);
  static SUMMONS:Mutex<Vec<String>>=Mutex::new(Vec::new());
 -static SUMMON_TRACE:LazyLock<Mutex<std::collections::HashMap<String,(std::time::Instant,u32)>>>=LazyLock::new(||Mutex::new(Default::default()));
 +static SUMMON_TRACE:LazyLock<Mutex<std::collections::HashMap<u64,(std::time::Instant,u32)>>>=LazyLock::new(||Mutex::new(Default::default()));
  fn trace_custom_spirits(world:&eldenring::cs::WorldChrMan) {
-@@ -32,3 +32,3 @@ fn trace_custom_spirits(world:&eldenring::cs::WorldChrMan) {
+@@ -33,3 +33,3 @@ fn trace_custom_spirits(world:&eldenring::cs::WorldChrMan) {
          let Some(goods)=custom_buddy_item(group.buddy_param_id) else {continue;};
 -        let state=traces.entry(chr.field_ins_handle.to_string()).or_insert((now,0));
 +        let state=traces.entry(super::deadeye_ids::handle_key(&chr.field_ins_handle)).or_insert((now,0));
          if state.1>=120||state.1>0&&now.duration_since(state.0)<std::time::Duration::from_millis(250) {continue;}
-@@ -68,3 +68,3 @@ pub fn tick_enemies(world:&mut eldenring::cs::WorldChrMan) {
+@@ -69,3 +69,3 @@ pub fn tick_enemies(world:&mut eldenring::cs::WorldChrMan) {
      crate::deadeye_lab::poll_hits(world);
 -    if enabled(){trace_custom_spirits(world);}
 +    if enabled()&&(open()||super::diagnostics::verbose()){trace_custom_spirits(world);}
      let (open,instant)=(OPEN.load(Ordering::Relaxed),solo()&&INSTANT_BREAK.load(Ordering::Relaxed));
 diff --git a/native/src/diagnostics.rs b/native/src/diagnostics.rs
-index 2c3a2c8..49ae925 100644
+index 20d3485..9d3b627 100644
 --- a/native/src/diagnostics.rs
 +++ b/native/src/diagnostics.rs
 @@ -3,3 +3,3 @@ use std::{io::Write,path::{Path,PathBuf},sync::{Mutex,LazyLock,atomic::{AtomicU6
@@ -311,7 +311,7 @@ index 2c3a2c8..49ae925 100644
 +        }
          for (i,value) in [(1,"4"),(2,"3"),(3,"2")] {assert_eq!(std::fs::read_to_string(backup(&path,i)).unwrap(),value);std::fs::remove_file(backup(&path,i)).unwrap();}
 diff --git a/native/src/dummy.rs b/native/src/dummy.rs
-index a0309b1..f516b18 100644
+index 1c64d79..08d73ce 100644
 --- a/native/src/dummy.rs
 +++ b/native/src/dummy.rs
 @@ -107,3 +107,3 @@ impl Meter {
@@ -320,7 +320,7 @@ index a0309b1..f516b18 100644
 +#[derive(Clone,Copy,Debug,Default,PartialEq)]
  pub struct View {pub active:Option<Round>,pub last_hit:u32,pub overflow:bool,pub health:i32,pub act:u8}
 diff --git a/native/src/event_hosts.rs b/native/src/event_hosts.rs
-index 9ad4ad5..dd9eee7 100644
+index 92d6b9a..141ae71 100644
 --- a/native/src/event_hosts.rs
 +++ b/native/src/event_hosts.rs
 @@ -19,3 +19,7 @@ pub fn index(draw:Draw)->usize {
@@ -333,31 +333,31 @@ index 9ad4ad5..dd9eee7 100644
 +}
  pub fn visibility_flag(entity:u32)->u32 {HOSTS.iter().find(|h|h.entity==entity).map_or(entity+70,|h|h.flag)}
 diff --git a/native/src/lib.rs b/native/src/lib.rs
-index f416484..93ab30d 100644
+index 282d785..d512b4f 100644
 --- a/native/src/lib.rs
 +++ b/native/src/lib.rs
-@@ -134,2 +134,3 @@ mod grace_travel;
+@@ -147,2 +147,3 @@ mod grace_travel;
  mod arenas;
 +mod asset_hash;
  mod weapons;
-@@ -289,3 +290,3 @@ struct TowerPreview {
+@@ -303,3 +304,3 @@ struct TowerPreview {
      chat:chat::Panel,
 -    diagnostics:diagnostics::Changes,
 +    diagnostics:diagnostics::Changes<(bool,bool,bool,bool,Option<(bool,bool,bool,bool,bool,u64)>)>,
      rewards: reward_ui::Panel,
-@@ -697,4 +698,4 @@ impl ImguiRenderLoop for TowerPreview {
+@@ -716,4 +717,4 @@ impl ImguiRenderLoop for TowerPreview {
          }
 -        let view = runtime::view();
 -        suspension::draw(ui,view.as_ref());
 +        let view = runtime::snapshot();
 +        suspension::draw(ui,view.as_deref());
          if let Some(view)=&view {
-@@ -733,3 +734,3 @@ impl ImguiRenderLoop for TowerPreview {
+@@ -756,3 +757,3 @@ impl ImguiRenderLoop for TowerPreview {
          if options::pressed(ui,Hotkey::Debug) {debug_menu::toggle();}
 -        self.debug.draw(ui,view.as_ref());
 +        self.debug.draw(ui,view.as_deref());
          // HansFix 固有战技测试：PgUp/PgDn 等热键与屏幕提示（只在调试模式下开启测试后生效）
-@@ -742,4 +743,6 @@ impl ImguiRenderLoop for TowerPreview {
+@@ -765,4 +766,6 @@ impl ImguiRenderLoop for TowerPreview {
          }
 -        let key=format!("UI visible={} snapshot={} capture={} settlement={} view={:?}",self.visible,snapshot.is_some(),input::CAPTURE.load(Ordering::Relaxed),run_screen,view.as_ref().map(|v|(v.ready,v.busy,v.travelling,v.room.is_some(),v.shared_event,v.prompt)));
 -        if self.diagnostics.due(key.clone(),std::time::Instant::now()){log(key);}
@@ -367,7 +367,7 @@ index f416484..93ab30d 100644
 +        }
          // 整合包场地文件不完整：屏幕上方醒目提示 20 秒（开局检查一次，之后每次出发被拒再提示）
 diff --git a/native/src/loot.rs b/native/src/loot.rs
-index b483473..28be192 100644
+index 79d2446..5318ff8 100644
 --- a/native/src/loot.rs
 +++ b/native/src/loot.rs
 @@ -176,3 +176,7 @@ fn native_chest_and_event_equipment_is_affixed_and_repeatable() {
@@ -380,7 +380,7 @@ index b483473..28be192 100644
 +        }
          seen_armor|=kind==ItemKind::Armor;
 diff --git a/native/src/map_ink.rs b/native/src/map_ink.rs
-index b04d833..98b59ea 100644
+index 263eda5..683720c 100644
 --- a/native/src/map_ink.rs
 +++ b/native/src/map_ink.rs
 @@ -80,3 +80,3 @@ pub fn overlay(ui:&Ui,scope:Scope,origin:[f32;2],size:[f32;2],ready:bool) {
@@ -389,7 +389,7 @@ index b04d833..98b59ea 100644
 +        if let Some(Canvas{strokes,..})=canvas.as_deref() {for s in strokes {
              if ink.erased.contains(&s.id){continue;}
 diff --git a/native/src/native_shop.rs b/native/src/native_shop.rs
-index 0227aa3..7e95a47 100644
+index 90ca7c2..391b51d 100644
 --- a/native/src/native_shop.rs
 +++ b/native/src/native_shop.rs
 @@ -429,6 +429,15 @@ fn offered(item:&Stock)->bool {
@@ -465,15 +465,15 @@ index 0227aa3..7e95a47 100644
 +    let catalog:Vec<_>=STOCK.iter().filter(|item|offered(item)).cloned().collect();
      let mut result=Vec::new();
 diff --git a/native/src/party.rs b/native/src/party.rs
-index 8a30f95..4f23608 100644
+index 66cafc9..cc725c1 100644
 --- a/native/src/party.rs
 +++ b/native/src/party.rs
-@@ -754,3 +754,3 @@ impl Link {
+@@ -767,3 +767,3 @@ impl Link {
          if self.event.pause.ticket.is_some()&&!matches!(order,Order::ForceEnd|Order::Stop(_)){return Ok(false);}
 -        if let Order::MapDrawing(canvas)=order {return Ok(!self.host()&&self.drawing.receive(canvas.clone(),self.config.player));}
 +        if let Order::MapDrawing(canvas)=order {return Ok(!self.host()&&self.drawing.receive(canvas,self.config.player));}
          if matches!(order,Order::ForceEnd){return Ok(!self.host());}
-@@ -1068,6 +1068,6 @@ impl Link {
+@@ -1083,6 +1083,6 @@ impl Link {
              }
 -            if let Some(canvas)=self.drawing.canvas.clone().filter(|c|c.revision>0) {
 +            if let Some(canvas)=self.drawing.canvas.as_ref().filter(|c|c.revision>0) {
@@ -483,7 +483,7 @@ index 8a30f95..4f23608 100644
 +                    match self.send(Send::Broadcast(Order::MapDrawing(canvas.clone()))) {
                          Ok(())=>self.drawing_sent=Some((scope,revision,Instant::now())),
 diff --git a/native/src/party_compat.rs b/native/src/party_compat.rs
-index 48d3479..b134d42 100644
+index 6265dad..fe806ec 100644
 --- a/native/src/party_compat.rs
 +++ b/native/src/party_compat.rs
 @@ -5,10 +5,15 @@ const ASSETS:[&str;11]=["regulation.bin","arenas-resources.txt","enemy-pools.txt
@@ -518,7 +518,7 @@ index 48d3479..b134d42 100644
 +        append_file(&mut hash,&path,true).map_err(|_|unreadable(&path))?;
      }
 diff --git a/native/src/perf.rs b/native/src/perf.rs
-index 1c38dd2..f973e88 100644
+index 8c3b61d..2004543 100644
 --- a/native/src/perf.rs
 +++ b/native/src/perf.rs
 @@ -31,2 +31,33 @@ static ALLOCS: AtomicU64 = AtomicU64::new(0);
@@ -556,7 +556,7 @@ index 1c38dd2..f973e88 100644
 +
  #[inline]
 diff --git a/native/src/reward_ui.rs b/native/src/reward_ui.rs
-index 27619f4..26d4921 100644
+index bf278ad..c33f973 100644
 --- a/native/src/reward_ui.rs
 +++ b/native/src/reward_ui.rs
 @@ -5,7 +5,31 @@ use crate::runtime::{self,Action,View};
@@ -592,8 +592,8 @@ index 27619f4..26d4921 100644
      let (id,rarity)=line.split_once('\t').unwrap();(id.parse().unwrap(),rarity.parse().unwrap())
 -}).chain(include_str!("../../scene-assets/spell-affix-rarities.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-rarities.tsv").lines()).map(|line|{let(id,tier)=line.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())})).chain(std::iter::once((0x40000000|super::smith::VOUCHER,0))).collect());
 +})).chain(include_str!("../../scene-assets/spell-affix-rarities.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-rarities.tsv").lines()).map(|line|{let(id,tier)=line.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())})).chain(std::iter::once((0x40000000|super::smith::VOUCHER,0))).collect());
- pub fn item_quality(id:u32)->u8 {erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)}
-@@ -180,45 +204,87 @@ fn card_light(tier:usize,selected:bool,hover:bool,time:f64)->u8 {
+ pub fn item_quality(id:u32)->u8 {if super::terra_legendary::legendary(id){return 3;}erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)}
+@@ -182,45 +206,87 @@ fn card_light(tier:usize,selected:bool,hover:bool,time:f64)->u8 {
  }
 -static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
 -    let mut result:HashMap<u32,Detail>=include_str!("../../scene-assets/reward-details.tsv").lines().chain(include_str!("../../scene-assets/affix-details.tsv").lines()).chain(include_str!("../../scene-assets/affix-v2-details.tsv").lines()).chain(include_str!("../../scene-assets/talisman-details.tsv").lines()).map(|line| {
@@ -606,6 +606,21 @@ index 27619f4..26d4921 100644
 -    for line in include_str!("../../scene-assets/spell-affix-details.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-details.tsv").lines()) {
 -        let p:Vec<_>=line.split('\t').collect();
 -        result.insert(p[0].parse().unwrap(),Detail{icon:p[1].parse().unwrap(),name:p[2].into(),info:p[3].replace("\\n","\n"),caption:p[4].replace("\\n","\n"),stats:p[5].replace("\\n","\n"),skill:p[6].replace("\\n","\n")});
+-    }
+-    result.insert(0x40000000|super::smith::VOUCHER,Detail{icon:990104,name:"强化石".into(),info:"在营地铁匠或商店强化武器，也可升阶护符、调灵骨灰".into(),caption:String::new(),stats:String::new(),skill:String::new()});
+-    for (id,detail) in &mut result {
+-        // 原版没有战技的盾牌，默认战灰是“无技能”，中文名是占位的“DLC dummy”
+-        if detail.skill.starts_with("DLC dummy") {detail.skill="无\n这件装备原本没有战技，可在铁匠处安装战灰。".into();}
+-        if super::random_ashes::eligible(*id){detail.skill="获得时独立随机战灰\n包含本体与 DLC，已放开武器类型限制；获得后固定，可在铁匠处更换。".into();}
+-    }
+-    // 防具主词条取代防具类型：名字、简介、说明里的类型换成主词条；属性页的减伤、重量已经变了，改成提示看装备面板
+-    for (id,detail) in &mut result {
+-        if id>>28!=1 {continue;}
+-        let Some((prefix,tier))=erdtree_tower::armor_prefix::for_item(*id) else {continue};
+-        let line=prefix.text(tier,0);
+-        if let Some(name)=erdtree_tower::armor_prefix::replace_name(&detail.name,prefix,0) {detail.name=name;}
+-        for field in [&mut detail.info,&mut detail.caption] {
+-            if let Some(text)=erdtree_tower::armor_prefix::replace_type_lines(field,&line) {*field=text;}
 +enum DetailSource { Row(&'static str,bool), Spirit(u32), Stone }
 +struct DetailEntry {
 +    source:DetailSource,
@@ -615,24 +630,11 @@ index 27619f4..26d4921 100644
 +impl Details {
 +    fn insert(&mut self,id:u32,source:DetailSource) {
 +        self.0.insert(id,DetailEntry{source,value:Default::default()});
-     }
--    result.insert(0x40000000|super::smith::VOUCHER,Detail{icon:990104,name:"强化石".into(),info:"在营地铁匠或商店强化武器，也可升阶护符、调灵骨灰".into(),caption:String::new(),stats:String::new(),skill:String::new()});
--    for (id,detail) in &mut result {
--        // 原版没有战技的盾牌，默认战灰是“无技能”，中文名是占位的“DLC dummy”
--        if detail.skill.starts_with("DLC dummy") {detail.skill="无\n这件装备原本没有战技，可在铁匠处安装战灰。".into();}
--        if super::random_ashes::eligible(*id){detail.skill="获得时独立随机战灰\n包含本体与 DLC，已放开武器类型限制；获得后固定，可在铁匠处更换。".into();}
++    }
 +    fn get(&self,id:&u32)->Option<&Detail> {
 +        let entry=self.0.get(id)?;
 +        Some(entry.value.get_or_init(||Box::new(self.materialize(*id,&entry.source))))
-     }
--    // 防具主词条取代防具类型：名字、简介、说明里的类型换成主词条；属性页的减伤、重量已经变了，改成提示看装备面板
--    for (id,detail) in &mut result {
--        if id>>28!=1 {continue;}
--        let Some((prefix,tier))=erdtree_tower::armor_prefix::for_item(*id) else {continue};
--        let line=prefix.text(tier,0);
--        if let Some(name)=erdtree_tower::armor_prefix::replace_name(&detail.name,prefix,0) {detail.name=name;}
--        for field in [&mut detail.info,&mut detail.caption] {
--            if let Some(text)=erdtree_tower::armor_prefix::replace_type_lines(field,&line) {*field=text;}
++    }
 +    fn keys(&self)->impl Iterator<Item=&u32> {self.0.keys()}
 +    fn iter(&self)->impl Iterator<Item=(&u32,&Detail)> {self.keys().map(|id|(id,&self[id]))}
 +    #[cfg(test)]
@@ -664,14 +666,21 @@ index 27619f4..26d4921 100644
 +                if let Some(text)=erdtree_tower::armor_prefix::replace_type_lines(field,&line) {*field=text;}
 +            }
 +            if d.stats.contains("防具类型") {d.stats=format!("{line}\n减伤与重量随品质提高，以装备面板为准。");}
-+        }
+         }
+-        if detail.stats.contains("防具类型") {detail.stats=format!("{line}\n减伤与重量随品质提高，以装备面板为准。");}
+-    }
+-    for variant in erdtree_tower::talisman_passives::VARIANTS.iter() {
+-        let Some(base) = result.get(&variant.base).cloned() else { continue };
+-        if let Some(detail) = result.get_mut(&variant.item.id) {
+-            let note = format!("每枚随机 {} 条附加词条，装备后可在路线图的构筑面板查看。", variant.effects.len());
+-            detail.info = format!("{}\n{}", base.info, note);
+-            detail.caption = format!("{}\n\n{}", base.caption, note);
 +        if id>>28==2 && let Some(v)=erdtree_tower::talisman_passives::variant(id)
 +            && v.base!=id && let Some(base)=self.get(&v.base) {
 +            let note=format!("每枚随机 {} 条附加词条，装备后可在路线图的构筑面板查看。",v.effects.len());
 +            d.info=format!("{}\n{}",base.info,note);
 +            d.caption=format!("{}\n\n{}",base.caption,note);
          }
--        if detail.stats.contains("防具类型") {detail.stats=format!("{line}\n减伤与重量随品质提高，以装备面板为准。");}
 +        if d.caption.trim().is_empty()&&erdtree_tower::rewards::IMPORTED.contains(&id)
 +            && let Some(item)=erdtree_tower::rewards::lookup(id) {
 +            let kind=if id>>28==0 {erdtree_tower::weapon_training::type_name(id).unwrap_or(item.kind.label())}else{item.kind.label()};
@@ -681,12 +690,6 @@ index 27619f4..26d4921 100644
 +        }
 +        d
      }
--    for variant in erdtree_tower::talisman_passives::VARIANTS.iter() {
--        let Some(base) = result.get(&variant.base).cloned() else { continue };
--        if let Some(detail) = result.get_mut(&variant.item.id) {
--            let note = format!("每枚随机 {} 条附加词条，装备后可在路线图的构筑面板查看。", variant.effects.len());
--            detail.info = format!("{}\n{}", base.info, note);
--            detail.caption = format!("{}\n\n{}", base.caption, note);
 +}
 +impl std::ops::Index<&u32> for Details {
 +    type Output=Detail;
@@ -704,8 +707,8 @@ index 27619f4..26d4921 100644
 +            let (key,rest)=line.split_once('\t').unwrap();
 +            let id=key.parse().unwrap();
 +            result.insert(id,DetailSource::Row(rest,super::random_ashes::eligible(id)));
-         }
-     }
++        }
++    }
 +    result.insert(0x40000000|super::smith::VOUCHER,DetailSource::Stone);
      for item in erdtree_tower::rewards::CATALOG.iter().filter(|i|i.kind==erdtree_tower::rewards::ItemKind::Spirit) {
 -        if let Some(base)=result.get(&item.id).cloned() {
@@ -717,20 +720,20 @@ index 27619f4..26d4921 100644
 +        for level in 1..=u32::from(erdtree_tower::rewards::SPIRIT_MAX) {
 +            result.insert(item.id+level,DetailSource::Spirit(item.id));
          }
-@@ -534,4 +600,5 @@ impl Panel {
+@@ -556,4 +622,5 @@ impl Panel {
      pub fn load_icons(&mut self,renderer:&mut dyn RenderContext) {
 +        if self.wanted.is_empty(){return;}
          let root=crate::LOG_PATH.with_file_name("scene-assets").join("reward-icons");
 -        for icon in self.wanted.drain(..self.wanted.len().min(6)).collect::<Vec<_>>() {
 +        for icon in self.wanted.drain(..self.wanted.len().min(6)) {
              let texture=match std::fs::read(root.join(format!("{icon}.rgba"))) {
-@@ -1294,3 +1361,3 @@ mod tests {
+@@ -1316,3 +1383,3 @@ mod tests {
          let harvest=Ember::Harvest.effect();
 -        assert_eq!(localization::translate_en(&harvest),"Killing with a critical hit raises max HP\nNormal enemy: 2%\nElite: 5%; boss: 10%\nEach bonus multiplies current max HP\nUncapped, retained for the entire run");
 +        assert_eq!(localization::translate_en(&harvest),"Critical kills raise max HP:\nnormal 2%, elite 5%, boss 10%");
          for language in [Language::English,Language::Chinese] {
 diff --git a/native/src/rooms.rs b/native/src/rooms.rs
-index 6d11927..8650248 100644
+index 587c93a..5bbb78e 100644
 --- a/native/src/rooms.rs
 +++ b/native/src/rooms.rs
 @@ -46,8 +46,10 @@ fn map_service_matches(slot:usize,entity:u32,model:i32,param:i32,status:ChrLoadS
@@ -762,34 +765,34 @@ index 6d11927..8650248 100644
 -#[derive(Clone)]
 +#[derive(Clone,PartialEq)]
  pub struct RoomView {
-@@ -206,4 +210,4 @@ impl Room {
+@@ -210,4 +214,4 @@ impl Room {
          }
 -        let models=if hub {vec![0,0]}else{npcs(kind).into_iter().map(|(model,_)|model).collect()};
 -        for (index,model) in models.into_iter().enumerate() {
 +        let specs=if hub {HUB_NPCS}else{npcs(kind)};
 +        for (index,&(model,_)) in specs.iter().enumerate() {
              let (npc,think,_)=npc_data(model,service(hub,kind,index));
-@@ -345,3 +349,3 @@ impl Room {
+@@ -349,3 +353,3 @@ impl Room {
          }
 -        let specs = if self.hub {vec![(0,[-329.5,-21.9,-309.0]),(0,[-329.5,-21.9,-302.0])]} else if self.kind==NodeKind::Event&&self.event_hostless {vec![]} else {npcs(self.kind)};
 +        let specs = if self.hub {HUB_NPCS} else if self.kind==NodeKind::Event&&self.event_hostless {&[]} else {npcs(self.kind)};
          if let Some(index)=first_stale(&self.handles,|handle|world.chr_ins_by_handle(handle)
-@@ -366,3 +370,3 @@ impl Room {
+@@ -370,3 +374,3 @@ impl Room {
          if self.handles.len()<specs.len() && !grounded {return Ok(());}
 -        let conditional=if self.kind==NodeKind::Event&&self.event_hostless {Vec::new()} else if self.kind==NodeKind::Event {super::event_hosts::service(self.event_host)}else{conditional_services(self.block,self.kind)};
 +        let conditional=if self.kind==NodeKind::Event&&self.event_hostless {&[]} else if self.kind==NodeKind::Event {super::event_hosts::service(self.event_host)}else{conditional_services(self.block,self.kind)};
          if self.kind==NodeKind::Event {
-@@ -371,3 +375,3 @@ impl Room {
+@@ -375,3 +379,3 @@ impl Room {
          }
 -        for &(id,_,_,_) in &conditional {
 +        for &(id,_,_,_) in conditional {
              let flag=super::event_hosts::visibility_flag(id);
-@@ -573,3 +577,3 @@ impl Room {
+@@ -578,3 +582,3 @@ impl Room {
          }
 -        for (id,_,_,_) in conditional_services(self.block,self.kind) {let _=super::native_talk::set_flag(super::event_hosts::visibility_flag(id),false);}
 +        for &(id,_,_,_) in conditional_services(self.block,self.kind) {let _=super::native_talk::set_flag(super::event_hosts::visibility_flag(id),false);}
          if self.kind==NodeKind::Event {for host in super::event_hosts::HOSTS.iter(){let _=super::native_talk::set_flag(host.flag,false);}}
-@@ -611,9 +615,10 @@ fn ready_flag(kind: NodeKind) -> u32 {
+@@ -616,9 +620,10 @@ fn ready_flag(kind: NodeKind) -> u32 {
  }
 -fn npcs(kind: NodeKind) -> Vec<(i32, [f32; 3])> {
 +const HUB_NPCS:&[(i32,[f32;3])]=&[(0,[-329.5,-21.9,-309.0]),(0,[-329.5,-21.9,-302.0])];
@@ -806,13 +809,13 @@ index 6d11927..8650248 100644
 +        NodeKind::Event => &[(0,[0.0,0.1,0.0])],
 +        _ => &[],
      }
-@@ -710,3 +715,3 @@ mod tests {
+@@ -715,3 +720,3 @@ mod tests {
          for kind in [NodeKind::Camp,NodeKind::Shop,NodeKind::Chest,NodeKind::Monster] {
 -            for (i,(model,_)) in npcs(kind).into_iter().enumerate() {
 +            for (i,&(model,_)) in npcs(kind).iter().enumerate() {
                  if service(false,kind,i)==5 {assert_eq!(npc_data(model,5),(21800000,21800000,-1));}
 diff --git a/native/src/runtime.rs b/native/src/runtime.rs
-index 65cbda9..73e13c3 100644
+index 890e20f..3b7def4 100644
 --- a/native/src/runtime.rs
 +++ b/native/src/runtime.rs
 @@ -1,3 +1,3 @@
@@ -820,20 +823,20 @@ index 65cbda9..73e13c3 100644
 -    sync::{LazyLock, Mutex},
 +    sync::{Arc, LazyLock, Mutex},
      time::{Duration, Instant},
-@@ -177,3 +177,3 @@ pub enum Action {
+@@ -179,3 +179,3 @@ pub enum Action {
  
 -#[derive(Clone)]
 +#[derive(Clone,PartialEq)]
  pub struct View {
-@@ -482,2 +482,3 @@ struct Runtime {
+@@ -503,2 +503,3 @@ struct Runtime {
      view: View,
 +    published:std::sync::Weak<View>,
      command: Option<Action>,
-@@ -581,2 +582,3 @@ fn fresh_runtime()->Runtime {
+@@ -607,2 +608,3 @@ fn fresh_runtime()->Runtime {
          view: initial_view(),
 +        published:Default::default(),
          command: None,
-@@ -646,3 +648,11 @@ fn fresh_runtime()->Runtime {
+@@ -676,3 +678,11 @@ fn fresh_runtime()->Runtime {
  static STATE: LazyLock<Mutex<Runtime>> = LazyLock::new(||Mutex::new(fresh_runtime()));
 -static UI:LazyLock<Mutex<UiBridge>>=LazyLock::new(||Mutex::new(UiBridge{view:Some(initial_view()),owner:None,pending:None}));
 +impl Runtime {
@@ -846,12 +849,12 @@ index 65cbda9..73e13c3 100644
 +}
 +static UI:LazyLock<Mutex<UiBridge>>=LazyLock::new(||Mutex::new(UiBridge{view:Some(Arc::new(initial_view())),owner:None,pending:None}));
  
-@@ -660,3 +670,3 @@ impl ActionContext {
+@@ -690,3 +700,3 @@ impl ActionContext {
  struct QueuedAction {action:Action,context:ActionContext}
 -struct UiBridge {view:Option<View>,owner:Option<(u32,i32)>,pending:Option<QueuedAction>}
 +struct UiBridge {view:Option<Arc<View>>,owner:Option<(u32,i32)>,pending:Option<QueuedAction>}
  fn accepts_ui_action(view:&View)->bool {
-@@ -665,6 +675,7 @@ fn accepts_ui_action(view:&View)->bool {
+@@ -695,6 +705,7 @@ fn accepts_ui_action(view:&View)->bool {
  impl UiBridge {
 -    fn publish(&mut self,mut view:View,owner:Option<(u32,i32)>) {
 +    fn publish(&mut self,view:impl Into<Arc<View>>,owner:Option<(u32,i32)>) {
@@ -861,12 +864,12 @@ index 65cbda9..73e13c3 100644
 -        view.busy|=self.pending.is_some();
 +        if self.pending.is_some() {Arc::make_mut(&mut view).busy=true;}
          self.view=Some(view);self.owner=owner;
-@@ -675,3 +686,3 @@ impl UiBridge {
+@@ -705,3 +716,3 @@ impl UiBridge {
          let Some(context)=ActionContext::from_view(view,self.owner) else{return false;};
 -        self.pending=Some(QueuedAction{action,context});view.busy=true;true
 +        self.pending=Some(QueuedAction{action,context});Arc::make_mut(view).busy=true;true
      }
-@@ -685,7 +696,9 @@ fn owner_changed(previous:Option<(u32,i32)>,current:(u32,i32))->bool {previous.i
+@@ -715,7 +726,9 @@ fn owner_changed(previous:Option<(u32,i32)>,current:(u32,i32))->bool {previous.i
  
 -pub fn view() -> Option<View> {
 +pub fn snapshot() -> Option<Arc<View>> {
@@ -878,17 +881,17 @@ index 65cbda9..73e13c3 100644
 -    UI.lock().ok().and_then(|ui|ui.view.as_ref().map(f))
 +    snapshot().as_deref().map(f)
  }
-@@ -695,3 +708,3 @@ struct MapBridge {
+@@ -725,3 +738,3 @@ struct MapBridge {
      owner:Option<(u32,i32)>,
 -    canvas:Option<erdtree_tower::map_drawing::Canvas>,
 +    canvas:Option<Arc<erdtree_tower::map_drawing::Canvas>>,
      pending:std::collections::VecDeque<(erdtree_tower::map_drawing::Scope,Option<(u32,i32)>,erdtree_tower::map_drawing::Edit)>,
-@@ -699,3 +712,3 @@ struct MapBridge {
+@@ -729,3 +742,3 @@ struct MapBridge {
  static MAP:LazyLock<Mutex<MapBridge>>=LazyLock::new(||Mutex::new(MapBridge::default()));
 -pub fn map_canvas()->Option<erdtree_tower::map_drawing::Canvas> {MAP.lock().ok().and_then(|map|map.canvas.clone())}
 +pub fn map_canvas()->Option<Arc<erdtree_tower::map_drawing::Canvas>> {MAP.lock().ok().and_then(|map|map.canvas.clone())}
  pub fn submit_map_edit(scope:erdtree_tower::map_drawing::Scope,edit:erdtree_tower::map_drawing::Edit)->bool {
-@@ -727,3 +740,6 @@ fn sync_map(state:&mut Runtime) {
+@@ -757,3 +770,6 @@ fn sync_map(state:&mut Runtime) {
      map.owner=state.identity;
 -    map.canvas=state.party.as_ref().map_or_else(||state.drawing.canvas.clone(),|link|link.drawing.preview(link.config.player));
 +    map.canvas=match &mut state.party {
@@ -896,31 +899,31 @@ index 65cbda9..73e13c3 100644
 +        None=>state.drawing.shared_preview(1),
 +    };
  }
-@@ -1974,3 +1990,2 @@ pub fn tick() {
+@@ -2025,3 +2041,2 @@ pub fn tick() {
              sync_action_guard(&mut state,world);
 -            let active_embers:Vec<_>=state.view.run.as_ref().map_or_else(Vec::new,|r|r.embers.clone());
              let in_active_run=state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Won|Phase::Dead))
-@@ -1979,2 +1994,3 @@ pub fn tick() {
+@@ -2030,2 +2045,3 @@ pub fn tick() {
              let state=&mut *state;
 +            let active_embers=state.view.run.as_ref().map_or(&[][..],|r|r.embers.as_slice());
              let run=state.view.run.as_ref().filter(|_|in_active_run&&!state.view.travelling&&state.travel.is_none());
-@@ -1987,3 +2003,3 @@ pub fn tick() {
-             let immune_dummy=state.dummy.as_ref().and_then(|d|d.fixed_target(world));
--            super::dark_mechanics::sync_player(world,&active_embers,in_active_run,&mut modifiers,immune_dummy);
-+            super::dark_mechanics::sync_player(world,active_embers,in_active_run,&mut modifiers,immune_dummy);
+@@ -2039,3 +2055,3 @@ pub fn tick() {
+             let party_plague=state.party.as_ref().is_some_and(|p|p.host()&&p.gate.held_embers().contains(&erdtree_tower::embers::Ember::Plague));
+-            super::dark_mechanics::sync_player(world,&active_embers,in_active_run,&mut modifiers,immune_dummy,party_plague);
++            super::dark_mechanics::sync_player(world,active_embers,in_active_run,&mut modifiers,immune_dummy,party_plague);
              if let Some(player)=world.main_player.as_mut(){
-@@ -2021,3 +2037,3 @@ pub fn tick() {
-         state.ember_notice.tick(scope,ready);
+@@ -2083,3 +2099,3 @@ pub fn tick() {
+         runtime.ember_notice.tick(scope,ready,runtime.room.as_ref(),party_ready);
 -        let mut view=state.view.clone();let owner=state.identity;
 +        let owner=state.identity;
          let preview_chat=state.party.is_none()&&state.party_pending.is_none()&&state.party_error.is_none()
-@@ -2025,3 +2041,4 @@ pub fn tick() {
+@@ -2087,3 +2103,4 @@ pub fn tick() {
          super::chat::publish(state.party.as_ref().filter(|p|p.stopped.is_none()).map(|p|&p.chat),preview_chat);
 -        view.latencies=state.party.as_ref().map_or_else(Vec::new,|p|p.latencies());
 +        state.view.latencies=state.party.as_ref().map_or_else(Vec::new,|p|p.latencies());
 +        let view=state.render_frame();
          drop(state);
-@@ -2332,34 +2349,36 @@ fn tick_locked() {
+@@ -2399,34 +2416,36 @@ fn tick_locked() {
          let key=format!("STATE player={player:?} warp={} run={:?} ready={} busy={} travelling={} pending={} handshake={} party={party:?}",game.warp_requested,state.view.run.as_ref().map(|r|(r.seed,r.act,&r.phase)),state.view.ready,state.view.busy,state.view.travelling,state.pending.is_some(),state.party_pending.is_some());
 -        let grounded=world.main_player.as_ref().is_some_and(|p|p.chr_ins.modules.physics.standing_on_solid_ground);
 -        let stage=if game.warp_requested {"warp"}else if player.is_none(){"no_player"}else if player.is_some_and(|(block,_)|block<0){"map_unassigned"}
@@ -988,7 +991,7 @@ index 65cbda9..73e13c3 100644
 +            if let Some(line)=state.load_trace.observe_state(now,trigger,stage,&signature,&detail){super::log(line);}
 +        }
          let landing=state.travel.as_ref().filter(|_|state.view.run.as_ref().is_some_and(|r|super::arenas::for_run(r,state.party.is_some()).uses_circle())).map(|(travel,start,_,_)|(travel.node,*start));
-@@ -6177,5 +6196,4 @@ fn verify_hidden_road_at(root:&std::path::Path)->Result<(),String> {
+@@ -6402,5 +6421,4 @@ fn verify_hidden_road_at(root:&std::path::Path)->Result<(),String> {
          let p:Vec<_>=line.split('|').collect();
 -        let bytes=std::fs::read(root.join(p[0])).map_err(|_|"隐形道路场景资源缺失，请安装完整挑战补丁")?;
 -        let hash=bytes.iter().fold(0xcbf29ce484222325u64,|h,b|(h^u64::from(*b)).wrapping_mul(0x100000001b3));
@@ -996,7 +999,7 @@ index 65cbda9..73e13c3 100644
 +        let (len,hash)=super::asset_hash::digest(&root.join(p[0])).map_err(|_|"隐形道路场景资源缺失，请安装完整挑战补丁")?;
 +        if p.len()!=3||len.to_string()!=p[1]||format!("{hash:016x}")!=p[2]{return Err("隐形道路场景与 DLL 不匹配，请一起更新补丁".into());}
      }
-@@ -6963,2 +6981,58 @@ mod tests {
+@@ -7188,2 +7206,58 @@ mod tests {
      #[test]
 +    #[ignore = "release microbenchmark; run on one test thread"]
 +    fn perf_baseline_frames() {
@@ -1055,14 +1058,14 @@ index 65cbda9..73e13c3 100644
 +    }
 +    #[test]
      fn queued_selection_is_bounded_and_consumed_once_on_the_game_thread() {
-@@ -6967,3 +7041,5 @@ mod tests {
+@@ -7192,3 +7266,5 @@ mod tests {
          bridge.publish(view.clone(),owner);
 +        let frame=bridge.view.clone().unwrap();
          assert!(bridge.submit(super::Action::Enter(0)));
 +        assert!(!frame.busy,"a submitted action must not mutate a pending render");
          assert!(!bridge.submit(super::Action::Enter(1)));
 diff --git a/native/src/stats.rs b/native/src/stats.rs
-index aefe486..f18cf2b 100644
+index abcd1ce..5391492 100644
 --- a/native/src/stats.rs
 +++ b/native/src/stats.rs
 @@ -7,3 +7,3 @@ use fromsoftware_shared::FromStatic;
@@ -1071,7 +1074,7 @@ index aefe486..f18cf2b 100644
 +#[derive(Clone,Default,PartialEq)]
  pub struct Summary {pub lines:Vec<Line>,pub conditional:usize}
 diff --git a/native/src/travel.rs b/native/src/travel.rs
-index aab755f..4269d1f 100644
+index 7d6bfa7..e8e8d38 100644
 --- a/native/src/travel.rs
 +++ b/native/src/travel.rs
 @@ -167,2 +167,40 @@ impl Travel {
@@ -1116,7 +1119,7 @@ index aab755f..4269d1f 100644
 +    }
      #[test]
 diff --git a/src/map_drawing.rs b/src/map_drawing.rs
-index 8d9f4cf..6c0a3cd 100644
+index fc3d7e0..be81235 100644
 --- a/src/map_drawing.rs
 +++ b/src/map_drawing.rs
 @@ -1,3 +1,3 @@
@@ -1203,7 +1206,7 @@ index 8d9f4cf..6c0a3cd 100644
 +}
  pub fn near_segment(p:[f32;2],a:[f32;2],b:[f32;2],radius:f32)->bool {
 diff --git a/src/rewards.rs b/src/rewards.rs
-index c3109fa..85b8a19 100644
+index 870382c..16a4911 100644
 --- a/src/rewards.rs
 +++ b/src/rewards.rs
 @@ -22,2 +22,14 @@ impl Item {
@@ -1215,7 +1218,7 @@ index c3109fa..85b8a19 100644
 +    let added=parse(include_str!("../changes.tsv"));
 +    assert_eq!(added.len(),IMPORTED.len());
 +    let source=parse(include_str!("../scene-assets/reward-catalog.txt"));
-+    let (original,tail)=source.split_at(1779);
++    let (original,tail)=source.split_at(source.len()-added.len());
 +    assert!(!original.iter().any(|i|IMPORTED.contains(&i.id)));
 +    assert_eq!(tail.len(),added.len());
 +    for (a,b) in added.iter().zip(tail) {assert_eq!((a.id,a.kind,a.name),(b.id,b.kind,b.name));}
@@ -1406,10 +1409,10 @@ index c3109fa..85b8a19 100644
 +        assert!(bosses.is_empty(),"{bosses:?}");
          assert!(missing.is_empty(),"{missing:?}");
 diff --git a/src/spell_affixes.rs b/src/spell_affixes.rs
-index 6be1990..d74c013 100644
+index aa74172..12b10c0 100644
 --- a/src/spell_affixes.rs
 +++ b/src/spell_affixes.rs
-@@ -39,4 +39,10 @@ mod tests {
+@@ -49,4 +49,10 @@ mod tests {
          assert_eq!(BY_ID.len(),VARIANTS.len());
 +        let run=Run::new(42,crate::Class::Astrologer);
          // HansFix 惜别泪滴（6990）是后加的祷告，没有法术词条变体
@@ -1421,7 +1424,7 @@ index 6be1990..d74c013 100644
 +            }
              let rows=&BY_BASE[&item.id];
 diff --git a/src/talisman_passives.rs b/src/talisman_passives.rs
-index c9aba1f..caccb8e 100644
+index bd00e27..d089060 100644
 --- a/src/talisman_passives.rs
 +++ b/src/talisman_passives.rs
 @@ -53,3 +53,10 @@ mod tests {
@@ -1436,7 +1439,7 @@ index c9aba1f..caccb8e 100644
 +            }
              for (tier,&id) in BASES[&item.id].iter().enumerate(){let v=variant(id).unwrap();
 diff --git a/src/weapon_training.rs b/src/weapon_training.rs
-index 1f6eb04..0e1a9e1 100644
+index f08534a..eb4c820 100644
 --- a/src/weapon_training.rs
 +++ b/src/weapon_training.rs
 @@ -106,3 +106,9 @@ pub fn pick_many(ids:&[u32],roll:u64,preferences:&[Preference],_class:Option<Cla

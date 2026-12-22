@@ -12,5 +12,6 @@
     <Compile Include="$(TowerMain)/scene-builder/PartyEnemyEvents.cs;$(TowerMain)/scene-builder/PersonalEvents.cs;$(TowerMain)/scene-builder/PartyModels.cs;$(TowerMain)/scene-builder/PartyPlacement.cs;$(TowerMain)/scene-builder/MusicAssets.cs;$(TowerMain)/scene-builder/BalanceAssets.cs;$(TowerMain)/scene-builder/TowerScalingAssets.cs;$(TowerMain)/scene-builder/BossAssets.cs;$(TowerMain)/scene-builder/MelinaAssets.cs" />
     <EmbeddedResource Include="encounters.tsv" />
     <EmbeddedResource Include="supplies.tsv" />
+    <EmbeddedResource Include="motions.txt" />
   </ItemGroup>
 </Project>

@@ -25,35 +25,29 @@ foreach($dir in 'src','localization','native/src'){
 }
 if($Pack -ne 'base'){
 Copy-Item -LiteralPath "$stage/changes.tsv" -Destination "$build/changes.tsv"
-if(Select-String -SimpleMatch 'unknown weapon parameter type' -LiteralPath "$build/src/weapon_training.rs"){
- git -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/weapon-types.patch"
- if($LASTEXITCODE){throw "Weapon type compatibility patch failed"}
+# Main contains the ember class and challenge switch patches since 5956bbf. Older snapshots (6346d07) keep using legacy/.
+$legacy=!(Test-Path -LiteralPath "$build/native/src/terra_legendary.rs" -PathType Leaf)
+$patches=if($legacy){"$PSScriptRoot/legacy"}else{$PSScriptRoot}
+function Add-Patch([string]$path,[string[]]$scope=@()){
+ git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn @scope $path
+ if($LASTEXITCODE){throw "Patch failed: $Pack / $path"}
 }
-git -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/shadowblade.patch"
-if($LASTEXITCODE){throw "Shadowblade starting gear patch failed"}
-if($hasPools){
- git -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/pools/native.patch"
- if($LASTEXITCODE){throw "Expansion runtime patch failed"}
+if($legacy -and (Select-String -SimpleMatch 'unknown weapon parameter type' -LiteralPath "$build/src/weapon_training.rs")){Add-Patch "$patches/weapon-types.patch"}
+Add-Patch "$PSScriptRoot/shadowblade.patch"
+if($hasPools){Add-Patch "$patches/pools/native.patch"}
+if($legacy){
+ Add-Patch "$patches/ember-classes.patch"
+ Add-Patch "$patches/challenge-switch.patch"
 }
-git -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/ember-classes.patch"
-if($LASTEXITCODE){throw "Shadowblade ember class patch failed"}
-git -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/challenge-switch.patch"
-if($LASTEXITCODE){throw "Challenge switch patch failed"}
-git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/runtime-opt.patch"
-if($LASTEXITCODE){throw "Runtime optimization patch failed"}
-if(!$hasPools){
- git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/shs-catalog-test.patch"
- if($LASTEXITCODE){throw "SHS catalog test patch failed"}
-}
-$retire=if($hasPools){'crystalian.patch'}else{'crystalian-shs.patch'}
-git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/$retire"
-if($LASTEXITCODE){throw "Crystalian pool update failed: $Pack"}
-git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/deadeye-source.patch"
-if($LASTEXITCODE){throw "Deadeye hit source patch failed: $Pack"}
-if($Pack.Split('-') -contains 'convergence'){
- git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/jewel-legendary.patch"
- if($LASTEXITCODE){throw "Legendary jewel patch failed: $Pack"}
-}
+Add-Patch "$patches/runtime-opt.patch"
+if(!$hasPools){Add-Patch "$PSScriptRoot/shs-catalog-test.patch"}
+if($legacy -and $Pack -eq 'erte-convergence-shs'){Add-Patch "$patches/training-opt.patch"}
+if(!$hasPools){Add-Patch "$PSScriptRoot/crystalian-shs.patch"}
+elseif($legacy -and $Pack -ne 'erte-convergence-shs'){Add-Patch "$patches/crystalian.patch" '--exclude=native/src/training.rs'}
+else{Add-Patch "$patches/crystalian.patch"}
+Add-Patch "$PSScriptRoot/deadeye-source.patch"
+if($Pack.Split('-') -contains 'convergence'){Add-Patch "$patches/jewel-legendary.patch"}
+if(!$legacy){Add-Patch "$PSScriptRoot/motion-spells.patch"}
 }
 foreach($f in 'Cargo.toml','Cargo.lock','ProductInfo.props','native/Cargo.toml','native/Cargo.lock','native/build.rs'){
  Copy-Item -LiteralPath "$Main/$f" -Destination "$build/$f"
