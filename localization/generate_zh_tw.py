@@ -2,19 +2,31 @@
 词典来自 OpenCC（Apache-2.0，见 localization/zh-TW/OPENCC-LICENSE.txt），按 OpenCC 的 s2twp 配置分三步：
   1. st：简→繁（词组优先，再逐字）  2. phrases：台湾常用词（软件→軟體）  3. variants：台湾异体字
 写出 localization/zh-TW/{st,phrases,variants}.tsv，每行 "源\t目标"。st 里与逐字转换结果相同的词组已去掉，运行时用最长匹配。
-用法：python3 localization/generate_zh_tw.py <opencc/dictionary 目录>"""
+用法：python3 localization/generate_zh_tw.py <opencc/dictionary 目录>
+不带参数时沿用仓库里现有的表，只补上 KEEP 并重写 zh-tw.js。"""
 import pathlib, sys
-src = pathlib.Path(sys.argv[1]); out = pathlib.Path(__file__).resolve().parent / "zh-TW"
+out = pathlib.Path(__file__).resolve().parent / "zh-TW"
+# 逐字转换就正确、但去掉后会被后面的字抢走的词：「修复文件」会切成「修|复文|件」→「修覆檔案」，「战斗的」会切成「战|斗的」→「戰斗的」。
+# 只列界面和游戏文字里真的转错过的；全部保留要多 650 KB。
+KEEP = """战斗 格斗 决斗 械斗 修复 恢复 新历史 触发 爆发 发生 发狂 被发现 专注 特别 怀念 意念 思念
+关于 用于 返回 参数 这只是 只有 只看 为了 有了解答 回心转意 回天乏术 呼之欲出""".split()
 def load(name):
     table = {}
     for line in (src / name).read_text(encoding="utf-8").splitlines():
         if line and not line.startswith("#"):
             key, value = line.split("\t")[:2]; table[key] = value.split()[0]
     return table
-chars = load("STCharacters.txt"); phrases = load("STPhrases.txt")
-phrases = {k: v for k, v in phrases.items() if v != "".join(chars.get(c, c) for c in k)}
-tw_phrases = load("TWPhrases.txt"); variants = load("TWVariants.txt")
-for name, table in (("st", {**chars, **phrases}), ("phrases", tw_phrases), ("variants", variants)):
+def saved(name):
+    return dict(line.split("\t") for line in (out / f"{name}.tsv").read_text(encoding="utf-8").splitlines())
+if len(sys.argv) > 1:
+    src = pathlib.Path(sys.argv[1])
+    chars = load("STCharacters.txt"); phrases = load("STPhrases.txt")
+    phrases = {k: v for k, v in phrases.items() if v != "".join(chars.get(c, c) for c in k)}
+    st, tw_phrases, variants = {**chars, **phrases}, load("TWPhrases.txt"), load("TWVariants.txt")
+else:
+    st, tw_phrases, variants = saved("st"), saved("phrases"), saved("variants")
+for word in KEEP: st.setdefault(word, "".join(st.get(c, c) for c in word))
+for name, table in (("st", st), ("phrases", tw_phrases), ("variants", variants)):
     lines = sorted(table.items(), key=lambda kv: (-len(kv[0]), kv[0]))
     (out / f"{name}.tsv").write_text("".join(f"{k}\t{v}\n" for k, v in lines), encoding="utf-8")
     print(name, len(table), (out / f"{name}.tsv").stat().st_size, "bytes")

@@ -3,7 +3,8 @@
    - Soft pre-baked Gaussian starlight & 4-point optical star flares (56 sky stars + 20 rising cyan wisps)
    - Breathing golden apex star flare + central citadel cyan shimmer (Home)
    - Whisper-thin silver shooting stars in the upper night sky
-   - Automatically renders behind the full-screen Settings sky too (no cursor glare) */
+   - Home background 黄金树 (daytime) swaps all of that for tumbling golden leaves and a breathing trunk glow
+   - Automatically renders behind the full-screen pages too: Settings, Lobby, Workshop (no cursor glare) */
 (function () {
   var homeCanvas = document.getElementById('astralStars');
   if (!homeCanvas || !homeCanvas.getContext) return;
@@ -186,6 +187,41 @@
   var motes = [];
   for (var i = 0; i < 56; i++) motes.push(spawnSkyMote(true));
   for (var j = 0; j < 20; j++) motes.push(spawnBeamWisp(true));
+  /* 黄金树背景：树冠落下的金叶，正反两面颜色不同，边落边翻 */
+  function leafSprite(light, dark) {
+    var c = makeCanvas(48, 24);
+    var g = c.getContext('2d');
+    var fill = g.createLinearGradient(0, 4, 0, 20);
+    fill.addColorStop(0, light);
+    fill.addColorStop(1, dark);
+    g.fillStyle = fill;
+    g.beginPath();
+    g.moveTo(2, 13);
+    g.bezierCurveTo(12, 1, 32, 2, 46, 11);
+    g.bezierCurveTo(33, 21, 14, 23, 2, 13);
+    g.fill();
+    return c;
+  }
+  var leafFront = leafSprite('#fff0c4', '#f0c674');
+  var leafBack = leafSprite('#f3d08a', '#d3a04e');
+
+  function spawnLeaf(initial) {
+    var near = Math.random() < 0.18;            // 少数离镜头近的：大一点、快一点
+    return {
+      x: 0.66 + rand(-0.32, 0.30),
+      y: initial ? rand(0.14, 0.78) : rand(0.12, 0.40),
+      vx: rand(-0.004, 0.010),
+      vy: near ? rand(0.034, 0.050) : rand(0.014, 0.028),
+      size: near ? rand(4.4, 6.0) : rand(1.8, 3.4),
+      phase: rand(0, Math.PI * 2),
+      freq: rand(0.5, 1.2),
+      sway: rand(0.010, 0.024),
+      age: initial ? 2 : 0
+    };
+  }
+  var leaves = [];
+  for (var k = 0; k < 28; k++) leaves.push(spawnLeaf(true));
+
   var stars = [];
   var nextStarIn = rand(1.2, 2.8);
 
@@ -209,9 +245,13 @@
     return [cw, ch];
   }
 
-  function ensureSettingsCanvas() {
-    var dlg = document.getElementById('setDialog');
-    if (!dlg || dlg.classList.contains('lobby-dialog')) return false;
+  /* 最上面的全屏页（从工坊打开设置时，设置盖在工坊上面） */
+  function topPage() {
+    var pages = document.querySelectorAll('.sky-page');
+    return pages[pages.length - 1] || null;
+  }
+
+  function ensureSettingsCanvas(dlg) {
     var overlay = dlg.parentElement;
     if (!overlay || overlay.classList.contains('off') || overlay.style.display === 'none') return false;
     var rect = dlg.getBoundingClientRect();
@@ -336,6 +376,32 @@
     ctx.restore();
   }
 
+  /* 黄金树背景（白天）：没有星云、星星和流星 */
+  function renderTree(ctx, w, h, t) {
+    ctx.clearRect(0, 0, w, h);
+    ctx.save();
+    var scale = Math.max(0.65, Math.min(1.6, h / 1080));
+    ctx.globalCompositeOperation = 'screen';
+    var pulse = 0.5 + 0.5 * Math.sin(t * 0.40);
+    drawSprite(ctx, apexGlow, w * 0.705, h * 0.47, (150 + 16 * pulse) * scale, (300 + 24 * pulse) * scale, 0.05 + 0.10 * pulse);
+    ctx.globalCompositeOperation = 'source-over';
+    for (var i = 0; i < leaves.length; i++) {
+      var f = leaves[i];
+      var alpha = Math.min(1, f.age / 1.6) * Math.max(0, Math.min(1, (0.80 - f.y) / 0.12)) * 0.78;
+      if (alpha <= 0.015) continue;
+      var turn = Math.sin(t * f.freq * 1.7 + f.phase);
+      var half = f.size * scale * 1.5;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(f.x * w, f.y * h);
+      ctx.rotate(f.phase + Math.sin(t * f.freq + f.phase) * 0.9);
+      ctx.scale(1, 0.22 + 0.78 * Math.abs(turn));
+      ctx.drawImage(turn >= 0 ? leafFront : leafBack, -half, -half / 2, half * 2, half);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   // ── 4. 60 FPS animation loop ──
   var elapsed = 0;
   var lastTs = performance.now();
@@ -357,6 +423,14 @@
       }
     }
 
+    for (var li = 0; li < leaves.length; li++) {
+      var f = leaves[li];
+      f.age += dt;
+      f.x += (f.vx + Math.cos(elapsed * f.freq + f.phase) * f.sway) * dt;
+      f.y += f.vy * dt;
+      if (f.y > 0.80) leaves[li] = spawnLeaf(false);
+    }
+
     nextStarIn -= dt;
     if (nextStarIn <= 0 && stars.length < 2) {
       stars.push(spawnShootingStar());
@@ -371,11 +445,17 @@
       }
     }
 
-    if (homeW <= 1 || homeH <= 1) resizeHome();
-    renderScene(homeCtx, homeW, homeH, elapsed, false);
-
-    if (ensureSettingsCanvas() && setCtx) {
+    /* 一次只画看得见的那一张：全屏页开着就画它（背景选了纯色就不画）；百科盖住主页，或主页换了别的背景时都不画 */
+    var page = topPage();
+    var wiki = document.getElementById('wikiOverlay');
+    if (page && page.getAttribute('data-backdrop') === 'plain') {
+      /* 不画 */
+    } else if (page && ensureSettingsCanvas(page) && setCtx) {
       renderScene(setCtx, setW, setH, elapsed, true);
+    } else if (!homeCanvas.hidden && !(wiki && !wiki.classList.contains('off'))) {
+      if (homeW <= 1 || homeH <= 1) resizeHome();
+      if (homeCanvas.getAttribute('data-scene') === 'erdtree') renderTree(homeCtx, homeW, homeH, elapsed);
+      else renderScene(homeCtx, homeW, homeH, elapsed, false);
     }
 
     requestAnimationFrame(tick);

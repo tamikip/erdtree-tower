@@ -9,9 +9,6 @@
    真实的版本、下载进度、更新状态由宿主程序（launcher/Tower.Launcher）通过 bridge 推送。
    ============================================================ */
 
-/* 爬塔按键可选的键（与 src/options.rs 的 KEYS 对应的常用子集） */
-var KEY_CHOICES = ['None', 'Home', 'End', 'Insert', 'Delete', 'PageUp', 'PageDown', 'Backspace', 'Tab', 'Enter', 'Space', 'Up', 'Down', 'Left', 'Right', 'LeftCtrl', 'RightCtrl', 'LeftShift', 'RightShift', 'LeftAlt', 'RightAlt'].concat('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split(''), ['Num0', 'Num1', 'Num2', 'Num3', 'Num4', 'Num5', 'Num6', 'Num7', 'Num8', 'Num9', 'NumEnter', 'NumMultiply', 'NumSubtract', 'NumAdd', 'NumDecimal', 'NumDivide']);
-
 window.HOYO_CONFIG = {
   app: {
     name: '黄金树爬塔',
@@ -30,12 +27,10 @@ window.HOYO_CONFIG = {
     { icon: 'social-lobby', label: '联机大厅', short: '大厅', group: 'tools', action: 'lobby' },
     { icon: 'social-workshop', label: '创意工坊', short: '工坊', group: 'tools', action: 'workshop' },
     { icon: 'social-wiki', label: 'Wiki 百科', short: '百科', group: 'tools', action: 'openWiki' },
-    { icon: 'social-history', label: '更新日志与历史', short: '更新', group: 'tools', action: 'releaseHistory' },
+    { icon: 'social-history', label: '更新日志与历史', short: '更新日志', group: 'tools', action: 'releaseHistory' },
     { icon: 'social-qq', label: 'QQ 交流群', short: 'QQ群', group: 'community', panel:
-      '<p>黄金树爬塔玩家交流群</p>' +
-      '<p style="user-select:text;font-size:20px;color:#fff">1 群：1127474860</p>' +
-      '<p style="user-select:text;font-size:20px;color:#fff">2 群：996356584</p>' +
-      '<p>选中群号后按 Ctrl+C 复制，在 QQ 中搜索群号加入。</p>' },
+      '<div class="qq-row"><span>1 群</span><b translate="no">1127474860</b><button class="btn-ghost" data-copy="1127474860">复制</button></div>' +
+      '<div class="qq-row"><span>2 群</span><b translate="no">996356584</b><button class="btn-ghost" data-copy="996356584">复制</button></div>' },
     { icon: 'social-bilibili', label: '作者 B 站', short: 'B站', group: 'community', href: 'https://space.bilibili.com/472900263' },
     { icon: 'social-afdian', label: '爱发电 · 支持作者', short: '爱发电', group: 'community', href: 'https://ifdian.net/a/tamikip' },
     { icon: 'social-github', label: '项目主页', short: '主页', group: 'community', href: 'https://github.com/tamikip/erdtree-tower' },
@@ -54,8 +49,7 @@ window.HOYO_CONFIG = {
       scrim: true,
       backgrounds: [
         { name: '星夜', art: 'assets/img/tower-bg-astral.webp' },
-        { name: '誓约', art: 'assets/img/tower-bg.webp' },
-        { name: '职业', art: 'assets/img/tower-bg-classes.webp' },
+        { name: '黄金树', art: 'assets/img/tower-bg-erdtree.webp' },
       ],
       servers: [],
       pause: false,
@@ -64,18 +58,20 @@ window.HOYO_CONFIG = {
       chip: null,
       /* 点击轮播图弹出职业介绍（detail 与 native/src/class_ui.rs 的 ROLES 一致，tests/test_launcher_classes.py 检查） */
       carousel: [
-        { img: 'assets/img/tower-banner-1.webp', href: 'https://github.com/tamikip/erdtree-tower',
+        { img: 'assets/img/tower-banner-1.webp',
           detail: { name: '守誓骑士', role: '坦克 · 举盾防守', mechanic: ['誓守', '举盾时受到的伤害降低 25%，格挡消耗的精力降低 30%。'], kit: '长剑、斧枪、鸢形盾', bias: '直剑、大剑、斧枪、中盾与大盾', accent: 'rgb(196, 160, 96)' } },
-        { img: 'assets/img/tower-banner-2.webp', href: 'https://github.com/tamikip/erdtree-tower',
+        { img: 'assets/img/tower-banner-2.webp',
           detail: { name: '狂战士', role: '重武器 · 硬抗', mechanic: ['狂血', '受击削韧量 -30%。生命低于 50% 时，受到的伤害降低 15%。'], kit: '巨斧、战斧、大皮盾', bias: '斧、大斧、槌、大槌、特大武器', accent: 'rgb(200, 84, 64)' } },
-        { img: 'assets/img/tower-banner-3.webp', href: 'https://github.com/tamikip/erdtree-tower',
+        { img: 'assets/img/tower-banner-3.webp',
           detail: { name: '影刃', role: '敏捷 · 致命一击', mechanic: ['影步', '精力恢复加快。致命一击后，伤害提高 20%。弓的射速翻倍，射击不再消耗箭。'], kit: '慈悲短剑、长弓、红棘木盾', bias: '刀、匕首、曲剑、弓', accent: 'rgb(150, 172, 190)' } },
-        { img: 'assets/img/tower-banner-4.webp', href: 'https://github.com/tamikip/erdtree-tower',
+        { img: 'assets/img/tower-banner-4.webp',
           detail: { name: '星辉术士', role: '远程法术', mechanic: ['星涌', '每秒回复最大专注的 1%。魔法命中可叠层增伤。交替使用不同魔法叠满时，该次施法每次命中都会引发爆炸。'], kit: '辉石杖、短剑、辉石魔砾、辉石彗星', bias: '法杖与魔法', accent: 'rgb(110, 140, 220)' } },
-        { img: 'assets/img/tower-banner-5.webp', href: 'https://github.com/tamikip/erdtree-tower',
+        { img: 'assets/img/tower-banner-5.webp',
           detail: { name: '祷誓者', role: '祷告 · 治疗 · 辅助', mechanic: ['圣誓', '祷告消耗的专注降低 15%。每秒回复最大专注的 1%，战斗胜利时回复最大生命的 10%。'], kit: '短矛、指头圣印记、治疗、燃火', bias: '圣印记、祷告', accent: 'rgb(226, 196, 120)' } },
-        { img: 'assets/img/tower-banner-6.webp', href: 'https://github.com/tamikip/erdtree-tower',
+        { img: 'assets/img/tower-banner-6.webp',
           detail: { name: '召唤师', role: '召唤物为核心', mechanic: ['群灵', '召唤物阵亡后可再次召唤其余召唤物。胜利时，每组只要还有成员存活，返还该组骨灰。'], kit: '短剑、熨斗形盾、圣印记、离群野狼与骸骨民兵的骨灰', bias: '骨灰、轻武器', accent: 'rgb(140, 196, 170)' } },
+        { img: 'assets/img/tower-banner-7.webp',
+          detail: { name: '死瞳', role: '弓箭 · 标记引爆', mechanic: ['死瞳', '射箭更快，射击不消耗弹药。手里有瞳时拉满弓蓄力：2 秒强化这一箭，3 秒再强化（射出消耗 1 枚瞳）。大弓也能使用连续射击与宿灵射击。'], kit: '黑弓、死瞳匕首、箭与毒蛇箭、亡骨面具与黑夜骑兵铠甲', bias: '弓、长弓、大弓、匕首', accent: 'rgb(196, 52, 60)' } },
       ],
       /* 公告：宿主检查更新后换成最新版本的更新说明 */
       news: {
@@ -83,15 +79,10 @@ window.HOYO_CONFIG = {
           { title: '查看最新版本说明与更新历史', date: '更新', action: 'releaseHistory' },
           { title: '拓展包组合现已移至「设置 → 拓展包」', date: '提示', action: 'expansions' },
         ],
-        activity: [
-          { title: '六大职业与专属机制 · 点击上方轮播查看详情', date: '职业', action: 'classDetail' },
-          { title: '随机词条装备 · Boss 词条 · 誓约与苦难律法', date: '玩法', action: 'openWiki' },
-          { title: '内置无缝联机与联机大厅 · 支持多人爬塔', date: '联机', action: 'lobby' },
-        ],
         info: [
-          { title: '安装教程与使用说明', date: '指南', action: 'openGuide' },
-          { title: 'Wiki 百科 · 职业 / 词条 / 余烬图鉴', date: '百科', action: 'openWiki' },
-          { title: '地图卡档与常见问题一键排查', date: '修复', action: 'troubleshoot' },
+          { title: '安装教程', action: 'openGuide' },
+          { title: '职业、词条、余烬图鉴', action: 'openWiki' },
+          { title: '卡档修复与常见问题', action: 'troubleshoot' },
         ],
       },
       cta: { text: '安装', launchText: '开始游戏', hint: '模组会安装到启动器所在的文件夹' },
@@ -108,7 +99,7 @@ window.HOYO_CONFIG = {
     background: 'assets/img/tower-bg-astral.webp',
     bgDim: 0.26,
     logo: 'assets/icons/tower-icon-192.png',
-    description: '艾尔登法环的爬塔 Mod：六个职业、随机词条装备、Boss 词条、誓约与余烬、苦难律法，支持无缝联机。',
+    description: '艾尔登法环的爬塔 Mod，支持无缝联机。',
     entries: [
       { key: 'tower', name: '黄金树爬塔', card: 'assets/icons/tower-icon-192.png', art: 'assets/img/tower-bg-astral.webp',
         landLogo: 'assets/icons/tower-icon-192.png', page: 'tower' },
@@ -228,70 +219,55 @@ window.HOYO_CONFIG = {
     copyright: '黄金树爬塔 · GPL-3.0-or-later。界面外壳基于 hyp-launcher-ui（MIT）。艾尔登法环为其权利人所有。',
     tabs: [
       {
-        key: 'game', name: '游戏',
+        key: 'game', name: '游戏', note: '改动在下次启动游戏时生效',
         groups: [
           {
-            title: '启动配置',
+            title: '启动',
             rows: [
-              { type: 'static', key: 'network', label: '联机环境', value: 'Steam' },
-              { type: 'select', key: 'loader', label: '加载器', value: 'ME3', options: ['ME3', 'YAFSML'] },
-              { type: 'static', label: '游戏目录', key: 'gameDir', value: '（未设置）' },
-              { type: 'buttons', label: '目录', items: [{ text: '选择游戏目录…', action: 'chooseGameDir' }] },
+              { type: 'static', label: '游戏目录', key: 'gameDir', value: '（未设置）', items: [{ text: '更改…', action: 'chooseGameDir' }] },
+              { type: 'seg', key: 'loader', label: '加载器', value: 'ME3', options: ['ME3', 'YAFSML'] },
+              { type: 'seg', key: 'dlc', label: '黄金树之影 DLC', hint: '联机时只要有一人没有 DLC，全队都不会出 DLC 内容',
+                value: '有 DLC', options: ['有 DLC', '没有 DLC'] },
             ],
           },
           /* 下面几组写进模组目录的 tower-options.ini，游戏启动时读取（用 .cmd 启动也生效） */
           {
-            title: 'DLC（下次启动游戏生效）',
+            title: '界面',
             rows: [
-              { type: 'select', key: 'dlc', label: '黄金树之影 DLC', hint: '没买 DLC 选「没有 DLC」；联机时队伍里有人没有 DLC，整队都不出 DLC 内容',
-                value: '有 DLC', options: ['有 DLC', '没有 DLC'] },
-            ],
-          },
-          {
-            title: '界面（下次启动游戏生效）',
-            rows: [
-              { type: 'select', key: 'language', label: '语言 / Language',
+              { type: 'select', key: 'language', label: '游戏内语言 / Language',
                 value: '跟随游戏 / Follow game', options: ['跟随游戏 / Follow game', '简体中文 / Chinese', '繁體中文 / Traditional Chinese', 'English'] },
-              { type: 'select', key: 'renderer', label: '界面渲染', hint: '推荐保持「游戏内渲染」，下次启动生效。只在两种情况下改用「独立窗口」：开了插帧／帧生成后模组界面不显示或闪烁；或模组界面鼠标点不动但键盘快捷键正常（常见于小飞机等悬浮窗）。独立窗口需使用无边框或窗口模式，录制界面需用显示器捕获；SteamOS 下固定使用游戏内渲染。', value: '游戏内渲染', options: ['游戏内渲染', '独立窗口'] },
-              { type: 'select', key: 'prompts', label: '按键提示',
+              { type: 'seg', key: 'prompts', label: '按键提示',
                 value: '键鼠', options: ['键鼠', '手柄'] },
+              { type: 'seg', key: 'renderer', label: '界面渲染', hint: '开插帧后模组界面闪烁、不显示或鼠标点不动，再换「独立窗口」。游戏要用无边框或窗口模式，录像用显示器捕获；SteamOS 不支持', value: '游戏内渲染', options: ['游戏内渲染', '独立窗口'] },
             ],
           },
           {
-            title: '调试（下次启动游戏生效）',
+            title: '按键',
+            rows: [
+              { type: 'key', key: 'key.map', label: '爬塔地图', value: 'F3' },
+              { type: 'key', key: 'key.archive', label: '旅程档案', value: 'J' },
+              { type: 'key', key: 'key.build', label: '构筑面板', hint: '在地图界面里按', value: 'C' },
+              { type: 'key', key: 'key.settle', label: '快速结算', hint: '结束本局，回到大赐福', value: 'Home' },
+            ],
+          },
+          {
+            title: '调试',
             rows: [
               { type: 'switch', key: 'debug', label: '调试模式', value: false },
-            ],
-          },
-          {
-            title: '按键（下次启动游戏生效）',
-            rows: [
-              { type: 'select', key: 'key.settle', label: '快速结算', hint: '暂离并结束本局', value: 'Home', options: KEY_CHOICES },
-              { type: 'select', key: 'key.map', label: '开关爬塔地图', value: 'F3', options: KEY_CHOICES },
-              { type: 'select', key: 'key.archive', label: '旅程档案', value: 'J', options: KEY_CHOICES },
-              { type: 'select', key: 'key.build', label: '构筑面板（地图界面）', value: 'C', options: KEY_CHOICES },
-              { type: 'select', key: 'key.debug', label: '调试菜单', value: 'Delete', options: KEY_CHOICES },
-              { type: 'select', key: 'key.skip', label: '跳过本关', hint: '战斗中视为胜利，直接到三选一；联机只有房主能用', value: 'End', options: KEY_CHOICES },
+              { type: 'key', key: 'key.debug', label: '调试菜单', value: 'Delete' },
+              { type: 'key', key: 'key.skip', label: '跳过本关', hint: '算作胜利，直接进三选一。联机只有房主能用', value: 'End' },
             ],
           },
         ],
       },
       {
-        key: 'expansions', name: '拓展包',
-        groups: [
-          {
-            title: '拓展包组合（下次启动游戏生效）',
-            rows: [
-              { type: 'expansions' },
-            ],
-          },
-        ],
+        key: 'expansions', name: '拓展包', note: '改动在下次启动游戏时生效',
+        groups: [{ rows: [{ type: 'expansions' }] }],
       },
       {
-        key: 'plugins', name: '插件',
+        key: 'plugins', name: '插件', note: '改动在下次启动游戏时生效',
         groups: [
           {
-            title: '额外 DLL 插件（下次启动游戏生效）',
             rows: [
               { type: 'plugins' },
               { type: 'buttons', label: '',
@@ -302,22 +278,23 @@ window.HOYO_CONFIG = {
         ],
       },
       {
-        key: 'coop', name: '联机',
+        key: 'coop', name: '联机', note: '改动在下次启动游戏时生效',
         groups: [
           {
-            title: '联机设置（保存在包内 config，下次启动生效）',
             rows: [
+              { type: 'static', key: 'network', label: '联机环境', value: 'Steam' },
             ],
           },
           {
-            title: '多人缩放（爬塔预设，每多一名玩家增加的百分比）',
+            title: '多人难度',
+            note: '队伍里每多一个人，敌人数值增加多少',
             rows: [
-              { type: 'input', key: 'ersc.enemy_health_scaling', label: '敌人生命', value: '35', numeric: true, min: 0, max: 1000, placeholder: '0～1000（%）' },
-              { type: 'input', key: 'ersc.enemy_damage_scaling', label: '敌人伤害', value: '0', numeric: true, min: 0, max: 1000, placeholder: '0～1000（%）' },
-              { type: 'input', key: 'ersc.enemy_posture_scaling', label: '敌人韧性', value: '15', numeric: true, min: 0, max: 1000, placeholder: '0～1000（%）' },
-              { type: 'input', key: 'ersc.boss_health_scaling', label: 'Boss 生命', value: '100', numeric: true, min: 0, max: 1000, placeholder: '0～1000（%）' },
-              { type: 'input', key: 'ersc.boss_damage_scaling', label: 'Boss 伤害', value: '0', numeric: true, min: 0, max: 1000, placeholder: '0～1000（%）' },
-              { type: 'input', key: 'ersc.boss_posture_scaling', label: 'Boss 韧性', value: '20', numeric: true, min: 0, max: 1000, placeholder: '0～1000（%）' },
+              { type: 'input', key: 'ersc.enemy_health_scaling', label: '敌人生命', value: '35', numeric: true, min: 0, max: 1000, unit: '%' },
+              { type: 'input', key: 'ersc.enemy_damage_scaling', label: '敌人伤害', value: '0', numeric: true, min: 0, max: 1000, unit: '%' },
+              { type: 'input', key: 'ersc.enemy_posture_scaling', label: '敌人韧性', value: '15', numeric: true, min: 0, max: 1000, unit: '%' },
+              { type: 'input', key: 'ersc.boss_health_scaling', label: 'Boss 生命', value: '100', numeric: true, min: 0, max: 1000, unit: '%' },
+              { type: 'input', key: 'ersc.boss_damage_scaling', label: 'Boss 伤害', value: '0', numeric: true, min: 0, max: 1000, unit: '%' },
+              { type: 'input', key: 'ersc.boss_posture_scaling', label: 'Boss 韧性', value: '20', numeric: true, min: 0, max: 1000, unit: '%' },
             ],
           },
         ],
@@ -326,23 +303,28 @@ window.HOYO_CONFIG = {
         key: 'update', name: '更新',
         groups: [
           {
-            title: '模组文件',
+            title: '版本',
+            rows: [
+              { type: 'static', label: '整合包版本', key: 'version', value: '—' },
+              { type: 'static', label: '启动器版本', key: 'launcherVersion', value: '—' },
+              { type: 'static', label: '更新状态', key: 'updateStatus', value: '尚未检查', items: [{ text: '检查更新', action: 'checkUpdate', primary: true }] },
+            ],
+          },
+          {
+            title: '更新方式',
             rows: [
               { type: 'switch', key: 'autoCheck', label: '启动时自动检查更新', value: true },
               { type: 'seg', key: 'channel', label: '更新通道',
                 value: '正式版', options: ['正式版', '抢先测试版'] },
-              { type: 'seg', key: 'route', label: '下载线路',
+              { type: 'seg', key: 'route', label: '下载线路', hint: '下载慢或失败时换一条',
                 value: '自动', options: ['自动', 'GitCode', 'GitHub'] },
-              { type: 'static', label: '整合包版本', key: 'version', value: '—' },
-              { type: 'static', label: '启动器版本', key: 'launcherVersion', value: '—' },
-              { type: 'static', label: '更新状态', key: 'updateStatus', value: '尚未检查' },
-              { type: 'buttons', label: '更新',
-                items: [{ text: '检查更新', action: 'checkUpdate', primary: true }, { text: '校验并修复文件', action: 'verify' }, { text: '更新日志与历史', action: 'releaseHistory' }] },
-              { type: 'buttons', label: '日志',
-                items: [{ text: 'Mod 日志目录', action: 'openModLogs' }, { text: '启动器日志目录', action: 'openLogs' }] },
-              { type: 'switch', key: 'autoCleanDumps', label: '自动清理崩溃转储', hint: '启动时自动删除超过 200 MB 或 7 天前的法环 .dmp，仅保留最近 1 个小转储供反馈排查', value: true },
-              { type: 'buttons', label: '崩溃转储', hint: '游戏崩溃时 Windows 可能留下几 GB 的 .dmp 文件，堆在 C 盘',
-                items: [{ text: '检查并清理', action: 'crashDumps' }] },
+            ],
+          },
+          {
+            title: '其他',
+            rows: [
+              { type: 'buttons', label: '校验文件', hint: '重新下载缺失或损坏的模组文件', items: [{ text: '校验并修复文件', action: 'verify' }] },
+              { type: 'buttons', label: '历史版本', hint: '查看更新内容，或退回旧版', items: [{ text: '查看历史', action: 'releaseHistory' }] },
             ],
           },
         ],
@@ -351,16 +333,26 @@ window.HOYO_CONFIG = {
         key: 'troubleshoot', name: '问题修复',
         groups: [
           {
-            title: '问题反馈',
+            title: '反馈与日志',
             rows: [
-              { type: 'buttons', label: '游戏问题反馈', hint: '填写具体问题描述与 QQ（可选），自动附带脱敏日志一键提交给作者，或仅导出到本地。',
+              { type: 'buttons', label: '反馈问题', hint: '写清楚出了什么问题，日志会自动附上（已去掉个人信息）',
                 items: [{ text: '提交问题反馈', action: 'openFeedback', primary: true }, { text: '仅导出反馈包', action: 'exportFeedback' }] },
+              { type: 'buttons', label: '日志',
+                items: [{ text: 'Mod 日志', action: 'openModLogs' }, { text: '启动器日志', action: 'openLogs' }] },
             ],
           },
           {
-            title: '地图卡档恢复',
+            title: '卡档修复',
             rows: [
               { type: 'mapRecovery' },
+            ],
+          },
+          {
+            title: '崩溃文件',
+            note: '游戏崩溃后 Windows 会在 C 盘留下 .dmp 文件，单个可能有几 GB',
+            rows: [
+              { type: 'switch', key: 'autoCleanDumps', label: '自动清理', hint: '启动时删除超过 200 MB 或 7 天前的，留最近 1 个小文件供反馈用', value: true },
+              { type: 'buttons', label: '手动清理', items: [{ text: '检查并清理', action: 'crashDumps' }] },
             ],
           },
           { rows: [{ type: 'troubleshoot' }] },
@@ -370,10 +362,12 @@ window.HOYO_CONFIG = {
         key: 'general', name: '常规',
         groups: [
           {
-            title: '界面',
             rows: [
               { type: 'select', key: 'launcherLanguage', label: '启动器语言 / Launcher language', value: '自动 / Auto', options: ['自动 / Auto', '简体中文', '繁體中文', 'English'] },
-              { type: 'select', key: 'windowSize', label: '启动器窗口大小', value: '1280 × 720', options: ['960 × 540', '1280 × 720', '1600 × 900', '1920 × 1080'] },
+              { type: 'select', key: 'windowSize', label: '窗口大小', value: '1280 × 720', options: ['960 × 540', '1280 × 720', '1600 × 900', '1920 × 1080'] },
+              { type: 'seg', key: 'background', label: '主页背景', value: '星夜', options: ['星夜', '黄金树'] },
+              { type: 'seg', key: 'settingsBackdrop', label: '设置页背景', value: '适中', options: ['鲜明', '适中', '压暗', '纯色'],
+                hint: '大厅和工坊同款。看字费劲就往后选，纯色没有图和星光' },
               { type: 'switch', key: 'closeExit', label: '启动游戏后关闭启动器', value: false },
             ],
           },

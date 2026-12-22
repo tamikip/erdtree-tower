@@ -491,9 +491,9 @@ namespace Tower.Launcher
                 Toast("保存启动参数失败：" + e.Message, "error", 6000);
                 return;
             }
-            if (hotkey.Id != null)
+            if (hotkey.Id != null && text != "None")
             {
-                // 两个功能绑同一个键时两个都会触发：提醒一下，但不拦
+                // 两个功能绑同一个键时两个都会触发：提醒一下，但不拦（都清空不算）
                 var values = TowerOptions.Read(OptionsFile);
                 var clash = TowerOptions.Hotkeys.Where(h => h.Id != hotkey.Id && TowerOptions.Key(values, h.Id, h.Default).Equals(text, StringComparison.OrdinalIgnoreCase)).Select(h => h.Label).ToList();
                 if (clash.Count > 0) Toast($"「{hotkey.Label}」和「{string.Join("」「", clash)}」都是 {text}，按一下会同时触发", "warn", 6000);
@@ -1734,6 +1734,9 @@ namespace Tower.Launcher
             OpenFolder(feedbackDir);
         }
 
+        /// <summary>和 tools/feedback-worker/worker.js 的 MAX_ZIP_BYTES 一致</summary>
+        const long FeedbackZipLimit = 4 * 1024 * 1024;
+
         async Task SubmitFeedbackAsync(JsonElement data)
         {
             if (exportingFeedback)
@@ -1765,10 +1768,11 @@ namespace Tower.Launcher
                     $"Network: {NetworkProfile.Label(settings.Network)}\r\n" +
                     $"Expansion: {(string.IsNullOrEmpty(settings.ExpansionId) ? "base" : settings.ExpansionId)}";
 
-                var pkg = await Task.Run(() =>
-                    ModLogs.ExportFeedback(paths.InstallDir, Path.Combine(paths.DataDir, "Feedback"), envSummary, description, qq, includeLogs));
-
                 var endpoint = localOnly ? null : ReadFeedbackUrl();
+                var pkg = await Task.Run(() =>
+                    ModLogs.ExportFeedback(paths.InstallDir, Path.Combine(paths.DataDir, "Feedback"), envSummary, description, qq, includeLogs,
+                        endpoint == null ? 0 : FeedbackZipLimit));
+
                 if (string.IsNullOrEmpty(endpoint))
                 {
                     form.Post("feedback", "progress", new { percent = 100, stage = "本地反馈包已生成" });
@@ -1790,9 +1794,8 @@ namespace Tower.Launcher
                 string bundleBase64 = "";
                 if (!string.IsNullOrEmpty(pkg.ZipPath) && File.Exists(pkg.ZipPath!))
                 {
-                    var fi = new FileInfo(pkg.ZipPath!);
-                    if (fi.Length <= 4 * 1024 * 1024)
-                        bundleBase64 = Convert.ToBase64String(File.ReadAllBytes(pkg.ZipPath!));
+                    // 打包时已按 FeedbackZipLimit 截短；万一仍超限，由服务器报错，不悄悄丢掉日志
+                    bundleBase64 = Convert.ToBase64String(File.ReadAllBytes(pkg.ZipPath!));
                 }
 
                 var jsonPayload = JsonSerializer.Serialize(new

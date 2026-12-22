@@ -9,40 +9,100 @@
   var bridge = window.hoyoBridge;
   var UI = window.hoyoUI;
   var launchStates = {};
-  var steamReminder = '请先启动并登录 Steam，游戏运行期间保持 Steam 开启。若 Steam 弹出启动确认，请切换到 Steam 完成确认。';
+  var steamReminder = '游戏运行时要保持 Steam 登录。如果 Steam 弹出启动确认，切过去点一下。';
+
+  /* 启动进度：顶部居中的横幅。挂在 #app 上而不是主页里，主页重画时不受影响，也不会被顶栏拖拽区挡住按钮。
+     只建一次，之后只改变化的字和金线长度，进度才能平滑走。 */
+  function launchBar() {
+    var box = document.getElementById('launch-status');
+    if (box) return box;
+    box = el('section', 'launch-status',
+      '<strong class="launch-title" aria-live="polite"></strong>' +
+      '<div class="launch-line" role="progressbar" aria-label="当前启动阶段" aria-valuemin="0" aria-valuemax="100">' +
+      '<i></i><img src="assets/icons/settings-star.svg" alt=""></div>' +
+      '<div class="launch-meta"><span class="launch-detail"></span><span class="launch-count" translate="no"></span>' +
+      '<span class="launch-time" translate="no"></span></div>' +
+      '<div class="launch-note" role="note">' + esc(steamReminder) + '</div>' +
+      '<div class="launch-acts"><button type="button" class="btn-ghost launch-log">打开日志</button>' +
+      '<button type="button" class="launch-close" aria-label="收起" title="收起">' + CONTROL_SVG.close + '</button></div>');
+    box.id = 'launch-status';
+    box.hidden = true;
+    box.querySelector('.launch-log').addEventListener('click', function () { bridge.settings.action('openLogs'); });
+    box.querySelector('.launch-close').addEventListener('click', function () {
+      var p = launchStates[state.game];
+      if (p) p.dismissed = true;
+      renderLaunchProgress();
+    });
+    document.getElementById('app').appendChild(box);
+    return box;
+  }
+
+  /* 和上次写入的比，不和页面上的比：页面上的可能已经翻译过 */
+  function launchText(node, text) {
+    if (node.getAttribute('data-text') === text) return;
+    node.setAttribute('data-text', text);
+    node.textContent = text;
+    node.hidden = !text;
+  }
+
+  /* 轻提示也在顶部居中，横幅在的时候往下让 */
+  function placeToasts(box) {
+    var root = document.documentElement;
+    if (!box) { root.style.removeProperty('--toast-top'); return; }
+    var app = document.getElementById('app').getBoundingClientRect();
+    root.style.setProperty('--toast-top',
+      Math.round(app.top + (box.offsetTop + box.offsetHeight) * app.width / 1280 + 8) + 'px');
+  }
 
   function renderLaunchProgress() {
-    var box = document.getElementById('launch-status');
-    if (!box) return;
     var p = launchStates[state.game];
     var button = document.querySelector('.cta .btn-primary');
     if (button && button.getAttribute('data-action') === 'launch') button.disabled = !!(p && p.active);
-    box.hidden = !p || p.phase === 'cancelled';
-    if (!p || box.hidden) return;
+    if (!p || p.phase === 'cancelled' || p.dismissed || state.route !== 'launcher') {
+      var old = document.getElementById('launch-status');
+      if (old && !old.hidden) leave(old, function () { old.hidden = true; placeToasts(null); });
+      return;
+    }
+    var box = launchBar();
     var known = typeof p.percent === 'number' && isFinite(p.percent);
-    var percent = known ? Math.max(0, Math.min(100, p.percent)) : null;
+    var percent = known ? Math.max(0, Math.min(100, p.percent)) : 0;
     var seconds = Math.max(0, Math.floor(p.elapsed || 0));
-    box.className = 'launch-status' + (p.phase === 'failed' ? ' failed' : '') + (!known && p.active ? ' indeterminate' : '');
-    box.innerHTML = '<div class="launch-status-head"><strong>' + esc(p.text || '正在启动') + '</strong><span>' +
-      Math.floor(seconds / 60) + ':' + ('0' + seconds % 60).slice(-2) + '</span></div>' +
-      (p.detail ? '<div class="launch-status-detail">' + esc(p.detail) + '</div>' : '') +
-      (p.active ? '<div class="launch-status-detail" role="note">' + esc(steamReminder) + '</div>' : '') +
-      '<div class="launch-status-track" role="progressbar" aria-label="当前启动阶段" aria-valuemin="0" aria-valuemax="100"' +
-      (known ? ' aria-valuenow="' + Math.round(percent) + '"' : '') + '><span style="width:' +
-      (known ? percent : p.active ? 32 : p.phase === 'finished' ? 100 : 0) + '%"></span></div>' +
-      '<div class="launch-status-meta">' + (known ? '当前阶段已完成 ' + esc(p.done) + ' / ' + esc(p.total) + ' · ' + Math.round(percent) + '%' :
-        p.active ? '正在处理 · 耗时持续更新' : p.phase === 'failed' ? '请打开启动日志查看详情' : '启动状态已更新') + '</div>';
+    box.className = 'launch-status ' + (p.phase === 'failed' ? 'is-failed' : !p.active ? 'is-done' : known ? 'is-counting' : 'is-waiting');
+    box.hidden = false;
+    box.inert = false;
+    launchText(box.querySelector('.launch-title'), p.text || '正在启动');
+    launchText(box.querySelector('.launch-detail'), p.detail || '');
+    launchText(box.querySelector('.launch-count'), known && p.active ? p.done + ' / ' + p.total : '');
+    launchText(box.querySelector('.launch-time'), p.active ? Math.floor(seconds / 60) + ':' + ('0' + seconds % 60).slice(-2) : '');
+    var line = box.querySelector('.launch-line');
+    /* 换到下一阶段时进度从头开始，金线直接归位，不倒着退回去 */
+    line.classList.toggle('jump', percent < Number(line.getAttribute('data-percent') || 0));
+    line.setAttribute('data-percent', percent);
+    line.style.setProperty('--p', percent + '%');
+    if (known) line.setAttribute('aria-valuenow', Math.round(percent)); else line.removeAttribute('aria-valuenow');
+    placeToasts(box);
+  }
+
+  /* 启动成功后宿主不再推送，横幅自己收起；失败的留着，等玩家看完点收起或重新启动 */
+  var LAUNCH_STAY = { finished: 8000, running: 30000 };
+  var launchTimer = null;
+  function setLaunchProgress(p) {
+    launchStates[p.game] = p;
+    clearTimeout(launchTimer);
+    if (LAUNCH_STAY[p.phase]) {
+      launchTimer = setTimeout(function () { p.dismissed = true; renderLaunchProgress(); }, LAUNCH_STAY[p.phase]);
+    }
+    renderLaunchProgress();
   }
 
   var state = {
     route: 'launcher', // 'launcher' | 'hub'
     game: CFG.app.primaryGame || (CFG.hub.entries[0] && CFG.hub.entries[0].key),
-    tab: 'activity',
+    tab: 'notice',
     slide: 0,
     playing: true,
     hubIndex: 0, // Hub 页当前选中的卡片序号
     server: 0,   // 当前区服序号
-    bgIndex: 0,  // 当前背景序号
     loaded: false, // Hub 首屏是否已过骨架屏
   };
 
@@ -304,7 +364,8 @@
           ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + SOCIAL_ICONS[item.icon] + '</svg>'
           : '<img src="assets/icons/' + esc(item.icon) + '.png" alt="">') +
         (item.badge ? '<i class="badge"></i>' : '') +
-        (item.label ? '<span class="social-flyout">' + esc(item.label) + '</span>' : '');
+        '<span class="social-cap">' + esc(item.short || item.label || '') + '</span>';
+      if (item.label && item.label !== item.short) b.title = item.label;
       b.addEventListener('click', function () {
         if (item.popup === 'account') { openAccountPopup(b); return; }
         /* href 用浏览器打开网页；action 交给宿主（打开日志目录、安装教程等本地功能） */
@@ -338,6 +399,7 @@
   /* ---------------- 背景切换 ----------------
      dim = 背景之上的黑色遮罩不透明度（官方实测：Hub 0.221 / 启动页 0）
   ------------------------------------------------ */
+  var bgShown = null;
   function applyBackground(game, dim, scrim, vignette) {
     var art = document.getElementById('bgArt');
     var title = document.getElementById('bgTitle');
@@ -359,9 +421,18 @@
       }
     }
 
+    /* 还是原来那张就不动，免得主页每次重画都闪一下 */
+    var wanted = [game && game.background, game && game.titleOverlay, game && game.video].join('|');
+    if (wanted === bgShown) return;
+    bgShown = wanted;
     bg.classList.add('bg-fading');
     setTimeout(function () {
       art.src = (game && game.background) || '';
+      /* 星光动画按背景换一套：星夜是金色光柱，黄金树是白天、只有飘落的金叶（astral-stars.js） */
+      var scene = /tower-bg-(astral|erdtree)/.exec(art.src);
+      var stars = document.getElementById('astralStars');
+      stars.hidden = !scene;
+      if (scene) stars.setAttribute('data-scene', scene[1]);
       /* 背景视频：官方 .hyp-background-player__video，有就盖在底图上 */
       setVideo(game && game.video);
       if (game && game.titleOverlay) {
@@ -375,17 +446,23 @@
     }, 180);
   }
 
+  /* 设置 → 常规里选的背景；没选过用默认那张 */
+  function chosenBackground(game) {
+    var name = loadStore().background;
+    var bg = (game.backgrounds || []).filter(function (b) { return b.name === name; })[0];
+    return bg ? { background: bg.art, titleOverlay: bg.titleOverlay || null } : game;
+  }
+
   /* ---------------- 启动页 ---------------- */
   function renderLauncher(key) {
     var game = gameOf(key);
     if (!game) return renderHub();
 
+    /* 宿主每次推状态都会重画这一页：轮播位置和选中的分页要留着 */
     state.game = key;
-    state.tab = 'notice';
-    state.slide = 0;
 
     applyAccent(game);
-    applyBackground(game, 0, game.scrim === true, game.vignette);
+    applyBackground(chosenBackground(game), 0, game.scrim === true, game.vignette);
     bridge.game.select(key);
 
     var page = el('section', 'page page-launcher page-enter');
@@ -493,10 +570,9 @@
       panel.appendChild(car);
     }
 
-    /* 资讯面板（公告 / 特色 / 指南） */
+    /* 资讯面板（公告 / 指南） */
     var TABS = [
       ['notice', '公告'],
-      ['activity', '特色'],
       ['info', '指南'],
     ];
     var notice = el('div', 'notice-list');
@@ -594,18 +670,12 @@
     var tasksBox = el('div', 'tasks hide');
     tasksBox.id = 'tasks';
     page.appendChild(tasksBox);
-    var launchBox = el('section', 'launch-status');
-    launchBox.id = 'launch-status'; launchBox.hidden = true;
-    page.appendChild(launchBox);
 
     /* --- 底部进度 --- */
     if (game.progress) {
       page.appendChild(el('div', 'progress',
         esc(game.progress.text) + ' <b>' + esc(game.progress.done) + '/' + esc(game.progress.total) + '</b>'));
     }
-
-    /* 背景切换器挂在 #bgSwitch（在 #view 之外），随时可渲染 */
-    renderBgSwitcher(game);
 
     mount(page);
     renderLaunchProgress();
@@ -620,6 +690,14 @@
     renderServerSwitcher(game);
     /* 挂载后再同步一次任务态：切页面/重进时正在下载的按钮要立刻显示进度 */
     taskRender();
+  }
+
+  /* 安装 / 更新状态变了：主页已经开着就只更新右下角，不整页重画（重画会让整个主页闪一下，还会打断轮播） */
+  function syncLauncher(key) {
+    if (state.route !== 'launcher' || state.game !== key) return;
+    if (!document.querySelector('#view .btn-primary[data-game="' + key + '"]')) { renderLauncher(key); return; }
+    taskRender();
+    renderLaunchProgress();
   }
 
   /* 播放三角用 currentColor，颜色由 .btn-primary .disc 的 color 决定（= --brand）。
@@ -646,8 +724,7 @@
       var li = el('li', 'news-item');
       li.style.animationDelay = (idx * 35) + 'ms';
       var title = window.towerReleaseNotes.title(n.title);
-      li.innerHTML = '<span class="news-dot" aria-hidden="true"></span>' +
-        '<span class="news-title">' + esc(title) + '</span>' +
+      li.innerHTML = '<span class="news-title">' + esc(title) + '</span>' +
         (n.date ? '<span class="news-date">' + esc(n.date) + '</span>' : '');
       li.addEventListener('click', function () {
         if (n.action === 'announcement') showAnnouncement(game.announcement);
@@ -656,10 +733,6 @@
         else if (n.action === 'troubleshoot') openSettings('troubleshoot');
         else if (n.action === 'expansions') { packDraft = null; openSettings('expansions'); bridge.expansion.list(); }
         else if (n.action === 'lobby') openLobby();
-        else if (n.action === 'classDetail') {
-          var slide = (game.carousel || [])[state.slide] || (game.carousel || [])[0];
-          if (slide && slide.detail) openClassDetail(slide);
-        }
         else if (n.href && n.href !== '#') bridge.openExternal(n.href);
         else openModal(title, '<p>' + esc(title) + '</p>' +
           '<p style="color:rgba(255,255,255,.45)">这里可以放公告正文，或者改成用宿主打开真实网页。</p>');
@@ -908,7 +981,7 @@
     }
     container.innerHTML =
       '<div id="packList" data-sig="' + esc(sig) + '"><div class="pack-current">' + (en ? 'Active' : '当前启用') +
-      '<strong>' + esc(packName(packs.active,en)) + '</strong></div><p>' +
+      '<strong>' + esc(packName(packs.active,en)) + '</strong><button class="btn-ghost" id="packsFolder">' + (en ? 'Folder' : '打开目录') + '</button></div><p>' +
       (en ? 'Check any combination of packs; each combo has its own save. Match your teammates in co-op.' :
        '可自由勾选任意组合，每种组合独立存档。联机时请与队友勾选相同组合。') + '</p>' +
       packOrder.map(function (key) {
@@ -918,12 +991,11 @@
           (busy || (!ready && !checked) ? ' disabled' : '') + '><span>' + esc(label) + '</span>' +
           (!ready ? '<small>' + (en ? 'Not installed' : '未生成') + '</small>' : '<i aria-hidden="true"></i>') + '</button>';
       }).join('') +
-      '<div class="pack-summary"><strong>' + esc(packName(id,en)) + '</strong><small>' + hint + '</small></div>' +
-      '<div class="pack-actions"><button class="btn-ghost" id="packsFolder">' + (en ? 'Folder' : '打开目录') +
-      '</button><button class="btn-ghost" id="packOff"' + (busy || !packs.active && !id ? ' disabled' : '') + '>' +
+      '<div class="pack-foot"><div class="pack-summary"><strong>' + esc(packName(id,en)) + '</strong><small>' + hint + '</small></div>' +
+      '<div class="pack-actions"><button class="btn-ghost" id="packOff"' + (busy || !packs.active && !id ? ' disabled' : '') + '>' +
       (en ? 'Disable all' : '关闭全部') + '</button><button class="btn-ghost primary" id="packApply"' +
       (disabled ? ' disabled' : '') + '>' + (busy ? (en ? 'Building…' : '生成中…') : !cached ?
-      (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择')) + '</button></div></div>';
+      (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择')) + '</button></div></div></div>';
     container.querySelectorAll('#packList [data-pack]').forEach(function (button) {
       button.onclick = function () {
         var key = button.dataset.pack;
@@ -939,8 +1011,44 @@
     openSettings('expansions');
   }
 
+  /* 退场：先播完淡出（样式 .leaving）再执行 done，不传 done 就移除节点。
+     播放期间节点不再接收点击和键盘；系统设了「减少动态效果」就直接拿掉。
+     以动画真正播完为准（机器卡时不会切掉半截），LEAVE_MAX 只在收不到结束事件时兜底。 */
+  var LEAVE_MAX = 400;
+  function leave(node, done) {
+    if (!node || node.classList.contains('leaving')) return;
+    done = done || function () { node.remove(); };
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { done(); return; }
+    node.classList.add('leaving');
+    node.inert = true;
+    var timer = setTimeout(finish, LEAVE_MAX);
+    node.addEventListener('animationend', ended);
+    function ended(e) {
+      if (e.target === node && !e.pseudoElement && /Out$/.test(e.animationName)) finish();
+    }
+    function finish() {
+      clearTimeout(timer);
+      node.removeEventListener('animationend', ended);
+      if (!node.classList.contains('leaving')) return;   /* 播到一半又被叫回来 */
+      node.classList.remove('leaving');
+      node.inert = false;
+      done();
+    }
+  }
+  function leaveDialog(dlg) {
+    leave(dlg, function () { if (dlg.open) dlg.close(); });
+  }
+  /* 按 Esc 时浏览器会直接关掉 <dialog>，改成同样播完再关 */
+  function softCancel(dlg) {
+    dlg.addEventListener('cancel', function (e) {
+      if (e.target !== dlg) return;
+      e.preventDefault();
+      leaveDialog(dlg);
+    });
+  }
+
   function openModal(title, bodyHtml) {
-    closeModal();
+    dropModal();
     var mask = el('div', 'modal-mask');
     mask.id = 'modalMask';
     var m = el('div', 'modal');
@@ -955,6 +1063,16 @@
     m.querySelector('.modal-close').addEventListener('click', closeModal);
     document.getElementById('app').appendChild(mask);
   }
+
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-copy]');
+    if (!b) return;
+    var text = b.getAttribute('data-copy');
+    function failed() { toast('复制失败，请手动选中后复制', 'warn'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('已复制', 'success'); }, failed);
+    } else failed();
+  });
 
   var announced = new Set();
   function cleanReleaseTitle(raw) {
@@ -1002,17 +1120,18 @@
       '<button class="btn-ghost later" autofocus>' + (update ? '等一下' : '关闭') + '</button>' +
       (update ? '<button class="btn-ghost primary now">立即更新</button>' : '') + '</footer>';
     dlg.addEventListener('close', function () { dlg.remove(); });
+    softCancel(dlg);
     dlg.addEventListener('click', function (event) {
       var link = event.target.closest('a');
       if (link) {
         event.preventDefault();
         if (/^https?:\/\//i.test(link.href)) bridge.openExternal(link.href);
       } else if (event.target.closest('.now')) {
-        dlg.close();
+        leaveDialog(dlg);
         if (game.updateTo === item.version && game.announcement && game.announcement.tag === item.tag) {
           closeModal(); closeWorkshop(); taskStart(item.game, 'update');
         }
-      } else if (event.target.closest('.later,.modal-close')) dlg.close();
+      } else if (event.target.closest('.later,.modal-close')) leaveDialog(dlg);
     });
     document.body.appendChild(dlg);
     dlg.showModal();
@@ -1063,7 +1182,7 @@
     if (head) {
       var titleSpan = head.querySelector('span');
       if (titleSpan) {
-        titleSpan.innerHTML = '<span class="rh-head-cn">更新日志与历史</span><span class="rh-head-en">RELEASE CHRONICLE</span>';
+        titleSpan.innerHTML = '<span class="rh-head-cn">更新日志与历史</span>';
       }
     }
 
@@ -1188,7 +1307,7 @@
     });
   }
 
-  /* 轮播图的职业介绍：插画、定位、专属机制、起手装备与擅长的武器，底部可去项目主页 */
+  /* 轮播图的职业介绍：插画、定位、专属机制、起手装备与擅长的武器，不再放跳去项目主页的链接 */
   function classBanner(slide, cssClass) {
     var image = '<img src="' + esc(slide.img) + '" alt="">';
     if (!slide.detail) return image;
@@ -1212,17 +1331,61 @@
       row('起手装备', d.kit) +
       row('擅长', d.bias) +
       '<p class="class-note">奖励里的武器约七成来自擅长的类型。</p>' +
-      (slide.href ? '<a class="class-link" data-href="' + esc(slide.href) + '">项目主页与更新说明 →</a>' : '') +
       '</div>');
-    var link = document.querySelector('#modalMask .class-link');
-    if (link) link.addEventListener('click', function () { bridge.openExternal(link.getAttribute('data-href')); });
   }
 
   function closeModal() {
     var old = document.getElementById('modalMask');
-    if (old) {
-      if (old.querySelector('#lobbyDialog')) bridge.lobby.close();
-      old.remove();
+    if (!old || old.classList.contains('leaving')) return;
+    if (old.querySelector('#lobbyDialog')) bridge.lobby.close();
+    leave(old);
+  }
+  /* 要开新弹窗时，旧的（包括正在退场的）立刻让位，页面上不会有两个同名弹窗 */
+  function dropModal() {
+    var old = document.getElementById('modalMask');
+    if (!old) return;
+    if (!old.classList.contains('leaving') && old.querySelector('#lobbyDialog')) bridge.lobby.close();
+    old.remove();
+  }
+
+  /* ================= 全屏页外壳 =================
+     设置、联机大厅、创意工坊共用（样式 .sky-page）：星夜原画打底，
+     左栏金树徽记 + 页签 + 金枝，右侧标题 + 金线 + 内容。 */
+  var SKY_CREST = '<img class="set-crest" src="assets/icons/settings-erdtree.svg" alt="">';
+  var SKY_BRANCH = '<img class="er-menu-foot" src="assets/icons/settings-branch.svg" alt="">';
+
+  /* tabs：[值, 名称, lobbyIcon 图标名]；attr 是点击处理用的属性，如 data-lobby */
+  function skyMenu(attr, tabs) {
+    return '<div class="set-menu">' + SKY_CREST +
+      '<div class="er-menu-list"><div class="er-tab-indicator no-anim" aria-hidden="true"></div>' +
+      tabs.map(function (t) {
+        return '<button class="set-tab" ' + attr + '="' + t[0] + '" data-tab-key="' + t[0] + '"><span class="er-tab-icon">' + lobbyIcon(t[2]) +
+          '</span><span class="er-tab-text">' + t[1] + '</span></button>';
+      }).join('') + '</div>' + SKY_BRANCH + '</div>';
+  }
+
+  function skyHeader(title, note, id) {
+    return '<div class="card-header"><span class="er-title-cn"' + (id ? ' id="' + id + '"' : '') + '>' + esc(title || '') + '</span>' +
+      (note ? '<span class="er-title-note">' + esc(note) + '</span>' : '') +
+      '<div class="er-title-rule"><span class="er-rule-line"></span><img class="er-rule-star" src="assets/icons/settings-star.svg" alt="">' +
+      '<span class="er-rule-line"></span></div></div>';
+  }
+
+  /* 切到某个页签：高亮、星芒位置；换页时标题和内容重新滑入 */
+  function skySelect(dlg, key) {
+    var changed = dlg.getAttribute('data-tab') !== key, first = !dlg.hasAttribute('data-tab');
+    dlg.setAttribute('data-tab', key);
+    dlg.querySelectorAll('.set-tab').forEach(function (tab) {
+      var on = tab.getAttribute('data-tab-key') === key;
+      tab.classList.toggle('on', on);
+      if (on) tab.setAttribute('aria-current', 'true'); else tab.removeAttribute('aria-current');
+    });
+    syncSettingsTabIndicator(dlg.querySelector('.er-menu-list'), first || !changed);
+    if (changed && !first) {
+      var content = dlg.querySelector('.set-content');
+      content.classList.remove('er-panel-enter');
+      void content.offsetWidth;
+      content.classList.add('er-panel-enter');
     }
   }
 
@@ -1232,30 +1395,31 @@
   var workshopState = { loading: false, error: '', mods: [], query: '', busyRepo: '', topic: 'erdtree-tower-mod' };
 
   function openWorkshop() {
-    if (document.getElementById('workshopDialog')) return;
+    var old = document.querySelector('.ws-mask');
+    if (old && !old.classList.contains('leaving')) return;
+    if (old) old.remove();
     workshopState = { loading: true, error: '', mods: [], query: '', scope: 'all', busyRepo: '', topic: 'erdtree-tower-mod' };
-    closeModal();
+    dropModal();
     var mask = el('div', 'modal-mask ws-mask');
-    var dlg = el('section', 'set-dialog lobby-dialog ws-page');
+    var dlg = el('section', 'set-dialog sky-page');
     dlg.id = 'workshopDialog';
+    dlg.tabIndex = -1;
     dlg.setAttribute('role', 'dialog');
     dlg.setAttribute('aria-modal', 'true');
     dlg.setAttribute('aria-labelledby', 'wsTitle');
-    dlg.innerHTML = '<button class="set-close" data-ws="close" aria-label="关闭">' +
-      '<svg viewBox="0 0 14 14"><path d="M1 1l12 12M13 1L1 13" stroke="currentColor" stroke-width="1.6"/></svg></button>' +
-      '<div class="lobby-body"><header class="lobby-head"><div class="lobby-title"><h2 id="wsTitle">创意工坊</h2>' +
-      '<span class="lobby-en">MOD WORKSHOP</span><span class="lobby-rule"></span></div></header>' +
-      '<div class="ws-tools"><div class="ws-filters" role="group" aria-label="扩展分类">' +
-      ['全部扩展','玩法扩展','纯客户端'].map(function (name,i) {
-        return '<button data-ws="filter" data-scope="' + ['all','gameplay','client'][i] + '">' + lobbyIcon(['grid','sword','screen'][i]) + name + '</button>';
-      }).join('') + '</div><button class="ws-button ws-local" data-ws="plugins">' + lobbyIcon('package') + '本地插件</button><label class="ws-search">' + lobbyIcon('search') +
-      '<input id="wsSearch" aria-label="搜索扩展" placeholder="搜索名称、作者或简介…"></label>' +
-      '<button class="ws-button ws-refresh" data-ws="refresh" title="刷新工坊" aria-label="刷新工坊">' + lobbyIcon('refresh') + '</button></div>' +
-      '<div class="ws-results"></div></div><dialog class="ws-detail" aria-labelledby="wsDetailTitle"></dialog>';
+    dlg.innerHTML = '<button class="set-close" data-ws="close" aria-label="关闭">' + CONTROL_SVG.close + '</button>' +
+      skyMenu('data-ws="filter" data-scope', [['all', '全部扩展', 'grid'], ['gameplay', '玩法扩展', 'sword'], ['client', '纯客户端', 'screen']]) +
+      '<div class="set-content">' + skyHeader('创意工坊', '', 'wsTitle') + '<div class="sky-body">' +
+      '<div class="sky-tools"><label class="sky-search">' + lobbyIcon('search') +
+      '<input class="inp" id="wsSearch" aria-label="搜索扩展" placeholder="搜索名称、作者或简介…"></label>' +
+      '<button class="btn-ghost" data-ws="plugins">本地插件</button>' +
+      '<button class="btn-ghost sky-square" data-ws="refresh" title="刷新工坊" aria-label="刷新工坊">' + lobbyIcon('refresh') + '</button></div>' +
+      '<div class="ws-results"></div></div></div><dialog class="ws-detail" aria-labelledby="wsDetailTitle"></dialog>';
     mask.appendChild(dlg);
-    mask.addEventListener('click', function (e) { if (e.target === mask) closeWorkshop(); });
     document.getElementById('app').appendChild(mask);
-    dlg.querySelector('.set-close').focus();
+    applySettingsBackdrop();
+    softCancel(dlg.querySelector('.ws-detail'));
+    dlg.focus();
     dlg.querySelector('#wsSearch').addEventListener('input', function () {
       workshopState.query = this.value;
       dlg.querySelector('.ws-results').scrollTop = 0;
@@ -1267,8 +1431,8 @@
 
   function closeWorkshop() {
     var mask = document.querySelector('.ws-mask');
-    if (!mask) return;
-    mask.remove();
+    if (!mask || mask.classList.contains('leaving')) return;
+    leave(mask);
     var trigger = document.getElementById('workshopTrigger');
     if (trigger) trigger.focus();
   }
@@ -1283,45 +1447,46 @@
       return (W.scope === 'all' || W.scope === (m.scope === 'client' ? 'client' : 'gameplay')) &&
         [m.name, m.repo, m.author, m.description].join(' ').toLowerCase().indexOf(q) >= 0;
     });
-    dlg.querySelectorAll('[data-scope]').forEach(function (btn) {
-      btn.setAttribute('aria-pressed', String(btn.dataset.scope === W.scope));
-    });
+    skySelect(dlg, W.scope);
     var html = W.error ? '<p class="ws-error" role="alert">' + esc(W.error) + '</p>' : '';
     if (!shown.length && !W.error) {
       html += '<p class="ws-empty">' + (W.loading ? '正在加载扩展…' : W.mods.length ? '没有匹配的扩展' : '暂无公开扩展') + '</p>';
     }
-    shown.forEach(function (m) {
+    shown.forEach(function (m, index) {
         var busy = W.busyRepo && W.busyRepo.toLowerCase() === (m.repo || '').toLowerCase();
         var scopeTag = m.scope === 'client' ? '纯客户端' : '玩法扩展';
         var ver = m.version ? 'v' + m.version : '未发布版本';
         var canDownload = !!m.downloadUrl;
         var actionBtn = '';
         if (busy) {
-          actionBtn = '<button class="ws-button" disabled>安装中…</button>';
+          actionBtn = '<button class="btn-ghost" disabled>安装中…</button>';
         } else if (m.installed && m.updateAvailable && canDownload) {
-          actionBtn = '<button class="ws-button ws-primary" data-ws="install" data-repo="' + esc(m.repo) + '">更新至 ' + esc(ver) + '</button>' +
-            '<button class="ws-button" data-ws="uninstall" data-repo="' + esc(m.repo) + '">卸载</button>';
+          actionBtn = '<button class="btn-ghost" data-ws="uninstall" data-repo="' + esc(m.repo) + '">卸载</button>' +
+            '<button class="btn-ghost primary" data-ws="install" data-repo="' + esc(m.repo) + '">更新至 ' + esc(ver) + '</button>';
         } else if (m.installed) {
           actionBtn = '<span class="ws-installed">已安装</span>' +
-            '<button class="ws-button" data-ws="uninstall" data-repo="' + esc(m.repo) + '">卸载</button>';
+            '<button class="btn-ghost" data-ws="uninstall" data-repo="' + esc(m.repo) + '">卸载</button>';
         } else if (canDownload) {
-          actionBtn = '<button class="ws-button ws-primary" data-ws="install" data-repo="' + esc(m.repo) + '">安装</button>';
+          actionBtn = '<button class="btn-ghost primary" data-ws="install" data-repo="' + esc(m.repo) + '">安装</button>';
         } else {
-          actionBtn = '<button class="ws-button" disabled title="该仓库尚未发布包含 .dll 或 .zip 的 Release">暂无发布包</button>';
+          actionBtn = '<button class="btn-ghost" disabled title="该仓库尚未发布包含 .dll 或 .zip 的 Release">暂无发布包</button>';
         }
-        var art = W.mods.indexOf(m) % 6 + 1;
-        html += '<article class="ws-card"><div class="ws-cover" style="background-image:url(assets/img/tower-banner-' + art + '-art.webp)">' +
-          (m.iconUrl ? '<img alt="" src="' + esc(m.iconUrl) + '">' : '') +
-          '<span class="ws-scope" title="' + (m.scope === 'client' ? '只在本机生效' : '联机时全队需使用相同版本') + '">' +
-          lobbyIcon(m.scope === 'client' ? 'screen' : 'sword') + scopeTag + '</span></div>' +
-          '<div class="ws-copy"><button class="ws-name" data-ws="details">' + esc(m.name || m.repo) + '</button>' +
+        html += '<article class="ws-card" style="--i:' + Math.min(index, 12) + '"><div class="ws-cover">' + lobbyIcon('package') +
+          (m.iconUrl ? '<img alt="" src="' + esc(m.iconUrl) + '">' : '') + '</div>' +
+          '<div class="ws-copy"><div class="ws-head"><button class="ws-name" data-ws="details">' + esc(m.name || m.repo) + '</button>' +
+          '<span class="ws-scope" title="' + (m.scope === 'client' ? '只在本机生效' : '联机时全队需使用相同版本') + '">' + scopeTag + '</span></div>' +
           '<small>' + [m.author, ver, m.stars ? '★ ' + m.stars : ''].filter(Boolean).map(esc).join(' · ') + '</small>' +
           '<p>' + esc(m.description || '') + '</p></div>' +
-          '<div class="ws-actions"><button class="ws-link" data-ws="details">详情</button>' +
+          '<div class="ws-actions"><div class="ws-buttons">' + actionBtn + '</div>' +
+          '<div class="ws-links"><button class="ws-link" data-ws="details">详情</button>' +
           (m.htmlUrl ? '<button class="ws-link" data-ws="open" data-url="' + esc(m.htmlUrl) + '">主页 ↗</button>' : '') +
-          '<span class="ws-spacer"></span>' + actionBtn + '</div></article>';
+          '</div></div></article>';
     });
-    dlg.querySelector('.ws-results').innerHTML = html;
+    /* 只在列表刚加载出来时逐行滑入；搜索、换分类、安装状态变化的重画不重播 */
+    var results = dlg.querySelector('.ws-results');
+    results.classList.toggle('fresh', !!W.fresh);
+    W.fresh = false;
+    results.innerHTML = html;
     dlg.querySelectorAll('.ws-cover img').forEach(function (img) {
       img.onerror = function () { img.remove(); };
       if (img.complete && !img.naturalWidth) img.remove();
@@ -1336,7 +1501,7 @@
     if (act === 'details') {
       var card = btn.closest('.ws-card');
       var detail = document.querySelector('#workshopDialog .ws-detail');
-      detail.innerHTML = '<button class="ws-button" data-ws="dismiss">关闭</button><h3 id="wsDetailTitle"></h3><small></small><p></p>';
+      detail.innerHTML = '<button class="btn-ghost" data-ws="dismiss">关闭</button><h3 id="wsDetailTitle"></h3><small></small><p></p>';
       detail.querySelector('h3').textContent = card.querySelector('.ws-name').textContent;
       detail.querySelector('small').textContent = card.querySelector('small').textContent + ' · ' + card.querySelector('.ws-scope').title;
       detail.querySelector('p').textContent = card.querySelector('p').textContent;
@@ -1344,8 +1509,8 @@
       detail.scrollTop = 0;
       return;
     }
-    if (act === 'dismiss') { btn.closest('dialog').close(); return; }
-    if (act === 'filter') { workshopState.scope = btn.dataset.scope; btn.closest('.ws-page').querySelector('.ws-results').scrollTop = 0; renderWorkshop(); return; }
+    if (act === 'dismiss') { leaveDialog(btn.closest('dialog')); return; }
+    if (act === 'filter') { workshopState.scope = btn.dataset.scope; document.querySelector('#workshopDialog .ws-results').scrollTop = 0; renderWorkshop(); return; }
     if (act === 'refresh') { workshopState.loading = true; workshopState.error = ''; renderWorkshop(); bridge.workshop.list(workshopState.query || ''); return; }
     if (act === 'plugins') { openSettings('plugins'); return; }
     if (act === 'install') { bridge.workshop.install(btn.getAttribute('data-repo')); return; }
@@ -1386,40 +1551,73 @@
     return r.locked ? { text: '需要口令', cls: 'lock', blocked: false } : { text: '可加入', cls: 'ok', blocked: false };
   }
   function roomCode(code) { return String(code || '').replace(/^T(.{4})(.{4})(.{4})(.{4})$/, 'T-$1-$2-$3-$4'); }
-  function shareCode(code) {
-    return code ? '<div class="lobby-code"><span>' + esc(roomCode(code)) + '</span><button class="lobby-icon-btn" data-lobby="copyCode" data-code="' + esc(code) + '" aria-label="复制房间码" title="复制房间码">' + lobbyIcon('copy') + '</button></div>' : '';
+  /* 从一段文字里认出完整房间码（可以带横杠、空格，前后有别的字也行），认不出返回空 */
+  function findRoomCode(text) {
+    var m = /(?:^|[^0-9A-Z])T((?:[ -]*[0-9A-F]){16})(?![0-9A-F])/i.exec(String(text || ''));
+    return m ? 'T' + m[1].replace(/[ -]/g, '').toUpperCase() : '';
+  }
+  /* 边输边排成 T-0123-4567-89AB-CDEF */
+  function groupRoomCode(text) {
+    var body = String(text || '').toUpperCase().replace(/[^0-9A-FT]/g, '').replace(/T/g, '').slice(0, 16);
+    return body ? 'T-' + body.match(/.{1,4}/g).join('-') : /^\s*T/i.test(text) ? 'T' : '';
+  }
+  /* 能进的排前面（人多的更靠前，和快速加入同一个顺序），要口令的其次，进不去的按有没有希望往后排 */
+  var LOBBY_ORDER = { ok: 0, lock: 1, wait: 2, run: 3, full: 4, ver: 5 };
+  function sortRooms(rooms) {
+    return rooms.map(function (r, i) { return { r: r, i: i, k: LOBBY_ORDER[lobbyStatus(r).cls] }; })
+      .sort(function (a, b) { return a.k - b.k || (b.r.players || 0) - (a.r.players || 0) || a.i - b.i; })
+      .map(function (x) { return x.r; });
+  }
+  function ownRoom(mine) {
+    return '<div class="lobby-mine lobby-mine-' + esc(mine.state) + (mine.state === 'open' && !mine.ready ? ' lobby-mine-wait' : '') + '">' +
+      '<i></i><div class="lobby-main"><div class="lobby-mine-name"><span>你开的房间</span><b translate="no">' + esc(mine.name) + '</b></div>' +
+      '<div class="lobby-meta">' + esc(mine.detail) + '</div></div>' +
+      (mine.state === 'open' && mine.code ? '<div class="lobby-code"><span>' + esc(roomCode(mine.code)) + '</span>' +
+        '<button class="btn-ghost" data-lobby="copyCode" data-code="' + esc(mine.code) + '">复制房间码</button></div>' : '') + '</div>';
   }
 
   function openLobby() {
-    closeModal();
-    lobbyState = { view: 'list', loading: true, error: '', rooms: [], version: '', joining: null, query: '', fresh: true };
+    dropModal();
+    lobbyState = { view: 'list', loading: true, error: '', rooms: [], version: '', joining: null, query: '', remoteQuery: '', fresh: true };
     var mask = el('div', 'modal-mask');
     mask.id = 'modalMask';
-    /* 法环风：宋体、细金线、悬停时横向淡出的高亮条 */
-    var dlg = el('div', 'set-dialog lobby-dialog');
+    var dlg = el('div', 'set-dialog sky-page');
     dlg.id = 'lobbyDialog';
     dlg.setAttribute('role', 'dialog');
     dlg.setAttribute('aria-modal', 'true');
     dlg.setAttribute('aria-label', '联机大厅');
+    dlg.innerHTML = '<button class="set-close" data-lobby="close" aria-label="关闭">' + CONTROL_SVG.close + '</button>' +
+      skyMenu('data-lobby', [['list', '公开房间', 'party'], ['host', '开房邀请好友', 'plus'], ['code', '输入房间码', 'key']]) +
+      '<div class="set-content"></div>';
     mask.appendChild(dlg);
-    mask.addEventListener('click', function (e) { if (e.target === mask) closeModal(); });
     document.getElementById('app').appendChild(mask);
+    applySettingsBackdrop();
     renderLobby();
     bridge.lobby.list();
+  }
+
+  /* 玩家写的名字：不参与翻译，引号跟着界面语言走 */
+  function quoteName(name) {
+    var en = document.documentElement.lang === 'en-US';
+    return '<b translate="no">' + (en ? ' “' : '「') + esc(name) + (en ? '”' : '」') + '</b>';
   }
 
   function filterLobby() {
     var dlg = document.getElementById('lobbyDialog');
     if (!dlg) return;
-    var query = (lobbyState.query || '').trim().toLowerCase();
-    var matches = [];
+    var typed = (lobbyState.query || '').trim(), query = typed.toLowerCase();
+    var code = findRoomCode(typed).toLowerCase(), remote = lobbyState.remoteQuery || '';
+    var onlyOpen = !!loadStore().lobbyJoinable;
+    var matches = [], blocked = 0;
     dlg.querySelectorAll('.lobby-room').forEach(function (row, index) {
       var room = lobbyState.rooms[index];
       var match = !query || [room.name, room.host, room.id, room.code].some(function (value) {
-        return String(value || '').toLowerCase().indexOf(query) !== -1;
+        return String(value || '').toLowerCase().indexOf(code || query) !== -1;
       });
       row.hidden = true;
-      if (match) matches.push(row);
+      /* 要口令的房间知道口令就能进，仍算可加入 */
+      if (match && onlyOpen && lobbyStatus(room).blocked) blocked++;
+      else if (match) matches.push(row);
     });
     var count = matches.length, pages = Math.max(1, Math.ceil(count / 20));
     var page = Math.max(0, Math.min(lobbyState.page || 0, pages - 1));
@@ -1439,14 +1637,40 @@
       pager.innerHTML = buttons + '<button class="btn-ghost" data-lobby="page" data-page="' + (page + 1) + '"' + (page + 1 === pages ? ' disabled' : '') + ' aria-label="下一页">›</button><span>每页 20 个</span>';
     }
     var total = dlg.querySelector('#lobbyResults');
-    if (total) total.textContent = !lobbyState.rooms.length ? '' : query ? count + ' / ' + lobbyState.rooms.length : String(lobbyState.rooms.length);
+    if (total) {
+      var open = lobbyState.rooms.filter(function (r) { return !lobbyStatus(r).blocked; }).length;
+      total.textContent = !lobbyState.rooms.length ? '' : (query && query !== remote.toLowerCase()) || onlyOpen ? count + ' / ' + lobbyState.rooms.length
+        : lobbyState.rooms.length + ' 个，' + open + ' 个可加入';
+    }
+    /* 本地没搜到想要的，才需要去 Steam 按完整房间名查；填的是房间码就直接用房间码找 */
+    var goAct = remote && (!query || query === remote.toLowerCase()) ? 'clearSearch' : !query || lobbyState.loading ? '' : code ? 'findCode' : 'searchRemote';
+    var goHtml = goAct === 'clearSearch' ? '<span>返回全部房间</span>' : goAct === 'findCode' ? '<span>用房间码查找并加入</span>'
+      : '<span>从 Steam 查找</span>' + quoteName(typed);
+    dlg.querySelectorAll('.lobby-go').forEach(function (go) {
+      /* 列表空着时中间已经有同一个按钮，标题行就不再放 */
+      go.hidden = !goAct || (!count && !!go.closest('.lobby-listhead'));
+      go.setAttribute('data-lobby', goAct);
+      if (goAct && go.getAttribute('data-shown') !== goHtml) { go.setAttribute('data-shown', goHtml); go.innerHTML = goHtml; }
+    });
     var empty = dlg.querySelector('#lobbyNoMatch');
-    if (empty) empty.hidden = count > 0;
+    if (empty) {
+      empty.hidden = count > 0;
+      empty.querySelector('p').textContent = blocked ? '找到 ' + blocked + ' 个房间，但现在都不能加入' : '列表里没有匹配的房间';
+      empty.querySelector('small').hidden = !!blocked || goAct !== 'searchRemote';
+      empty.querySelector('[data-lobby="onlyOpen"]').hidden = !blocked;
+      if (blocked) empty.querySelector('.lobby-go').hidden = true;
+    }
+    var only = dlg.querySelector('.lobby-only');
+    if (only) {
+      only.setAttribute('aria-checked', String(onlyOpen));
+      only.querySelector('.sw').classList.toggle('on', onlyOpen);
+    }
     var list = dlg.querySelector('.lobby-list');
     if (list) list.hidden = count === 0;
   }
 
   document.addEventListener('input', function (e) {
+    if (e.target.id === 'lobbyCode') { typeLobbyCode(e.target, /^delete/.test(e.inputType || '')); return; }
     if (e.target.id !== 'lobbySearch') return;
     lobbyState.query = e.target.value;
     lobbyState.page = 0;
@@ -1454,6 +1678,22 @@
     var list = document.querySelector('.lobby-list');
     if (list) list.scrollTop = 0;
   });
+
+  /* 房间码输入框：粘贴整段聊天文字也能认出来；边输边分组，下面一行说还差几位 */
+  function typeLobbyCode(input, deleting) {
+    var found = findRoomCode(input.value), odd = !found && /[^0-9A-FT\s-]/i.test(input.value);
+    /* 光标在末尾才重排，改中间的字和往回删时不打扰 */
+    if (!found && !odd && !deleting && input.selectionStart === input.value.length) {
+      input.value = groupRoomCode(input.value);
+      found = findRoomCode(input.value);
+    } else if (found) input.value = roomCode(found);
+    var size = input.value.replace(/[^0-9A-F]/gi, '').length;
+    var hint = document.getElementById('lobbyCodeHint'), go = document.querySelector('[data-lobby="findCode"]');
+    hint.textContent = !input.value.trim() ? '粘贴整段聊天文字也行，会自动认出房间码'
+      : found ? '房间码完整，按回车加入' : odd ? '没认出房间码：应该是 T 开头，后面 16 位数字或 A–F' : '还差 ' + (16 - size) + ' 位';
+    hint.className = 'lobby-code-hint' + (found ? ' ok' : odd ? ' bad' : '');
+    go.disabled = !found;
+  }
 
   function renderLobby() {
     var dlg = document.getElementById('lobbyDialog');
@@ -1465,86 +1705,90 @@
     if (draftName) L.draft = { name: draftName.value, max: dlg.querySelector('#lobbyMax').value, password: dlg.querySelector('#lobbyPassword').value };
     var draftCode = dlg.querySelector('#lobbyCode');
     if (draftCode) L.code = draftCode.value;
-    var draft = L.draft || { name: '', max: 4, password: '' };
+    var last = loadStore().lobbyHost || {};
+    var draft = L.draft || { name: last.name || '', max: last.max || 4, password: '' };
     var fresh = L.fresh; L.fresh = false;
-    var html = '<button class="set-close" data-lobby="close" aria-label="关闭">' +
-      '<svg viewBox="0 0 14 14"><path d="M1 1l12 12M13 1L1 13" stroke="currentColor" stroke-width="1.6"/></svg></button>' +
-      '<div class="lobby-body" data-view="' + esc(L.view) + '">' +
-      '<header class="lobby-head"><div class="lobby-title"><h2>联机大厅</h2>' +
-      '<span class="lobby-en">MULTIPLAYER LOBBY' + (L.version ? ' / V' + esc(L.version) : '') + '</span><span class="lobby-rule"></span></div>' +
-      '<div class="lobby-sub" role="note">' + esc(steamReminder) + '</div></header>';
+    var html = skyHeader(L.view === 'host' ? '开房邀请好友' : L.view === 'code' ? '输入房间码' : '联机大厅') +
+      '<div class="sky-body lobby-body">';
     if (L.view === 'host') {
-      html += '<div class="lobby-form"><button class="lobby-back" data-lobby="back">' + lobbyIcon('back') + '返回大厅</button>' +
-        '<h3>开房邀请好友<em>HOST ROOM</em></h3><p class="lobby-hint">创建后进入游戏，使用联机道具开放世界。好友可以用房间码找到你，公开队伍也会出现在大厅中。</p>' +
-        '<label class="lobby-field"><span>房间名</span><input class="inp" id="lobbyName" maxlength="32" placeholder="例如：一起爬塔" value="' + esc(draft.name) + '"></label>' +
-        '<div class="lobby-field"><span>人数上限</span><div class="lobby-seg" role="radiogroup" aria-label="人数上限">' +
-        [2, 3, 4, 5, 6].map(function (n) { return '<button type="button" role="radio" aria-checked="' + (n === Number(draft.max)) + '" class="' + (n === Number(draft.max) ? 'on' : '') + '" data-lobby="max" data-value="' + n + '">' + n + ' 人</button>'; }).join('') +
-        '</div><input type="hidden" id="lobbyMax" value="' + esc(String(Number(draft.max) || 4)) + '"></div>' +
-        '<label class="lobby-field"><span>房间口令<em>可选</em></span><input class="inp" id="lobbyPassword" maxlength="32" type="password" placeholder="留空则无需口令" value="' + esc(draft.password) + '">' +
-        '<small>填写后不参与快速加入，好友输入口令后才能加入</small></label>' +
-        '<div class="lobby-actions"><button class="btn-ghost" data-lobby="back">取消</button>' +
-        '<button class="btn-ghost primary" data-lobby="create">开房并启动游戏</button></div></div>';
+      if (L.mine) html += ownRoom(L.mine);
+      html += '<label class="set-row"><div class="label">房间名</div><div class="ctrl"><input class="inp" id="lobbyName" maxlength="32" placeholder="例如：一起爬塔" value="' + esc(draft.name) + '"></div></label>' +
+        '<div class="set-row"><div class="label">人数上限</div><div class="ctrl"><div class="seg" role="radiogroup" aria-label="人数上限">' +
+        [2, 3, 4, 5, 6].map(function (n) { return '<button type="button" role="radio" aria-checked="' + (n === Number(draft.max)) + '" class="' + (n === Number(draft.max) ? 'on' : '') + '" data-lobby="max" data-value="' + n + '" aria-label="' + n + ' 人">' + n + '</button>'; }).join('') +
+        '</div><input type="hidden" id="lobbyMax" value="' + esc(String(Number(draft.max) || 4)) + '"></div></div>' +
+        '<label class="set-row"><div class="label">房间口令<span class="hint">填写后不参与快速加入，好友输入口令后才能加入</span></div>' +
+        '<div class="ctrl"><input class="inp" id="lobbyPassword" maxlength="32" type="password" placeholder="留空则无需口令" value="' + esc(draft.password) + '"></div></label>' +
+        '<div class="lobby-actions"><button class="btn-ghost primary" data-lobby="create">开房并启动游戏</button></div>' +
+        '<div class="set-group-title">好友怎么进来</div>' +
+        '<ol class="lobby-steps"><li>点「开房并启动游戏」，等游戏进到大赐福</li>' +
+        '<li>在游戏里用联机道具开放世界，这之前好友连不上</li>' +
+        '<li>切回大厅，复制房间码发给好友；别人也能在公开房间里看到它</li></ol>' +
+        '<p class="sky-note lobby-steam" role="note">' + esc(steamReminder) + '</p>';
     } else if (L.view === 'code') {
-      html += '<div class="lobby-form"><button class="lobby-back" data-lobby="back">' + lobbyIcon('back') + '返回大厅</button>' +
-        '<h3>输入房间码<em>ROOM CODE</em></h3><p class="lobby-hint">粘贴好友分享的完整房间码。房主需要进入游戏并开放联机，房间才能加入。</p>' +
-        '<label class="lobby-field"><span>房间码</span><input class="inp lobby-code-input" id="lobbyCode" maxlength="24" placeholder="T-0123-4567-89AB-CDEF" value="' + esc(L.code || '') + '"></label>' +
-        '<div class="lobby-actions"><button class="btn-ghost" data-lobby="back">取消</button><button class="btn-ghost primary" data-lobby="findCode">查找并加入</button></div></div>';
+      html += '<div class="lobby-code-row"><input class="inp lobby-code-input" id="lobbyCode" aria-label="房间码" aria-describedby="lobbyCodeHint" spellcheck="false" autocomplete="off" placeholder="T-0123-4567-89AB-CDEF" value="' + esc(L.code || '') + '">' +
+        '<button class="btn-ghost primary" data-lobby="findCode" disabled>查找并加入</button></div>' +
+        '<p class="lobby-code-hint" id="lobbyCodeHint" role="status"></p>' +
+        '<div class="set-group-title">找不到房间时</div>' +
+        '<ul class="lobby-steps"><li>请房主确认已经进入游戏，并用联机道具开放了世界</li>' +
+        '<li>双方的模组版本和拓展包要一样</li><li>房主重新开房后，房间码会变</li></ul>' +
+        '<p class="sky-note lobby-steam" role="note">' + esc(steamReminder) + '</p>';
     } else {
-      var off = L.loading ? ' disabled' : '';
-      html += '<div class="lobby-grid"><aside class="lobby-side">' +
-        '<button class="lobby-card primary" data-lobby="quick"' + off + '>' + lobbyIcon('bolt') + '<b>快速加入</b><i>QUICK MATCH</i><span>自动匹配未开局的公开队伍</span></button>' +
-        '<button class="lobby-card" data-lobby="host"' + off + '>' + lobbyIcon('plus') + '<b>开房邀请好友</b><i>HOST ROOM</i><span>创建房间并启动游戏</span></button>' +
-        '<button class="lobby-card" data-lobby="code">' + lobbyIcon('key') + '<b>输入房间码</b><i>ROOM CODE</i><span>粘贴好友分享的房间码</span></button>';
-      if (L.mine) {
-        html += '<div class="lobby-mine lobby-mine-' + esc(L.mine.state) + (L.mine.state === 'open' && !L.mine.ready ? ' lobby-mine-wait' : '') + '">' +
-          '<div class="lobby-mine-head"><i></i>你开的房间<em>MY ROOM</em></div><div class="lobby-mine-name" translate="no">' + esc(L.mine.name) + '</div>' +
-          '<div class="lobby-mine-detail">' + esc(L.mine.detail) + '</div>' +
-          (L.mine.state === 'open' ? shareCode(L.mine.code) : '') + '</div>';
-      }
-      html += '<div class="lobby-side-foot">' + (L.version ? '版本不同的房间不能加入' : '同一版本的队友开的房间会显示在这里') + '</div></aside>' +
-        '<section class="lobby-col"><div class="lobby-search"><span class="lobby-search-box">' + lobbyIcon('search') +
-        '<input class="inp" id="lobbySearch" maxlength="80" aria-label="搜索房间" placeholder="搜索房间名、房主或房间 ID" value="' + esc(L.query || '') + '">' +
+      var off = L.loading ? ' disabled' : '', remote = L.remoteQuery || '';
+      if (L.mine) html += ownRoom(L.mine);
+      html += '<div class="sky-tools"><span class="sky-search">' + lobbyIcon('search') +
+        '<input class="inp" id="lobbySearch" maxlength="80" aria-label="搜索房间" placeholder="搜索房间名、房主或房间码" value="' + esc(L.query || '') + '">' +
         '<button class="lobby-clear" data-lobby="clearSearch" aria-label="清空搜索" title="清空"' + off + '>' + lobbyIcon('close') + '</button></span>' +
-        '<button class="btn-ghost" data-lobby="searchRemote" title="填写完整房间名，从 Steam 查询"' + off + '>从 Steam 查找</button>' +
-        '<button class="lobby-icon-btn' + (L.loading ? ' spin' : '') + '" data-lobby="refresh" aria-label="刷新" title="刷新"' + off + '>' + lobbyIcon('refresh') + '</button></div>' +
-        '<div class="lobby-listhead"><span>公开房间</span><em>ROOM LIST</em><span id="lobbyResults" class="lobby-count-chip" aria-live="polite"></span>' +
-        '<span class="lobby-hint">输入即筛选已加载的房间；找不到时填完整房间名，从 Steam 查找</span></div>';
+        '<button class="btn-ghost sky-square' + (L.loading ? ' spin' : '') + '" data-lobby="refresh" aria-label="刷新" title="刷新"' + off + '>' + lobbyIcon('refresh') + '</button>' +
+        '<button class="btn-ghost primary lobby-quick" data-lobby="quick" title="自动匹配未开局的公开队伍"' + off + '>快速加入</button></div>' +
+        '<div class="set-group-title lobby-listhead"><span>' + (remote ? 'Steam 查找结果' : '公开房间') + '</span><span id="lobbyResults" aria-live="polite"></span>' +
+        '<button type="button" class="lobby-go" hidden></button>' +
+        '<button type="button" class="lobby-only" role="switch" aria-checked="false" data-lobby="onlyOpen"><span>仅显示可加入</span><i class="sw"></i></button></div>';
       if (L.error) {
         html += '<div class="lobby-empty">' + lobbyIcon('alert') + '<p>' + esc(L.error) + '</p><button class="btn-ghost" data-lobby="refresh">重试</button></div>';
-      } else if (L.loading && !L.rooms.length) {
-        html += '<ul class="lobby-skeleton" aria-label="正在向 Steam 查询房间">' + [0, 1, 2, 3, 4].map(function () { return '<li><i></i><span><b></b><em></em></span><u></u></li>'; }).join('') + '</ul>';
+      } else if (L.loading && (!L.rooms.length || remote)) {
+        html += '<ul class="lobby-skeleton" aria-label="正在向 Steam 查询房间">' + [0, 1, 2, 3, 4, 5].map(function () { return '<li><span><b></b><em></em></span><i></i><u></u></li>'; }).join('') + '</ul>';
       } else if (!L.rooms.length) {
-        html += '<div class="lobby-empty">' + lobbyIcon('party') + '<p>暂时没有公开房间</p><button class="btn-ghost primary" data-lobby="host">开一个房间</button></div>';
+        html += remote
+          ? '<div class="lobby-empty">' + lobbyIcon('search') + '<p><span>Steam 上没有叫这个名字的房间</span>' + quoteName(remote) + '</p><small>房间名要和房主填的完全一样</small><button class="btn-ghost" data-lobby="clearSearch">返回全部房间</button></div>'
+          : '<div class="lobby-empty">' + lobbyIcon('party') + '<p>暂时没有公开房间</p><button class="btn-ghost primary" data-lobby="host">开一个房间</button></div>';
       } else {
         html += '<ul class="lobby-list' + (fresh ? ' fresh' : '') + '">' + L.rooms.map(function (r, index) {
           var status = lobbyStatus(r);
-          var joining = L.joining === r.id;
           var seats = '';
           for (var n = 0; n < Math.min(Number(r.max) || 0, 8); n++) seats += '<i' + (n < r.players ? ' class="on"' : '') + '></i>';
           return '<li class="lobby-room' + (status.blocked ? ' off' : '') + '" style="--i:' + Math.min(index, 12) + '">' +
-            '<div class="lobby-index">' + (index < 9 ? '0' : '') + (index + 1) + '</div>' +
             '<div class="lobby-main"><div class="lobby-name">' + (r.locked ? lobbyIcon('lock') : '') + '<span>' + esc(r.name) + '</span></div>' +
-            '<div class="lobby-meta"><span>房主</span> <span translate="no">' + esc(r.host || '—') + '</span> · <span>' + esc(r.state || '大赐福') + '</span></div></div>' +
-            '<span class="lobby-pill ' + status.cls + '">' + status.text + '</span>' +
-            '<div class="lobby-seats" title="' + r.players + ' / ' + r.max + ' 人">' + seats + '<b>' + r.players + '/' + r.max + '</b></div>' +
-            (r.code ? '<button class="lobby-icon-btn" data-lobby="copyCode" data-code="' + esc(r.code) + '" aria-label="复制房间码" title="复制房间码 ' + esc(roomCode(r.code)) + '">' + lobbyIcon('copy') + '</button>' : '') +
-            (joining
+            '<div class="lobby-meta"><span>房主</span> <span translate="no">' + esc(r.host || '—') + '</span> · <span>' + esc(r.state || '大赐福') + '</span>' +
+            (r.sameVersion || !r.version ? '' : ' · <span translate="no">' + esc(versionText(r.version)) + '</span>') + '</div></div>' +
+            (L.joining === r.id
               ? '<div class="lobby-join"><input class="inp lobby-pass" id="lobbyJoinPass" type="password" maxlength="32" placeholder="房间口令">' +
-                '<button class="btn-ghost primary" data-lobby="joinConfirm" data-id="' + esc(r.id) + '">加入</button></div>'
-              : '<button class="btn-ghost lobby-join-btn' + (status.blocked ? '' : ' primary') + '" data-lobby="join" data-id="' + esc(r.id) + '"' +
-                (status.blocked ? ' disabled' : '') + '>加入</button>') +
+                '<button class="btn-ghost primary" data-lobby="joinConfirm" data-id="' + esc(r.id) + '">加入</button>' +
+                '<button class="lobby-icon-btn" data-lobby="joinCancel" aria-label="取消" title="取消">' + lobbyIcon('close') + '</button></div>'
+              : '<div class="lobby-seats" title="' + r.players + ' / ' + r.max + ' 人">' + seats + '<b>' + r.players + '/' + r.max + '</b></div>' +
+                (r.code ? '<button class="lobby-icon-btn" data-lobby="copyCode" data-code="' + esc(r.code) + '" aria-label="复制房间码" title="复制房间码 ' + esc(roomCode(r.code)) + '">' + lobbyIcon('copy') + '</button>' : '<i></i>') +
+                (status.blocked
+                  ? '<span class="lobby-pill ' + status.cls + '"' + (r.joinError ? ' title="' + esc(r.joinError) + '"' : '') + '>' + status.text + '</span>'
+                  : '<button class="btn-ghost primary" data-lobby="join" data-id="' + esc(r.id) + '">' + (r.locked ? '输入口令' : '加入') + '</button>')) +
             '</li>';
-        }).join('') + '</ul><div class="lobby-empty" id="lobbyNoMatch" hidden>' + lobbyIcon('search') + '<p>没有匹配的房间，试试其他关键词或刷新列表</p></div>';
+        }).join('') + '</ul><div class="lobby-empty" id="lobbyNoMatch" hidden>' + lobbyIcon('search') + '<p></p><small>列表只有一部分房间，知道完整房间名可以直接去 Steam 查</small>' +
+          '<button class="btn-ghost" data-lobby="onlyOpen">显示全部</button><button type="button" class="btn-ghost lobby-go" hidden></button></div>';
       }
-      html += '<div id="lobbyPages" class="lobby-pages"></div>' +
-        (L.limited ? '<div class="lobby-hint lobby-limited">部分分组仍达到查询上限，列表可能不完整；找不到时请用完整房间名查找。</div>' : '') +
-        '</section></div>';
+      html += '<div class="lobby-foot">' + (L.version ? '<span class="lobby-ver"><span>当前版本</span> <span translate="no">' + esc(versionText(L.version)) + '</span></span>' : '') +
+        '<span role="note">' + (L.limited ? '房间太多，这里没有列全；找不到就搜完整房间名。' : esc(steamReminder)) + '</span><div id="lobbyPages" class="lobby-pages"></div></div>';
     }
-    if (L.busy) html += '<div class="lobby-busy" role="status"><i></i>正在确认房间状态，关闭此窗口可取消…</div>';
+    if (L.busy) html += '<div class="lobby-busy" role="status"><i></i><span>' + esc(L.busyText || '正在确认房间状态') + '</span><span>关闭大厅可取消</span></div>';
     html += '</div>';
-    dlg.innerHTML = html;
-    if (L.busy) dlg.querySelectorAll('button:not([data-lobby="close"]), input, select').forEach(function (node) { node.disabled = true; });
+    /* 只换右侧内容：左栏和星光画布留着，页签的星芒才能滑过去 */
+    var content = dlg.querySelector('.set-content');
+    content.innerHTML = html;
+    dlg.querySelectorAll('.set-tab').forEach(function (tab) {
+      tab.disabled = !!L.busy || (tab.getAttribute('data-tab-key') === 'host' && L.loading);
+    });
+    skySelect(dlg, L.view);
+    if (L.busy) content.querySelectorAll('button, input').forEach(function (node) { node.disabled = true; });
     filterLobby();
+    var codeInput = dlg.querySelector('#lobbyCode');
+    if (codeInput && !L.busy) typeLobbyCode(codeInput);
     var focus = (searchFocused && dlg.querySelector('#lobbySearch')) || dlg.querySelector('#lobbyJoinPass') || dlg.querySelector('#lobbyName') || dlg.querySelector('#lobbyCode');
     if (focus) focus.focus();
     if (focus && focus.id === 'lobbySearch' && searchSelection) focus.setSelectionRange(searchSelection[0], searchSelection[1]);
@@ -1569,17 +1813,24 @@
       return;
     }
     if (act === 'code') { L.view = 'code'; renderLobby(); return; }
-    if (act === 'quick') { L.busy = true; renderLobby(); bridge.lobby.quick(); return; }
+    if (act === 'quick') { L.busy = true; L.busyText = '正在匹配公开队伍'; renderLobby(); bridge.lobby.quick(); return; }
     if (act === 'findCode') {
-      var code = (document.getElementById('lobbyCode').value || '').trim();
-      if (!/^T[0-9A-F]{16}$/i.test(code.replace(/-/g, ''))) { toast('请粘贴完整房间码', 'warn'); return; }
-      L.busy = true; renderLobby(); bridge.lobby.code(code); return;
+      var codeBox = document.getElementById('lobbyCode');
+      var code = findRoomCode(codeBox ? codeBox.value : L.query);
+      if (!code) { toast('请粘贴完整房间码', 'warn'); return; }
+      L.busy = true; L.busyText = '正在用房间码查找'; renderLobby(); bridge.lobby.code(code); return;
     }
     if (act === 'page') {
       var nextPage = Number(b.getAttribute('data-page'));
       if (!Number.isInteger(nextPage) || nextPage < 0) return;
       L.page = nextPage; filterLobby();
       var pageList = document.querySelector('.lobby-list'); if (pageList) pageList.scrollTop = 0;
+      return;
+    }
+    if (act === 'onlyOpen') {
+      saveStore({ lobbyJoinable: !loadStore().lobbyJoinable });
+      L.page = 0; filterLobby();
+      var openList = document.querySelector('.lobby-list'); if (openList) openList.scrollTop = 0;
       return;
     }
     if (act === 'searchRemote') {
@@ -1590,22 +1841,28 @@
     }
     if (act === 'clearSearch') {
       if (L.loading) return;
-      L.query = ''; L.remoteQuery = ''; L.loading = true; L.error = ''; renderLobby(); bridge.lobby.list(); return;
+      L.query = ''; L.page = 0;
+      /* 只是本地筛选就不用再问 Steam；看的是 Steam 查找结果才需要取回完整列表 */
+      if (!L.remoteQuery) { renderLobby(); return; }
+      L.remoteQuery = ''; L.rooms = []; L.loading = true; L.error = ''; renderLobby(); bridge.lobby.list(); return;
     }
     if (act === 'refresh') { if (L.loading) return; L.loading = true; L.error = ''; renderLobby(); bridge.lobby.list(L.remoteQuery || ''); return; }
     if (act === 'host') { L.view = 'host'; renderLobby(); return; }
-    if (act === 'back') { L.view = 'list'; renderLobby(); return; }
+    if (act === 'list') { L.view = 'list'; renderLobby(); return; }
     if (act === 'create') {
       var name = (document.getElementById('lobbyName').value || '').trim();
       if (!name) { toast('请填写房间名', 'warn'); return; }
+      var max = parseInt(document.getElementById('lobbyMax').value, 10) || 4;
+      saveStore({ lobbyHost: { name: name, max: max } });   /* 下次开房不用重填；口令不记 */
       bridge.lobby.host({
         name: name,
-        max: parseInt(document.getElementById('lobbyMax').value, 10) || 4,
+        max: max,
         password: document.getElementById('lobbyPassword').value || '',
       });
-      L.busy = true; renderLobby();
+      L.busy = true; L.busyText = '正在准备房间'; renderLobby();
       return;
     }
+    if (act === 'joinCancel') { L.joining = null; renderLobby(); return; }
     var id = b.getAttribute('data-id');
     var room = L.rooms.filter(function (r) { return r.id === id; })[0];
     if (!room) return;
@@ -1613,14 +1870,14 @@
     if (act === 'join') {
       if (room.locked) { L.joining = id; renderLobby(); return; }
       bridge.lobby.join(id, '');
-      L.busy = true; renderLobby();
+      L.busy = true; L.busyText = ''; renderLobby();
       return;
     }
     if (act === 'joinConfirm') {
       var pass = document.getElementById('lobbyJoinPass').value || '';
       if (!pass) { toast('请输入房间密码', 'warn'); return; }
       bridge.lobby.join(id, pass);
-      L.busy = true; renderLobby();
+      L.busy = true; L.busyText = ''; renderLobby();
     }
   });
   document.addEventListener('keydown', function (e) {
@@ -1631,7 +1888,7 @@
 
   function closeWikiOverlay() {
     var ov = document.getElementById('wikiOverlay');
-    if (ov) ov.classList.add('off');
+    if (ov && !ov.classList.contains('off')) leave(ov, function () { ov.classList.add('off'); });
   }
 
   function openWikiOverlay() {
@@ -1639,8 +1896,8 @@
     closeWorkshop();
     var ov = document.getElementById('wikiOverlay');
     if (ov) {
-      ov.classList.remove('off');
-      ov.classList.remove('wiki-enter');
+      ov.classList.remove('off', 'leaving', 'wiki-enter');
+      ov.inert = false;
       void ov.offsetWidth;
       ov.classList.add('wiki-enter');
       return;
@@ -1650,9 +1907,7 @@
     ov.innerHTML =
       '<div class="wiki-head" data-drag>' +
         '<div class="wiki-head-left">' +
-          '<span class="wiki-head-diamond" aria-hidden="true"></span>' +
           '<span class="wiki-head-cn">Wiki 百科</span>' +
-          '<span class="wiki-head-en">ERDTREE WIKI</span>' +
         '</div>' +
         '<div class="wiki-head-right">' +
           '<button type="button" class="btn-ghost wiki-ext-btn">在浏览器中打开</button>' +
@@ -1725,12 +1980,13 @@
 
   function closeFeedbackModal() {
     stopFeedbackCreep();
-    var ov = document.getElementById('feedbackOverlay');
-    if (ov) ov.remove();
+    leave(document.getElementById('feedbackOverlay'));
   }
 
   function openFeedbackModal() {
-    closeFeedbackModal();
+    stopFeedbackCreep();
+    var old = document.getElementById('feedbackOverlay');
+    if (old) old.remove();
     var ov = el('div', 'fb-overlay');
     ov.id = 'feedbackOverlay';
     ov.innerHTML =
@@ -1738,7 +1994,6 @@
         '<div class="fb-head">' +
           '<div class="fb-head-titles">' +
             '<span class="fb-title-cn" id="fbTitle">游戏问题反馈</span>' +
-            '<span class="fb-title-en">ISSUE FEEDBACK</span>' +
           '</div>' +
           '<button type="button" class="modal-close fb-close" aria-label="关闭">' + CONTROL_SVG.close + '</button>' +
         '</div>' +
@@ -1831,10 +2086,10 @@
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
       if (document.querySelector('.ws-detail[open],#updateAnnouncement[open]')) return;
-      if (document.getElementById('feedbackOverlay')) { closeFeedbackModal(); return; }
+      if (document.querySelector('#feedbackOverlay:not(.leaving)')) { closeFeedbackModal(); return; }
       var wiki = document.getElementById('wikiOverlay');
-      if (wiki && !wiki.classList.contains('off')) { closeWikiOverlay(); return; }
-      if (document.getElementById('modalMask')) closeModal();
+      if (wiki && !wiki.matches('.off,.leaving')) { closeWikiOverlay(); return; }
+      if (document.querySelector('#modalMask:not(.leaving)')) closeModal();
       else closeWorkshop();
     }
   });
@@ -1862,9 +2117,22 @@
     /* 无缝联机的设置（含联机密码）只写游戏目录里的配置，不留在页面存储里 */
     if (key.indexOf('ersc.') !== 0) saveStore(patch);
     setState[key] = value;
+    if (key === 'settingsBackdrop') { applySettingsBackdrop(); return; }
+    if (key === 'background') {   /* 只影响本页，不用告诉宿主 */
+      var bgGame = gameOf(state.game);
+      if (bgGame) applyBackground(chosenBackground(bgGame), 0, bgGame.scrim === true, bgGame.vignette);
+      return;
+    }
     loadRuntime();
     applyLocalSettings();
     bridge.settings.change(key, value);
+  }
+
+  /* 全屏页（设置、联机大厅、创意工坊）背景的明暗档位：样式按 data-backdrop 取（astral-theme.css），没选过是适中 */
+  var BACKDROPS = { '鲜明': 'vivid', '适中': 'normal', '压暗': 'dim', '纯色': 'plain' };
+  function applySettingsBackdrop() {
+    var level = BACKDROPS[loadStore().settingsBackdrop] || 'normal';
+    document.querySelectorAll('.sky-page').forEach(function (dlg) { dlg.setAttribute('data-backdrop', level); });
   }
 
   function initSetState() {
@@ -1875,11 +2143,87 @@
         (g.rows || []).forEach(function (r) {
           /* 配置里的 value 是默认值；本地存过的优先（这就是持久化生效的地方） */
           if (r.key) {
-            setState[r.key] = (r.key in saved) ? saved[r.key] : r.value;
+            /* 存过的选项后来被删掉时（如主页背景的「誓约」「职业」）回到默认 */
+            var gone = r.type === 'seg' && r.options && r.options.indexOf(saved[r.key]) === -1;
+            setState[r.key] = (r.key in saved) && !gone ? saved[r.key] : r.value;
           }
         });
       });
     });
+  }
+
+  function actionButton(it) {
+    var b = el('button', 'btn-ghost' + (it.primary ? ' primary' : ''), esc(it.text || ''));
+    b.addEventListener('click', function () {
+      if (it.action === 'openFeedback') { openFeedbackModal(); return; }
+      bridge.settings.action(it.action);
+      if (it.href) bridge.openExternal(it.href);
+      if (it.action === 'checkUpdate') checkUpdates();
+    });
+    return b;
+  }
+
+  /* 改键：点一下再按键。键名与 src/options.rs 的 KEYS 一致 */
+  var KEY_CODES = {
+    ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right',
+    ControlLeft: 'LeftCtrl', ControlRight: 'RightCtrl', ShiftLeft: 'LeftShift', ShiftRight: 'RightShift',
+    AltLeft: 'LeftAlt', AltRight: 'RightAlt', NumpadEnter: 'NumEnter', NumpadMultiply: 'NumMultiply',
+    NumpadSubtract: 'NumSubtract', NumpadAdd: 'NumAdd', NumpadDecimal: 'NumDecimal', NumpadDivide: 'NumDivide',
+  };
+  'Backspace Tab Enter Space Home End Insert Delete PageUp PageDown Pause ScrollLock'.split(' ')
+    .forEach(function (k) { KEY_CODES[k] = k; });
+  function keyName(code) {
+    if (KEY_CODES[code]) return KEY_CODES[code];
+    var m = /^(?:Key([A-Z])|Digit(\d)|(F(?:[1-9]|1[0-2])))$/.exec(code);
+    if (m) return m[1] || m[2] || m[3];
+    m = /^Numpad(\d)$/.exec(code);
+    return m ? 'Num' + m[1] : null;
+  }
+  function keyLabel(v) { return !v || v === 'None' ? '未设置' : String(v); }
+  var stopKeyCapture = null;
+  function keyControl(r, box) {
+    var btn = el('button', 'key-btn', esc(keyLabel(setState[r.key])));
+    var clear = el('button', 'key-clear', CONTROL_SVG.close);
+    clear.title = '清除按键';
+    clear.setAttribute('aria-label', '清除按键');
+    function paint() {
+      btn.textContent = keyLabel(setState[r.key]);
+      btn.classList.toggle('unset', keyLabel(setState[r.key]) === '未设置');
+      clear.hidden = keyLabel(setState[r.key]) === '未设置';
+    }
+    function set(v) { onSettingChange(r.key, v); paint(); }
+    btn.addEventListener('click', function () {
+      if (stopKeyCapture) stopKeyCapture();
+      btn.classList.add('listening');
+      btn.textContent = '请按键，Esc 取消';
+      function onKey(e) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (e.code !== 'Escape') {
+          var name = keyName(e.code);
+          if (!name) { toast('这个键不能用，换一个', 'warn'); return; }
+          stop();
+          set(name);
+          return;
+        }
+        stop();
+      }
+      function onDown(e) { if (e.target !== btn) stop(); }
+      function stop() {
+        document.removeEventListener('keydown', onKey, true);
+        document.removeEventListener('mousedown', onDown, true);
+        stopKeyCapture = null;
+        btn.classList.remove('listening');
+        paint();
+      }
+      stopKeyCapture = stop;
+      document.addEventListener('keydown', onKey, true);
+      document.addEventListener('mousedown', onDown, true);
+    });
+    clear.addEventListener('click', function () { set('None'); });
+    paint();
+    box.appendChild(clear);
+    box.appendChild(btn);
   }
 
   function rowControl(r) {
@@ -1914,6 +2258,9 @@
       });
       box.appendChild(cb);
 
+    } else if (r.type === 'key') {
+      keyControl(r, box);
+
     } else if (r.type === 'input') {
       var tx = el('input', 'inp');
       tx.type = r.numeric ? 'number' : 'text';
@@ -1932,6 +2279,7 @@
         if (e.key === 'Enter') { e.preventDefault(); tx.blur(); }
       });
       box.appendChild(tx);
+      if (r.unit) box.appendChild(el('span', 'unit', esc(r.unit)));
 
     } else if (r.type === 'select') {
       var sel = el('div', 'sel');
@@ -1939,6 +2287,7 @@
       var list = el('div', 'sel-list');
       (r.options || []).forEach(function (o) {
         var it = el('button', 'sel-item' + (o === v ? ' on' : ''), esc(String(o)));
+        it.setAttribute('data-value', o);
         it.addEventListener('click', function (e) {
           e.stopPropagation();
           setState[r.key] = o;
@@ -1973,6 +2322,7 @@
       var seg = el('div', 'seg');
       (r.options || []).forEach(function (o) {
         var b = el('button', o === v ? 'on' : '', esc(String(o)));
+        b.setAttribute('data-value', o);
         b.addEventListener('click', function () {
           setState[r.key] = o;
           Array.prototype.forEach.call(seg.children, function (c) {
@@ -2013,27 +2363,12 @@
       box.appendChild(bb);
 
     } else if (r.type === 'buttons') {
-      (r.items || []).forEach(function (it) {
-        var b2 = el('button', 'btn-ghost' + (it.primary ? ' primary' : ''), esc(it.text || ''));
-        b2.addEventListener('click', function () {
-          if (it.action === 'openFeedback') { openFeedbackModal(); return; }
-          bridge.settings && bridge.settings.action && bridge.settings.action(it.action);
-          if (it.href) bridge.openExternal(it.href);
-          if (it.action === 'checkUpdate') checkUpdates();
-          if (it.action === 'clearCache') {
-            setState.cacheUsed = '0 B';
-            renderSettings();
-          }
-        });
-        box.appendChild(b2);
-      });
+      (r.items || []).forEach(function (it) { box.appendChild(actionButton(it)); });
 
     } else if (r.type === 'static') {
       var value = el('span', 'value', esc(String(v)));
-      if (r.key === 'gameDir' && v && v !== r.value) {
-        value.prepend(el('span', 'er-row-icon', erRowIcon(r)));
-      }
       box.appendChild(value);
+      (r.items || []).forEach(function (it) { box.appendChild(actionButton(it)); });
     }
     return box;
   }
@@ -2115,24 +2450,6 @@
     return wrap;
   }
 
-  var ER_TAB_SUB = {
-    game: 'GAME SETTINGS',
-    expansions: 'EXPANSIONS',
-    plugins: 'PLUGINS',
-    coop: 'MULTIPLAYER',
-    update: 'UPDATES & LOGS',
-    troubleshoot: 'TROUBLESHOOTING',
-    general: 'GENERAL',
-    about: 'ABOUT'
-  };
-
-  var ER_STAR_RULE_SVG =
-    '<svg class="er-star-svg" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width=".8" aria-hidden="true">' +
-      '<path d="M20 8 32 20 20 32 8 20Z M10 10 30 30 M30 10 10 30 M0 20H40 M20 0V40"/>' +
-      '<path d="M20 1 21.6 18.4 36 20 21.6 21.6 20 39 18.4 21.6 4 20 18.4 18.4Z" fill="currentColor" stroke="none"/>' +
-      '<circle cx="20" cy="20" r="8.5" stroke-opacity=".55"/>' +
-    '</svg>';
-
   function erGlyph(paths, fill) {
     return '<svg viewBox="0 0 24 24" aria-hidden="true" fill="' + (fill ? 'currentColor' : 'none') +
       '" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round">' + paths + '</svg>';
@@ -2191,24 +2508,6 @@
     )
   };
 
-  function erRowIcon(r) {
-    var k = String(r.key || '');
-    var act = r.items && r.items[0] ? String(r.items[0].action || '') : String(r.action || '');
-    if (k === 'network') return ER_TAB_ICONS.coop;
-    if (k === 'loader') return erGlyph('<path d="M4 4H10C8 0 15 0 14 4H19V9C24 7 24 15 19 14V20H14C16 15 8 15 10 20H4V14C-1 15 0 7 4 9Z" transform="rotate(22 12 12) scale(.9) translate(1 1)"/>', true);
-    if (act === 'chooseGameDir') return erGlyph('<path d="M9 21H5A2 2 0 0 1 3 19V6L6 3H11L14 6H19A2 2 0 0 1 21 8V18L18 21H15 M4 8H11L13 6"/><circle cx="12" cy="14" r="2.1" fill="currentColor"/>');
-    if (k === 'gameDir' || act === 'openModLogs' || act === 'seamlessFolder') return erGlyph('<path d="M2 9V6Q2 4 4 4H9L11 6H20Q22 6 22 8V9Z M2 11H22V18Q22 20 20 20H4Q2 20 2 18Z"/>', true);
-    if (k === 'dlc') return erGlyph('<path d="M12 2V22M8 22H16M12 13Q5 9 7 4M12 13Q19 9 17 4M12 10 9 3M12 10 15 3M12 15 5 11 2 12M12 15 19 11 22 12M8 10 4 7M16 10 20 7M2 9 4 6 7 4 12 2 17 4 20 6 22 9M9 22Q12 18 12 13 12 18 15 22"/><path d="M1 10 4 9 6 12M23 10 20 9 18 12M4 5 6 8M20 5 18 8M8 3 6 6M16 3 18 6"/>');
-    if (k === 'language' || k === 'launcherLanguage') return '<svg viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="6.5" stroke="currentColor" stroke-width="1.2"/><ellipse cx="9" cy="9" rx="3.1" ry="6.5" stroke="currentColor" stroke-width="1.1"/><path d="M2.8 6.8H15.2M2.8 11.2H15.2" stroke="currentColor" stroke-width="1"/></svg>';
-    if (k === 'renderer' || k === 'windowSize') return '<svg viewBox="0 0 18 18" fill="none"><rect x="2.5" y="3.5" width="13" height="9" rx="1.4" stroke="currentColor" stroke-width="1.2"/><path d="M6.5 15H11.5M9 12.5V15" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
-    if (k === 'prompts' || k.indexOf('key.') === 0) return '<svg viewBox="0 0 18 18" fill="none"><rect x="2.5" y="4.5" width="13" height="9" rx="1.5" stroke="currentColor" stroke-width="1.2"/><path d="M5.5 8H7M9 8H10.5M12 8H12.5M6 11H12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
-    if (k === 'debug' || k === 'reduceMotion' || k === 'closeExit') return '<svg viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="3" stroke="currentColor" stroke-width="1.2"/><path d="M9 2.5V4.5M9 13.5V15.5M2.5 9H4.5M13.5 9H15.5M4.4 4.4L5.8 5.8M12.2 12.2L13.6 13.6M13.6 4.4L12.2 5.8M5.8 12.2L4.4 13.6" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/></svg>';
-    if (k === 'autoCleanDumps' || act === 'crashDumps') return '<svg viewBox="0 0 18 18" fill="none"><path d="M4 5.5H14M6.5 5.5V4C6.5 3.4 7 3 7.5 3H10.5C11 3 11.5 3.4 11.5 4V5.5M5.2 5.5L5.8 14C5.9 14.6 6.4 15 7 15H11C11.6 15 12.1 14.6 12.2 14L12.8 5.5" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/></svg>';
-    if (k === 'autoCheck' || k === 'channel' || k === 'route' || act === 'checkUpdate') return '<svg viewBox="0 0 18 18" fill="none"><path d="M14.5 9A5.5 5.5 0 1 1 12.8 5M13.2 2.8V5.6H10.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-    if (act === 'exportFeedback' || act === 'openFeedback' || act === 'repairMapSave') return '<svg viewBox="0 0 18 18" fill="none"><path d="M9 2.8L14.5 5.2V9.4C14.5 12.5 12.1 14.8 9 15.8C5.9 14.8 3.5 12.5 3.5 9.4V5.2L9 2.8Z" stroke="currentColor" stroke-width="1.2"/></svg>';
-    return '<svg viewBox="0 0 18 18" fill="none"><path d="M9 3L14.5 9L9 15L3.5 9Z" stroke="currentColor" stroke-width="1.15"/><circle cx="9" cy="9" r="1.4" fill="currentColor"/></svg>';
-  }
-
   var mapRecoveryState = { loading: false, loaded: false, failed: false, totalScanned: 0, items: [] };
   var mapRecoveryTimer = null;
 
@@ -2251,7 +2550,7 @@
 
     var bar = el('div', 'mr-bar');
     bar.appendChild(el('div', 'mr-desc',
-      '自动扫描全部运行目录与旅程槽位，筛选处于选地图阶段的记录。修复前自动备份，不改写角色装备与进度。'));
+      '找出卡在选地图界面的存档。修复前先备份，不动装备和进度。'));
     var tools = el('div', 'mr-tools');
     var rescan = el('button', 'btn-ghost mr-tool-btn', mapRecoveryState.loading ? '扫描中…' : '重新扫描');
     rescan.disabled = !!mapRecoveryState.loading;
@@ -2272,18 +2571,18 @@
 
     if (mapRecoveryState.failed && !mapRecoveryState.loaded) {
       box.appendChild(el('div', 'mr-empty',
-        '<span class="mr-empty-title">未能连接到自动扫描服务</span>' +
-        '<span class="mr-empty-sub">请确认已使用最新版启动器程序，或直接点击右上角「手动选择…」</span>'));
+        '<span class="mr-empty-title">扫描没有响应</span>' +
+        '<span class="mr-empty-sub">更新启动器后再试，或点「手动选择…」自己选存档</span>'));
       return;
     }
 
     var items = mapRecoveryState.items || [];
     if (!items.length) {
       var sub = mapRecoveryState.totalScanned > 0
-        ? '已扫描 ' + mapRecoveryState.totalScanned + ' 份旅程记录，均不在选地图阶段或无需修复'
-        : '当前运行目录中没有检测到需要恢复的旅程记录';
+        ? '已扫描 ' + mapRecoveryState.totalScanned + ' 份存档，都不需要修复'
+        : '没有找到爬塔存档';
       box.appendChild(el('div', 'mr-empty',
-        '<span class="mr-empty-title">没有检测到卡在选地图阶段的旅程</span>' +
+        '<span class="mr-empty-title">没有卡住的存档</span>' +
         '<span class="mr-empty-sub">' + esc(sub) + '</span>'));
       return;
     }
@@ -2388,6 +2687,7 @@
 
     var dlg = document.getElementById('setDialog');
     if (!dlg) return;
+    if (stopKeyCapture) stopKeyCapture();
 
     var tabSig = tabs.map(function (t) { return t.key + ':' + (t.dot ? '1' : '0'); }).join('|');
     var existingMenu = dlg.querySelector('.set-menu');
@@ -2409,16 +2709,11 @@
       dlg.innerHTML = '';
       if (starsCanvas) dlg.appendChild(starsCanvas);
 
-      /* 左侧菜单（法环黄金树徽章 + 铭文页签 + 底部星芒 + 滑动星芒指示条） */
+      /* 左侧菜单：金树徽记、页签、底部金枝 */
       var menu = el('div', 'set-menu');
       menu.setAttribute('data-tab-sig', tabSig);
-      menu.innerHTML =
-        '<div class="card-header er-brand-header">' +
-          '<img class="er-crest-svg" src="assets/icons/settings-erdtree.svg" alt="">' +
-          '<span class="er-brand-sub">ERDTREE TOWER</span>' +
-        '</div>' +
-        '<div class="er-menu-list"><div class="er-tab-indicator no-anim" aria-hidden="true"></div></div>' +
-        '<div class="er-menu-foot">' + ER_STAR_RULE_SVG + '</div>';
+      menu.innerHTML = SKY_CREST +
+        '<div class="er-menu-list"><div class="er-tab-indicator no-anim" aria-hidden="true"></div></div>' + SKY_BRANCH;
       var newMenuList = menu.querySelector('.er-menu-list');
       tabs.forEach(function (t) {
         var b = el('button', 'set-tab' + (t.key === setTab ? ' on' : ''));
@@ -2445,18 +2740,13 @@
     var cur = tabs.filter(function (t) { return t.key === setTab; })[0] || {};
     var content = el('div', 'set-content' + (animatePanel ? ' er-panel-enter' : ''));
     content.setAttribute('data-tab', cur.key);
-    var subEn = ER_TAB_SUB[cur.key] || 'SETTINGS';
-    content.innerHTML =
-      '<div class="card-header">' +
-        '<span class="er-title-cn">' + esc(cur.name || '') + '</span>' +
-        '<span class="er-title-en">' + esc(subEn) + '</span>' +
-        '<div class="er-title-rule"><span class="er-rule-line"></span>' + ER_STAR_RULE_SVG + '<span class="er-rule-line"></span></div>' +
-      '</div>';
+    content.innerHTML = skyHeader(cur.name, cur.note);
     var body = el('div', 'set-body');
 
     (cur.groups || []).forEach(function (g) {
       var grp = el('div', 'set-group');
       if (g.title) grp.appendChild(el('div', 'set-group-title', esc(g.title)));
+      if (g.note) grp.appendChild(el('div', 'set-group-note', esc(g.note)));
       (g.rows || []).forEach(function (r) {
         if (r.type === 'mapRecovery') {
           var mrBox = el('div', 'mr-box');
@@ -2486,11 +2776,9 @@
         }
         var row = el('div', 'set-row');
         if (r.key) row.setAttribute('data-key', r.key);
-        var hasLabel = !!(r.label && String(r.label).trim());
-        var iconHtml = hasLabel ? '<span class="er-row-icon">' + erRowIcon(r) + '</span>' : '';
         var textHtml = '<span class="er-row-text">' + esc(r.label) +
           (r.hint ? '<span class="hint">' + esc(r.hint) + '</span>' : '') + '</span>';
-        var lab = el('div', 'label', iconHtml + textHtml);
+        var lab = el('div', 'label', textHtml);
         row.appendChild(lab);
         row.appendChild(rowControl(r));
         grp.appendChild(row);
@@ -2515,7 +2803,7 @@
 
   function troubleshootBlock() {
     var box = el('div', 'repair-page');
-    box.appendChild(el('p', 'repair-intro', '按遇到的现象查看解决办法。涉及替换文件时，先保存并退出游戏。'));
+    box.appendChild(el('p', 'repair-intro', '按现象找解决办法。要替换文件的，先保存并退出游戏。'));
     var cases = [
       ['提示“函数不正确” / MOD 位于 exFAT 磁盘', '已确认 MOD 放在 exFAT 分区可触发“函数不正确”（Incorrect function）。在资源管理器中右键存放 MOD 的盘，点“属性”查看“文件系统”。若为 exFAT，请退出游戏和启动器，将整个 MOD 文件夹复制到 NTFS 分区，在新文件夹里打开启动器再试。若在 NTFS 上仍报错，请点下方“启动器日志”，找到报错那次启动的 stdout.log 和 stderr.log，将两份日志和 MOD 文件夹完整路径一并反馈。', [['启动器日志', 'openLogs']]],
       ['启动未出画面直接闪退 / 崩在 me3_mod_host.dll（并行加载冲突）', '部分电脑上 Windows 的「并行加载（Parallel Loader）」工作线程未分配 TLS，与 ME3（me3_mod_host.dll）或 YAFSML 加载器冲突，导致游戏未出画面即退出。点击下方按钮仅为 eldenring.exe 写入注册表项 MaxLoaderThreads = 1（关闭该游戏的 DLL 并行加载，不影响其他程序，也不修改游戏文件），允许管理员权限后重新启动游戏即可；如需撤销可随时点击「恢复默认」。', [['一键关闭法环并行加载（推荐）', 'loaderThreadsFix'], ['恢复默认', 'loaderThreadsReset'], ['启动器日志', 'openLogs']]],
@@ -2540,9 +2828,7 @@
     search.type = 'search';
     search.placeholder = '搜索报错、文件名、现象或原编号';
     search.setAttribute('aria-label', search.placeholder);
-    var feedback = el('button', 'btn-ghost', '提交问题反馈');
-    feedback.onclick = function () { openFeedbackModal(); };
-    tools.appendChild(search); tools.appendChild(feedback);
+    tools.appendChild(search);
     var filters = el('div', 'repair-filters');
     tools.appendChild(filters); box.appendChild(tools);
     var cards = [], group = 0;
@@ -2594,7 +2880,7 @@
     });
     search.oninput = function () { group = 0; filter(); };
     filter();
-    var link = el('a', 'repair-feedback', '仍未解决？提交问题反馈 ↗');
+    var link = el('a', 'repair-feedback', '在 GitHub 上提 Issue ↗');
     link.href = 'https://github.com/tamikip/erdtree-tower/issues';
     box.appendChild(link);
     return box;
@@ -2602,10 +2888,10 @@
 
   function openSettings(tab) {
     setTab = typeof tab === 'string' ? tab : null;
-    closeModal();
+    dropModal();
     var mask = el('div', 'modal-mask');
     mask.id = 'modalMask';
-    var dlg = el('div', 'set-dialog');
+    var dlg = el('div', 'set-dialog sky-page');
     dlg.id = 'setDialog';
     mask.appendChild(dlg);
     mask.addEventListener('click', function (e) {
@@ -2615,6 +2901,7 @@
       });
     });
     document.getElementById('app').appendChild(mask);
+    applySettingsBackdrop();
     renderSettings();
     bridge.game.queryStatus(state.game);
   }
@@ -2689,7 +2976,7 @@
     var g = gameOf(key) || {};
     if (g.installed) {
       if (g.updateTo) {
-        return '<span>新版本</span> ' + esc(versionText(g.updateTo)) + ' · <a href="#" data-act="update">立即更新</a>';
+        return '<button type="button" class="btn-update" data-act="update"><span>更新到</span> <span translate="no">' + esc(versionText(g.updateTo)) + '</span></button>';
       }
       return '';
     }
@@ -2746,14 +3033,10 @@
   }
 
   function taskCancel(key) {
-    var t = tasks[key];
-    if (t) { t.leaving = true; }
     delete tasks[key];
     bridge.game.cancel(key);
     if (taskTimer) { clearInterval(taskTimer); taskTimer = null; }
     taskRender();
-    setTimeout(function () { taskRender(); }, 220);
-    if (state.route === 'launcher' && state.game === key) renderLauncher(key);
   }
 
   /* ---- 失败与重试 ----
@@ -2905,6 +3188,36 @@
       '</svg><span class="pct">0%</span><span class="ico"></span>';
   }
 
+  function fillTask(node, k, t) {
+    var nm = ((gameOf(k) || {}).name || k);
+    if (t.phase === 'failed') {
+      node.innerHTML =
+        '<span class="msg">' + esc(nm) + ' · ' + esc(t.error || '下载失败') + '</span>' +
+        '<button class="mini retry" data-tip="重试">' +
+        '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6" fill="none" ' +
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>' +
+        '<button class="mini cancel" data-tip="移除">' + CONTROL_SVG.close + '</button>';
+      node.querySelector('.retry').addEventListener('click', function () { taskRetry(k); });
+    } else {
+      var head = t.kind === 'update' ? T('task.updating', '正在更新 ') : T('task.downloading', '正在下载 ');
+      node.innerHTML =
+        '<span class="name">' + esc(head + nm) + '</span>' +
+        '<span class="pct"></span>' +
+        '<button class="mini pp" data-tip="' + (t.paused ? '继续' : '暂停') + '">' +
+        (t.paused
+          ? '<svg viewBox="0 0 16 16"><path d="M4 2.5l10 5.5-10 5.5z"/></svg>'
+          : '<svg viewBox="0 0 16 16"><rect x="3" y="2.5" width="4" height="11" rx="1"/>' +
+            '<rect x="9" y="2.5" width="4" height="11" rx="1"/></svg>') +
+        '</button>' +
+        '<button class="mini cancel" data-tip="取消">' + CONTROL_SVG.close + '</button>' +
+        '<i class="bar-mini"></i>';
+      node.querySelector('.pp').addEventListener('click', function () {
+        if ((tasks[k] || {}).paused) taskResume(k); else taskPause(k);
+      });
+    }
+    node.querySelector('.cancel').addEventListener('click', function () { taskCancel(k); });
+  }
+
   function taskRender() {
     var keys = Object.keys(tasks);
     var active = keys.length ? tasks[keys[0]] : null;
@@ -2972,79 +3285,68 @@
         btn.setAttribute('data-action', inst ? 'launch' : 'download');
         var disc = btn.querySelector('.disc');
         if (disc) disc.innerHTML = inst ? CONTROL_PLAY_SVG : '<i class="arrow"></i>';
-        btn.classList.remove('is-busy', 'is-paused', 'entering');
+        btn.classList.remove('is-busy', 'is-paused', 'is-failed', 'entering');
+        if (ring) ring.style.opacity = '';
       }
     }
 
-    /* 副行：下载中显示 容量 + 「剩余时间/速度」交替闪烁；没任务时还原成定位链接 */
+    /* 副行：下载中显示 容量、速度、剩余时间；没任务时还原成定位链接 */
     var ctaSub = document.querySelector('.cta-sub');
     var ckey = btn && btn.getAttribute('data-game');
     var tk = ckey ? tasks[ckey] : null;
     if (ctaSub) {
       if (tk && tk.phase === 'downloading') {
         var left = tk.speed > 0 ? (tk.total - tk.done) / tk.speed : 0;
+        ctaSub.removeAttribute('data-shown');
         ctaSub.innerHTML =
           '<span>' + gb(tk.done) + ' / ' + gb(tk.total) + '</span>' +
-          '<span class="altswap">' +
-          '<span class="t">剩余 ' + mmss(left) + '</span>' +
-          '<span class="s">' + mbps(tk.speed) + '</span></span>';
+          '<span>' + mbps(tk.speed) + '</span>' +
+          (left ? '<span>剩余 ' + mmss(left) + '</span>' : '');
       } else {
         /* 任务结束/取消后要把下载读数清掉，否则会一直挂着上一次的速度 */
-        var want = subRowFor(ckey);
-        if (ctaSub.innerHTML !== want) ctaSub.innerHTML = want;
+        /* 暂停、失败时主按钮自己就是「继续 / 重试」，不再挂一个「更新到」 */
+        var want = !tk ? subRowFor(ckey)
+          : tk.phase === 'paused' ? '<span>' + gb(tk.done) + ' / ' + gb(tk.total) + '</span>' : '';
+        /* 和上次写入的比，不和页面上的比：页面上的可能已经翻译过，会被误当成变了而重播入场 */
+        if (ctaSub.getAttribute('data-shown') !== want) {
+          ctaSub.setAttribute('data-shown', want);
+          ctaSub.innerHTML = want;
+        }
       }
     }
 
-    /* 任务列表：一条任务一个卡片，支持并发。失败态带重试。 */
+    /* 任务列表：一条任务一个卡片，支持并发。失败态带重试。
+       卡片留着重复用，进度只改数字和进度条；重建的话入场动画会重播，按到一半的按钮也会丢点击。 */
     var box = document.getElementById('tasks');
     if (box) {
-      if (!keys.length) {
-        box.classList.add('hide');
-        box.innerHTML = '';
-      } else {
-        box.classList.remove('hide');
-        box.innerHTML = '';
-        keys.forEach(function (k) {
-          var t = tasks[k];
-          var g = gameOf(k) || {};
-          var node = el('div', 'task' + (t.phase === 'failed' ? ' failed' : '') +
-            (t.leaving ? ' leaving' : ''));
-          var nm = (g.name || k);
-          var head = t.kind === 'update' ? T('task.updating', '正在更新 ') : T('task.downloading', '正在下载 ');
-
-          if (t.phase === 'failed') {
-            node.innerHTML =
-              '<span class="msg">' + esc(nm) + ' · ' + esc(t.error || '下载失败') + '</span>' +
-              '<button class="mini retry" data-tip="重试">' +
-              '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6" fill="none" ' +
-              'stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>' +
-              '<button class="mini cancel" data-tip="移除">' + CONTROL_SVG.close + '</button>';
-            node.querySelector('.retry').addEventListener('click', function () {
-              taskRetry(k);
-            });
-          } else {
-            node.innerHTML =
-              '<span class="name">' + esc(head + nm) + '</span>' +
-              '<span class="pct">' + Math.round(t.percent) + '%</span>' +
-              '<button class="mini pp" data-tip="' +
-              (t.paused ? '继续' : '暂停') + '">' +
-              (t.paused
-                ? '<svg viewBox="0 0 16 16"><path d="M4 2.5l10 5.5-10 5.5z"/></svg>'
-                : '<svg viewBox="0 0 16 16"><rect x="3" y="2.5" width="4" height="11" rx="1"/>' +
-                  '<rect x="9" y="2.5" width="4" height="11" rx="1"/></svg>') +
-              '</button>' +
-              '<button class="mini cancel" data-tip="取消">' + CONTROL_SVG.close + '</button>' +
-              '<i class="bar-mini" style="width:' + t.percent.toFixed(1) + '%"></i>';
-            node.querySelector('.pp').addEventListener('click', function () {
-              if (t.paused) taskResume(k); else taskPause(k);
-            });
-          }
-          node.querySelector('.cancel').addEventListener('click', function () {
-            taskCancel(k);
-          });
-          box.appendChild(node);
+      Array.prototype.slice.call(box.children).forEach(function (node) {
+        if (tasks[node.getAttribute('data-task')]) return;
+        leave(node, function () {
+          node.remove();
+          box.classList.toggle('hide', !box.children.length);
         });
-      }
+      });
+      keys.forEach(function (k) {
+        var t = tasks[k];
+        var node = box.querySelector('.task[data-task="' + k + '"]:not(.leaving)');
+        if (!node) {
+          node = el('div', 'task');
+          node.setAttribute('data-task', k);
+          box.appendChild(node);
+          box.classList.remove('hide');
+        }
+        var failed = t.phase === 'failed';
+        var look = failed ? 'failed ' + (t.error || '') : t.kind + (t.paused ? ' paused' : ' running');
+        if (node.getAttribute('data-look') !== look) {
+          node.setAttribute('data-look', look);
+          node.classList.toggle('failed', failed);
+          fillTask(node, k, t);
+        }
+        if (!failed) {
+          node.querySelector('.pct').textContent = Math.round(t.percent) + '%';
+          node.querySelector('.bar-mini').style.width = t.percent.toFixed(1) + '%';
+        }
+      });
     }
 
     /* 侧栏图标：蒙层 + 百分比 + 角标 */
@@ -3093,39 +3395,6 @@
       }
       renderSettings();
     }, 1600);
-  }
-
-  /* ================= 背景切换器（官方 #hyp-background-switcher）=================
-     顶部居中、悬停显现，点圆点换背景（可含视频）。
-     ============================================================================ */
-  function renderBgSwitcher(game) {
-    var host = document.getElementById('bgSwitch');
-    var dots = document.getElementById('bgDots');
-    if (!host || !dots) return;
-    var list = (game && game.backgrounds) || [];
-    if (list.length < 2) { host.style.display = 'none'; return; }
-    host.style.display = '';
-    dots.innerHTML = '';
-    list.forEach(function (bg, i) {
-      var b = el('button', i === state.bgIndex ? 'on' : '');
-      b.setAttribute('data-tip', bg.name || ('背景 ' + (i + 1)));
-      b.setAttribute('data-tip-place', 'bottom');
-      if (bg.art) b.style.backgroundImage = 'url("' + bg.art + '")';
-      b.addEventListener('click', function (e) {
-        e.stopPropagation();
-        state.bgIndex = i;
-        Array.prototype.forEach.call(dots.children, function (c, j) {
-          c.classList.toggle('on', j === i);
-        });
-        applyBackground({
-          background: bg.art || game.background,
-          titleOverlay: bg.titleOverlay !== undefined ? bg.titleOverlay : game.titleOverlay,
-          video: bg.video || null,
-        }, 0, game.scrim === true, bg.vignette || game.vignette);
-        toast(T('bg.switched', '已切换背景') + '：' + (bg.name || (i + 1)), 'success');
-      });
-      dots.appendChild(b);
-    });
   }
 
   /* ================= 区服切换（官方 .hyp-server-switcher）================= */
@@ -3250,7 +3519,7 @@
       if (!msg || typeof msg !== 'object') return;
       var p = msg.payload || {};
       if (msg.type === 'game' && msg.action === 'launchProgress' && p.game) {
-        launchStates[p.game] = p; renderLaunchProgress(); return;
+        setLaunchProgress(p); return;
       }
 
       if (msg.type === 'app' && msg.action === 'releaseHistory') {
@@ -3267,7 +3536,6 @@
         if (p.phase === 'cancelled') {
           delete tasks[p.game];
           taskRender();
-          if (state.route === 'launcher' && state.game === p.game) renderLauncher(p.game);
           return;
         }
         var t = tasks[p.game];
@@ -3310,6 +3578,7 @@
         return;
       }
       if (msg.type === 'workshop' && msg.action === 'state') {
+        workshopState.fresh = workshopState.loading && !p.loading;
         workshopState.loading = !!p.loading;
         workshopState.error = p.error || '';
         workshopState.busyRepo = p.busyRepo || '';
@@ -3326,7 +3595,7 @@
         return;
       }
       if (msg.type === 'lobby' && msg.action === 'resolved' && p.room) {
-        lobbyState.rooms = [p.room]; lobbyState.joining = p.room.id; lobbyState.view = 'list';
+        lobbyState.rooms = [p.room]; lobbyState.joining = p.room.id; lobbyState.view = 'list'; lobbyState.remoteQuery = p.room.name || '';
         lobbyState.version = p.version || ''; lobbyState.query = ''; lobbyState.page = 0; lobbyState.error = ''; lobbyState.loading = false;
         renderLobby(); return;
       }
@@ -3334,7 +3603,7 @@
       if (msg.type === 'lobby' && msg.action === 'rooms') {
         lobbyState.loading = false;
         lobbyState.error = p.error || '';
-        lobbyState.rooms = p.rooms || [];
+        lobbyState.rooms = sortRooms(p.rooms || []);
         lobbyState.fresh = true;
         lobbyState.limited = !!p.limited;
         lobbyState.page = 0;
@@ -3405,14 +3674,14 @@
               if (selBtn) {
                 selBtn.textContent = String(rv == null ? '' : rv);
                 row.querySelectorAll('.sel-item').forEach(function (it) {
-                  it.classList.toggle('on', it.textContent === String(rv));
+                  it.classList.toggle('on', it.getAttribute('data-value') === String(rv));
                 });
                 continue;
               }
               var segBtns = row.querySelectorAll('.seg button');
               if (segBtns.length) {
                 segBtns.forEach(function (b) {
-                  b.classList.toggle('on', b.textContent === String(rv));
+                  b.classList.toggle('on', b.getAttribute('data-value') === String(rv));
                 });
               }
             }
@@ -3507,6 +3776,9 @@
 
       /* 宿主的一次性提示（启动失败原因、需要重启启动器等） */
       if (msg.type === 'app' && msg.action === 'toast') {
+        /* 启动失败的原因和「打开日志」已经在顶部横幅里，主页看得见时不再弹一条一样的 */
+        if (p.then === 'openLogs' && document.querySelector('#launch-status.is-failed:not([hidden])') &&
+            !document.querySelector(':is(.modal-mask, .fb-overlay, .wiki-overlay:not(.off)):not(.leaving)')) return;
         /* 带按钮的提示（如「立即重启」）：点按钮把 then 作为 settings.action 交回宿主 */
         if (p.button && UI) {
           UI.toast(String(p.text || ''), {
@@ -3528,7 +3800,7 @@
           g.updateTo = p.updateTo || null;
           var announcement = document.getElementById('updateAnnouncement');
           if (announcement && g.announcement && g.updateTo !== g.announcement.version) announcement.close();
-          if (state.route === 'launcher' && state.game === p.game) renderLauncher(p.game);
+          syncLauncher(p.game);
         }
         return;
       }

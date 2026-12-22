@@ -37,6 +37,28 @@ cooppassword=secret value");
         } finally {dir.Delete(true);}
     }
     [Fact]
+    public void Feedback_trims_long_logs_to_the_upload_limit_instead_of_dropping_them()
+    {
+        var dir=Directory.CreateTempSubdirectory("tower-feedback-");
+        try {
+            // 随机十六进制几乎压不动：6 MB 文本压缩后约 3 MB
+            var bytes=new byte[3*1024*1024];new Random(1).NextBytes(bytes);
+            var text=string.Join("\n",Enumerable.Range(0,bytes.Length/64).Select(i=>Convert.ToHexString(bytes,i*64,64)));
+            File.WriteAllText(Path.Combine(dir.FullName,"tower-preview.log"),"FIRST\n"+text+"\nLAST");
+            string Read(string file,string name) {using var zip=System.IO.Compression.ZipFile.OpenRead(file);using var reader=new StreamReader(zip.GetEntry(name)!.Open());return reader.ReadToEnd();}
+            var output=Path.Combine(dir.FullName,"feedback");
+            const long limit=1024*1024;
+            var sent=ModLogs.ExportFeedback(dir.FullName,output,"v147","进游戏闪退",null,true,limit).ZipPath!;
+            Assert.InRange(new FileInfo(sent).Length,1,limit);
+            Assert.Single(Directory.GetFiles(output));
+            Assert.EndsWith("LAST",Read(sent,"tower-preview.log"));
+            Assert.Contains("(tail)",Read(sent,"info.txt"));
+            var local=ModLogs.ExportFeedback(dir.FullName,output,"v147","进游戏闪退",null,true).ZipPath!;
+            Assert.True(new FileInfo(local).Length>limit);
+            Assert.StartsWith("FIRST",Read(local,"tower-preview.log"));
+        } finally {dir.Delete(true);}
+    }
+    [Fact]
     public void History_excludes_drafts_preserves_notes_and_merges_by_tag()
     {
         var rows=ReleaseHistory.ParseGitHub("""

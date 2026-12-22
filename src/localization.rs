@@ -234,6 +234,11 @@ mod tests {
         assert_eq!(to_traditional("软件 · 鼠标 · 内存"),"軟體 · 滑鼠 · 記憶體");
         assert_eq!(to_traditional("苦难律法 ##law-1 {0}%"),"苦難律法 ##law-1 {0}%");
         assert_eq!(to_traditional("发现 一发 头发"),"發現 一發 頭髮");
+        // 逐字就对的词不能被后面的字抢走（generate_zh_tw.py 的 KEEP）
+        assert_eq!(to_traditional("校验并修复文件"),"校驗並修復檔案");
+        assert_eq!(to_traditional("没有战斗的房间"),"沒有戰鬥的房間");
+        assert_eq!(to_traditional("读取更新历史失败 没有恢复成功"),"讀取更新歷史失敗 沒有恢復成功");
+        assert_eq!(to_traditional("专注上限 反复触发结算"),"專注上限 反覆觸發結算");
         assert_eq!(to_traditional("ABC 123"),"ABC 123");
         assert!(matches!(to_traditional("English only"),Cow::Borrowed(_)));
         assert_eq!(Language::parse("zh-TW"),Some(Language::TraditionalChinese));

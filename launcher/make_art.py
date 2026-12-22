@@ -5,6 +5,8 @@
   ui/assets/img/tower-title.png        title logo overlay, 2560x1440 (2x the 1280x720 page, drawn above the carousel)
   ui/assets/img/tower-knight.webp      knight portrait on the right of the start page (transparent), from launcher/art/tower-knight.png
                                        (generated, prompt in launcher/knight-generation.txt), trimmed and scaled to 2x its 650 px slot
+  ui/assets/img/tower-bg-erdtree.webp  home background 黄金树 (daytime), 1920x1080, from launcher/art/tower-bg-erdtree.webp (generated, prompt in
+                                       launcher/erdtree-bg-generation.txt) with the 星夜 lettering, launcher/art/tower-title-astral.webp
 
 Class names, roles, signature mechanics and accent colours follow ROLES in native/src/class_ui.rs.
 """
@@ -16,7 +18,7 @@ OUT = ROOT / 'launcher/ui/assets/img'
 TITLE_FONT = ROOT / 'scene-assets/fonts/TowerTitleSerif-Bold.otf'
 BODY_FONT = ROOT / 'scene-assets/fonts/TowerSerif-Regular.otf'
 
-# (name, role, signature mechanic, accent) in atlas order, row-major 3x2
+# (name, role, signature mechanic, accent) in atlas order, row-major 3x2; 死瞳 has its own file, deadeye.png
 ROLES = [
     ('守誓骑士', '坦克 · 举盾防守', '誓守', (196, 160, 96)),
     ('狂战士', '重武器 · 硬抗', '狂血', (200, 84, 64)),
@@ -24,6 +26,7 @@ ROLES = [
     ('星辉术士', '远程法术', '星涌', (110, 140, 220)),
     ('祷誓者', '祷告 · 治疗 · 辅助', '圣誓', (226, 196, 120)),
     ('召唤师', '骨灰为核心', '群灵', (140, 196, 170)),
+    ('死瞳', '弓箭 · 标记引爆', '死瞳', (196, 52, 60)),
 ]
 GOLD_TOP, GOLD_BOTTOM = (250, 232, 178), (190, 138, 52)
 
@@ -81,7 +84,10 @@ def gilded(canvas, mask, height_box, shadow=6, glow=None, outline=1):
 def banner(atlas, index, lettering=True):
     name, role, mechanic, accent = ROLES[index]
     W, H = 768, 356
-    tile = atlas.crop(((index % 3) * 512, (index // 3) * 512, (index % 3) * 512 + 512, (index // 3) * 512 + 512))
+    if index == 6:
+        tile = Image.open(ROOT / 'scene-assets/class-art/deadeye.png').convert('RGB')
+    else:
+        tile = atlas.crop(((index % 3) * 512, (index // 3) * 512, (index % 3) * 512 + 512, (index // 3) * 512 + 512))
     # Backdrop: the same tile blown up, blurred and darkened, so the figure's own background continues to the left edge
     back = tile.resize((W, W)).crop((0, 120, W, 120 + H)).filter(ImageFilter.GaussianBlur(22))
     back = ImageEnhance.Brightness(back).enhance(0.42).convert('RGBA')
@@ -139,6 +145,23 @@ def knight():
     return art.resize((round(art.width * height / art.height), height), Image.LANCZOS)
 
 
+def erdtree_background():
+    W, H = 1920, 1080
+    art = Image.open(ROOT / 'launcher/art/tower-bg-erdtree.webp').convert('RGB').resize((W, H), Image.LANCZOS)
+    title = Image.open(ROOT / 'launcher/art/tower-title-astral.webp').convert('RGBA')
+    letters = title.getchannel('A')
+    # The foreground is already in shade; only settle the bottom edge under the news card and the start button
+    floor = ramp((W, H), round(H * 0.70), H, horizontal=False).point(lambda v: round(120 * (v / 255) ** 1.2))
+    art.paste((7, 12, 20), (0, 0, W, H), floor)
+    # The tree is as bright as the lettering: calm it a little over the title block, then a tight shadow round each letter
+    calm = letters.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(52)).point(lambda v: round(min(0.18 * 255, v * 0.315)))
+    art.paste((18, 24, 34), (0, 0, W, H), calm)
+    shadow = letters.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(9)).point(lambda v: round(min(0.80 * 255, v * 1.3)))
+    art.paste((10, 12, 18), (0, 0, W, H), shadow)
+    art.paste(title.convert('RGB'), mask=letters)
+    return art
+
+
 if __name__ == '__main__':
     atlas = Image.open(ROOT / 'scene-assets/class-art/classes.png').convert('RGB')
     for i in range(len(ROLES)):
@@ -146,4 +169,5 @@ if __name__ == '__main__':
         banner(atlas, i, lettering=False).save(OUT / f'tower-banner-{i + 1}-art.webp', quality=90, method=6)
     title_overlay().save(OUT / 'tower-title.png', optimize=True)
     knight().save(OUT / 'tower-knight.webp', quality=88, method=6)
+    erdtree_background().save(OUT / 'tower-bg-erdtree.webp', quality=88, method=6)
     print('launcher art written to', OUT)

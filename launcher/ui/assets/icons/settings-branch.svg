@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-97.5 -24.5 195 49" fill="none">
+  <defs>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="17">
+      <stop stop-color="#ffd98a" stop-opacity=".34"/>
+      <stop offset=".5" stop-color="#ffb949" stop-opacity=".09"/>
+      <stop offset="1" stop-color="#ffb535" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="metal" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="19">
+      <stop stop-color="#fffbe6"/>
+      <stop offset=".3" stop-color="#ffe3a0"/>
+      <stop offset="1" stop-color="#c99a52"/>
+    </radialGradient>
+    <linearGradient id="line" gradientUnits="userSpaceOnUse" x1="12" x2="97">
+      <stop stop-color="#f3d190"/>
+      <stop offset=".5" stop-color="#c49a5c" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#b48a50" stop-opacity="0"/>
+    </linearGradient>
+    <g id="bough" fill="#e3bd78">
+      <path d="M15-.6L96 0 15 .6Z" fill="url(#line)"/>
+      <path d="M18 0Q19.38 -5.39 26.27 -6.46Q23.29 -1.76 18 0Z"/>
+      <path d="M22.5 0Q27.77 -.3 30.79 5.59Q25.66 4.26 22.5 0Z" opacity="0.95"/>
+      <path d="M28 0Q29.51 -4.52 35.46 -5.03Q32.62 -1.19 28 0Z" opacity="0.88"/>
+      <path d="M33 0Q37.21 -.57 39.93 4Q35.75 3.24 33 0Z" opacity="0.78"/>
+      <path d="M38.5 0Q40.06 -3.32 44.68 -3.29Q42.16 -.57 38.5 0Z" opacity="0.66"/>
+      <path d="M43.5 0Q46.57 -.71 48.98 2.44Q45.82 2.17 43.5 0Z" opacity="0.52"/>
+    </g>
+  </defs>
+  <circle r="17" fill="url(#glow)"/>
+  <use href="#bough"/>
+  <use href="#bough" transform="scale(-1 1)"/>
+  <path d="M0 -20Q1.04 -2.09 1.9 -1.9Q2.09 -1.04 13 0Q2.09 1.04 1.9 1.9Q1.04 2.09 0 20Q-1.04 2.09 -1.9 1.9Q-2.09 1.04 -13 0Q-2.09 -1.04 -1.9 -1.9Q-1.04 -2.09 0 -20Z" fill="url(#metal)"/>
+</svg>

@@ -38,7 +38,8 @@ namespace Tower.Launcher
             return BuildZip(root,output,version,null,null,logs).ZipPath;
         }
 
-        public static FeedbackPackage ExportFeedback(string root,string output,string version,string? description,string? qq,bool includeLogs)
+        /// <param name="maxZipBytes">在线提交的上限：超过就把每份日志从尾部截短一半再打包，直到放得下，不让反馈丢掉日志。0 表示不限。</param>
+        public static FeedbackPackage ExportFeedback(string root,string output,string version,string? description,string? qq,bool includeLogs,long maxZipBytes=0)
         {
             var names=new[]{"tower-preview.log","crash-trace.txt","tower-preview.1.log"};
             var logs=includeLogs
@@ -46,10 +47,19 @@ namespace Tower.Launcher
                     .Where(f=>f.Exists && f.Length>0 && (f.Attributes&FileAttributes.ReparsePoint)==0)
                     .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray()
                 : Array.Empty<FileInfo>();
-            return BuildZip(root,output,version,description,qq,logs);
+            var tail=LogTailBytes;
+            while(true)
+            {
+                var pkg=BuildZip(root,output,version,description,qq,logs,tail);
+                if(maxZipBytes<=0 || new FileInfo(pkg.ZipPath!).Length<=maxZipBytes || tail<=64*1024)return pkg;
+                File.Delete(pkg.ZipPath!);
+                tail/=2;
+            }
         }
 
-        static FeedbackPackage BuildZip(string root,string output,string version,string? description,string? qq,FileInfo[] logs)
+        const int LogTailBytes=8*1024*1024;
+
+        static FeedbackPackage BuildZip(string root,string output,string version,string? description,string? qq,FileInfo[] logs,int tail=LogTailBytes)
         {
             var pkg=new FeedbackPackage();
             Directory.CreateDirectory(output);
@@ -67,7 +77,7 @@ namespace Tower.Launcher
                         foreach(var log in logs.Where(f=>f.DirectoryName==latest.DirectoryName && latest.LastWriteTimeUtc-f.LastWriteTimeUtc<TimeSpan.FromDays(1)))
                         {
                             using var input=new FileStream(log.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
-                            var length=(int)Math.Min(input.Length,8*1024*1024);
+                            var length=(int)Math.Min(input.Length,tail);
                             var truncated=input.Seek(-length,SeekOrigin.End)>0;
                             using var reader=new BinaryReader(input);
                             var text=Encoding.UTF8.GetString(reader.ReadBytes(length));
