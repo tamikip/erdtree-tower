@@ -78,18 +78,3 @@ index 2550aca..5eb1981 100644
          let mut seen=std::collections::HashSet::new();
          for seed in 0..100 {for ordinal in 0..24 {for layer in 0..12 {
              let group=roster_in(NodeKind::Elite,seed,ordinal,layer,1,false);
-diff --git a/native/src/training.rs b/native/src/training.rs
-index 4c67334..957847f 100644
---- a/native/src/training.rs
-+++ b/native/src/training.rs
-@@ -635,6 +635,10 @@ mod tests {
-         assert!(run.contract.is_some());
-     }
-     #[test]
-+    fn training_list_excludes_crystalians() {
-+        assert!(GROUPS.iter().flatten().all(|e|e.model!=3350));
-+    }
-+    #[test]
-     fn single_enemy_only() {
-         let mut s = Session::new(Run::new(1, Class::Samurai));
-         for (i, g) in GROUPS.iter().enumerate() {

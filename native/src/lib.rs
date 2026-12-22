@@ -31,6 +31,8 @@ mod spawn_grace;
 mod glintblade;
 mod capture;
 mod summit_ui;
+mod training;
+mod training_ui;
 mod suspension;
 mod frost_shackle;
 mod pad;
@@ -521,7 +523,7 @@ fn draw_resource_alert(ui:&hudhook::imgui::Ui,files:&[String]) {
 }
 
 fn map_preview_available(view:&runtime::View)->bool {
-    view.ready&&!view.travelling&&view.run.as_ref().is_some_and(|run|run.retry_node.is_none()&&!matches!(run.phase,Phase::Dead|Phase::Won))
+    view.ready&&!view.travelling&&view.run.as_ref().is_some_and(|run|!run.training&&run.retry_node.is_none()&&!matches!(run.phase,Phase::Dead|Phase::Won))
 }
 
 impl TowerPreview {
@@ -553,7 +555,7 @@ impl ImguiRenderLoop for TowerPreview {
         input::watch_pointer();
         if {let io=ctx.io();io.mouse_down[0]||io.mouse_wheel!=0.0||io.mouse_delta[0]!=0.0||io.mouse_delta[1]!=0.0} {input::note_mouse();}
         let map=runtime::with_view(|view|view.run.as_ref().is_some_and(|run|
-            matches!(run.phase,Phase::Map)&&!run.contract_pending())).unwrap_or(false);
+            matches!(run.phase,Phase::Map)&&!run.training&&!run.contract_pending())).unwrap_or(false);
         reward_ui::poll_pad(ctx.io_mut(),capture&&input::active()&&!input::typing(),map);
         ctx.io_mut().mouse_draw_cursor = capture&&input::cursor_arrow();
         let io = ctx.io_mut();
@@ -722,6 +724,8 @@ impl ImguiRenderLoop for TowerPreview {
                 self.status_banner=(!view.status.trim().is_empty()).then_some((view.prompt,std::time::Instant::now()));
             }
             if !map_preview_available(view) {self.map_preview=false;}
+            // 训练场没有路线图：同一个键打开训练场面板
+            if training::active()&&!ui.io().want_text_input&&!run_screen::active()&&!debug_menu::open()&&options::pressed(ui,Hotkey::Map) {training::open();}
             if !ui.io().want_text_input&&!run_screen::active()&&!debug_menu::open()
                 &&options::pressed(ui,Hotkey::Map)&&map_preview_available(view) {
                 if self.map_preview {self.map_preview=false;}
@@ -777,7 +781,7 @@ impl ImguiRenderLoop for TowerPreview {
         // 右上角双计时器（本局用时 + 本场/上场用时）：非全屏结算/开局页且 HUD 显示时常驻；打开路线图时自动避让右侧边栏
         let showing_map=self.map_preview&&view.as_ref().is_some_and(|v|map_preview_available(v)&&v.run.is_some())
             ||(self.visible&&view.as_ref().is_some_and(|v|v.room.is_none()&&!v.shared_event&&!v.travelling
-                &&v.run.as_ref().is_some_and(|r|r.retry_node.is_none()&&!matches!(r.phase,Phase::Combat{..}|Phase::Reward{..})&&!r.contract_pending())));
+                &&v.run.as_ref().is_some_and(|r|!r.training&&r.retry_node.is_none()&&!matches!(r.phase,Phase::Combat{..}|Phase::Reward{..})&&!r.contract_pending())));
         if hud_visible {
             let map_offset=if showing_map {
                 let sz=ui.io().display_size;
@@ -800,7 +804,7 @@ impl ImguiRenderLoop for TowerPreview {
             let travelling_notice=view.travelling||view.run.as_ref().is_some_and(|r|r.retry_node.is_some());
             let fatal_notice=view.status.contains("已停止")||view.status.contains("已断开")||view.status.contains("返回大赐福")||view.status.contains("回到大赐福")||view.status.contains("联机通道波动");
             let in_live_world=travelling_notice||fatal_notice||view.room.is_some()||view.shared_event
-                ||view.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Combat{..}));
+                ||view.run.as_ref().is_some_and(|r|r.training||matches!(r.phase,Phase::Combat{..}));
             if hud_visible&&in_live_world&&runtime::PLAYER_READY.load(Ordering::Relaxed)&&!view.status.trim().is_empty() {
                 let persistent=travelling_notice||fatal_notice||view.status.contains("传送门")||view.status.contains("等待");
                 let alpha=if persistent {
@@ -814,7 +818,7 @@ impl ImguiRenderLoop for TowerPreview {
             if view.room.is_some()||view.shared_event {
                 return;
             }
-            if travelling_notice {
+            if travelling_notice||view.run.as_ref().is_some_and(|r|r.training) {
                 input::CAPTURE.store(false, Ordering::Relaxed);
                 return;
             }

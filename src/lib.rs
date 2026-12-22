@@ -34,6 +34,7 @@ pub mod boss_affixes;
 pub mod leech;
 pub mod embers;
 pub mod scaling;
+pub mod training;
 pub mod spirit_affixes;
 pub mod law;
 pub mod debug;
@@ -325,6 +326,9 @@ pub struct Run {
     /// 用过调试菜单的旅程：不计入律法纪录，誓约进度不再校验
     #[serde(default,skip_serializing_if="std::ops::Not::not")]
     pub debug: bool,
+    /// 训练场的旅程（training.rs）：不写存档、不记历史与纪录、不发奖励
+    #[serde(skip)]
+    pub training: bool,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub boss_test: Option<debug::BossTest>,
     #[serde(default,skip_serializing_if="Option::is_none")]
@@ -833,6 +837,7 @@ impl Run {
             ember_stacks: Default::default(),
             extensions: Default::default(),
             debug: false,
+            training: false,
             boss_test: None,
             mausoleum_test: None,
             event_test: None,

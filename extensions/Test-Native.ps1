@@ -92,7 +92,7 @@ try {
             if((Get-FileHash -LiteralPath $dll).Hash -ne $row.sha256){throw 'Candidate hash mismatch'}
             $bytes=[Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($dll))
             $row.build=[regex]::Match($bytes,'SESSION_START build=([a-f0-9]{16}) protocol=').Groups[1].Value
-            if(!$row.build -or $bytes.Contains('TRAINING ') -ne ($pack -eq 'erte-convergence-shs')){throw 'Wrong runtime flavor'}
+            if(!$row.build -or !$bytes.Contains('PRACTICE ')){throw 'Wrong runtime flavor'}
             foreach($file in 'changes.tsv','scene-assets/reward-catalog.txt','scene-assets/boss-pool.txt'){
                 if($pack -eq 'base' -and $file -eq 'changes.tsv'){continue}
                 $expected=[Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$reference/$file"))

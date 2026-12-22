@@ -45,14 +45,8 @@ if(!$hasPools){
  git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/shs-catalog-test.patch"
  if($LASTEXITCODE){throw "SHS catalog test patch failed"}
 }
-if($Pack -eq 'erte-convergence-shs'){
- git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/training-opt.patch"
- if($LASTEXITCODE){throw "Native training patch failed"}
-}
 $retire=if($hasPools){'crystalian.patch'}else{'crystalian-shs.patch'}
-$scope=@()
-if($Pack -ne 'erte-convergence-shs'){$scope+='--exclude=native/src/training.rs'}
-git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn @scope "$PSScriptRoot/$retire"
+git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/$retire"
 if($LASTEXITCODE){throw "Crystalian pool update failed: $Pack"}
 git -c core.autocrlf=false -C $build apply --no-index --whitespace=nowarn "$PSScriptRoot/deadeye-source.patch"
 if($LASTEXITCODE){throw "Deadeye hit source patch failed: $Pack"}

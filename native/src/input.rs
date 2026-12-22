@@ -120,7 +120,8 @@ pub fn capture_route(visible: bool, player_present: bool, view: &crate::runtime:
     if view.room.is_some()||view.shared_event {
         return false;
     }
-    if view.run.as_ref().is_some_and(|r|r.retry_node.is_some()){return false;}
+    // 训练场没有路线图，场内一直是自由操作（面板打开时走上面的 run_screen）
+    if view.run.as_ref().is_some_and(|r|r.training||r.retry_node.is_some()){return false;}
     visible
         && player_present
         && view.ready

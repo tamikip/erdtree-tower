@@ -5,7 +5,7 @@ type Owner=(u32,i32);
 type Fight=(u8,usize,u64);
 #[derive(Default)]
 struct Clock {
-    owner:Option<(Owner,u64)>,
+    owner:Option<(Owner,u64,bool)>,
     total:Duration,
     encounter:Duration,
     fight:Option<Fight>,
@@ -29,7 +29,7 @@ impl Clock {
         self.fight=fight;
     }
     fn save(&mut self,now:Instant) {
-        let Some((owner,seed))=self.owner else{return};
+        let Some((owner,seed,false))=self.owner else{return};
         let (act,node,wave)=self.fight.unwrap_or_default();
         let text=format!("{seed} {} {} {act} {node} {wave}",self.total.as_millis(),self.encounter.as_millis());
         let path=super::hub::path(owner,"timer");
@@ -57,28 +57,32 @@ impl Clock {
 fn seed(run:&Run)->u64 {run.initial_seed.unwrap_or(run.seed)}
 pub fn new_run(owner:Owner,run:&Run) {
     if let Ok(mut c)=CLOCK.lock(){
-        *c=Clock{owner:Some((owner,seed(run))),..Default::default()};
+        *c=Clock{owner:Some((owner,seed(run),run.training)),..Default::default()};
         c.save(Instant::now());
     }
 }
 pub fn tick(active:Option<(Owner,&Run)>,fight:Option<(usize,u64)>) {
     let Ok(mut c)=CLOCK.lock() else{return};
     let now=Instant::now();
-    let key=active.map(|(owner,run)|(owner,seed(run)));
+    let key=active.map(|(owner,run)|(owner,seed(run),run.training));
     if c.owner!=key {
         if c.owner.is_some() && c.last.is_some(){c.advance(now);c.save(now);}
-        *c=key.and_then(|(owner,seed)|Clock::load(&super::hub::path(owner,"timer"),seed).ok()).unwrap_or_default();
+        *c=match key {
+            Some((owner,seed,false))=>Clock::load(&super::hub::path(owner,"timer"),seed).unwrap_or_default(),
+            _=>Clock::default(),
+        };
         c.owner=key;
     }
     let Some((_,run))=active else{return};
     let fight=fight.map(|(node,wave)|(run.act,node,wave));
     let changed=c.fight!=fight;
     c.update(now,fight);
-    if changed || c.saved.is_none_or(|at|now.duration_since(at)>=Duration::from_secs(5)){c.save(now);}
+    if !run.training&&(changed || c.saved.is_none_or(|at|now.duration_since(at)>=Duration::from_secs(5))){c.save(now);}
 }
 pub fn total(owner:Owner,run:&Run)->Option<u64> {
     let key=seed(run);
-    if let Ok(c)=CLOCK.lock() && c.owner==Some((owner,key)){return Some(c.total.as_secs());}
+    if let Ok(c)=CLOCK.lock() && c.owner==Some((owner,key,run.training)){return Some(c.total.as_secs());}
+    if run.training{return None;}
     let text=fs::read_to_string(super::hub::path(owner,"timer")).ok()?;
     Clock::decode(&text,key).map(|c|c.total.as_secs())
 }
@@ -218,6 +222,15 @@ mod tests {
             if n==18 {assert_eq!(c.encounter.as_secs(),10);}
         }
         assert_eq!(c.total.as_secs(),25);assert_eq!(c.encounter,Duration::ZERO);
+    }
+    #[test]
+    fn training_ticks_without_checkpointing_the_journey() {
+        let mut c=Clock{owner:Some(((123,1),77,true)),..Default::default()};
+        let now=Instant::now();c.update(now,Some((1,0,0)));
+        c.update(now+Duration::from_secs(9),Some((1,0,0)));
+        c.save(now+Duration::from_secs(9));
+        assert_eq!(c.encounter.as_secs(),9);assert!(c.saved.is_none());
+        assert_ne!(c.owner,Some(((123,1),77,false)));
     }
     #[test]
     fn restored_clock_excludes_offline_time_and_checks_seed() {

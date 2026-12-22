@@ -28,6 +28,8 @@ const SPAWN_TIMEOUT: Duration = Duration::from_secs(15);
 // [fix] A bound foe that never enters the fight (e.g. Kaiden placed outside the arena) used to stall
 // victory forever. After the others die, an untouched full-HP survivor is retired after this long.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+mod practice;
+pub(super) use practice::supplies as training_supplies;
 pub static QUICK_END:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 /// 开局前在后台核对一次全部场地资源（第一次调用时开始），结果出来后返回缺失或不一致的文件
 fn resource_check()->Option<&'static Vec<String>> {
@@ -795,6 +797,7 @@ fn record_fp(fp:i32) {
     if write_synced(&path,&path.with_extension("fp-tmp"),fp.to_string().as_bytes()).is_ok(){*last=Some((path,fp));}
 }
 pub(super) fn record_checked(run: &Run)->Result<(),String> {
+    if run.training {return Ok(());}
     run.encode().and_then(|data| {
         let path = SESSION_PATH.lock().ok().and_then(|p|p.clone()).unwrap_or_else(||super::LOG_PATH.with_file_name("tower-session.json"));
         let temporary=path.with_extension("tmp");
@@ -811,6 +814,7 @@ fn prebattle_notice(state:&mut Runtime,message:impl Into<String>){
     let mut message=message.into();
     if let Some((travel,..))=&mut state.travel && let Some(run)=&state.view.run {
         let names=travel.enemy_preview.get_or_insert_with(||{
+            if run.training {return super::training::opponent().map(|e|super::enemies::preview_names(&[e])).unwrap_or_default();}
             if state.party.is_none()&&!run.boss_test.is_some_and(|test|test.act==run.act)
                 &&let Some(names)=super::debug_menu::preview_roster(){return names;}
             super::enemies::preview_names(&super::enemies::node_roster(run,travel.node))
@@ -1741,6 +1745,7 @@ fn solo_session()->bool {
         ||super::seamless::roster(s).is_ok_and(|r|r.local==r.host&&r.members.len()==1))
 }
 fn suspend_snapshot(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Result<Run,String> {
+    if practice::active(state) {return Err("训练场无法暂停存档".into());}
     let player=world.main_player.as_ref().ok_or("等待角色加载")?;
     if game.save_slot<0||game.warp_requested||player.chr_ins.modules.data.hp<=0||player.chr_ins.chr_flags1c5.death_flag(){return Err("请等待传送或复活结束后暂退".into());}
     let owner=(unsafe {player.player_game_data.as_ref()}.character_id,game.save_slot);
@@ -2252,6 +2257,7 @@ fn tick_locked() {
     super::charms::grant(placed&&state.view.run.is_some()&&!state.view.travelling);
     super::charms::melee::tick(world,placed&&state.view.run.is_some());
     super::terra_fx::tick(world,placed&&state.view.run.is_some());
+    if placed&&practice::active(&state)&&let Some(player)=world.main_player.as_mut() {practice::supplies(unsafe {player.player_game_data.as_mut()});}
     if !in_party&&placed&&state.view.run.is_some() {
         if let Some(command)=super::debug_menu::take_item() {
             let message=match debug_command(&mut state,world,command) {Ok(message)=>message,Err(error)=>format!("调试失败：{error}")};
@@ -2277,6 +2283,7 @@ fn tick_locked() {
     super::spirits::mimic::install();
     super::enemies::suppress_stray_dragonlord(world);
     if let Some(player)=world.main_player.as_mut().filter(|_|!game.warp_requested) {super::keep_runes::tick(&mut player.chr_ins);}
+    if practice::shortcuts(&mut state,world,game) {return;}
     if RECOVER.swap(false,std::sync::atomic::Ordering::Relaxed) {
         let message=match recover_entry(&mut state,world,game) {Ok(())=>"正在重新载入当前入场点，路线与奖励保持不变。".to_string(),Err(error)=>error};
         super::log(format!("ENTRY_RECOVERY {message}"));report(&mut state,message);
@@ -2437,6 +2444,7 @@ fn tick_locked() {
         rest.bonfire_entity_id!=0&&rest.fade_out_requested&&rest.reset_main_character
     });
     let rested=state.rest_end.observe(active,resting);
+    if rested&&practice::active(&state) {practice::leave(&mut state,world,"训练结束，正在返回大赐福。");return;}
     let shortcut=QUICK_END.swap(false,std::sync::atomic::Ordering::Relaxed);
     let quick_end=shortcut&&state.rest_end.request(active);
     if rested||quick_end {
@@ -2728,6 +2736,7 @@ fn tick_locked() {
             if travel.saw_arena {let _=super::travel::clear_switch();}
             if !travel.saw_arena && travel.poll(started.elapsed(), false, false) == super::travel::Progress::Failed {
                 state.travel = None;
+                if practice::active(&state) {practice::abandon(&mut state,world,"传送超时，没有进入场地。");return;}
                 state.resume_combat=state.view.run.as_ref().and_then(|r|r.preparing_combat);
                 state.view.travelling = false;
                 state.view.busy = false;
@@ -2763,7 +2772,7 @@ fn tick_locked() {
     let deepen_due=state.deepen_retry.is_none_or(|t|t.elapsed()>=Duration::from_secs(2));
     if deepen_due&&state.view.run.as_ref().is_some_and(|r|r.contract.as_ref().is_some_and(|c|c.deepened&&!c.gear_done)) {state.deepen_retry=Some(Instant::now());}
     if let Some(run)=state.view.run.as_mut() {
-        if run.contract.is_none()&&run.phase==Phase::Map {run.enable_contracts();record(run);}
+        if !run.training&&run.contract.is_none()&&run.phase==Phase::Map {run.enable_contracts();record(run);}
         if let Some(contract)=run.contract.as_mut(){super::contracts::observe_peak(player_data,contract);}
         if deepen_due&&run.contract.as_ref().is_some_and(|c|c.deepened&&!c.gear_done) {
             match super::contracts::deliver_deepen(player_data,run) {Ok(true)=>record(run),Ok(false)=>{},Err(error)=>super::log_repeating(format!("Oath deepen gift: {error}"))}
@@ -2880,6 +2889,9 @@ fn tick_locked() {
     }
     let dead=player.chr_ins.modules.data.hp<=0||player.chr_ins.chr_flags1c5.death_flag();
     if dead||game.warp_requested {state.combat_scene=None;}
+    if dead&&!state.death_retry&&practice::active(&state)&&state.view.run.as_ref().is_some_and(|r|r.retry_node.is_none())&&state.hub.as_ref().is_some_and(|h|!h.active) {
+        practice::fell(&mut state,world);return;
+    }
     if dead&&state.party.is_none()&&state.hub.as_ref().is_some_and(|h|!h.active) {
         let run=state.reward_wait.as_ref().map(|(_,run)|run)
             .or_else(||state.pending.as_ref().filter(|p|!p.completed).map(|p|&p.next_run)).or(state.view.run.as_ref());
@@ -2974,7 +2986,8 @@ fn tick_locked() {
                 state.view.room=None;state.view.run=Some(run);state.identity=None;state.flasks=None;
                 state.suspension=Default::default();super::suspension::notice("");
                 state.view.busy=false;state.view.prompt=state.view.prompt.wrapping_add(1);
-                report(&mut state,"旅程已开启，请选择路线。");
+                if practice::active(&state) {super::training::set_stage(super::training::Stage::Away);report(&mut state,"正在前往训练场地。");}
+                else{report(&mut state,"旅程已开启，请选择路线。");}
             },
             Ok(None)=>{},
             Err(error)=>{
@@ -3119,14 +3132,14 @@ fn tick_locked() {
             }
         }
         super::log(format!("Tower seed: {seed}"));
-        report(&mut state, "角色已绑定，五瓶已就绪。点击金色节点开始旅程。");
+        if !practice::active(&state) {report(&mut state, "角色已绑定，五瓶已就绪。点击金色节点开始旅程。");}
     }
     let player = world.main_player.as_ref().unwrap();
     let player_data = unsafe { &mut *player.player_game_data.as_ptr() };
 
     let larval_due=state.larval_retry.is_none_or(|t|t.elapsed()>=Duration::from_secs(2));
     let mut larval_sent=state.larval_sent;
-    let larval=state.view.run.as_mut().filter(|run|larval_due&&run.larval_gift.pending(run.act)&&!matches!(run.phase,Phase::Dead|Phase::Won)).map(|run|{
+    let larval=state.view.run.as_mut().filter(|run|larval_due&&!run.training&&run.larval_gift.pending(run.act)&&!matches!(run.phase,Phase::Dead|Phase::Won)).map(|run|{
         let before=run.larval_gift.clone();
         let target=run.larval_gift.begin(super::rebirth::count(player_data));
         if run.larval_gift!=before {record_checked(run)?;}
@@ -3204,7 +3217,7 @@ fn tick_locked() {
             .view
             .run
             .as_ref()
-            .is_some_and(|run| matches!(run.phase, Phase::Map))
+            .is_some_and(|run| !run.training && matches!(run.phase, Phase::Map))
     {
         report(&mut state, "角色与圣杯瓶已就绪，点击金色节点开始旅程。");
     }
@@ -3227,6 +3240,9 @@ fn tick_locked() {
         report(&mut state, "准备期间角色死亡，本局结束。");
         return;
     }
+    if practice::tick(&mut state,world,game,player_dead) {return;}
+    let player = world.main_player.as_ref().unwrap();
+    let player_data = unsafe { &mut *player.player_game_data.as_ptr() };
     let arena=state.view.run.as_ref().map_or_else(||super::arenas::for_act(1),|r|super::arenas::for_run(r,state.party.is_some()));
     if let Some((travel,started,_,_))=state.travel.as_mut() {
         if !travel.unloaded_after_arrival && block==arena.block && !game.warp_requested {
@@ -3249,6 +3265,7 @@ fn tick_locked() {
             let _=super::native_talk::set_flag(45007993,false);
             state.travel=None;state.view.travelling=false;state.view.busy=false;
             cancel_precombat(&mut state.view);
+            if practice::active(&state) {practice::abandon(&mut state,world,"场地地面未就绪，已回到大赐福。");return;}
             if let Some(link)=state.party.as_mut(){link.stop(error.clone());}
             report(&mut state,error);return;
         }
@@ -3345,6 +3362,7 @@ fn tick_locked() {
                 state.spawn_used = false;
                 state.view.travelling = false;
                 if let Err(error) = request_spawn(&mut state, world, travel.node,travel.spirits) {
+                    if practice::active(&state) {practice::abandon(&mut state,world,&error);return;}
                     cancel_precombat(&mut state.view);
                     state.view.busy = false;
                     report(&mut state, error);
@@ -3353,6 +3371,7 @@ fn tick_locked() {
             super::travel::Progress::Failed => {
                 let _=super::travel::clear_switch();
                 state.travel = None;
+                if practice::active(&state) {practice::abandon(&mut state,world,"传送超时，没有进入场地。");return;}
                 cancel_precombat(&mut state.view);
                 state.view.travelling = false;
                 state.view.busy = false;
@@ -3535,6 +3554,7 @@ fn tick_locked() {
         if result.is_ok()&&state.material_award.is_some(){state.view.busy=true;return;}
         let result=result.and_then(|_|if journaled&&award_path().is_ok_and(|p|p.exists()) {finish_party_award()}else{Ok(())});
         if let Err(error) = result {
+            if practice::active(&state) {practice::abandon(&mut state,world,&error);return;}
             // 游戏当场拒收奖励（同一帧核对背包与仓库都没有增加，例如重要物品已满）：物品没有发出、旅程也没有推进，
             // 撤销领奖记录让玩家改选，而不是把整队联机停掉
             let refused=error.starts_with(super::items::NOT_DELIVERED)&&matches!(action,Action::Claim(_));
@@ -3608,7 +3628,7 @@ fn tick_locked() {
             super::scaling::trace_boss_hp(world,run,id,if runtime.party.is_some() {"host"} else {"solo"},&handles);
             runtime.view.boss_affixes=runtime.boss_fight.title();runtime.view.boss_alert=runtime.boss_fight.alert();runtime.view.boss_affix_list=runtime.boss_fight.affixes().to_vec();
             // Boss 房的 Boss 卡在 1 点生命太久：视为转阶段锁血，直接放行
-            if run.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Boss) {
+            if run.training||run.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Boss) {
                 let bosses:Vec<_>=pending.foes.iter().filter(|f|f.spec.bar>0).filter_map(|f|Some((f.fight.handle()?,f.spec.name))).collect();
                 runtime.boss_guard.tick(world,(run.seed,run.act,id),&bosses,authority);
             }
@@ -3648,6 +3668,10 @@ fn tick_locked() {
                 runtime.fool.tick_combat(world,&mut pending.next_run,&dead_specs,player_dead);
             }
         }
+        if bound&&practice::active(&state)&&let Some(pending)=state.pending.as_ref() {
+            let foes:Vec<_>=pending.foes.iter().map(|f|f.fight.handle().and_then(|h|world.chr_ins_by_handle(&h)).map(|c|c.modules.data.hp)).collect();
+            super::training::observe(&foes,hp);
+        }
         // 双王共命：把超时的那只重置为“待生成”，下一帧在尸体的位置重新生成
         if let Some((index,at))=rise && let Some(pending)=state.pending.as_mut() {
             let foe=&mut pending.foes[index];
@@ -3660,6 +3684,7 @@ fn tick_locked() {
         state.view.enemy_hp = enemy_hp;
         return;
     }
+    if practice::active(&state) {practice::over(&mut state,world,outcome);return;}
     if outcome!=Outcome::Victory {state.skip_fight=None;}
     if outcome==Outcome::Victory {
         let host_entities=if party_mode&&!skipped {
@@ -4014,6 +4039,7 @@ fn give_elite_tear(world:&mut WorldChrMan,run:&Run,id:usize) {
 
 /// 本局战斗记录（.history）：结算回顾、职业熟练度、灵光成就按它算
 fn append_history(run:&Run,node:Option<usize>,won:bool,names:&[&str]) {
+    if run.training {return;}
     if let Some(path)=SESSION_PATH.lock().ok().and_then(|p|p.clone()).map(|p|p.with_extension("history")) {
         super::run_log::append(&path,&super::run_log::entry(run,node,won,names));
     }
@@ -5884,7 +5910,10 @@ fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirit
         report(state,"等待房主敌人同步");return Ok(());
     }
     let mut roster = super::enemies::node_roster(run,id);
-    if state.party.is_none()&&!run.boss_test.is_some_and(|test|test.act==run.act) {if let Some(debug)=super::debug_menu::take_roster() {
+    if run.training {
+        if state.party.is_some()||!solo_session() {return Err("训练场仅限单人".into());}
+        roster=vec![super::training::opponent().ok_or("请先选择对手")?];
+    } else if state.party.is_none()&&!run.boss_test.is_some_and(|test|test.act==run.act) {if let Some(debug)=super::debug_menu::take_roster() {
         super::log(format!("DEBUG_MENU roster override: {}",debug.iter().map(|e|e.name).collect::<Vec<_>>().join(",")));roster=debug;
         // 斗蛐蛐实验：两只都按 Boss 角色处理，同时出场且保持红方、蓝方的顺序
         if let Some(setup)=super::debug_menu::take_bout() {state.bout.begin(setup);for e in &mut roster {e.kind=erdtree_tower::NodeKind::Boss;}}

@@ -326,6 +326,7 @@ impl NativeTalk {
                     let messages: &[i32] = &[9500020,9500021,9500104];
                     for (i,&message) in messages.iter().enumerate() { self.event(19,&[i as i32+1,message,-1])?; }
                     self.event(19,&[4,9500124,-1])?;
+                    if super::training::offered()||super::training::active() {self.event(19,&[5,super::training::LABEL,-1])?;}
                     self.event(19,&[99,9500003,-1])?;
                 } else if self.service==0 {
                     // 一级菜单：补充圣杯瓶（进二级菜单选分配）、升级骨灰、复活骨灰；与 camp_main_menu 相同
@@ -343,8 +344,12 @@ impl NativeTalk {
                     for (i,message) in [9500040,9500042,9500043,9500045,9500046,9500071].into_iter().enumerate() {self.event(19,&[i as i32+1,message,-1])?;}
                     // HansFix：储物箱（选项 10，原版赐福的 OpenRepository）
                     self.event(19,&[STORAGE_CHOICE,STORAGE_OPTION,-1])?;
-                    if SAVE_ALLOWED.load(Ordering::Acquire){self.event(19,&[11,9500123,-1])?;}
-                    self.event(19,&[9,9500108,-1])?;
+                    // 训练场：没有暂退与结束旅程，换成打开训练场面板
+                    if super::training::active() {self.event(19,&[TRAINING_CHOICE,super::training::LABEL,-1])?;}
+                    else {
+                        if SAVE_ALLOWED.load(Ordering::Acquire){self.event(19,&[11,9500123,-1])?;}
+                        self.event(19,&[9,9500108,-1])?;
+                    }
                     self.event(19,&[99,9500003,-1])?;
                 } else if self.service==2 {
                     // 商店：查看货物、出售武器、强化武器（消耗一块强化石，与营地铁匠相同）
@@ -409,6 +414,7 @@ impl NativeTalk {
                     return Ok(());
                 }
                 if self.service==5&&choice!=1 {
+                    if choice==TRAINING_CHOICE {self.state=0;super::training::open();return Ok(());}
                     if choice==11 && SAVE_ALLOWED.load(Ordering::Acquire) {
                         self.state=0;
                         super::suspension::REQUEST.store(true,Ordering::Release);
@@ -675,6 +681,8 @@ fn smith_menu(choice:i32)->Option<(i32,Vec<i32>,i32)> {
 }
 /// HansFix：梅琳娜菜单的储物箱选项（文本在 menu_dlc02 第 33 张表，scene-builder/DeadEyeAssets.cs EventTexts）
 const STORAGE_CHOICE:i32=10;
+/// 训练场里的综合服务：打开训练场面板
+const TRAINING_CHOICE:i32=12;
 const STORAGE_OPTION:i32=9500122;
 fn attendant_menu(choice:i32)->Option<(i32,Vec<i32>,i32)> {
     match choice {2=>Some((48,vec![],7)),3=>Some((28,vec![-1,-1],11)),6=>Some((130,vec![],21)),

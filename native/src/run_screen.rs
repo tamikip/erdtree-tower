@@ -12,6 +12,8 @@ static SEED:Mutex<Option<u64>>=Mutex::new(None);
 static LAW_START:Mutex<Option<(Option<u64>,Law,Class,bool)>>=Mutex::new(None);
 /// 客机开局：选完职业后等待房主的苦难律法同步。
 static CLASS_START:Mutex<Option<Class>>=Mutex::new(None);
+/// 训练场：选好的职业（hub 取走后重置职业）
+static TRAINING_CLASS:Mutex<Option<Class>>=Mutex::new(None);
 static ACTIVE:AtomicBool=AtomicBool::new(false);
 /// 登顶选择：最近一次询问的时刻、玩家选好的答案（true 为继续深入）
 static SUMMIT:Mutex<(Option<std::time::Instant>,Option<bool>)>=Mutex::new((None,None));
@@ -31,10 +33,12 @@ enum Screen {Summary{record:Record,gain:Option<Gain>,from_archive:bool,focus:usi
     /// 选择职业；law 为 false 时（客机）选完直接开局
     Slots(Box<slots::Manager>),
     /// 登顶：结算还是继续深入（summit_ui）
-    Summit{opened:Option<f64>,focus:usize},Class{screen:crate::class_ui::ClassScreen,seed:Option<u64>,law:bool}}
+    Summit{opened:Option<f64>,focus:usize},Class{screen:crate::class_ui::ClassScreen,seed:Option<u64>,law:bool,training:bool},
+    /// 训练场面板（training_ui）
+    Training}
 fn show(next:Screen) {
     let Ok(mut screens)=SCREEN.lock() else{return;};
-    if screens.iter().any(|s|match (s,&next) {(Screen::Notice{message:a,..},Screen::Notice{message:b,..})=>a==b,(Screen::Seed{..},Screen::Seed{..})|(Screen::Law{..},Screen::Law{..})|(Screen::Class{..},Screen::Class{..})|(Screen::Summit{..},Screen::Summit{..})=>true,_=>false}) {return;}
+    if screens.iter().any(|s|match (s,&next) {(Screen::Notice{message:a,..},Screen::Notice{message:b,..})=>a==b,(Screen::Seed{..},Screen::Seed{..})|(Screen::Law{..},Screen::Law{..})|(Screen::Class{..},Screen::Class{..})|(Screen::Summit{..},Screen::Summit{..})|(Screen::Training,Screen::Training)=>true,_=>false}) {return;}
     screens.push_back(next);ACTIVE.store(true,Ordering::Relaxed);
 }
 /// 登顶后每帧问一次：没选时弹出选择界面并返回 None，选好后返回答案（true 为继续深入）
@@ -94,7 +98,20 @@ pub fn take_seed()->Option<u64> {SEED.lock().ok()?.take()}
 /// 开局：先选职业（默认选中 current），单人或房主再立苦难律法；seed 为空时随机开局
 pub fn class_entry(seed:Option<u64>,law:bool,current:Class) {
     let focus=Class::PLAYABLE.iter().position(|c|*c==current).unwrap_or(0);
-    show(Screen::Class{screen:crate::class_ui::ClassScreen::new(focus),seed,law});
+    show(Screen::Class{screen:crate::class_ui::ClassScreen::new(focus),seed,law,training:false});
+}
+/// 训练场：选职业，选完由 take_training_class 取走
+pub fn training_entry(current:Class) {
+    let focus=Class::PLAYABLE.iter().position(|c|*c==current).unwrap_or(0);
+    show(Screen::Class{screen:crate::class_ui::ClassScreen::new(focus),seed:None,law:false,training:true});
+}
+pub fn take_training_class()->Option<Class> {TRAINING_CLASS.lock().ok()?.take()}
+/// 打开训练场面板；已经开着就不重复
+pub fn training_panel(fresh:bool) {crate::training_ui::opened(fresh);show(Screen::Training);}
+/// 离开训练场：面板还开着就收掉
+pub fn close_training() {
+    let Ok(mut screens)=SCREEN.lock() else{return;};
+    screens.retain(|s|!matches!(s,Screen::Training));ACTIVE.store(!screens.is_empty(),Ordering::Relaxed);
 }
 fn law_screen(seed:Option<u64>,class:Class)->Screen {
     let (last_law,last_endless)=crate::legacy::owner().map(crate::law::last).unwrap_or_default();
@@ -125,14 +142,16 @@ pub fn draw(ui:&Ui,icon:&mut dyn FnMut(u32)->Option<TextureId>)->bool {
                 true
             },
             // 返回：回到选择职业
-            Some(crate::law_ui::LawAction::Back)=>{next=Some(Screen::Class{screen:crate::class_ui::ClassScreen::new(Class::PLAYABLE.iter().position(|c|c==class).unwrap_or(0)),seed:*seed,law:true});true},
+            Some(crate::law_ui::LawAction::Back)=>{next=Some(Screen::Class{screen:crate::class_ui::ClassScreen::new(Class::PLAYABLE.iter().position(|c|c==class).unwrap_or(0)),seed:*seed,law:true,training:false});true},
             Some(crate::law_ui::LawAction::Archive)=>{next=Some(Screen::Archive(Box::new(crate::archive_ui::Archive::new(crate::run_log::records()))));false},
             None=>false,
         },
-        Screen::Class{screen:classes,seed,law}=>match crate::class_ui::draw(ui,classes) {
+        Screen::Training=>crate::training_ui::draw(ui,icon),
+        Screen::Class{screen:classes,seed,law,training}=>match crate::class_ui::draw(ui,classes) {
             Some(crate::class_ui::ClassAction::Pick(index))=>{
                 let class=Class::PLAYABLE[index.min(Class::PLAYABLE.len()-1)];
-                if *law {next=Some(law_screen(*seed,class));}
+                if *training {if let Ok(mut picked)=TRAINING_CLASS.lock() {*picked=Some(class);}}
+                else if *law {next=Some(law_screen(*seed,class));}
                 else if let Ok(mut start)=CLASS_START.lock() {*start=Some(class);}
                 true
             },
@@ -166,7 +185,7 @@ fn render(ui:&Ui,current:&mut Screen,icon:&mut dyn FnMut(u32)->Option<TextureId>
     // 联机无法开始、试炼完成：新版卡片界面（notice_ui）
     if let Screen::Notice{message,opened,restart}=current {let opened=*opened.get_or_insert(ui.time());return crate::notice_ui::draw(ui,crate::notice_ui::Kind::Failure{message,restart},opened,icon);}
     if let Screen::TrialRewards{route,items,opened}=current {let opened=*opened.get_or_insert(ui.time());return crate::notice_ui::draw(ui,crate::notice_ui::Kind::Trial{route,items},opened,icon);}
-    unreachable!("law, class and archive screens are drawn by their own modules")
+    unreachable!("law, class, training and archive screens are drawn by their own modules")
 }
 #[cfg(test)]
 pub fn test_frames(context:&mut hudhook::imgui::Context) {

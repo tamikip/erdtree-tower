@@ -529,6 +529,9 @@ fn legacy_defense(raw: *const u16, id: u32) -> *const u16 {
 }
 
 unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
+    if let Some(label) = super::training::text(query) {
+        return label;
+    }
     let original: Lookup = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     let raw = unsafe { original(table, query) };
     // HansFix 固有战技测试战灰（ashes.rs）：名字和说明跟着当前战技走

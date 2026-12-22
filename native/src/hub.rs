@@ -238,6 +238,8 @@ pub struct Hub {
     endless:bool,
     settled:bool,
     recovery_return:bool,
+    /// 选好职业、重置后要进训练场（而不是开始旅程）
+    training:bool,
 }
 /// 读不出来的进度文件是否属于一局已经结束的旅程：文件里记的阶段是倒下 / 登顶，或旅程记录里已有同一种子的结算
 fn settled_leftover(text:&str)->Option<&'static str> {
@@ -304,9 +306,25 @@ impl Hub {
         let reset=resume.as_ref().is_none_or(|r| matches!(r.phase,Phase::Dead|Phase::Won)) || path(owner,"reset").exists();
         let paused=!reset&&(path(owner,"paused").exists()||used_auto||used_tmp);
         let settled=resume.as_ref().is_some_and(|r|matches!(r.phase,Phase::Dead|Phase::Won));
-        Ok(Self {active:true,paused,owner,room:None,clock:Instant::now(),warp:WarpGate::default(),reset,start:false,chosen,custom:None,resume,seed:None,fixed_seed:None,law:Default::default(),endless:false,settled,recovery_return:false})
+        Ok(Self {active:true,paused,owner,room:None,clock:Instant::now(),warp:WarpGate::default(),reset,start:false,chosen,custom:None,resume,seed:None,fixed_seed:None,law:Default::default(),endless:false,settled,recovery_return:false,training:false})
     }
-    pub fn finish(&mut self) { self.active=true;self.paused=false;self.settled=true;self.reset=true;self.start=false;self.resume=None;self.seed=None;self.law=Default::default();self.endless=false;self.warp=WarpGate::default();self.recovery_return=false; }
+    pub fn finish(&mut self) { self.active=true;self.paused=false;self.settled=true;self.reset=true;self.start=false;self.resume=None;self.seed=None;self.law=Default::default();self.endless=false;self.warp=WarpGate::default();self.recovery_return=false;self.training=false; }
+    /// 离开训练场：与整局结束一样回到大赐福并重置角色（配装清空），但没有结算
+    pub fn leave_training(&mut self,world:&mut WorldChrMan) {
+        super::training::end();
+        if let Some(room)=self.room.take(){room.retire(world);}
+        self.finish();self.clock=Instant::now();
+    }
+    /// 训练中传送或刷怪失败：回到大赐福，配装与训练状态保留
+    pub fn back_to_training(&mut self) {
+        self.active=true;self.paused=false;self.settled=false;self.reset=false;self.start=false;self.resume=None;
+        self.warp=WarpGate::default();self.clock=Instant::now();
+    }
+    /// 单人，且当前存档位没有未完成的旅程（训练会重置角色）
+    fn training_available(&self,party_ready:bool,guard:PartyChoiceGuard)->bool {
+        party_ready&&guard==PartyChoiceGuard::Solo&&!self.paused&&!journey::pending(self.owner)
+            &&self.resume.as_ref().is_none_or(|r|matches!(r.phase,Phase::Dead|Phase::Won))
+    }
     pub fn suspended_run(&self)->Option<&Run> {self.resume.as_ref().filter(|_|self.paused)}
     pub fn reconnected(&mut self,world:&mut WorldChrMan) {
         if let Some(room)=self.room.take(){room.retire(world);}
@@ -321,7 +339,7 @@ impl Hub {
     /// 选定职业后开局：重置为该职业的出身再开始旅程
     fn begin(&mut self,class:Class,seed:Option<u64>,law:erdtree_tower::law::Law,endless:bool) {
         self.custom=super::plugin_host::selected_custom_class().filter(|c|c.base_class==class);
-        self.chosen=class.archetype();self.seed=seed;self.law=law;self.endless=endless;self.reset=true;self.start=true;
+        self.chosen=class.archetype();self.seed=seed;self.law=law;self.endless=endless;self.reset=true;self.start=true;self.training=false;
         super::log(format!("Hub start: class={class:?} seeded={} law={} endless={endless}",seed.is_some(),law.code()));
     }
     /// 刚开局的旅程是否用了固定种子（联机房主据此把队伍种子换成它）；取一次就清掉
@@ -374,7 +392,7 @@ impl Hub {
         if self.reset {
             if !self.start {self.custom=None;}
             if let Some(c)=&self.custom && let Err(err)=super::loadout::validate_custom(c) {
-                self.reset=false;self.start=false;self.custom=None;
+                self.reset=false;self.start=false;self.custom=None;self.training=false;
                 super::suspension::notice(err.clone());
                 return Err(err);
             }
@@ -424,6 +442,25 @@ impl Hub {
             WarpStep::Ready=>{self.settled=false;if was_loading {super::log("Hub warp completed; player grounded");}},
         }
         super::run_screen::hub_ready();
+        if (self.start&&self.training||super::training::active())&&guard!=PartyChoiceGuard::Solo {
+            super::run_screen::party_notice("训练场仅限单人，已因组队关闭。".into());
+            self.leave_training(world);return Ok(None);
+        }
+        if self.start&&self.training&&party_ready {
+            self.start=false;self.training=false;
+            let class=self.current_class();let seed=super::party::random_entropy()?;
+            let mut run=Run::new_personal(seed,class,seed);
+            // 训练不带传承护符、大卢恩和铭刻的开局物品；插件职业照旧发它自己的那一套
+            let data=unsafe {world.main_player.as_mut().unwrap().player_game_data.as_mut()};
+            super::legacy::clear_great_rune(data);super::smith::clear(data);
+            if let Some(cls)=self.custom.take() {
+                for batch in cls.starting_items.chunks(2) {super::items::give(batch)?;}
+                run.extensions.custom_class=Some(cls.id);
+                run.extensions.disable_base_passive=cls.rules.flags&erdtree_tower::plugin_api::ClassRules::DISABLE_BASE_PASSIVE!=0;
+            }
+            super::starsurge::new_run(self.owner);super::inscriptions::refresh(self.owner);
+            super::training::begin(run);
+        }
         if self.start && party_ready {
             // 开局护符：若选用了插件自定义职业且配置了开局护符，优先使用；否则取职业传承选用的护符
             let base_class=super::class_from_archetype(self.chosen).unwrap_or(Class::Vagabond);
@@ -496,6 +533,7 @@ impl Hub {
             if self.resume.is_none(){super::flasks::Flasks::bind(unsafe {player.player_game_data.as_mut()},class)?;}
             self.room=Some(super::rooms::Room::hub(player.chr_ins.modules.data.hp,player.chr_ins.modules.data.fp)?);
         }
+        let training_available=self.training_available(party_ready,guard);super::training::offer(training_available);
         let room=self.room.as_mut().unwrap();
         if let Some(seed)=super::run_screen::take_seed() {
             if seeded_start_allowed() {super::run_screen::class_entry(Some(seed),true,self.current_class());}else{room.notice(9500105)?;}
@@ -506,6 +544,32 @@ impl Hub {
             return Ok(None);
         }
         if let Some(class)=super::run_screen::take_class_start() {self.begin(class,None,Default::default(),false);return Ok(None);}
+        if let Some(class)=super::run_screen::take_training_class() {
+            if training_available {self.begin(class,None,Default::default(),false);self.training=true;}
+            return Ok(None);
+        }
+        if super::training::active() {
+            super::training::set_stage(super::training::Stage::Hub);
+            super::runtime::training_supplies(unsafe {world.main_player.as_mut().unwrap().player_game_data.as_mut()});
+            match super::training::take_control() {
+                Some(super::training::Control::Leave)=>{self.leave_training(world);return Ok(None);},
+                Some(super::training::Control::Start)=>match super::training::next_fight() {
+                    Ok((mut run,node))=>{
+                        let player=world.main_player.as_mut().unwrap();
+                        let data=unsafe {player.player_game_data.as_mut()};
+                        let mut flasks=super::flasks::Flasks::bind_bonus(data,run.class,run.flask_bonus,run.total_flask_cut())?;
+                        flasks.fill(data)?;flasks.stamp(&mut run);
+                        let vitals=&mut player.chr_ins.modules.data;vitals.hp=vitals.max_hp;vitals.fp=vitals.max_fp;
+                        run.preparing_combat=Some(node);super::training::take_dirty();
+                        if let Some(room)=self.room.take(){room.retire(world);}
+                        self.active=false;
+                        return Ok(Some(run));
+                    },
+                    Err(error)=>super::training::fail(error),
+                },
+                None=>{},
+            }
+        }
         if super::run_screen::active(){return Ok(None);}
         if let Some(target)=super::run_screen::take_slot(self.owner) {
             let data=unsafe{world.main_player.as_ref().unwrap().player_game_data.as_ref()};
@@ -538,7 +602,12 @@ impl Hub {
                 super::log(format!("Hub choice locked by party mode ({guard:?}, choice={choice}): {reason}"));
                 return Ok(None);
             }
+            if npc==0&&super::training::active() {
+                if choice!=5 {super::training::say("先离开训练场，再开始或继续旅程。",true);}
+                super::training::open();return Ok(None);
+            }
             match (npc,choice) {
+                (0,5)=>{if training_available {super::run_screen::training_entry(self.current_class());}},
                 (0,4)=>super::run_screen::journey_slots(self.owner),
                 (1,1)=>super::run_screen::progression_entry(),
                 // 联机由房主选律法，客机选完职业后等待规则同步。

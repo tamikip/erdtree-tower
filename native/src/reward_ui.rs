@@ -308,12 +308,14 @@ pub fn affix_names()->&'static [String] {
 }
 /// 护符赐福的护符图标
 pub fn talisman_icon(id:u32)->Option<u32> {if let Some(g)=super::terra_legendary::summary(0x20000000|id){return Some(g.icon);}DETAILS.get(&(0x20000000|id)).map(|detail|detail.icon)}
+/// 奖励目录里一件物品的图标
+pub fn item_icon(id:u32)->Option<u32> {DETAILS.get(&id).map(|detail|detail.icon)}
 pub fn weapon_type_icon(kind:u8)->Option<u32> {
     erdtree_tower::rewards::CATALOG.iter().filter(|i|i.kind==erdtree_tower::rewards::ItemKind::Weapon&&i.id/1_000_000==u32::from(kind))
         .find_map(|i|DETAILS.get(&i.id).map(|d|d.icon))
 }
 fn search_key(text:&str)->String {text.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect()}
-fn pinyin_keys(text:&str)->(String,String) {
+pub(crate) fn pinyin_keys(text:&str)->(String,String) {
     use pinyin::ToPinyin;
     let (mut full,mut initials)=(String::new(),String::new());
     for c in text.chars() {
