@@ -15,8 +15,10 @@ def is_launcher(path):
     name = path.lower()
     return name in ('erdtreetowerlauncher.exe', 'erdtreetowerlauncher.exe.config',
                     'start-tower.ps1', 'launch-logged.ps1', 'tower-loader.ps1',
+                    'diagnose-startup.ps1', '启动崩溃诊断.cmd',
                     'launch-preview.ps1', 'launch-seamless-tower.ps1', 'start-tower.cmd',
-                    'start-solo.cmd', 'start-seamless.cmd') or name.startswith(('launcher/', 'loader/yafsml/'))
+                    'start-solo.cmd', 'start-seamless.cmd',
+                    'extensions/install-erteslim.ps1', 'extensions/install-convslim.ps1') or name.startswith(('launcher/', 'loader/yafsml/'))
 
 
 def build_update(stage, previous, version, launcher_version, output, notes=''):
@@ -47,7 +49,7 @@ def build_update(stage, previous, version, launcher_version, output, notes=''):
         entries = sorted(retained + fresh, key=lambda f: f['path'])
         sums = ''.join(f"{f['sha256']}  {f['path']}\n" for f in entries)
         (staged / 'SHA256SUMS.txt').write_text(sums, encoding='utf-8')
-        result = build(staged, version, output, previous, notes, old.get('displayVersion', ''))
+        result = build(staged, version, output, previous, notes, old.get('displayVersion', ''), launcher_version, old.get('channel', ''))
     result['files'] = sorted(result['files'] + retained, key=lambda f: f['path'])
     for entry in retained:
         result['blobs'][entry['sha256']] = old['blobs'][entry['sha256']]
@@ -93,6 +95,9 @@ def main():
         (stage / 'Start-Tower.cmd').write_text(
             '@echo off\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" '
             '-NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Tower.ps1" %*\n', encoding='ascii')
+        (stage / 'extensions').mkdir(parents=True, exist_ok=True)
+        for name in ('Install-ErteSlim.ps1', 'Install-ConvSlim.ps1'):
+            shutil.copy2(project / 'extensions' / name, stage / 'extensions' / name)
         shutil.copytree(project / 'loader/yafsml', stage / 'loader/yafsml')
         release = build_update(stage, args.previous, args.build_number, version, args.output,
                                args.notes.read_text(encoding='utf-8') if args.notes else '')

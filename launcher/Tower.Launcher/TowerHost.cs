@@ -194,6 +194,7 @@ namespace Tower.Launcher
                     if (choice != "English" && choice != "简体中文" && choice != "繁體中文" && choice != "自动 / Auto") return;
                     settings.LauncherLanguage = choice!;
                     UpdateLauncherLanguage();
+                    PushExpansion();
                     break;
                 case "network":
                     PushStatus();
@@ -486,7 +487,7 @@ namespace Tower.Launcher
             try
             {
                 TowerOptions.Write(OptionsFile, key, text);
-                if (key == "language") UpdateLauncherLanguage();
+                if (key == "language") { UpdateLauncherLanguage(); PushExpansion(); }
                 // 关调试时连旧的 tower-debug.enable 标记文件一起删，否则游戏里仍然算开着
                 var flag = Path.Combine(paths.InstallDir, "tower-debug.enable");
                 if (key == "debug" && text == "0" && File.Exists(flag)) File.Delete(flag);
@@ -1175,7 +1176,7 @@ namespace Tower.Launcher
             var ready = Expansion.DiscoverReady(paths.InstallDir);
             var canCombineTools = Expansion.CanCombineTools(paths.InstallDir);
             var canConvertTools = Expansion.CanConvertTools(paths.InstallDir);
-            var downloadable = Expansion.DiscoverDownloadable(paths.InstallDir);
+            var downloadable = Expansion.DiscoverDownloadable(paths.InstallDir, LauncherLanguage.IsSimplifiedChinese);
             form.Post("expansion", "state", new {
                 active = settings.ExpansionId,
                 combining,
@@ -1235,21 +1236,49 @@ namespace Tower.Launcher
         {
             if (combining != "" || launching || lobbyConnecting || running != null) { Toast("请等待当前任务或游戏结束", "warn"); return; }
             id = (id ?? "").Trim().ToLowerInvariant();
-            if (id != "erte")
+            string label, baseUrl, partsManifest, dlTag, diffMarker, scriptName;
+            if (id == "erte")
             {
-                Toast("当前仅黑暗之魂3（ERTE）支持启动器内一键下载", "warn");
-                return;
+                if (!Expansion.CanDownloadErte(paths.InstallDir))
+                {
+                    Toast("缺少内置下载解压组件（7z / TowerConverter / Install-ErteSlim），请先校验修复启动器文件", "error", 7000);
+                    return;
+                }
+                label = "黑暗之魂3 (ERTE)";
+                baseUrl = "https://gitcode.com/tamikip/erdtree-tower/releases/download/erte-v146/";
+                partsManifest = "ErdtreeTower-ERTE-Slim-v146.parts.sha256";
+                dlTag = "erte-v146";
+                diffMarker = "erte-diff";
+                scriptName = "Install-ErteSlim.ps1";
             }
-            if (!Expansion.CanDownloadErte(paths.InstallDir))
+            else if (id == "convergence")
             {
-                Toast("缺少内置下载解压组件（7z / TowerConverter），请先校验修复启动器文件", "error", 7000);
+                if (!LauncherLanguage.IsSimplifiedChinese)
+                {
+                    Toast("Convergence direct download is only available in Simplified Chinese.", "warn");
+                    return;
+                }
+                if (!Expansion.CanDownloadConv(paths.InstallDir))
+                {
+                    Toast("缺少内置下载解压组件（7z / TowerConverter / Install-ConvSlim），请先校验修复启动器文件", "error", 7000);
+                    return;
+                }
+                label = "法魂 (Convergence)";
+                baseUrl = "https://gitcode.com/tamikip/erdtree-tower/releases/download/convergence-v149/";
+                partsManifest = "ErdtreeTower-Convergence-Slim-v149.parts.sha256";
+                dlTag = "convergence-v149";
+                diffMarker = "conv-diff";
+                scriptName = "Install-ConvSlim.ps1";
+            }
+            else
+            {
+                Toast("该拓展包暂不支持启动器内一键下载", "warn");
                 return;
             }
             if (!CanPrepareLaunch()) return;
             var gameDir = GameDir() ?? FindGameDir() ?? ChooseGameDir(false);
             if (gameDir == null) return;
 
-            var label = "黑暗之魂3 (ERTE)";
             var targetDir = Expansion.Folder(paths.InstallDir, id);
             bool overwrite = false;
             if (Directory.Exists(targetDir))
@@ -1264,11 +1293,9 @@ namespace Tower.Launcher
                 overwrite = true;
             }
 
-            const string BaseUrl = "https://gitcode.com/tamikip/erdtree-tower/releases/download/erte-v146/";
-            const string PartsManifest = "ErdtreeTower-ERTE-Slim-v146.parts.sha256";
-            var dlRoot = Path.Combine(paths.InstallDir, "expansions", ".downloads", "erte-v146");
+            var dlRoot = Path.Combine(paths.InstallDir, "expansions", ".downloads", dlTag);
             var extractDir = Path.Combine(dlRoot, "extracted");
-            var logs = Path.Combine(paths.LaunchLogs, "download-erte-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            var logs = Path.Combine(paths.LaunchLogs, $"download-{id}-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
 
             combining = id;
             packStep = "download";
@@ -1289,7 +1316,7 @@ namespace Tower.Launcher
                 try
                 {
                     using var direct = CreateDirectCdnClient(false);
-                    using var resp = await direct.GetAsync(BaseUrl + PartsManifest, ct);
+                    using var resp = await direct.GetAsync(baseUrl + partsManifest, ct);
                     resp.EnsureSuccessStatusCode();
                     manifestText = await resp.Content.ReadAsStringAsync();
                 }
@@ -1297,7 +1324,7 @@ namespace Tower.Launcher
                 {
                     useProxy = true;
                     using var proxied = CreateDirectCdnClient(true);
-                    using var resp = await proxied.GetAsync(BaseUrl + PartsManifest, ct);
+                    using var resp = await proxied.GetAsync(baseUrl + partsManifest, ct);
                     resp.EnsureSuccessStatusCode();
                     manifestText = await resp.Content.ReadAsStringAsync();
                 }
@@ -1337,7 +1364,7 @@ namespace Tower.Launcher
                         try
                         {
                             if (File.Exists(partPath)) File.Delete(partPath);
-                            using var req = new HttpRequestMessage(HttpMethod.Get, BaseUrl + fileName);
+                            using var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + fileName);
                             using var resp = await cdn.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
                             resp.EnsureSuccessStatusCode();
                             long totalBytes = resp.Content.Headers.ContentLength ?? -1;
@@ -1399,10 +1426,10 @@ namespace Tower.Launcher
                     if (!ok) throw lastErr ?? new InvalidOperationException($"下载 {fileName} 失败");
                 }
 
-                // 3. 使用内置 7z.exe 解压 6 卷归档
+                // 3. 使用内置 7z.exe 解压分卷归档
                 packCanCancel = false;
                 packStep = "extract";
-                packDetail = "正在解压精简包（约 20~40 秒）…";
+                packDetail = "正在解压精简包（约 20~60 秒）…";
                 if (!form.IsDisposed) PushExpansion();
 
                 if (Directory.Exists(extractDir)) Directory.Delete(extractDir, true);
@@ -1416,20 +1443,20 @@ namespace Tower.Launcher
                 if (extProc.ExitCode != 0)
                     throw new InvalidOperationException($"解压失败（7z 退出码 {extProc.ExitCode}，日志：{extractLogs}）");
 
-                // 定位解压后含 erte-diff 的目录（兼容根层或单层子目录）
+                // 定位解压后含 diffMarker 的目录（兼容根层或单层子目录）
                 var sourceDir = extractDir;
-                if (!Directory.Exists(Path.Combine(sourceDir, "erte-diff")))
+                if (!Directory.Exists(Path.Combine(sourceDir, diffMarker)))
                 {
-                    var sub = Directory.GetDirectories(extractDir).FirstOrDefault(d => Directory.Exists(Path.Combine(d, "erte-diff")));
+                    var sub = Directory.GetDirectories(extractDir).FirstOrDefault(d => Directory.Exists(Path.Combine(d, diffMarker)));
                     if (sub != null) sourceDir = sub;
                 }
 
-                // 4. 运行内置 Install-ErteSlim.ps1 还原拓展包（自动兼容 v146 / v147 / 后续版本）
+                // 4. 运行内置还原脚本安装拓展包（自动兼容当前基础包 DLL 版本）
                 packStep = "copy";
                 packDetail = "";
                 PushExpansion();
                 var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-                var script = Path.Combine(paths.InstallDir, "extensions", "Install-ErteSlim.ps1");
+                var script = Path.Combine(paths.InstallDir, "extensions", scriptName);
                 var args = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Tower {Quote(paths.InstallDir)} -Game {Quote(gameDir)} -SourceDir {Quote(sourceDir)}";
                 if (overwrite) args += " -Overwrite";
                 var installLogs = Path.Combine(logs, "install");

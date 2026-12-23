@@ -12,7 +12,7 @@ namespace Tower.Launcher
     {
         internal static readonly string[] KnownSingles = { "erte", "convergence", "shs" };
         internal static readonly string[] ConvertibleSingles = { "convergence", "shs" };
-        internal static readonly string[] DownloadableSingles = { "erte" };
+        internal static readonly string[] DownloadableSingles = { "erte", "convergence" };
         internal static readonly string[] Ids = { "erte", "convergence", "shs", "erte-convergence", "erte-shs", "convergence-shs", "erte-convergence-shs" };
         private static readonly Regex SinglePattern = new Regex("^[a-z0-9_]+$", RegexOptions.Compiled);
 
@@ -104,8 +104,19 @@ namespace Tower.Launcher
             && File.Exists(Path.Combine(root, "extensions", "runtime", "TowerConverter.exe"))
             && File.Exists(Path.Combine(root, "extensions", "Install-ErteSlim.ps1"));
 
-        internal static string[] DiscoverDownloadable(string root) =>
-            CanDownloadErte(root) ? DownloadableSingles : Array.Empty<string>();
+        internal static bool CanDownloadConv(string root) =>
+            File.Exists(Path.Combine(root, "extensions", "runtime", "7z.exe"))
+            && File.Exists(Path.Combine(root, "extensions", "runtime", "7z.dll"))
+            && File.Exists(Path.Combine(root, "extensions", "runtime", "TowerConverter.exe"))
+            && File.Exists(Path.Combine(root, "extensions", "Install-ConvSlim.ps1"));
+
+        internal static string[] DiscoverDownloadable(string root, bool includeConvergence = false)
+        {
+            var list = new List<string>(2);
+            if (CanDownloadErte(root)) list.Add("erte");
+            if (includeConvergence && CanDownloadConv(root)) list.Add("convergence");
+            return list.ToArray();
+        }
 
         internal static bool CanCombineTools(string root) =>
             (HasUserRuntime(root) && File.Exists(Path.Combine(root, "extensions", "Combine-User.ps1")))

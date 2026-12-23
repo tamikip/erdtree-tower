@@ -937,7 +937,8 @@
   function renderPackList(container, draft) {
     if (!container) return;
     if (typeof draft === 'string') packDraft = draft;
-    var en = document.documentElement.lang === 'en-US', busy = !!packs.combining;
+    var lang = document.documentElement.lang || 'zh-CN';
+    var en = lang === 'en-US', zhCN = lang === 'zh-CN', busy = !!packs.combining;
     var packOrder = getPackOrder();
     var selected = (busy ? packs.combining : typeof packDraft === 'string' ? packDraft : packs.active).split('-');
     var id = packOrder.filter(function (p) { return selected.indexOf(p) >= 0; }).join('-');
@@ -953,7 +954,7 @@
       cached ? (en ? 'Ready · Separate save' : '已生成 · 独立存档') :
       canBuild ? (en ? 'First merge takes 1–2 minutes (reused next time).' : '首次勾选组合将自动零依赖合并，下次直接复用。') :
       (en ? 'Download or import the required single packs first.' : '请先下载或导入所需的单包拓展。');
-    var sig = (en ? 'en:' : 'zh:') + (packs.canConvertTools ? 'c1:' : 'c0:') + (packs.downloadable || []).join('.') + ':' + packOrder.map(function (k) {
+    var sig = lang + ':' + (packs.canConvertTools ? 'c1:' : 'c0:') + (packs.downloadable || []).join('.') + ':' + packOrder.map(function (k) {
       return k + ':' + (((packs.ready || []).indexOf(k) >= 0) ? '1' : '0');
     }).join(',');
     var existing = container.querySelector('#packList');
@@ -1011,19 +1012,23 @@
       '<div id="packList" data-sig="' + esc(sig) + '"><div class="pack-current">' + (en ? 'Active' : '当前启用') +
       '<strong>' + esc(packName(packs.active,en)) + '</strong><button class="btn-ghost" id="packsFolder">' + (en ? 'Folder' : '打开目录') + '</button></div><p>' +
       (en ? 'Check any combination of packs; each combo has its own save. Dark Souls III supports direct in-launcher download; Convergence / Shura support one-click Mod folder import.' :
-       '可自由勾选任意组合，每种组合独立存档。黑暗之魂3支持启动器内直连一键下载安装，法魂 / 剑心修罗支持选择原 Mod 目录一键导入（零环境依赖）。') + '</p>' +
+       zhCN ? '可自由勾选任意组合，每种组合独立存档。黑暗之魂3 / 法魂支持启动器内直连一键下载安装，法魂 / 剑心修罗也支持选择原 Mod 目录一键导入（零环境依赖）。' :
+       '可自由勾選任意組合，每種組合獨立存檔。黑暗之魂3 支援啟動器內直連一鍵下載安裝，法魂 / 劍心修羅支援選擇原 Mod 目錄一鍵匯入（零環境依賴）。') + '</p>' +
       packOrder.map(function (key) {
         var checked = selected.indexOf(key) >= 0, ready = (packs.ready || []).indexOf(key) >= 0;
         var isOff = !!(busy || (!ready && !checked));
         var label = packSingleName(key,en);
-        var actionBtn = '';
-        if (isDownloadableSingle(key)) {
-          actionBtn = '<button type="button" class="pack-import" data-pack-download="' + key + '"' + (busy ? ' disabled' : '') + '>' +
-            (ready ? (en ? 'Re-download' : '重新下载') : (en ? 'One-click Download' : '一键下载')) + '</button>';
-        } else if (isConvertibleSingle(key)) {
-          actionBtn = '<button type="button" class="pack-import" data-pack-import="' + key + '"' + (busy ? ' disabled' : '') + '>' +
-            (ready ? (en ? 'Re-import' : '重新导入') : (en ? 'Import Mod' : '导入原 Mod')) + '</button>';
+        var allowDirectDownload = isDownloadableSingle(key) && (key !== 'convergence' || zhCN);
+        var actionBtns = [];
+        if (allowDirectDownload) {
+          actionBtns.push('<button type="button" class="pack-import" data-pack-download="' + key + '"' + (busy ? ' disabled' : '') + '>' +
+            (ready ? (en ? 'Re-download' : '重新下载') : (en ? 'One-click Download' : '一键下载')) + '</button>');
         }
+        if (isConvertibleSingle(key)) {
+          actionBtns.push('<button type="button" class="pack-import" data-pack-import="' + key + '"' + (busy ? ' disabled' : '') + '>' +
+            (ready ? (en ? 'Re-import' : '重新导入') : (en ? 'Import Mod' : '导入原 Mod')) + '</button>');
+        }
+        var actionBtn = actionBtns.join('');
         var sub = '';
         if (key === 'erte') {
           sub = '<span class="pack-sub">' +
@@ -1032,7 +1037,9 @@
             (en ? 'Manual page' : '手动页') + '</a></span>';
         } else if (key === 'convergence') {
           sub = '<span class="pack-sub">' +
-            (en ? 'v3.0.4.1 (CN built-in) · ' : 'v3.0.4.1 原版（内置简中）· ') +
+            (en ? 'v3.0.4.1 (CN built-in) · ' :
+             zhCN ? 'v3.0.4.1 精简包（1.75 GB，内置简中直连续传）· <a href="https://gitcode.com/tamikip/erdtree-tower/releases/convergence-v149" class="pack-link" data-pack-url="https://gitcode.com/tamikip/erdtree-tower/releases/convergence-v149">手动页</a> · ' :
+             'v3.0.4.1 原版（內建簡中）· ') +
             '<a href="https://www.nexusmods.com/eldenring/mods/3419" class="pack-link" data-pack-url="https://www.nexusmods.com/eldenring/mods/3419">' +
             (en ? 'Nexus #3419' : '原版下载 (Nexus #3419)') + '</a></span>';
         } else if (key === 'shs') {
