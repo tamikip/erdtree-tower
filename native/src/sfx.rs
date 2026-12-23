@@ -48,13 +48,25 @@ static SOUNDS:LazyLock<HashMap<&'static str,Sound>>=LazyLock::new(|| {
     }
     sounds
 });
-/// 击杀演出的自备音轨：日志旁边的 tower-wipeout.wav。有就用它代替 wipeout-* 四个音效
+/// 击杀演出的整段音轨：优先读取日志旁边的自定义 tower-wipeout.wav，其次读取随包附带的 scene-assets/sfx/tower-wipeout.wav。
+/// 有就用它代替 wipeout-* 四个合成音效。
 static TRACK:LazyLock<Option<Sound>>=LazyLock::new(|| {
-    let bytes=std::fs::read(crate::LOG_PATH.with_file_name("tower-wipeout.wav")).ok()?;
-    let Some(mut sound)=parse(&bytes) else{crate::log("WIPEOUT own track ignored: tower-wipeout.wav must be a 16-bit PCM wav");return None;};
-    let volume=f32::from(crate::options::get().sfx)/100.0;for s in &mut sound.samples {*s=(f32::from(*s)*volume) as i16;}
-    crate::log(format!("WIPEOUT own track loaded: {:.2}s",sound.samples.len() as f32/f32::from(sound.channels)/sound.rate as f32));
-    Some(sound)
+    let candidates=[
+        crate::LOG_PATH.with_file_name("tower-wipeout.wav"),
+        crate::LOG_PATH.with_file_name("scene-assets").join("sfx").join("tower-wipeout.wav"),
+    ];
+    for path in candidates {
+        let Ok(bytes)=std::fs::read(&path) else {continue;};
+        let Some(mut sound)=parse(&bytes) else {
+            crate::log(format!("WIPEOUT track ignored ({}): must be a 16-bit PCM wav",path.display()));
+            continue;
+        };
+        let volume=f32::from(crate::options::get().sfx)/100.0;
+        for s in &mut sound.samples {*s=(f32::from(*s)*volume) as i16;}
+        crate::log(format!("WIPEOUT track loaded ({}): {:.2}s",path.display(),sound.samples.len() as f32/f32::from(sound.channels)/sound.rate as f32));
+        return Some(sound);
+    }
+    None
 });
 /// 音轨播到第几次了：换了数字，正在放的那段就停
 static TRACK_TURN:AtomicU32=AtomicU32::new(0);

@@ -261,7 +261,7 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
                     let pos = ui.cursor_screen_pos();
                     let right = content_right(ui);
                     let progress = format!(
-                        "信物进度：商人击杀 {}/{}（伪金天秤） · 精英通关 {}/{}（黑夜王冠） · 问号挑战 {}/{}（暗漂圣矛片） · 黑夜侵蚀精英（污秽骸印） · 60s 碎星拉塔恩（神之门印记） · 问号房黑夜裂隙（5 枚夜王信物）",
+                        "信物进度：商人击杀 {}/{}（伪金天秤） · 精英通关 {}/{}（黑夜王冠） · 问号挑战 {}/{}（光骑圣矛片） · 黑夜侵蚀精英（污秽骸印） · 60s 碎星拉塔恩（神之门印记） · 问号房黑夜裂隙（5 枚夜王信物）",
                         run.merchant_kills, MERCHANT_KILL_GOAL,
                         run.elite_clears, ELITE_CLEAR_GOAL,
                         run.trial_clears, TRIAL_CLEAR_GOAL,

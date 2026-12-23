@@ -126,6 +126,7 @@ impl Manager {
             restore_remote_player(world, peer_id);
         }
         self.pending = None;
+        crate::spawn_guard::set_puppet_spawning(false);
     }
 
     pub fn tick(
@@ -183,6 +184,7 @@ impl Manager {
                 self.pending = None;
             }
         }
+        crate::spawn_guard::set_puppet_spawning(self.pending.is_some());
 
         // 2. 绑定异步刷出的远程视觉镜像怪物
         if let Some(pend) = &self.pending {
@@ -232,6 +234,7 @@ impl Manager {
                     },
                 );
                 self.pending = None;
+                crate::spawn_guard::set_puppet_spawning(false);
                 world.debug_chr_creator.last_created_chr = None;
                 crate::log(format!(
                     "FOOL_PUPPET bound peer={peer_id} form={} model={}",
@@ -261,10 +264,9 @@ impl Manager {
             }
         }
 
-        // 4. 为尚未生成镜像的队友发起安全刷怪（不与主刷怪队列或自身变身冲突）
+        // 4. 为尚未生成镜像的队友发起安全刷怪（不与主刷怪队列、自身变身或唤影冲突）
         if self.pending.is_none()
-            && !world.debug_chr_creator.spawn
-            && !crate::possess::spawning_busy()
+            && !crate::spawn_guard::busy_for_puppet(world)
         {
             if let Some((&peer_id, &pose)) = wanted
                 .iter()
@@ -307,6 +309,7 @@ impl Manager {
                         block: pose.block,
                         requested_at: now,
                     });
+                    crate::spawn_guard::set_puppet_spawning(true);
                 }
             }
         }

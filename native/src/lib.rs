@@ -630,6 +630,7 @@ impl ImguiRenderLoop for TowerPreview {
         title_fx::initialize(renderer);
         plugin_art::reset();
         log("DX12 renderer initialized");
+        log_memory_status("UI_INIT");
         // 正文与标题字体都只加载界面字表里的字（缺字表时退回原来的范围），字体贴图不会因为多一套字体而翻倍
         let ranges=|fallback:FontGlyphRanges|fancy_text::ui_glyph_ranges().map_or(fallback,FontGlyphRanges::from_slice);
         // Rasterize near the displayed size, keeping existing logical font sizes and layout.
@@ -642,59 +643,76 @@ impl ImguiRenderLoop for TowerPreview {
         let tw_body=tw_ranges.and_then(|_|std::fs::read(fancy_text::traditional_body_font_path()).ok());
         let tw_title=tw_ranges.and_then(|_|std::fs::read(fancy_text::traditional_title_font_path()).ok());
         if traditional {log(format!("TRADITIONAL fonts: glyphs={} body={} title={}",tw_ranges.is_some(),tw_body.is_some(),tw_title.is_some()));}
-        // 正文：思源宋体常规体；字体文件缺失时退回系统黑体
+        // 正文：思源宋体常规体；字体文件缺失时退回系统黑体；内存不足无法通过 igMemAlloc 时降级默认字体防 panic
         if let Ok(font) = std::fs::read(fancy_text::body_font_path()).or_else(|error|{log(format!("Body font missing, falling back to SimHei: {error}"));std::fs::read("C:/Windows/Fonts/simhei.ttf")}) {
-            let mut sources=vec![FontSource::TtfData {
-                data: &font,
-                size_pixels: 20.0*density,
-                config: Some(FontConfig {
-                    glyph_ranges: ranges(FontGlyphRanges::chinese_full()),
-                    rasterizer_multiply: 1.15,
-                    ..Default::default()
-                }),
-            }];
-            if let (Some(data),Some(extra))=(tw_body.as_deref(),tw_ranges) {
-                sources.push(FontSource::TtfData {data,size_pixels:20.0*density,config:Some(FontConfig {glyph_ranges:FontGlyphRanges::from_slice(extra),rasterizer_multiply:1.15,..Default::default()})});
-            }
-            ctx.fonts().add_font(&sources);
-            ctx.io_mut().font_global_scale=1.0/density;
-            font_density=density;
-        }
-        // 标题字体：思源宋体子集，按 32 像素加载，供带动态特效的标题文字使用
-        match std::fs::read(fancy_text::title_font_path()) {
-            Ok(font)=>{
+            if can_alloc_imgui_font(font.len(), "body") {
                 let mut sources=vec![FontSource::TtfData {
                     data: &font,
-                    size_pixels: 32.0*font_density,
-                    config: Some(FontConfig {glyph_ranges: ranges(FontGlyphRanges::chinese_simplified_common()),..Default::default()}),
+                    size_pixels: 20.0*density,
+                    config: Some(FontConfig {
+                        glyph_ranges: ranges(FontGlyphRanges::chinese_full()),
+                        rasterizer_multiply: 1.15,
+                        ..Default::default()
+                    }),
                 }];
-                if let (Some(data),Some(extra))=(tw_title.as_deref(),tw_ranges) {
-                    sources.push(FontSource::TtfData {data,size_pixels:32.0*font_density,config:Some(FontConfig {glyph_ranges:FontGlyphRanges::from_slice(extra),..Default::default()})});
+                if let (Some(data),Some(extra))=(tw_body.as_deref(),tw_ranges)
+                    && can_alloc_imgui_font(data.len(), "tw_body")
+                {
+                    sources.push(FontSource::TtfData {data,size_pixels:20.0*density,config:Some(FontConfig {glyph_ranges:FontGlyphRanges::from_slice(extra),rasterizer_multiply:1.15,..Default::default()})});
                 }
-                fancy_text::set_title_font(fancy_text::TitleFont(ctx.fonts().add_font(&sources)));
+                ctx.fonts().add_font(&sources);
+                ctx.io_mut().font_global_scale=1.0/density;
+                font_density=density;
+            } else {
+                log("UI_INIT low memory: falling back to ImGui default font to avoid OOM panic");
+                ctx.fonts().add_font(&[FontSource::DefaultFontData { config: None }]);
+            }
+        }
+        // 标题字体：思源宋体子集，按 32 像素加载，供带动态特效的标题文字使用（内存吃紧时安全跳过）
+        match std::fs::read(fancy_text::title_font_path()) {
+            Ok(font)=>{
+                if can_alloc_imgui_font(font.len(), "title") {
+                    let mut sources=vec![FontSource::TtfData {
+                        data: &font,
+                        size_pixels: 32.0*font_density,
+                        config: Some(FontConfig {glyph_ranges: ranges(FontGlyphRanges::chinese_simplified_common()),..Default::default()}),
+                    }];
+                    if let (Some(data),Some(extra))=(tw_title.as_deref(),tw_ranges)
+                        && can_alloc_imgui_font(data.len(), "tw_title")
+                    {
+                        sources.push(FontSource::TtfData {data,size_pixels:32.0*font_density,config:Some(FontConfig {glyph_ranges:FontGlyphRanges::from_slice(extra),..Default::default()})});
+                    }
+                    fancy_text::set_title_font(fancy_text::TitleFont(ctx.fonts().add_font(&sources)));
+                }
             },
             Err(error)=>log(format!("Title font missing: {error}")),
         }
         // 结算页黑体：思源黑体粗体的子集（约一千字），正文按 26 像素加载；大标题按 48 像素只加载标题用字；大号数字与评级字母另按 220 像素只加载这几个字
         match std::fs::read(fancy_text::button_font_path()) {
             Ok(font)=>{
-                fancy_text::set_button_font(fancy_text::TitleFont(ctx.fonts().add_font(&[FontSource::TtfData {
-                    data: &font,
-                    // 和正文一样按屏幕密度加载（全局缩放是 1/密度），高分辨率下不糊、也不会变小
-                    size_pixels: fancy_text::SANS_PIXELS*font_density,
-                    // 字体里只有子集里的字，按全范围加载也只栅格化这些字
-                    config: Some(FontConfig {glyph_ranges: FontGlyphRanges::chinese_full(),..Default::default()}),
-                }])));
-                fancy_text::set_heading_font(fancy_text::TitleFont(ctx.fonts().add_font(&[FontSource::TtfData {
-                    data: &font,
-                    size_pixels: fancy_text::HEADING_PIXELS*font_density,
-                    config: Some(FontConfig {glyph_ranges: FontGlyphRanges::from_slice(fancy_text::heading_ranges()),..Default::default()}),
-                }])));
-                fancy_text::set_display_font(fancy_text::TitleFont(ctx.fonts().add_font(&[FontSource::TtfData {
-                    data: &font,
-                    size_pixels: 220.0,
-                    config: Some(FontConfig {glyph_ranges: FontGlyphRanges::from_slice(&fancy_text::DISPLAY_CHARS),..Default::default()}),
-                }])));
+                if can_alloc_imgui_font(font.len(), "button") {
+                    fancy_text::set_button_font(fancy_text::TitleFont(ctx.fonts().add_font(&[FontSource::TtfData {
+                        data: &font,
+                        // 和正文一样按屏幕密度加载（全局缩放是 1/密度），高分辨率下不糊、也不会变小
+                        size_pixels: fancy_text::SANS_PIXELS*font_density,
+                        // 字体里只有子集里的字，按全范围加载也只栅格化这些字
+                        config: Some(FontConfig {glyph_ranges: FontGlyphRanges::chinese_full(),..Default::default()}),
+                    }])));
+                }
+                if can_alloc_imgui_font(font.len(), "heading") {
+                    fancy_text::set_heading_font(fancy_text::TitleFont(ctx.fonts().add_font(&[FontSource::TtfData {
+                        data: &font,
+                        size_pixels: fancy_text::HEADING_PIXELS*font_density,
+                        config: Some(FontConfig {glyph_ranges: FontGlyphRanges::from_slice(fancy_text::heading_ranges()),..Default::default()}),
+                    }])));
+                }
+                if can_alloc_imgui_font(font.len(), "display") {
+                    fancy_text::set_display_font(fancy_text::TitleFont(ctx.fonts().add_font(&[FontSource::TtfData {
+                        data: &font,
+                        size_pixels: 220.0,
+                        config: Some(FontConfig {glyph_ranges: FontGlyphRanges::from_slice(&fancy_text::DISPLAY_CHARS),..Default::default()}),
+                    }])));
+                }
             },
             Err(error)=>log(format!("Summary font missing: {error}")),
         }
@@ -1083,6 +1101,66 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         transmog::initialize(diagnostics::module_path(address));
     });
     1
+}
+
+/// 记录当前系统物理内存与虚拟内存（已提交页文件）可用余量，便于排查低内存下 ImGui/游戏初始化异常。
+fn log_memory_status(stage: &str) {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut st = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut st) } != 0 {
+        let mb = |b: u64| b / (1024 * 1024);
+        log(format!(
+            "{stage} memory: load={}% avail_phys={}MB/{}MB avail_commit={}MB/{}MB",
+            st.dw_memory_load,
+            mb(st.ull_avail_phys),
+            mb(st.ull_total_phys),
+            mb(st.ull_avail_page_file),
+            mb(st.ull_total_page_file),
+        ));
+    }
+}
+
+/// 在调用 `imgui::FontAtlas::add_font` 前预探测一次 `igMemAlloc`，避免低虚拟内存时触发 `imgui` 内部 `assert!(!ptr.is_null())` 直接 panic 闪退。
+fn can_alloc_imgui_font(len: usize, label: &str) -> bool {
+    if len == 0 {
+        log(format!("UI_INIT font skipped ({label}): empty font buffer"));
+        return false;
+    }
+    let probe = len.saturating_add(512 * 1024);
+    let ptr = unsafe { hudhook::imgui::sys::igMemAlloc(probe) };
+    if ptr.is_null() {
+        log_memory_status(&format!("UI_INIT_OOM({label})"));
+        log(format!(
+            "UI_INIT font skipped ({label}): igMemAlloc({probe} bytes) returned null"
+        ));
+        return false;
+    }
+    unsafe { hudhook::imgui::sys::igMemFree(ptr) };
+    true
 }
 
 #[cfg(test)]

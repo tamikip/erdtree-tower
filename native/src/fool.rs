@@ -741,6 +741,7 @@ impl Manager {
         restore_phantom_think(&mut self.saved_think);
         set_active_phantom(None);
         self.pending = None;
+        crate::spawn_guard::set_fool_spawning(false);
         self.cooldown_until = None;
         self.restore_player_veil(world);
     }
@@ -988,9 +989,11 @@ impl Manager {
                     last_nudge: now,
                 });
                 self.pending = None;
+                crate::spawn_guard::set_fool_spawning(false);
                 world.debug_chr_creator.last_created_chr = None;
             } else if now.duration_since(pending.requested_at) >= SPAWN_BIND_TIMEOUT {
                 let failed_card = self.pending.take().unwrap().card;
+                crate::spawn_guard::set_fool_spawning(false);
                 restore_phantom_think(&mut self.saved_think);
                 crate::log(format!("FOOL_SUMMON bind timed out: {}, refunding card", failed_card.name));
                 if insert_card(&mut self.deck, failed_card) {
@@ -1025,7 +1028,11 @@ impl Manager {
     }
 
     fn try_summon(&mut self, world: &mut WorldChrMan, run: &mut Run, now: Instant) {
-        if self.pending.is_some() || world.debug_chr_creator.spawn {
+        if self.pending.is_some() {
+            return;
+        }
+        if crate::spawn_guard::busy_for_fool(world) {
+            self.set_toast("敌人生成中，请稍候再唤影");
             return;
         }
         if let Some(cd) = self.cooldown_until
@@ -1132,6 +1139,7 @@ impl Manager {
             requested_at: now,
             target_yaw: yaw,
         });
+        crate::spawn_guard::set_fool_spawning(true);
     }
 
     pub fn on_victory(&mut self, world: &mut WorldChrMan, run: &mut Run, specs: &[Enemy]) {

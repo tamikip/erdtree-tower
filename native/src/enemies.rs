@@ -773,7 +773,7 @@ fn elite_only(e:&Enemy)->bool {
     let idx=boss_index(e);
     matches!(idx,51|103)||INDICES.contains(&idx)
 }
-/// 「永夜降临」第 4 幕夜王遭遇分组（共 9 组；黑夜智虫·格诺斯特 + 石盾·法提斯 + 光之灵·阿尼姆斯三人同场，其余 8 位夜王单人登场）
+/// 「永夜降临」第 4 幕夜王遭遇分组（共 9 组；黑夜之智·格诺斯塔 + 坚盾·弗堤士 + 超越之光·亚尼姆斯三人同场，其余 8 位夜王单人登场）
 pub const NIGHTLORD_GROUPS:&[&[i32]]=&[
     &[7580],
     &[4901],
@@ -955,7 +955,7 @@ pub fn debug_group_name(group:&[Enemy])->String {
 }
 /// 隐藏结局第 4 幕终局 Boss 阵容：
 /// - 约定之世 → 约定之王拉塔恩（c5220，单人/联机均可用）
-/// - 永夜降临 → 黑夜王·赫奥斯托（c7580，基础包已内置；联机若当前包未配置 7580 联机槽则回退至带联机槽的黑夜野兽·格拉狄乌斯 c7500）
+/// - 永夜降临 → 黑夜王·布德奇冥（c7580，基础包已内置；联机若当前包未配置 7580 联机槽则回退至带联机槽的黑夜野兽·格拉狄乌斯 c7500）
 pub fn ending_boss_roster(ending:erdtree_tower::ending::Ending,party:bool)->Vec<Enemy> {
     match ending {
         erdtree_tower::ending::Ending::PromisedConsort => {
@@ -988,7 +988,7 @@ fn resolve_nightlord_model(model:i32,party:bool)->Option<Enemy> {
     None
 }
 
-/// 「永夜降临」第 4 幕全夜王候选池（9 组同级夜王，其中格诺斯特+法提斯+阿尼姆斯三人同场；联机自动过滤到全员具备联机槽的组合）
+/// 「永夜降临」第 4 幕全夜王候选池（9 组同级夜王，其中格诺斯塔+弗堤士+亚尼姆斯三人同场；联机自动过滤到全员具备联机槽的组合）
 pub fn nightlord_candidates(party:bool)->Vec<Vec<Enemy>> {
     let mut out=Vec::new();
     for &models in NIGHTLORD_GROUPS {

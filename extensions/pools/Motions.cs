@@ -8,7 +8,7 @@ using System.Reflection;
 // keeping all 66 spells playable in expansion packs without touching Havok behavior graphs.
 static class Motions
 {
-    const string Player="chr/c0000.anibnd.dcx",Catalog="reward-catalog.txt";
+    const string Player="chr/c0000.anibnd.dcx",Catalog="reward-catalog.txt",AffixCatalog="spell-affix-catalog.txt";
     static HashSet<int> Extra(){
         using var f=Assembly.GetExecutingAssembly().GetManifestResourceStream("Pools.motions.txt");
         using var r=new StreamReader(f!);
@@ -60,70 +60,76 @@ static class Motions
         return -1;
     }
 
-    public static void Build(string input,string main,string defs,string output){
-        if(Path.GetFullPath(input).Equals(Path.GetFullPath(output),StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Use a separate stage");
-        var extra=Extra();
-        var own=Tables(main);
-        int present=extra.Count(own.ContainsKey);
-        if(present!=0&&present!=extra.Count)throw new InvalidDataException("Outdated motions.txt");
-        var staged=Tables(input);
-        bool Usable(int table)=>staged.TryGetValue(table,out var bytes)&&(!extra.Contains(table)||bytes.AsSpan().SequenceEqual(own[table]));
+    static bool FillFallbackSlots(PARAM.Row row,int rt){
+        int r1=Convert.ToInt32(row["refId1"].Value);
+        if(r1<=0)return false;
+        int c1=Convert.ToInt32(row["refCategory1"].Value);
+        int r2=Convert.ToInt32(row["refId2"].Value);
+        int c2=Convert.ToInt32(row["refCategory2"].Value);
+        int r3=Convert.ToInt32(row["refId3"].Value);
+        int c3=Convert.ToInt32(row["refCategory3"].Value);
+        int s2r=r2>0?r2:r1, s2c=r2>0?c2:c1;
+        bool changed=false;
+        void Fill(int slot,int cat,int id){
+            if(id<=0 || Convert.ToInt32(row[$"refId{slot}"].Value)>0)return;
+            var cCell=row[$"refCategory{slot}"];
+            cCell.Value=Convert.ChangeType(cat,cCell.Value.GetType());
+            var idCell=row[$"refId{slot}"];
+            idCell.Value=Convert.ChangeType(id,idCell.Value.GetType());
+            changed=true;
+        }
+        switch(rt){
+            case 9:
+                Fill(2,c1,r1); Fill(3,c1,r1); Fill(4,c1,r1); Fill(5,c1,r1); Fill(6,s2c,s2r);
+                break;
+            case 15:
+                Fill(4,s2c,s2r);
+                break;
+            case 17:
+            case 36:
+                Fill(2,c1,r1);
+                break;
+            case 24:
+                Fill(4,c1,r1); Fill(5,c2,r2); Fill(6,c3,r3);
+                break;
+            case 42:
+                Fill(3,c1,r1); Fill(4,c2,r2);
+                break;
+            case 45:
+                Fill(3,c2,r2);
+                break;
+        }
+        return changed;
+    }
 
-        var targetTables=new Tables(input,defs);
-        var targetMagic=targetTables.Get("Magic");
-        var mainMagic=new Tables(main,defs).Get("Magic");
-
-        var remapped=new List<string>();
-        var dropped=new Dictionary<string,int>();
-        foreach(var line in File.ReadAllLines(Path.Combine(main,Catalog))){
-            var v=line.Split('|');
-            if(v[0] is not ("sorcery" or "incantation"))continue;
-            int id=int.Parse(v[1]);
-            int origRt=Convert.ToInt32(mainMagic[id]["refType"].Value);
-            int origTable=400+origRt;
-            if(Usable(origTable))continue;
-
-            if(!targetMagic.Rows.TryGetValue(id,out var row)){
-                dropped.Add(line,origTable);
-                continue;
-            }
-            int curRt=Convert.ToInt32(row["refType"].Value);
-            // Already remapped to a usable vanilla motion in an earlier single-pack build
-            if(Usable(400+curRt)){
-                remapped.Add($"{id}\t{v[2]}\ta{origTable}\t->\ta{400+curRt}\t(preserved)");
-                continue;
-            }
-
-            int ez=Convert.ToInt32(row["ezStateBehaviorType"].Value);
+    static bool ApplyFallbackMotion(PARAM.Row row,int fallbackRt){
+        bool changed=false;
+        int curRt=Convert.ToInt32(row["refType"].Value);
+        if(curRt!=fallbackRt){
             var activeRefs=new List<(int cat,int id)>();
             for(int i=1;i<=10;i++){
                 int rid=Convert.ToInt32(row[$"refId{i}"].Value);
                 int rcat=Convert.ToInt32(row[$"refCategory{i}"].Value);
                 if(rid>0)activeRefs.Add((rcat,rid));
             }
-            int fallbackRt=PickFallbackRefType(id,v[2],ez,activeRefs,Usable);
-            if(fallbackRt<0){
-                dropped.Add(line,origTable);
-                continue;
-            }
-
             // Align active refId slots when refId1 is empty or when mapping to Lansseax's Glaive (r1=bullet, r2/r3=melee)
             bool needRepack=Convert.ToInt32(row["refId1"].Value)<=0;
             if(fallbackRt==45 && activeRefs.Any(r=>r.cat==1) && activeRefs.Any(r=>r.cat==0)){
-                var ordered=activeRefs.Where(r=>r.cat==1).Take(1)
+                activeRefs=activeRefs.Where(r=>r.cat==1).Take(1)
                     .Concat(activeRefs.Where(r=>r.cat==0))
                     .Concat(activeRefs.Where(r=>r.cat==1).Skip(1))
                     .Concat(activeRefs.Where(r=>r.cat!=0 && r.cat!=1))
                     .ToList();
-                activeRefs=ordered;
                 needRepack=true;
             }else if(fallbackRt==29 && activeRefs.Any(r=>r.cat==2) && activeRefs.Any(r=>r.cat==1)){
                 // Wrath of Gold (29): r1=bullet, r2=bullet, r3=SpEffect
-                var b1=activeRefs.First(r=>r.cat==1);
-                var sp=activeRefs.First(r=>r.cat==2);
-                var rest=activeRefs.Where(r=>r!=b1 && r!=sp).ToList();
-                activeRefs=new List<(int,int)>{b1,b1,sp};
-                activeRefs.AddRange(rest);
+                int b1Idx=activeRefs.FindIndex(r=>r.cat==1);
+                int spIdx=activeRefs.FindIndex(r=>r.cat==2);
+                var b1=activeRefs[b1Idx];
+                var sp=activeRefs[spIdx];
+                var ordered=new List<(int,int)>{b1,b1,sp};
+                for(int i=0;i<activeRefs.Count;i++)if(i!=b1Idx && i!=spIdx)ordered.Add(activeRefs[i]);
+                activeRefs=ordered;
                 needRepack=true;
             }
             if(needRepack && activeRefs.Count>0){
@@ -143,8 +149,83 @@ static class Motions
             }
             var rtCell=row["refType"];
             rtCell.Value=Convert.ChangeType(fallbackRt,rtCell.Value.GetType());
-            targetMagic.Touch();
+            changed=true;
+        }
+        if(FillFallbackSlots(row,fallbackRt))changed=true;
+        return changed;
+    }
+
+    public static void Build(string input,string main,string defs,string output){
+        if(Path.GetFullPath(input).Equals(Path.GetFullPath(output),StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Use a separate stage");
+        var extra=Extra();
+        var own=Tables(main);
+        int present=extra.Count(own.ContainsKey);
+        if(present!=0&&present!=extra.Count)throw new InvalidDataException("Outdated motions.txt");
+        var staged=Tables(input);
+        bool Usable(int table)=>staged.TryGetValue(table,out var bytes)&&(!extra.Contains(table)||bytes.AsSpan().SequenceEqual(own[table]));
+
+        var targetTables=new Tables(input,defs);
+        var targetMagic=targetTables.Get("Magic");
+        var mainMagic=new Tables(main,defs).Get("Magic");
+
+        var remapped=new List<string>();
+        var remappedBase=new Dictionary<int,int>();
+        var dropped=new Dictionary<string,int>();
+        foreach(var line in File.ReadAllLines(Path.Combine(main,Catalog))){
+            var v=line.Split('|');
+            if(v[0] is not ("sorcery" or "incantation"))continue;
+            int id=int.Parse(v[1]);
+            int origRt=Convert.ToInt32(mainMagic[id]["refType"].Value);
+            int origTable=400+origRt;
+            if(Usable(origTable))continue;
+
+            if(!targetMagic.Rows.TryGetValue(id,out var row)){
+                dropped.Add(line,origTable);
+                continue;
+            }
+            int curRt=Convert.ToInt32(row["refType"].Value);
+            // Already remapped to a usable vanilla motion in an earlier single-pack build
+            if(Usable(400+curRt)){
+                if(FillFallbackSlots(row,curRt))targetMagic.Touch();
+                remappedBase[id]=curRt;
+                remapped.Add($"{id}\t{v[2]}\ta{origTable}\t->\ta{400+curRt}\t(preserved)");
+                continue;
+            }
+
+            int ez=Convert.ToInt32(row["ezStateBehaviorType"].Value);
+            var activeRefs=new List<(int cat,int id)>();
+            for(int i=1;i<=10;i++){
+                int rid=Convert.ToInt32(row[$"refId{i}"].Value);
+                int rcat=Convert.ToInt32(row[$"refCategory{i}"].Value);
+                if(rid>0)activeRefs.Add((rcat,rid));
+            }
+            int fallbackRt=PickFallbackRefType(id,v[2],ez,activeRefs,Usable);
+            if(fallbackRt<0){
+                dropped.Add(line,origTable);
+                continue;
+            }
+
+            if(ApplyFallbackMotion(row,fallbackRt))targetMagic.Touch();
+            remappedBase[id]=fallbackRt;
             remapped.Add($"{id}\t{v[2]}\ta{origTable}\t->\ta{400+fallbackRt}");
+        }
+
+        // Propagate every remapped base spell's fallback cast motion (and slot alignment) to all affixed variants
+        int affixRemapped=0;
+        string affixPath=Path.Combine(main,AffixCatalog);
+        if(remappedBase.Count>0 && File.Exists(affixPath)){
+            foreach(var line in File.ReadAllLines(affixPath)){
+                if(string.IsNullOrWhiteSpace(line))continue;
+                var v=line.Split('|');
+                if(v.Length<3)continue;
+                if(!int.TryParse(v[1],out int affixId) || !int.TryParse(v[2],out int baseId))continue;
+                if(!remappedBase.TryGetValue(baseId,out int targetRt))continue;
+                if(!targetMagic.Rows.TryGetValue(affixId,out var affixRow))continue;
+                if(ApplyFallbackMotion(affixRow,targetRt)){
+                    targetMagic.Touch();
+                    affixRemapped++;
+                }
+            }
         }
 
         var rows=File.ReadAllLines(Path.Combine(input,Catalog));
@@ -154,6 +235,6 @@ static class Motions
         File.WriteAllText(Path.Combine(output,Catalog),string.Join('\n',kept)+"\n");
         File.WriteAllText(Path.Combine(output,"dropped-spells.tsv"),string.Concat(dropped.Select(d=>$"{d.Key.Split('|')[1]}\t{d.Key.Split('|')[2]}\ta{d.Value}\n")));
         File.WriteAllText(Path.Combine(output,"remapped-spells.tsv"),string.Join('\n',remapped)+(remapped.Count>0?"\n":""));
-        Console.WriteLine($"Cast motions: {remapped.Count} main spells remapped to vanilla motions, {dropped.Count} unavailable, {rows.Length-kept.Length} removed, {kept.Length} rewards kept.");
+        Console.WriteLine($"Cast motions: {remapped.Count} main spells (+{affixRemapped} affixed variants) remapped to vanilla motions, {dropped.Count} unavailable, {rows.Length-kept.Length} removed, {kept.Length} rewards kept.");
     }
 }

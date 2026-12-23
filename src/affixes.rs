@@ -2,7 +2,7 @@ use std::{collections::HashMap,sync::LazyLock};
 use crate::{Run,Reward,rewards::{Item,ItemKind}};
 
 struct Variant {item:Item,base:u32,tier:u8,profile:Option<u8>}
-static VARIANTS:LazyLock<Vec<Variant>>=LazyLock::new(||include_str!("../scene-assets/affix-catalog.txt").lines().chain(include_str!("../scene-assets/affix-v2-catalog.txt").lines()).map(|line| {
+static VARIANTS:LazyLock<Vec<Variant>>=LazyLock::new(||crate::assets::scene_text("affix-catalog.txt",include_str!("../scene-assets/affix-catalog.txt")).lines().chain(crate::assets::scene_text("affix-v2-catalog.txt",include_str!("../scene-assets/affix-v2-catalog.txt")).lines()).filter(|l|!l.trim().is_empty()).map(|line| {
     let p:Vec<_>=line.split('|').collect();let tag=if p[0]=="weapon"{0}else{0x10000000};
     // 武器名里的旧版补正组合段已废弃（改为机制主词条，按实例另行插入），目录里只留「品质·武器名」
     let name:&'static str=if tag==0 {crate::weapon_rolls::strip_name_scaling(p[4]).map_or(p[4],|n|Box::leak(n.into_boxed_str()))} else {p[4]};
@@ -18,7 +18,7 @@ static ADVANCED:LazyLock<HashMap<u32,Vec<[u32;4]>>>=LazyLock::new(|| {
         let groups=map.entry(v.base).or_insert_with(Vec::new);groups.resize(groups.len().max(profile as usize+1),[0;4]);groups[profile as usize][v.tier as usize]=v.item.id;
     }}map
 });
-static BASE_RARITY:LazyLock<HashMap<u32,u8>>=LazyLock::new(||include_str!("../scene-assets/reward-rarities.tsv").lines().map(|l|{let (id,tier)=l.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())}).collect());
+static BASE_RARITY:LazyLock<HashMap<u32,u8>>=LazyLock::new(||crate::assets::scene_text("reward-rarities.tsv",include_str!("../scene-assets/reward-rarities.tsv")).lines().filter(|l|!l.trim().is_empty()).map(|l|{let (id,tier)=l.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())}).collect());
 pub fn lookup(id:u32)->Option<&'static Item>{BY_ID.get(&id).map(|i|&CATALOG[*i])}
 pub fn base(id:u32)->u32 {BY_ID.get(&id).map_or_else(||crate::talisman_passives::base(crate::spell_affixes::base(id)),|i|VARIANTS[*i].base)}
 pub fn tier(id:u32)->Option<u8>{BY_ID.get(&id).map(|i|VARIANTS[*i].tier)}

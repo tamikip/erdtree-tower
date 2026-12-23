@@ -198,6 +198,15 @@ try {
         Copy-Tree $motionsOut $stageAssets -Move
         Remove-Item -LiteralPath $motionsOut -Recurse -Force -ErrorAction SilentlyContinue
 
+        if (Test-Path -LiteralPath (Join-Path $RuntimeDir 'Quality.dll') -PathType Leaf) {
+            $qualOut = Join-Path $stage '.quality'
+            Invoke-Converter @('run', 'Quality.dll', $stage, $Defs, $qualOut) '法魂武器品质词条生成失败'
+            if (Test-Path -LiteralPath $qualOut -PathType Container) {
+                Copy-Tree $qualOut $stageAssets -Move
+                Remove-Item -LiteralPath $qualOut -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
         & (Join-Path $PSScriptRoot 'InstallGoals.ps1') -Stage $stage -Pack 'convergence'
 
         Write-Output 'PACK_STEP verify'
@@ -273,6 +282,15 @@ try {
         Invoke-Converter @('run', 'Pools.dll', 'shs', $stage, $baseAssets, '-', $Defs, $motionsOut, 'motions') '施法动作兼容性校验失败'
         Copy-Tree $motionsOut $stageAssets -Move
         Remove-Item -LiteralPath $motionsOut -Recurse -Force -ErrorAction SilentlyContinue
+
+        if (Test-Path -LiteralPath (Join-Path $RuntimeDir 'Quality.dll') -PathType Leaf) {
+            $qualOut = Join-Path $stage '.quality'
+            Invoke-Converter @('run', 'Quality.dll', $stage, $Defs, $qualOut) '剑心武器品质词条生成失败'
+            if (Test-Path -LiteralPath $qualOut -PathType Container) {
+                Copy-Tree $qualOut $stageAssets -Move
+                Remove-Item -LiteralPath $qualOut -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
 
         & (Join-Path $PSScriptRoot 'InstallGoals.ps1') -Stage $stage -Pack 'shs'
 

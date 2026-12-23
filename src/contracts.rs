@@ -244,7 +244,7 @@ pub const MAX_PEAK:u8=SOMBER_MAX*6;
 pub fn reinforcement_level(peak:u8,cap:u8)->u8 {match cap {25=>(peak.min(MAX_PEAK)/2).min(NORMAL_MAX),10=>(peak.min(MAX_PEAK)/6).min(SOMBER_MAX),_=>0}}
 pub fn reinforcement_peak(level:u8,cap:u8)->u8 {match cap {25=>level.min(NORMAL_MAX)*2,10=>level.min(SOMBER_MAX)*6,_=>0}}
 fn gear(kind:Kind,class:Class,seed:u64,epic:bool)->[u32;3] {
-    let mut pool:Vec<u32>=include_str!("../scene-assets/reward-rarities.tsv").lines().filter_map(|line| {
+    let mut pool:Vec<u32>=crate::assets::scene_text("reward-rarities.tsv",include_str!("../scene-assets/reward-rarities.tsv")).lines().filter(|l|!l.trim().is_empty()).filter_map(|line| {
         let (id,tier)=line.split_once('\t')?;let id:u32=id.parse().ok()?;
         let tier=tier.trim().parse::<u8>().ok()?;
         if (if epic{tier!=2}else{tier>1})||!crate::rewards::lookup(id).is_some_and(|i|i.kind==crate::rewards::ItemKind::Weapon){return None;}

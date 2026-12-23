@@ -1,6 +1,6 @@
 #pack|source model|model|npc|think|act|tier|hp|title|english|slot
 erte|4342|4349|43420110|43400100|2|strong|420|骷髅南瓜头|Mad Pumpkin Head - Chainlink (Skeletal) (Ghostflame)|700
-erte|7560|7560|75600010|75600011|2|trial|2010|利布拉·普通|Libra, Creature of Night|747
+erte|7560|7560|75600010|75600011|2|trial|2010|利普拉·普通|Libra, Creature of Night|747
 erte|7700|7700|77000010|77000001|3|boss|3150|贪食魔龙|Gaping Dragon|611
 erte|7710|7710|77100010|77100001|2|boss|2070|百足恶魔|Centipede Demon|722
 erte|7720|7720|77200010|77200010|3|boss|2450|骑士亚尔特留斯|Artorias|612
@@ -113,7 +113,7 @@ convergence|5885|5885|58850100|58850000|2|weak|210|结晶法师|Crystalia Sorcer
 erte|4021|4021|40210000|40210000|2|debug|560|王室幽魂·大型|Royal Revenant Large|0
 erte|4900|4900|49000000|49000000|3|trial|2520|卡莉果·普通|Caligo, Miasma of Night|745
 erte|4961|4961|49610000|49610000|2|debug|560|骷髅巨人·躯干|Giant Skeleton Torso|0
-erte|7510|7510|75100000|75100000|3|trial|2500|艾德尔·普通|Adel, Baron of Night|746
+erte|7510|7510|75100000|75100000|3|trial|2500|艾德雷·普通|Adel, Baron of Night|746
 erte|7711|7711|77110000|77110000|2|debug|560|百足幼虫·甲|Centipede Grub|0
 erte|7712|7712|77120000|77120000|2|debug|560|百足幼虫·乙|Centipede Grub|0
 erte|7931|7931|79310000|79310000|3|debug|2250|恶魔王子·分体甲|Demon Prince|0

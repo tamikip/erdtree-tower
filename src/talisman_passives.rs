@@ -1,7 +1,7 @@
 use std::{collections::HashMap,sync::LazyLock};
 use crate::{Run,rewards::{Item,ItemKind}};
 pub struct Variant {pub item:Item,pub base:u32,pub tier:u8,pub effects:Vec<i32>}
-pub static VARIANTS:LazyLock<Vec<Variant>>=LazyLock::new(||include_str!("../scene-assets/talisman-passives.tsv").lines().map(|line|{
+pub static VARIANTS:LazyLock<Vec<Variant>>=LazyLock::new(||crate::assets::scene_text("talisman-passives.tsv",include_str!("../scene-assets/talisman-passives.tsv")).lines().filter(|l|!l.trim().is_empty()).map(|line|{
     let p:Vec<_>=line.split('\t').collect();Variant{item:Item{id:0x20000000|p[0].parse::<u32>().unwrap(),name:p[4],kind:ItemKind::Talisman},
         base:0x20000000|p[1].parse::<u32>().unwrap(),tier:p[2].parse().unwrap(),effects:p[3].split(',').map(|s|s.parse().unwrap()).collect()}
 }).collect());

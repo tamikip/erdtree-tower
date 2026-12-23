@@ -44,6 +44,7 @@ namespace Tower.Assets
                 string atlasPath = Path.Combine(package, "scene-assets", "menu", "hi", "01_common.tpf.dcx");
                 var menuRecipe = manifest.Files.Single(f => f.Path == "menu/hi/01_common.tpf.dcx");
                 atlas = OodleDcx.Decode(File.ReadAllBytes(atlasPath));
+                Program.CompactLoh();
                 if (AssetHash.Of(atlas) != menuRecipe.DecodedHash) throw new InvalidDataException("Icon source archive hash mismatch");
             }
             string folder = Path.Combine(package, "scene-assets", "reward-icons");

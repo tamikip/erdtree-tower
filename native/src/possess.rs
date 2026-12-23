@@ -26,8 +26,8 @@ use std::{
 use eldenring::{
     cs::{
         CSCamExt, CSCamera, ChrActions, ChrDebugSpawnRequest, ChrIns, ChrInsExt, ChrLoadStatus,
-        FieldInsHandle, LockCamParam, OmissionMode, PlayerIns, SoloParamRepository, SpEffectParam,
-        WorldChrMan, WorldChrManDbg,
+        FieldInsHandle, LockCamParam, NpcParam, OmissionMode, PlayerIns, SoloParamRepository,
+        SpEffectParam, WorldChrMan, WorldChrManDbg,
     },
     fd4::FD4TaskData,
     param::SP_EFFECT_PARAM_ST,
@@ -50,8 +50,9 @@ const TURN_RATE_ATTACK: f32 = 12.0;
 const DODGE_DURATION: f32 = 0.45;
 const DODGE_IFRAMES: f32 = 0.40;
 const DODGE_COOLDOWN: f32 = 0.48;
-const DODGE_FULL_PEAK_SPEED: f32 = 16.5;
-const DODGE_BOOST_PEAK_SPEED: f32 = 4.0;
+const DODGE_FULL_PEAK_SPEED: f32 = 9.5;
+const DODGE_ASSIST_PEAK_SPEED: f32 = 7.5;
+const DODGE_BOOST_PEAK_SPEED: f32 = 3.5;
 const SPRINT_HOLD_THRESHOLD: Duration = Duration::from_millis(180);
 const DODGE_TAP_MAX_HOLD: Duration = Duration::from_millis(260);
 const SPRINT_STAMINA_PER_SEC: f32 = 22.0;
@@ -67,7 +68,7 @@ pub fn action_stamina_mult(action: Action) -> f32 {
     }
 }
 
-const MAGNET_SPEED: f32 = 3.8;
+const MAGNET_SPEED: f32 = 2.4;
 const AUTO_TARGET_RANGE: f32 = 9.5;
 const BULLET_TARGET_RANGE: f32 = 28.0;
 const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(180);
@@ -106,7 +107,7 @@ pub fn dynamic_anim_speed(m: &MoveSpec, t: f32) -> f32 {
 
 pub fn can_cancel_with(m: &MoveSpec, t: f32, action: Action) -> bool {
     match action {
-        Action::Dodge => t >= m.cancel_at - 0.04 || t < m.hit_start * 0.42,
+        Action::Dodge => t >= m.cancel_at - 0.06 || t < m.hit_start * 0.50,
         _ => t >= m.cancel_at,
     }
 }
@@ -837,6 +838,11 @@ static COOP_HITS: Mutex<Vec<(u32, i32)>> = Mutex::new(Vec::new());
 static LOCAL_POSE: Mutex<Option<erdtree_tower::party_game::FoolPose>> = Mutex::new(None);
 static POSE_ANIM_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static SPAWNING_BUSY: AtomicBool = AtomicBool::new(false);
+static VESSEL_GROUNDED: AtomicBool = AtomicBool::new(false);
+
+pub fn vessel_grounded() -> bool {
+    active() && VESSEL_GROUNDED.load(Ordering::Acquire)
+}
 
 pub fn local_pose() -> Option<erdtree_tower::party_game::FoolPose> {
     if !active() {
@@ -1002,6 +1008,42 @@ pub fn near_camera_alpha(cam_pos: [f32; 3], torso_pos: [f32; 3], cam: &CameraPro
     let min_dist = (cam.fade_start_dist * 0.42).max(1.2);
     let t = ((dist - min_dist) / (cam.fade_start_dist - min_dist).max(0.1)).clamp(0.0, 1.0);
     cam.fade_min_alpha + (1.0 - cam.fade_min_alpha) * t
+}
+
+/// 大体型怪物防挡敌方视野：当锁敌目标位于镜头→怪物躯干视线延长线前方时，自动柔和半透明化怪物躯干，
+/// 确保能清晰看见敌方出招前摇，不被自家巨型模型背影糊住视野。
+pub fn occlusion_fade_alpha(
+    cam_pos: [f32; 3],
+    torso_pos: [f32; 3],
+    target_pos: [f32; 3],
+    cam: &CameraProfile,
+) -> f32 {
+    if cam.min_dist < 7.0 {
+        return 1.0;
+    }
+    let v_ct = [
+        target_pos[0] - cam_pos[0],
+        target_pos[1] - cam_pos[1],
+        target_pos[2] - cam_pos[2],
+    ];
+    let v_cm = [
+        torso_pos[0] - cam_pos[0],
+        torso_pos[1] - cam_pos[1],
+        torso_pos[2] - cam_pos[2],
+    ];
+    let len_ct = (v_ct[0] * v_ct[0] + v_ct[1] * v_ct[1] + v_ct[2] * v_ct[2]).sqrt();
+    let len_cm = (v_cm[0] * v_cm[0] + v_cm[1] * v_cm[1] + v_cm[2] * v_cm[2]).sqrt();
+    if !len_ct.is_finite() || !len_cm.is_finite() || len_ct < 1.0 || len_cm < 0.5 || len_cm >= len_ct {
+        return 1.0;
+    }
+    let cos_angle = (v_ct[0] * v_cm[0] + v_ct[1] * v_cm[1] + v_ct[2] * v_cm[2]) / (len_ct * len_cm);
+    // 视线夹角 < ~24°（cos > 0.91）时认为怪物躯干压在锁敌视线上，按居中程度平滑淡出至 0.34~0.42
+    if cos_angle <= 0.91 {
+        return 1.0;
+    }
+    let align = ((cos_angle - 0.91) / (0.99 - 0.91)).clamp(0.0, 1.0);
+    let floor_alpha = (cam.fade_min_alpha + 0.12).clamp(0.32, 0.48);
+    1.0 - (1.0 - floor_alpha) * align
 }
 
 fn camera_right_xz() -> [f32; 2] {
@@ -2064,10 +2106,11 @@ pub fn pre_behavior(_: &FD4TaskData) {
     req.movement_request_flags.set_cancel_eligible(false);
     req.movement_request_flags.set_dash(false);
     player.chr_ins.debug_flags.set_disabled_movement(true);
+    // 保留次要交互（E 键开门/拾取/触碰赐福与事件），避免变身期间被每帧拦截交互
     player
         .chr_ins
         .debug_flags
-        .set_disabled_secondary_actions(true);
+        .set_disabled_secondary_actions(false);
 }
 
 // ── 附身运行时状态机 ─────────────────────────────────────────────────────
@@ -2132,7 +2175,67 @@ struct ActivePossession {
     dodge_flip: bool,
     move_elapsed: f32,
     sprint_stamina_accum: f32,
+    forced_loco: bool,
+    loco_stall_elapsed: f32,
+    last_loco_req: Option<Instant>,
     last_loco_log: Option<Instant>,
+}
+
+/// 附身生成期间临时覆写 `NpcParam` 模型遮罩并在离开 `PendingSpawn` 时自动还原（不污染共享同一 `NpcParam` 的骨灰）。
+struct ScopedNpcParamMask {
+    npc_id: u32,
+    mask0: bool,
+    mask1: bool,
+}
+
+impl Drop for ScopedNpcParamMask {
+    fn drop(&mut self) {
+        if let Ok(repo) = unsafe { SoloParamRepository::instance_mut() }
+            && let Some(row) = repo.get_mut::<NpcParam>(self.npc_id)
+        {
+            row.set_model_disp_mask0(self.mask0);
+            row.set_model_disp_mask1(self.mask1);
+        }
+    }
+}
+
+/// 部分原版 `NpcParam` 默认以“收剑/未拔械”遮罩刷新，需 AI 播放拔械动画（1040）触发 TAE 233 切换武器遮罩；
+/// 附身态关闭了原生 AI，因此在生成前先把对应 `NpcParam` 切为持械状态：
+/// - `banished_knight` (`30_101_651`，仅附身/愚者傀儡使用，爬塔敌怪为 `930101651`)：开启双手持握大剑遮罩 0/2、隐藏背鞘剑刃 11/13，并把收剑标记 `10891` 切为拔剑标记 `10892`。
+/// - `starscourge` (`47_300_040`，与碎星骨灰共用)：仅在附身生成窗口内临时切为双持碎星大剑遮罩（0=开, 1=关），绑定/取消/超时后通过 `Drop` 自动还原。
+fn prepare_drawn_weapon_param(form: &PossessForm) -> Option<ScopedNpcParamMask> {
+    let Ok(repo) = (unsafe { SoloParamRepository::instance_mut() }) else {
+        return None;
+    };
+    match form.id {
+        "banished_knight" => {
+            if let Some(row) = repo.get_mut::<NpcParam>(form.npc as u32) {
+                row.set_model_disp_mask0(true);
+                row.set_model_disp_mask2(true);
+                row.set_model_disp_mask10(true);
+                row.set_model_disp_mask11(false);
+                row.set_model_disp_mask12(true);
+                row.set_model_disp_mask13(false);
+                if row.sp_effect_id18() == 10891 {
+                    row.set_sp_effect_id18(10892);
+                }
+            }
+            None
+        }
+        "starscourge" => {
+            let npc_id = form.npc as u32;
+            let row = repo.get_mut::<NpcParam>(npc_id)?;
+            let guard = ScopedNpcParamMask {
+                npc_id,
+                mask0: row.model_disp_mask0(),
+                mask1: row.model_disp_mask1(),
+            };
+            row.set_model_disp_mask0(true);
+            row.set_model_disp_mask1(false);
+            Some(guard)
+        }
+        _ => None,
+    }
 }
 
 struct PendingSpawn {
@@ -2142,6 +2245,7 @@ struct PendingSpawn {
     block: i32,
     in_combat: bool,
     yaw: f32,
+    _npc_mask_guard: Option<ScopedNpcParamMask>,
 }
 
 /// 同房驻留缓存：切形态 / 解除附身时将已加载的 Boss 实体隐藏休眠而非销毁卸载，
@@ -2627,6 +2731,7 @@ impl Controller {
     fn cancel_pending(&mut self, world: &mut WorldChrMan) {
         if let Some(pending) = self.pending.take() {
             PENDING_FLAG.store(false, Ordering::Release);
+            SPAWNING_BUSY.store(false, Ordering::Release);
             if world.debug_chr_creator.spawn
                 && world.debug_chr_creator.init_data.npc_param_id == pending.form.npc
                 && world.debug_chr_creator.init_data.event_entity_id == POSSESS_ENTITY_TAG
@@ -2866,7 +2971,10 @@ impl Controller {
             vessel.omission_mode_override = OmissionMode::Normal;
             vessel.modules.behavior.animation_speed = 1.0;
             vessel.modules.event.idle_anim_id = form.anim_idle;
-            vessel.modules.event.request_animation_id = form.anim_idle;
+            if form.id == "banished_knight" {
+                vessel.modules.event.request_animation_id = form.anim_idle;
+                vessel.apply_speffect(10892, false);
+            }
             link_debug_manipulator(vessel)
         } else {
             return false;
@@ -2899,6 +3007,9 @@ impl Controller {
             dodge_flip: false,
             move_elapsed: 0.0,
             sprint_stamina_accum: 0.0,
+            forced_loco: false,
+            loco_stall_elapsed: 0.0,
+            last_loco_req: None,
             last_loco_log: None,
         });
         ACTIVE_FLAG.store(true, Ordering::Release);
@@ -2951,6 +3062,8 @@ impl Controller {
         }
         ACTIVE_FLAG.store(false, Ordering::Release);
         PENDING_FLAG.store(false, Ordering::Release);
+        SPAWNING_BUSY.store(false, Ordering::Release);
+        VESSEL_GROUNDED.store(false, Ordering::Release);
         clear_vessel_drive();
         clear_vessel_bullet_aim();
         restore_camera_profile();
@@ -2987,7 +3100,7 @@ impl Controller {
         if self.try_activate_parked(world, in_combat, form_idx, None) {
             return;
         }
-        if world.debug_chr_creator.spawn {
+        if crate::spawn_guard::busy_for_possess(world) {
             self.queued_switch = Some((form_idx, in_combat));
             set_toast(format!("正在准备切换「{}」……", form.name));
             return;
@@ -3013,6 +3126,7 @@ impl Controller {
                 .write(F32Vector4(0.0, yaw, 0.0, 0.0));
             bytes.add(0xc8).write(0);
         }
+        let npc_mask_guard = prepare_drawn_weapon_param(form);
         world.debug_chr_creator.last_created_chr = None;
         crate::spawn_guard::spawn(
             world,
@@ -3035,8 +3149,10 @@ impl Controller {
             block,
             in_combat,
             yaw,
+            _npc_mask_guard: npc_mask_guard,
         });
         PENDING_FLAG.store(true, Ordering::Release);
+        SPAWNING_BUSY.store(true, Ordering::Release);
         set_toast(format!("⚔ 正在附身「{}」……", form.name));
         crate::log(format!(
             "POSSESS spawning {} (c{}, npc={}) block={block:#x}",
@@ -3170,7 +3286,7 @@ impl Controller {
         let mut switch_req = SWITCH_FORM_REQUESTED.swap(usize::MAX, Ordering::AcqRel);
         if switch_req >= FORMS.len()
             && self.pending.is_none()
-            && !world.debug_chr_creator.spawn
+            && !crate::spawn_guard::busy_for_possess(world)
             && let Some((idx, keep_combat)) = self.queued_switch.take()
         {
             if self.active.is_some() {
@@ -3346,6 +3462,7 @@ impl Controller {
                 else {
                     self.pending = None;
                     PENDING_FLAG.store(false, Ordering::Release);
+                    SPAWNING_BUSY.store(false, Ordering::Release);
                     dismiss_vessel(world, &handle, address);
                     return;
                 };
@@ -3357,6 +3474,7 @@ impl Controller {
                     world.debug_chr_creator.last_created_chr = None;
                     self.pending = None;
                     PENDING_FLAG.store(false, Ordering::Release);
+                    SPAWNING_BUSY.store(false, Ordering::Release);
                     if let Some(vessel) = world.chr_ins_by_handle_mut(&handle) {
                         vessel.team_type = 47;
                         vessel.chr_flags1c6.set_had_dropped_item(true);
@@ -3390,7 +3508,10 @@ impl Controller {
                     vessel.omission_mode_override = OmissionMode::Normal;
                     vessel.modules.physics.motion_multiplier = 1.0;
                     vessel.modules.event.idle_anim_id = form.anim_idle;
-                    vessel.modules.event.request_animation_id = form.anim_idle;
+                    if form.id == "banished_knight" {
+                        vessel.modules.event.request_animation_id = form.anim_idle;
+                        vessel.apply_speffect(10892, false);
+                    }
                     link_debug_manipulator(vessel)
                 } else {
                     false
@@ -3398,6 +3519,7 @@ impl Controller {
                 world.debug_chr_creator.last_created_chr = None;
                 self.pending = None;
                 PENDING_FLAG.store(false, Ordering::Release);
+                SPAWNING_BUSY.store(false, Ordering::Release);
                 if let Ok(mut lp) = LIVE_POWER.lock() {
                     *lp = power;
                 }
@@ -3424,6 +3546,9 @@ impl Controller {
                     dodge_flip: false,
                     move_elapsed: 0.0,
                     sprint_stamina_accum: 0.0,
+                    forced_loco: false,
+                    loco_stall_elapsed: 0.0,
+                    last_loco_req: None,
                     last_loco_log: None,
                 });
                 ACTIVE_FLAG.store(true, Ordering::Release);
@@ -3443,6 +3568,7 @@ impl Controller {
                 }
                 self.pending = None;
                 PENDING_FLAG.store(false, Ordering::Release);
+                SPAWNING_BUSY.store(false, Ordering::Release);
                 set_toast(format!("「{fail_name}」附身加载超时，请重试"));
                 crate::log(format!("POSSESS spawn timed out: {fail_name}"));
             }
@@ -3771,10 +3897,12 @@ impl Controller {
                     .action_modifiers_flags
                     .set_super_armor(true);
             }
-            // 仅当玩家本人真正按 R3/Q 锁敌且未处于自由冲刺时才同步 vessel.is_locked_on，
-            // 防止未锁敌时附近敌人把怪物强制拉进锁敌横移模式、无法朝镜头/按键方向正常转身行走。
+            // 移动时始终以自由朝向模式驱动怪物原生前进走/跑动画（镜头锁定仍在玩家本体上保留，
+            // 出招/闪避瞬间仍自动回正锁敌目标），彻底避免无横移/倒走动画的巨型怪或四足怪在锁敌移动时僵直平移。
             let vessel_lock_mode =
-                player_locked_info.is_some() && !(sprint_held && !walk_held && move_dir.is_some());
+                player_locked_info.is_some()
+                    && !(matches!(act_state.phase, CombatPhase::Neutral) && move_dir.is_some())
+                    && !(sprint_held && !walk_held && move_dir.is_some());
             if vessel_lock_mode
                 && let Some((_, tp)) = player_locked_info
             {
@@ -3806,6 +3934,10 @@ impl Controller {
             // 触发原生四向动作闪避（由 AI_SimulationStep + ChrIns_PreBehaviorSafe 写入 npc_action_id 6000..=6003 驱动 HKS W_Step）
             let trigger_dodge = |state: &mut ActivePossession, k: &mut ChrIns| {
                 let from_attack = matches!(state.phase, CombatPhase::Attack(_));
+                let from_forced_loco = state.forced_loco;
+                state.forced_loco = false;
+                state.loco_stall_elapsed = 0.0;
+                state.last_loco_req = None;
                 // 若已锁定敌人则保持面朝敌人做真实四向闪步；未锁定时朝移动方向翻滚
                 if let Some(tp) = target_pos {
                     let dx = tp[0] - vessel_pos[0];
@@ -3825,7 +3957,7 @@ impl Controller {
                     dir,
                     extra_assist,
                     from_attack,
-                    idle_kick_sent: false,
+                    idle_kick_sent: from_forced_loco,
                     elapsed: 0.0,
                     confirmed: false,
                     logged: false,
@@ -3838,8 +3970,11 @@ impl Controller {
                 k.debug_flags.set_disabled_movement(false);
                 k.chr_ctrl.disable_move = false;
                 k.modules.event.idle_anim_id = form.anim_idle;
+                if from_forced_loco {
+                    k.modules.event.request_animation_id = form.anim_idle;
+                }
                 k.modules.action_request.npc_action_id = evade_anim;
-                if from_attack {
+                if from_attack || from_forced_loco {
                     k.modules.action_request.tae_cancels.set_ai_cancel_step(true);
                     k.modules.action_request.tae_cancels.set_cancel_disable(false);
                 }
@@ -3853,6 +3988,9 @@ impl Controller {
             let trigger_attack = |state: &mut ActivePossession,
                                   k: &mut ChrIns,
                                   spec: &'static MoveSpec| {
+                state.forced_loco = false;
+                state.loco_stall_elapsed = 0.0;
+                state.last_loco_req = None;
                 if let Some(tp) = target_pos {
                     let dx = tp[0] - vessel_pos[0];
                     let dz = tp[2] - vessel_pos[2];
@@ -3896,10 +4034,14 @@ impl Controller {
                 steer_yaw: None,
             };
 
+            let mut dodge_blink_alpha = 1.0f32;
             if staggered {
                 // 受击硬直 / 失衡 / 击飞期间：保留原生受击动作与击退位移，不强行切回待机、不让移动/攻击提前打断
                 act_state.phase = CombatPhase::Neutral;
                 act_state.move_elapsed = 0.0;
+                act_state.forced_loco = false;
+                act_state.loco_stall_elapsed = 0.0;
+                act_state.last_loco_req = None;
                 vessel.debug_flags.set_disabled_movement(true);
                 vessel.modules.behavior.animation_speed = 1.0;
                 vessel.modules.physics.motion_multiplier = 1.0;
@@ -3923,11 +4065,13 @@ impl Controller {
                     if actual_anim == dodge.evade_anim {
                         dodge.confirmed = true;
                     }
-                    // 若从攻击态闪避取消 45ms 后仍停在旧攻击 Event 动画，则脉冲一次 idle_anim 脱离旧 Event，下一帧立即进 W_Step600x
+                    // 若闪避发起 35ms 后仍停留在非待机/非闪步旧动画（如攻击收招、红狼 1020、黑夜骑兵 9500），
+                    // 脉冲一次 idle_anim 脱离旧状态，让 c9997.hks 立刻响应 W_Step600x 原生闪步动作。
                     if !dodge.confirmed
-                        && dodge.from_attack
                         && !dodge.idle_kick_sent
-                        && dodge.elapsed >= 0.045
+                        && dodge.elapsed >= 0.035
+                        && actual_anim != 0
+                        && !(6000..=6003).contains(&actual_anim)
                     {
                         dodge.idle_kick_sent = true;
                         vessel.modules.event.request_animation_id = form.anim_idle;
@@ -3953,18 +4097,27 @@ impl Controller {
                     } else {
                         1.0
                     };
-                    // 原生闪步生效且方向一致时以原生 root_motion 为主（仅在 root_motion 极小时补一点轻推力）；
-                    // 未命中原生闪步或无前闪需方向补正时，提供完整中翻滚距离位移
+                    // 原生闪步生效且方向一致时以原生 root_motion 为主；
+                    // 仅在前 70ms 之后仍未命中原生闪步、或无前闪需方向补正时才施加柔和影步位移，
+                    // 并同步压低透明度呈现「千面影步闪现」观感，消除僵硬平移滑步。
                     let peak = if dodge.confirmed && !dodge.extra_assist {
                         if rm_xz < 0.02 { DODGE_BOOST_PEAK_SPEED } else { 0.0 }
-                    } else {
+                    } else if dodge.confirmed && dodge.extra_assist {
+                        DODGE_ASSIST_PEAK_SPEED
+                    } else if dodge.elapsed >= 0.07 {
                         DODGE_FULL_PEAK_SPEED
+                    } else {
+                        0.0
                     };
                     if peak > 0.0 {
-                        let speed = peak * (1.0 - p).powf(0.8);
+                        let speed = peak * (1.0 - p).powf(1.35);
                         ph.position.0 += dodge.dir[0] * speed * dt;
                         ph.position.2 += dodge.dir[1] * speed * dt;
                         ph.chr_proxy_pos_update_requested = true;
+                        if peak >= 5.0 {
+                            let blink = (1.0 - (p * 1.15).clamp(0.0, 1.0)).powf(0.7);
+                            dodge_blink_alpha = 1.0 - 0.72 * blink;
+                        }
                     }
                     ph.orientation = yaw_to_quat(act_state.yaw);
                     ph.interpolated_orientation = ph.orientation;
@@ -4014,12 +4167,18 @@ impl Controller {
                             let dist = dx.hypot(dz);
                             if dist > 0.15 {
                                 let want_yaw = body_yaw_for_dir(dx, dz);
+                                let turn_rate = if atk.spec.combo_tag <= 5 {
+                                    TURN_RATE_ATTACK * 1.4
+                                } else {
+                                    TURN_RATE_ATTACK
+                                };
                                 act_state.yaw =
-                                    step_yaw(act_state.yaw, want_yaw, TURN_RATE_ATTACK * dt);
+                                    step_yaw(act_state.yaw, want_yaw, turn_rate * dt);
                                 vessel.modules.physics.orientation = yaw_to_quat(act_state.yaw);
                                 vessel.modules.physics.interpolated_orientation =
                                     vessel.modules.physics.orientation;
-                                if atk.spec.magnet
+                                if atk.confirmed
+                                    && atk.spec.magnet
                                     && dist > form.magnet_min
                                     && dist < form.magnet_max
                                 {
@@ -4089,10 +4248,11 @@ impl Controller {
 
                     if next_transition.is_none() {
                         if act_state.debug_linked {
-                            // 引擎原生 debug_manipulator 已绑定：原生处理走路/冲刺动作与碰撞；
-                            // 同时在自由移动（未锁敌或冲刺中）时主动平滑引导怪物朝向到镜头/WASD 移动方向，
-                            // 解决 c9997.hks 怪物默认转身极慢或侧走/倒走不朝前走的问题。
-                            let is_native_loco = (2000..=2399).contains(&(actual_anim % 10000));
+                            // 引擎原生 debug_manipulator 已绑定：优先由原生处理走路/冲刺动作与碰撞；
+                            // 若该形态因缺少 2310(RunDefault)/处于 AI_STATE_DEFAULT/Event20 等原因导致 90ms 内未切入原生走跑或原地零位移卡死
+                            // （如火焰骑士、角战士、法姆亚兹拉兽人、卢恩熊、蕾娜拉、黑夜骑兵），自动接管直驱 2000/2100 真实走跑动画。
+                            let actual_base = actual_anim.rem_euclid(10000);
+                            let is_native_loco = (2000..=2399).contains(&actual_base);
                             let rm = vessel.modules.behavior.root_motion;
                             let rm_xz = rm.0.hypot(rm.2);
                             let ph = &vessel.modules.physics.position;
@@ -4126,19 +4286,8 @@ impl Controller {
                                 }
                                 allow_sprint = effective_sprint || !sprint_held;
 
-                                let want_yaw = if let Some((_, tp)) = player_locked_info
-                                    && !effective_sprint
-                                {
-                                    let dx = tp[0] - new_vessel_pos[0];
-                                    let dz = tp[2] - new_vessel_pos[2];
-                                    if dx.hypot(dz) > 0.2 {
-                                        body_yaw_for_dir(dx, dz)
-                                    } else {
-                                        body_yaw_for_dir(d[0], d[1])
-                                    }
-                                } else {
-                                    body_yaw_for_dir(d[0], d[1])
-                                };
+                                // 移动阶段始终平滑转向移动方向，确保怪物始终播放自然的前进走/跑动画，不在锁敌状态下僵直侧滑/倒滑平移
+                                let want_yaw = body_yaw_for_dir(d[0], d[1]);
                                 act_state.yaw =
                                     step_yaw(act_state.yaw, want_yaw, TURN_RATE_MOVE * dt);
                                 let q = yaw_to_quat(act_state.yaw);
@@ -4146,24 +4295,75 @@ impl Controller {
                                 vessel.modules.physics.interpolated_orientation = q;
                                 steer_yaw = Some(act_state.yaw);
 
+                                if !is_native_loco || rm_xz < 0.004 {
+                                    act_state.loco_stall_elapsed += dt;
+                                } else {
+                                    act_state.loco_stall_elapsed = 0.0;
+                                }
+                                if !act_state.forced_loco && act_state.loco_stall_elapsed >= 0.09 {
+                                    act_state.forced_loco = true;
+                                    act_state.last_loco_req = None;
+                                }
+
+                                if act_state.forced_loco {
+                                    let want_loco = if walk_held {
+                                        form.anim_walk
+                                    } else {
+                                        form.anim_run
+                                    };
+                                    if actual_base != want_loco
+                                        && act_state.last_loco_req.is_none_or(|at| {
+                                            now.duration_since(at) >= Duration::from_millis(120)
+                                        })
+                                    {
+                                        vessel.modules.event.request_animation_id = want_loco;
+                                        act_state.last_loco_req = Some(now);
+                                    }
+                                    vessel.debug_flags.set_disabled_movement(true);
+                                    vessel.modules.behavior.animation_speed =
+                                        if effective_sprint { 1.24 } else { 1.0 };
+                                    if rm_xz < 0.006 {
+                                        let speed = if walk_held {
+                                            form.walk_speed
+                                        } else if effective_sprint {
+                                            form.run_speed * 1.22
+                                        } else {
+                                            form.run_speed
+                                        };
+                                        let ph = &mut vessel.modules.physics;
+                                        ph.position.0 += d[0] * speed * dt;
+                                        ph.position.2 += d[1] * speed * dt;
+                                        ph.chr_proxy_pos_update_requested = true;
+                                        new_vessel_pos =
+                                            [ph.position.0, ph.position.1, ph.position.2];
+                                    }
+                                }
+
                                 if act_state
                                     .last_loco_log
                                     .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(2))
                                 {
                                     act_state.last_loco_log = Some(now);
                                     crate::log(format!(
-                                        "POSSESS_LOCO linked=true form={} sprint={} locked={} actual={} native={} rm={:.4} yaw={:.2} want={:.2}",
+                                        "POSSESS_LOCO linked=true form={} sprint={} locked={} actual={} native={} forced={} rm={:.4} yaw={:.2} want={:.2}",
                                         form.id,
                                         effective_sprint,
                                         vessel.is_locked_on,
                                         actual_anim,
                                         is_native_loco,
+                                        act_state.forced_loco,
                                         rm_xz,
                                         act_state.yaw,
                                         want_yaw
                                     ));
                                 }
                             } else {
+                                act_state.loco_stall_elapsed = 0.0;
+                                if act_state.forced_loco {
+                                    act_state.forced_loco = false;
+                                    act_state.last_loco_req = None;
+                                    vessel.modules.event.request_animation_id = form.anim_idle;
+                                }
                                 let native_yaw =
                                     vessel.modules.physics.orientation.to_euler_angles().1;
                                 if native_yaw.is_finite() {
@@ -4229,12 +4429,44 @@ impl Controller {
                         }
                     }
                     Err(false) => {
+                        let was_dodge = matches!(act_state.phase, CombatPhase::Dodge(_));
+                        let actual_base = actual_anim.rem_euclid(10000);
+                        let stuck_in_action = was_dodge
+                            || (6000..=6003).contains(&actual_base)
+                            || (3000..=3999).contains(&actual_base);
+                        act_state.loco_stall_elapsed = 0.0;
                         vessel.modules.event.idle_anim_id = form.anim_idle;
-                        if !act_state.debug_linked && move_dir.is_none() {
+                        if let Some(d) = move_dir
+                            && stuck_in_action
+                        {
+                            // 闪避/攻击结束且仍推摇杆/WASD：立刻脱离原版长后摇（如萨米尔 6001 直到 1.0s 才开取消、总长 4.3s），
+                            // 同步把朝向回正到移动方向并直切 2000/2100 跑动，杜绝闪后硬直与锁敌反向拉扯。
+                            let want_loco = if walk_held {
+                                form.anim_walk
+                            } else {
+                                form.anim_run
+                            };
+                            let want_yaw = body_yaw_for_dir(d[0], d[1]);
+                            act_state.yaw = want_yaw;
+                            let q = yaw_to_quat(want_yaw);
+                            vessel.modules.physics.orientation = q;
+                            vessel.modules.physics.interpolated_orientation = q;
+                            steer_yaw = Some(want_yaw);
+                            vessel.modules.event.request_animation_id = want_loco;
+                            vessel.modules.physics.motion_multiplier = 1.0;
+                            act_state.forced_loco = true;
+                            act_state.last_loco_req = Some(now);
+                        } else if stuck_in_action || (!act_state.debug_linked && move_dir.is_none())
+                        {
                             vessel.modules.event.request_animation_id = form.anim_idle;
-                            vessel.modules.physics.motion_multiplier = 0.0;
+                            vessel.modules.physics.motion_multiplier =
+                                if act_state.debug_linked { 1.0 } else { 0.0 };
+                            act_state.forced_loco = false;
+                            act_state.last_loco_req = None;
                         } else {
                             vessel.modules.physics.motion_multiplier = 1.0;
+                            act_state.forced_loco = false;
+                            act_state.last_loco_req = None;
                         }
                         vessel.modules.behavior.animation_speed = 1.0;
                         act_state.phase = CombatPhase::Neutral;
@@ -4262,12 +4494,13 @@ impl Controller {
                     next_drive.disabled_movement = !can_move_cancel;
                 }
                 CombatPhase::Neutral => {
-                    next_drive.suppress_move = staggered;
+                    next_drive.suppress_move = staggered || act_state.forced_loco;
                     next_drive.allow_sprint = allow_sprint;
                     next_drive.npc_action_id = -1;
                     next_drive.cancel_step = false;
-                    next_drive.cancel_move = !staggered && move_dir.is_some();
-                    next_drive.disabled_movement = staggered || !act_state.debug_linked;
+                    next_drive.cancel_move = !staggered && !act_state.forced_loco && move_dir.is_some();
+                    next_drive.disabled_movement =
+                        staggered || !act_state.debug_linked || act_state.forced_loco;
                     next_drive.steer_yaw = if staggered { None } else { steer_yaw };
                 }
             }
@@ -4275,18 +4508,20 @@ impl Controller {
                 *slot = next_drive;
             }
 
-            // 维护翻滚无敌帧 + 贴墙近镜防挡视野半透明（不再强行闪白/闪透明）
+            // 维护翻滚无敌帧 + 贴墙近镜防糊脸 + 大体型锁敌视线防遮挡 + 影步闪现半透明
+            let torso_pos = [
+                new_vessel_pos[0],
+                new_vessel_pos[1] + form.camera.torso_height,
+                new_vessel_pos[2],
+            ];
             let cam_alpha = camera_world_pos().map_or(1.0, |cp| {
-                near_camera_alpha(
-                    cp,
-                    [
-                        new_vessel_pos[0],
-                        new_vessel_pos[1] + form.camera.torso_height,
-                        new_vessel_pos[2],
-                    ],
-                    &form.camera,
-                )
+                let near_a = near_camera_alpha(cp, torso_pos, &form.camera);
+                let occ_a = player_locked_info.map_or(1.0, |(_, tp)| {
+                    occlusion_fade_alpha(cp, torso_pos, [tp[0], tp[1] + 1.1, tp[2]], &form.camera)
+                });
+                near_a.min(occ_a)
             });
+            let final_alpha = cam_alpha.min(dodge_blink_alpha);
             let iframe_left = act_state
                 .iframes_until
                 .map_or(0.0, |u| u.saturating_duration_since(now).as_secs_f32());
@@ -4316,8 +4551,14 @@ impl Controller {
                     .set_dodging(false);
                 act_state.iframes_until = None;
             }
-            vessel.base_transparency = cam_alpha;
-            vessel.base_transparency_modifier = cam_alpha;
+            vessel.base_transparency = final_alpha;
+            vessel.base_transparency_modifier = final_alpha;
+            let vph = &vessel.modules.physics;
+            let v_grounded = !vph.is_falling
+                && (vph.standing_on_solid_ground
+                    || vph.touching_solid_ground
+                    || vph.is_touching_ground);
+            VESSEL_GROUNDED.store(v_grounded, Ordering::Release);
         }
 
         if consumed_buffer
@@ -4364,7 +4605,9 @@ impl Controller {
             chr.chr_flags1c5.set_is_invincible(true);
             chr.debug_flags.set_disabled_hit(true);
             chr.debug_flags.set_disabled_movement(true);
-            chr.debug_flags.set_disabled_secondary_actions(true);
+            // 保留本体次要交互（E / Y 对话、开启场地中央符文、篝火、宝箱、传送门），
+            // 仅由 pre_behavior 拦截挥砍/翻滚/跳跃/移动，让变身状态也能无缝交互。
+            chr.debug_flags.set_disabled_secondary_actions(false);
             chr.chr_ctrl.flags.set_disable_player_collision(true);
             chr.chr_ctrl
                 .flags
@@ -4374,16 +4617,18 @@ impl Controller {
             let ph = &mut chr.modules.physics;
             if act_state.debug_linked {
                 ph.position.0 = new_vessel_pos[0];
-                ph.position.1 = new_vessel_pos[1] - 0.85;
+                ph.position.1 = new_vessel_pos[1];
                 ph.position.2 = new_vessel_pos[2];
             } else {
                 let right_xz = camera_right_xz();
                 ph.position.0 = new_vessel_pos[0] + right_xz[0] * form.camera.shoulder_right;
-                ph.position.1 = new_vessel_pos[1] + form.camera_offset_y;
+                ph.position.1 = new_vessel_pos[1];
                 ph.position.2 = new_vessel_pos[2] + right_xz[1] * form.camera.shoulder_right;
             }
             ph.last_update_position = ph.position;
             ph.chr_proxy_pos_update_requested = true;
+            ph.standing_on_solid_ground = VESSEL_GROUNDED.load(Ordering::Acquire);
+            ph.is_falling = false;
             ph.orientation = yaw_to_quat(act_state.yaw);
             ph.interpolated_orientation = ph.orientation;
         }
@@ -4702,11 +4947,25 @@ mod tests {
     #[test]
     fn near_camera_alpha_fades_smoothly_when_close_and_stays_opaque_when_far() {
         let cam = &FORMS[form_index_by_model(5220).unwrap()].camera;
-        assert_eq!(near_camera_alpha([0.0, 2.2, 8.0], [0.0, 2.2, 0.0], cam), 1.0);
-        let mid = near_camera_alpha([0.0, 2.2, 3.8], [0.0, 2.2, 0.0], cam);
+        assert_eq!(near_camera_alpha([0.0, 2.2, 12.0], [0.0, 2.2, 0.0], cam), 1.0);
+        let mid = near_camera_alpha([0.0, 2.2, 6.0], [0.0, 2.2, 0.0], cam);
         assert!(mid > cam.fade_min_alpha && mid < 1.0);
         let close = near_camera_alpha([0.0, 2.2, 1.5], [0.0, 2.2, 0.0], cam);
         assert!((close - cam.fade_min_alpha).abs() < 1e-4);
+    }
+
+    #[test]
+    fn occlusion_fade_alpha_fades_giant_form_when_blocking_locked_target() {
+        let giant = &FORMS[form_index_by_model(4730).unwrap()].camera;
+        // 镜头在 z=11，巨型怪物在 z=0，锁敌目标在 z=-8（正前方被怪物背影遮挡）
+        let blocked = occlusion_fade_alpha([0.0, 4.0, 11.0], [0.0, 2.6, 0.0], [0.0, 1.2, -8.0], giant);
+        assert!(blocked < 0.55, "expected giant form to fade when blocking sightline, got {blocked}");
+        // 锁敌目标在侧面，不遮挡视线 -> 保持不透明
+        let clear = occlusion_fade_alpha([0.0, 4.0, 11.0], [0.0, 2.6, 0.0], [10.0, 1.2, 2.0], giant);
+        assert_eq!(clear, 1.0);
+        // 正常人型小体型不触发大体型遮挡淡出
+        let small = &FORMS[form_index_by_model(2120).unwrap()].camera;
+        assert_eq!(occlusion_fade_alpha([0.0, 2.0, 5.0], [0.0, 1.4, 0.0], [0.0, 1.2, -6.0], small), 1.0);
     }
 
     #[test]

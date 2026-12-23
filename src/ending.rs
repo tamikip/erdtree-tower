@@ -1,5 +1,5 @@
 //! 多结局与 10 枚真实贵重物品信物系统：
-//! - 9 枚夜王专属信物一一对应 9 组同级夜王（含格诺斯特＋法提斯＋阿尼姆斯三人组）
+//! - 9 枚夜王专属信物一一对应 9 组同级夜王（含黑夜之智·格诺斯塔＋坚盾·弗堤士＋超越之光·亚尼姆斯三人组）
 //! - 1 枚「神之门印记」对应「约定之世 · 约定之王拉塔恩」（60 秒内击败碎星拉塔恩获取）
 //! - 联机时任一队员获得信物，全队共享该信物及对应诅咒 Debuff；同一局可持有多个信物，登顶时全队投票选择最终挑战目标。
 use crate::{Node, NodeKind};
@@ -11,7 +11,7 @@ pub const RELIC_GOODS_BASE: u32 = 7_500_200;
 pub const MERCHANT_KILL_GOAL: u8 = 6;
 /// 黑夜王冠：单局通关超过 8 个精英房（即 ≥ 9 个）
 pub const ELITE_CLEAR_GOAL: u16 = 9;
-/// 暗漂圣矛片：单局通关 ≥ 2 次问号房 4 选 1 挑战事件
+/// 光骑圣矛片：单局通关 ≥ 2 次问号房 4 选 1 挑战事件
 pub const TRIAL_CLEAR_GOAL: u8 = 2;
 /// 神之门印记：60 秒内击败「碎星」拉塔恩
 pub const RADAHN_SPEEDKILL_SECS: f32 = 60.0;
@@ -32,22 +32,22 @@ pub enum Ending {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndingRelic {
-    /// 0: 伪金天秤 → 平衡野兽·利布拉（击杀 6 个商人；Debuff：卢恩获取 -50%）
+    /// 0: 伪金天秤 → 黑夜之魔·利普拉（击杀 6 个商人；Debuff：卢恩获取 -50%）
     FalseGoldScale,
-    /// 1: 黑夜王冠 → 黑夜王·赫奥斯托（通关超过 8 个精英房；Debuff：伤害 -35%）
+    /// 1: 黑夜王冠 → 黑夜王·布德奇冥（通关超过 8 个精英房；Debuff：伤害 -35%）
     NightCrown,
-    /// 2: 暗漂圣矛片 → 暗漂骑士·弗尔戈（通关 ≥ 2 次问号房 4 选 1 挑战事件）
+    /// 2: 光骑圣矛片 → 黑夜光骑士·弗格尔（通关 ≥ 2 次问号房 4 选 1 挑战事件）
     #[serde(alias = "moon_fragment")]
     DarkdriftSpear,
-    /// 3: 污秽骸印 → 污秽之王（通关黑夜侵蚀强化精英房）
+    /// 3: 污秽骸印 → 废弃物之王·史柴格斯（通关黑夜侵蚀强化精英房）
     DregMark,
-    /// 4: 残响音叉 → 哈莫妮亚（问号房事件；Debuff：技能/法术 FP 消耗 +40%）
+    /// 4: 残响音叉 → 安定者·哈尔莫尼亚（问号房事件；Debuff：技能/法术 FP 消耗 +40%）
     EchoFork,
-    /// 5: 霜雾龙鳞 → 黑夜之雾·卡莉果（问号房事件；Debuff：最大生命 -20%）
+    /// 5: 霜雾龙鳞 → 黑夜雾霾·卡莉果（问号房事件；Debuff：最大生命 -20%）
     FrostMistScale,
-    /// 6: 雷颌残牙 → 黑夜之爵·艾德尔（问号房事件；Debuff：全承伤 +25%）
+    /// 6: 雷颌残牙 → 黑夜之爵·艾德雷（问号房事件；Debuff：全承伤 +25%）
     ThunderJawFang,
-    /// 7: 三生虫珀 → 格诺斯特＋法提斯＋阿尼姆斯（问号房事件；Debuff：精力消耗 +35% 且回复 -30%）
+    /// 7: 三生虫珀 → 黑夜之智·格诺斯塔＋坚盾·弗堤士＋超越之光·亚尼姆斯（问号房事件；Debuff：精力消耗 +35% 且回复 -30%）
     TriadAmber,
     /// 8: 三首猎链 → 黑夜野兽·格拉狄乌斯（问号房事件；Debuff：圣杯瓶上限 -2）
     TriHeadChain,
@@ -209,20 +209,9 @@ impl EndingRelic {
         }
     }
 
-    /// 绑定的原版图标编号（均存在于原版 01_common 与 00_solo，确保背包与大预览永不空白）
+    /// 绑定的专属图标编号（位于 01_common 的 SB_Icon_TowerRelics 图集，与 EquipParamGoods 7500200..=7500209 一致）
     pub const fn icon_id(self) -> u16 {
-        match self {
-            Self::FalseGoldScale => 3001, // 黄金卢恩/权衡意象
-            Self::NightCrown => 3085,     // 黑夜王权/大卢恩意象
-            Self::DarkdriftSpear => 3022, // 矛刃/暗漂遗物
-            Self::DregMark => 3045,       // 腐朽污秽印记
-            Self::EchoFork => 3071,       // 共鸣音叉/铃铛意象
-            Self::FrostMistScale => 3015, // 霜雾龙鳞
-            Self::ThunderJawFang => 3017, // 雷牙/古龙岩意象
-            Self::TriadAmber => 3057,     // 虫珀/琥珀意象
-            Self::TriHeadChain => 3061,   // 猎链/枷锁意象
-            Self::GateSeal => 3080,       // 神之门黄金印记
-        }
+        65070 + self.index() as u16
     }
 
     pub const fn ending(self) -> Ending {
@@ -263,7 +252,7 @@ impl EndingRelic {
         match self {
             Self::FalseGoldScale => "伪金天秤",
             Self::NightCrown => "黑夜王冠",
-            Self::DarkdriftSpear => "暗漂圣矛片",
+            Self::DarkdriftSpear => "光骑圣矛片",
             Self::DregMark => "污秽骸印",
             Self::EchoFork => "残响音叉",
             Self::FrostMistScale => "霜雾龙鳞",
@@ -278,7 +267,7 @@ impl EndingRelic {
         match self {
             Self::FalseGoldScale => "偽金天秤",
             Self::NightCrown => "黑夜王冠",
-            Self::DarkdriftSpear => "暗漂聖矛片",
+            Self::DarkdriftSpear => "光騎聖矛片",
             Self::DregMark => "污穢骸印",
             Self::EchoFork => "殘響音叉",
             Self::FrostMistScale => "霜霧龍鱗",
@@ -306,14 +295,14 @@ impl EndingRelic {
 
     pub const fn boss_label(self) -> &'static str {
         match self {
-            Self::FalseGoldScale => "平衡野兽·利布拉",
-            Self::NightCrown => "黑夜王·赫奥斯托",
-            Self::DarkdriftSpear => "暗漂骑士·弗尔戈",
-            Self::DregMark => "污秽之王",
-            Self::EchoFork => "哈莫妮亚",
-            Self::FrostMistScale => "黑夜之雾·卡莉果",
-            Self::ThunderJawFang => "黑夜之爵·艾德尔",
-            Self::TriadAmber => "黑夜智虫·格诺斯特＋石盾·法提斯＋光之灵·阿尼姆斯",
+            Self::FalseGoldScale => "黑夜之魔·利普拉",
+            Self::NightCrown => "黑夜王·布德奇冥",
+            Self::DarkdriftSpear => "黑夜光骑士·弗格尔",
+            Self::DregMark => "废弃物之王·史柴格斯",
+            Self::EchoFork => "安定者·哈尔莫尼亚",
+            Self::FrostMistScale => "黑夜雾霾·卡莉果",
+            Self::ThunderJawFang => "黑夜之爵·艾德雷",
+            Self::TriadAmber => "黑夜之智·格诺斯塔＋坚盾·弗堤士＋超越之光·亚尼姆斯",
             Self::TriHeadChain => "黑夜野兽·格拉狄乌斯",
             Self::GateSeal => "约定之王拉塔恩",
         }
@@ -346,12 +335,12 @@ impl EndingRelic {
         let lore = match self {
             Self::FalseGoldScale => "偏向贪婪与欺诈的伪金砝码。染尽行商之血方才现身，持有者所获卢恩将被暗夜吞噬一半。",
             Self::NightCrown => "漆黑长夜的王权残冕。唯有踏过无数强敌尸骸者能将其拾起，但王冠的沉重将压制持有者三成五的攻势。",
-            Self::DarkdriftSpear => "染黑的圣矛断片，在险境试炼的余烬中凝结。握持它便能引出暗漂骑士的回响。",
-            Self::DregMark => "自黑夜侵蚀的强敌体内剥离的腐朽骸印，隐隐指引着污秽之王所在的深渊。",
-            Self::EchoFork => "不断震颤的幽蓝音叉，回荡着哈莫妮亚的挽歌。每次催动战技与法术都会额外攫取四成专注值。",
+            Self::DarkdriftSpear => "染黑的圣矛断片，在险境试炼的余烬中凝结。握持它便能引出黑夜光骑士的回响。",
+            Self::DregMark => "自黑夜侵蚀的强敌体内剥离的腐朽骸印，隐隐指引着废弃物之王·史柴格斯所在的深渊。",
+            Self::EchoFork => "不断震颤的幽蓝音叉，回荡着安定者·哈尔莫尼亚的挽歌。每次催动战技与法术都会额外攫取四成专注值。",
             Self::FrostMistScale => "凝结极寒冻雾的龙翼鳞片，寒气直透骨髓，令持有者的生命上限永久折损两成。",
             Self::ThunderJawFang => "噼啪作响的紫电断齿，吸引着一切毁灭性的打击，令持有者承受的全部伤害提高两成五。",
-            Self::TriadAmber => "封存着智虫、石盾与光灵三生共鸣的沉重琥珀。虫甲重压令行动精力消耗大增、回复迟缓。",
+            Self::TriadAmber => "封存着黑夜之智、坚盾与超越之光三生共鸣的沉重琥珀。虫甲重压令行动精力消耗大增、回复迟缓。",
             Self::TriHeadChain => "焦灼的黑铁锁链残节，曾缚住三首黑夜野兽。锁链的灼恨将永久封锁两瓶圣杯瓶容量。",
             Self::GateSeal => "神之门残留的黄金誓言刻印。唯有在一分钟内斩落碎星将军的强者，方有资格直面约定之王。",
         };

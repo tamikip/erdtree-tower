@@ -5,9 +5,9 @@ use crate::runtime::{self,Action,View};
 
 #[derive(Clone)]
 struct Detail {icon:u32,name:String,info:String,caption:String,stats:String,skill:String}
-static RARITIES:LazyLock<HashMap<u32,u8>>=LazyLock::new(||erdtree_tower::rewards::IMPORTED.iter().map(|&id|(id,0)).chain(erdtree_tower::spell_affixes::VARIANTS.iter().map(|v|(v.base,0))).chain(erdtree_tower::assets::scene_text("reward-rarities.tsv",include_str!("../../scene-assets/reward-rarities.tsv")).lines().filter(|l|!l.trim().is_empty()).chain(include_str!("../../scene-assets/affix-rarities.tsv").lines()).chain(include_str!("../../scene-assets/affix-v2-rarities.tsv").lines()).chain(include_str!("../../scene-assets/talisman-rarities.tsv").lines()).map(|line| {
+static RARITIES:LazyLock<HashMap<u32,u8>>=LazyLock::new(||erdtree_tower::rewards::IMPORTED.iter().map(|&id|(id,0)).chain(erdtree_tower::spell_affixes::VARIANTS.iter().map(|v|(v.base,0))).chain(erdtree_tower::assets::scene_text("reward-rarities.tsv",include_str!("../../scene-assets/reward-rarities.tsv")).lines().chain(erdtree_tower::assets::scene_text("affix-rarities.tsv",include_str!("../../scene-assets/affix-rarities.tsv")).lines()).chain(erdtree_tower::assets::scene_text("affix-v2-rarities.tsv",include_str!("../../scene-assets/affix-v2-rarities.tsv")).lines()).chain(erdtree_tower::assets::scene_text("talisman-rarities.tsv",include_str!("../../scene-assets/talisman-rarities.tsv")).lines()).filter(|l|!l.trim().is_empty()).map(|line| {
     let (id,rarity)=line.split_once('\t').unwrap();(id.parse().unwrap(),rarity.parse().unwrap())
-})).chain(include_str!("../../scene-assets/spell-affix-rarities.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-rarities.tsv").lines()).map(|line|{let(id,tier)=line.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())})).chain(std::iter::once((0x40000000|super::smith::VOUCHER,0))).collect());
+})).chain(erdtree_tower::assets::scene_text("spell-affix-rarities.tsv",include_str!("../../scene-assets/spell-affix-rarities.tsv")).lines().chain(erdtree_tower::assets::scene_text("talisman-passive-rarities.tsv",include_str!("../../scene-assets/talisman-passive-rarities.tsv")).lines()).filter(|l|!l.trim().is_empty()).map(|line|{let(id,tier)=line.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())})).chain(std::iter::once((0x40000000|super::smith::VOUCHER,0))).collect());
 pub fn item_quality(id:u32)->u8 {
     if super::terra_legendary::legendary(id)||erdtree_tower::talisman_passives::is_jewel(id){return 3;}
     if let Some((tier,_))=super::spell_affixes::imported_affix(id){return tier.min(3);}
@@ -186,14 +186,14 @@ fn card_light(tier:usize,selected:bool,hover:bool,time:f64)->u8 {
     (base+if tier==3 {15.0*(time*std::f64::consts::TAU/3.6).sin()}else{0.0}) as u8
 }
 static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
-    let mut result:HashMap<u32,Detail>=erdtree_tower::assets::scene_text("reward-details.tsv",include_str!("../../scene-assets/reward-details.tsv")).lines().filter(|l|!l.trim().is_empty()).chain(include_str!("../../scene-assets/affix-details.tsv").lines()).chain(include_str!("../../scene-assets/affix-v2-details.tsv").lines()).chain(include_str!("../../scene-assets/talisman-details.tsv").lines()).map(|line| {
+    let mut result:HashMap<u32,Detail>=erdtree_tower::assets::scene_text("reward-details.tsv",include_str!("../../scene-assets/reward-details.tsv")).lines().chain(erdtree_tower::assets::scene_text("affix-details.tsv",include_str!("../../scene-assets/affix-details.tsv")).lines()).chain(erdtree_tower::assets::scene_text("affix-v2-details.tsv",include_str!("../../scene-assets/affix-v2-details.tsv")).lines()).chain(erdtree_tower::assets::scene_text("talisman-details.tsv",include_str!("../../scene-assets/talisman-details.tsv")).lines()).filter(|l|!l.trim().is_empty()).map(|line| {
         let p:Vec<_>=line.split('\t').collect();
         let id:u32=p[0].parse().unwrap();
         // 武器名去掉已废弃的补正组合段，与奖励目录一致；有实例时再插入机制主词条
         let name=if id>>28==0 {erdtree_tower::weapon_rolls::strip_name_scaling(p[2]).unwrap_or_else(||p[2].into())} else {p[2].into()};
         (id,Detail{icon:p[1].parse().unwrap(),name,info:p[3].replace("\\n","\n"),caption:p[4].replace("\\n","\n"),stats:p[5].replace("\\n","\n"),skill:p[6].replace("\\n","\n")})
     }).collect();
-    for line in include_str!("../../scene-assets/spell-affix-details.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-details.tsv").lines()) {
+    for line in erdtree_tower::assets::scene_text("spell-affix-details.tsv",include_str!("../../scene-assets/spell-affix-details.tsv")).lines().chain(erdtree_tower::assets::scene_text("talisman-passive-details.tsv",include_str!("../../scene-assets/talisman-passive-details.tsv")).lines()).filter(|l|!l.trim().is_empty()) {
         let p:Vec<_>=line.split('\t').collect();
         result.insert(p[0].parse().unwrap(),Detail{icon:p[1].parse().unwrap(),name:p[2].into(),info:p[3].replace("\\n","\n"),caption:p[4].replace("\\n","\n"),stats:p[5].replace("\\n","\n"),skill:p[6].replace("\\n","\n")});
     }
@@ -267,7 +267,7 @@ static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
 pub struct Gear {pub icon:u32,pub quality:u8,pub name:String,pub lines:Vec<String>}
 pub(crate) static TALISMAN_EFFECT_TEXT: LazyLock<HashMap<i32, &'static str>> = LazyLock::new(|| {
     let mut labels = HashMap::new();
-    for line in include_str!("../../scene-assets/talisman-passive-details.tsv").lines() {
+    for line in erdtree_tower::assets::scene_text("talisman-passive-details.tsv",include_str!("../../scene-assets/talisman-passive-details.tsv")).lines().filter(|l|!l.trim().is_empty()) {
         let mut columns = line.split('\t');
         let id = columns.next().unwrap().parse().unwrap();
         let info = columns.nth(2).unwrap();

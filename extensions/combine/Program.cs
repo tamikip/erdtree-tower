@@ -30,7 +30,7 @@ var collisions=new Dictionary<string,HashSet<int>>();
 var move=new Dictionary<(string,int),int>();
 int Map(string n,int id)=>move.GetValueOrDefault((n,id),id);
 foreach(string n in tables){
- var ids=regs.Select(b=>PARAM.Read(Table(b,n).Bytes).Rows.Select(r=>r.ID).ToHashSet()).ToArray();
+ var ids=regs.Select(b=>PARAM.Read(Table(b,n).Bytes).Rows.Select(r=>r.ID).Where(id=>n!=W||id<200000000).ToHashSet()).ToArray();
  newIds[n]=ids[1].Except(ids[0]).ToHashSet();
  collisions[n]=newIds[n].Intersect(ids[2]).ToHashSet();
  used[n]=ids[1].Union(ids[2]).ToHashSet();
@@ -161,6 +161,19 @@ string Fmg(int f)=>f switch{11 or 21 or 25=>W,12 or 22 or 26=>A,13 or 23 or 27=>
 foreach(string lang in new[]{"zhocn","zhotw","engus"}){
  var path="/msg/"+lang+"/item_dlc02.msgbnd.dcx";var output=BND4.Read(dst+path);var donor=BND4.Read(src+path);
  foreach(var file in output.Files){
+ if(file.ID==44){
+  var fm44=FMG.Read(file.Bytes);
+  var have44=fm44.Entries.Where(e=>!string.IsNullOrWhiteSpace(e.Text)).Select(e=>e.ID).ToHashSet();
+  var donor44=donor.Files.FirstOrDefault(f=>f.ID==44);
+  if(donor44!=null){
+   bool changed44=false;
+   foreach(var row in FMG.Read(donor44.Bytes).Entries.Where(r=>!string.IsNullOrWhiteSpace(r.Text)&&!have44.Contains(r.ID))){
+    fm44.Entries.RemoveAll(e=>e.ID==row.ID);fm44.Entries.Add(new FMG.Entry(row.ID,row.Text));have44.Add(row.ID);changed44=true;
+   }
+   if(changed44){fm44.Entries.Sort((a,b)=>a.ID.CompareTo(b.ID));file.Bytes=fm44.Write();}
+  }
+  continue;
+ }
  string table=Fmg(file.ID);if(table=="")continue;
  var fm=FMG.Read(file.Bytes);
  var added=FMG.Read(donor.Files.Single(f=>f.ID==file.ID).Bytes).Entries.Where(r=>newIds[table].Contains(r.ID)&&!string.IsNullOrWhiteSpace(r.Text)).ToList();

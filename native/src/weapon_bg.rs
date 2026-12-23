@@ -20,7 +20,7 @@ const ICON_BASE: u16 = 50_000;
 
 static ICON_MAP: LazyLock<HashMap<u16, [u16; 4]>> = LazyLock::new(|| {
     let mut map = HashMap::new();
-    for line in include_str!("../../scene-assets/weapon-bg-icons.tsv").lines() {
+    for line in erdtree_tower::assets::scene_text("weapon-bg-icons.tsv", include_str!("../../scene-assets/weapon-bg-icons.tsv")).lines().filter(|l| !l.trim().is_empty()) {
         let mut cols = line.split('\t');
         let Some(base) = cols.next().and_then(|s| s.parse::<u16>().ok()) else {
             continue;

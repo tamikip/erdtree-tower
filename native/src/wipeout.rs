@@ -203,6 +203,12 @@ fn clear(player:&PlayerIns,from:[f32;3],to:[f32;3],near:f32)->f32 {
     let went=((hit.0-from[0]).powi(2)+(hit.1-from[1]).powi(2)+(hit.2-from[2]).powi(2)).sqrt();
     if went.is_finite()&&went>near {(went/length).min(1.0)}else{1.0}
 }
+/// 从镜头上方 2.5 米往下打 8 米射线，返回该处实际地面高度（用于防坡地穿地与俯拍）
+fn floor_at(player:&PlayerIns,at:[f32;3])->Option<f32> {
+    let havok=(unsafe {CSHavokMan::instance()}).ok()?;
+    let hit=havok.phys_world.cast_ray(0x200_0058,&HavokPosition(at[0],at[1]+2.5,at[2],0.0),PositionDelta(0.0,-8.0,0.0),player)?;
+    hit.1.is_finite().then_some(hit.1)
+}
 /// 调试按钮没有指定敌人：找 40 米内最近的一个
 fn nearest(world:&WorldChrMan)->Option<FieldInsHandle> {
     let origin=world.main_player.as_ref()?.chr_ins.modules.physics.position;
@@ -237,9 +243,16 @@ fn begin(world:&mut WorldChrMan,request:Request)->Result<(Stage,Show),String> {
     let burst=if z>0.3&&x.is_finite()&&y.is_finite() {[(0.5+x*0.5).clamp(0.1,0.9),(0.5-y*0.5).clamp(0.1,0.9)]}else{[0.5,0.4]};
     // 射线检测第一次在本模组里用：先留一行日志，万一出错能看出停在哪
     crate::log("WIPEOUT picking cameras (ray casts)");
-    let (mut rays,mut blocked)=(0u32,0u32);
-    let shots=timeline::shots(&hero,&foe,fov,aspect,&mut |from,to|{let open=clear(player,from,to,0.8);rays+=1;blocked+=u32::from(open<1.0);open});
-    crate::log(format!("WIPEOUT cameras rays={rays} blocked={blocked} eyes={:?}",shots.map(|s|s.eye.map(|v|(v*10.0).round()/10.0))));
+    let (mut rays,mut floor_rays,mut blocked)=(0u32,0u32,0u32);
+    let shots=timeline::shots_with_floor(
+        &hero,&foe,fov,aspect,
+        &mut |from,to|{let open=clear(player,from,to,0.8);rays+=1;blocked+=u32::from(open<1.0);open},
+        &mut |at|{floor_rays+=1;floor_at(player,at)},
+    );
+    crate::log(format!("WIPEOUT cameras rays={} blocked={blocked} eyes={:?} horizons={:?}",
+        rays+floor_rays,
+        shots.map(|s|s.eye.map(|v|(v*10.0).round()/10.0)),
+        shots.map(|s|(s.horizon*100.0).round()/100.0)));
     if !shots.iter().all(|s|s.eye.iter().chain(&s.forward).all(|v|v.is_finite())) {return Err("camera is not finite".into());}
     let boxes=shots.map(|s|(timeline::frame_of(&s,&foe,fov,aspect),timeline::frame_of(&s,&hero,fov,aspect)));
     let now=Instant::now();

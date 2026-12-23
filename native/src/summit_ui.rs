@@ -118,14 +118,14 @@ fn relic_index(relic: EndingRelic) -> usize {
 
 fn short_boss_title(relic: EndingRelic) -> &'static str {
     match relic {
-        EndingRelic::FalseGoldScale => "平衡野兽·利布拉",
-        EndingRelic::NightCrown => "黑夜王·赫奥斯托",
-        EndingRelic::DarkdriftSpear => "暗漂骑士·弗尔戈",
-        EndingRelic::DregMark => "污秽之王",
-        EndingRelic::EchoFork => "哈莫妮亚",
-        EndingRelic::FrostMistScale => "黑夜之雾·卡莉果",
-        EndingRelic::ThunderJawFang => "黑夜之爵·艾德尔",
-        EndingRelic::TriadAmber => "智虫·石盾·光之灵",
+        EndingRelic::FalseGoldScale => "黑夜之魔·利普拉",
+        EndingRelic::NightCrown => "黑夜王·布德奇冥",
+        EndingRelic::DarkdriftSpear => "黑夜光骑士·弗格尔",
+        EndingRelic::DregMark => "废弃物之王·史柴格斯",
+        EndingRelic::EchoFork => "安定者·哈尔莫尼亚",
+        EndingRelic::FrostMistScale => "黑夜雾霾·卡莉果",
+        EndingRelic::ThunderJawFang => "黑夜之爵·艾德雷",
+        EndingRelic::TriadAmber => "格诺斯塔·弗堤士·亚尼姆斯",
         EndingRelic::TriHeadChain => "黑夜野兽·格拉狄乌斯",
         EndingRelic::GateSeal => "约定之王拉塔恩",
     }
@@ -717,7 +717,7 @@ mod tests {
         assert_eq!(p2.len(), 3); // 1 item + Prev + Leave
 
         let crown_text = format_talk(OPT_RELIC_BASE + 1).unwrap();
-        assert!(crown_text.contains("黑夜王·赫奥斯托"));
+        assert!(crown_text.contains("黑夜王·布德奇冥"));
         assert!(crown_text.contains("已选"));
         assert!(format_talk(CONFIRM_RELIC_BASE + 1).unwrap().contains("黑夜王冠"));
         assert!(format_talk(CONFIRM_FORCE_FINALIZE).unwrap().contains("1/1"));

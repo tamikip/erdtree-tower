@@ -317,7 +317,7 @@ pub struct Run {
     /// 单局通关精英房计数（超过 8 个即 ≥ 9 个全队获得「黑夜王冠」）
     #[serde(default)]
     pub elite_clears: u16,
-    /// 单局通关问号房 4 选 1 挑战试炼计数（≥ 2 次全队获得「暗漂圣矛片」）
+    /// 单局通关问号房 4 选 1 挑战试炼计数（≥ 2 次全队获得「光骑圣矛片」）
     #[serde(default)]
     pub trial_clears: u8,
     /// 职业传承选用的开局护符（0：旧存档，随身的祖灵角不计入）
@@ -821,7 +821,7 @@ pub fn finale_graph()->Vec<Node> {
     ]
 }
 
-/// 隐藏结局第 4 幕终局整备小幕（永夜降临 · 杀戮尖塔 4 幕风格）：篝火 → 商店 → 先锋夜王（精英） → 黑夜王·赫奥斯托（Boss）
+/// 隐藏结局第 4 幕终局整备小幕（永夜降临 · 杀戮尖塔 4 幕风格）：篝火 → 商店 → 先锋夜王（精英） → 黑夜王·布德奇冥（Boss）
 pub fn nightlord_finale_graph()->Vec<Node> {
     vec![
         Node{layer:0,lane:1,kind:NodeKind::Camp,next:vec![1]},
@@ -1035,7 +1035,7 @@ impl Run {
             None
         }
     }
-    /// 记录一次问号房 4 选 1 挑战试炼通关；累计 ≥ 2 次自动解锁「暗漂圣矛片」
+    /// 记录一次问号房 4 选 1 挑战试炼通关；累计 ≥ 2 次自动解锁「光骑圣矛片」
     pub fn record_trial_clear(&mut self) -> Option<ending::EndingRelic> {
         self.trial_clears = self.trial_clears.saturating_add(1);
         if self.trial_clears >= ending::TRIAL_CLEAR_GOAL
@@ -2002,14 +2002,14 @@ mod summit_tests {
         assert_eq!(run.phase,Phase::Won);
         assert_eq!(run.achieved_ending,Some(Ending::Nightlord));
         let fights=vec![
-            journal::Fight{act:4,layer:3,kind:"Boss".into(),won:true,enemies:vec!["暗漂骑士·弗尔戈".into()]},
+            journal::Fight{act:4,layer:3,kind:"Boss".into(),won:true,enemies:vec!["黑夜光骑士·弗格尔".into()]},
         ];
         let rec=journal::Record::new(&run,fights,vec![],200);
         assert_eq!(score::Score::of(&rec).ending_bonus,35);
         assert_eq!(score::Score::of(&rec).floors,51);
         assert!(titles::unlocked(12,std::slice::from_ref(&rec)));
         let codex=journal::codex(std::slice::from_ref(&rec));
-        assert_eq!(codex.boss("暗漂骑士·弗尔戈"),Some((1,1)));
+        assert_eq!(codex.boss("黑夜光骑士·弗格尔"),Some((1,1)));
     }
 
     #[test]

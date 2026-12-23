@@ -217,8 +217,8 @@ pub const CATALOG: &[PossessFormReward] = &[
     PossessFormReward { id: "grafted_scion", name: "接肢·贵族后裔", model: 4690, icon_item: 1074087824, quality: 3, dlc: false, tag: FormTag::Beast },
     PossessFormReward { id: "gaius", name: "老将·盖乌斯", model: 5000, icon_item: 1074117824, quality: 3, dlc: true, tag: FormTag::Cosmic },
     PossessFormReward { id: "metyr", name: "指头之母·梅蒂尔", model: 5200, icon_item: 1074118824, quality: 3, dlc: true, tag: FormTag::Cosmic },
-    PossessFormReward { id: "heolstor", name: "黑夜王·赫奥斯托", model: 7580, icon_item: 1073746444, quality: 3, dlc: false, tag: FormTag::Cosmic },
-    PossessFormReward { id: "fulghor", name: "暗漂骑士·弗尔戈", model: 7600, icon_item: 1074131824, quality: 3, dlc: false, tag: FormTag::Golden },
+    PossessFormReward { id: "heolstor", name: "黑夜王·布德奇冥", model: 7580, icon_item: 1073746444, quality: 3, dlc: false, tag: FormTag::Cosmic },
+    PossessFormReward { id: "fulghor", name: "黑夜光骑士·弗格尔", model: 7600, icon_item: 1074131824, quality: 3, dlc: false, tag: FormTag::Golden },
     PossessFormReward { id: "fire_prelate", name: "火焰主教", model: 3910, icon_item: 1074020824, quality: 3, dlc: false, tag: FormTag::Flame },
     // ── 精英形态（史诗 · 18 种）────────────────────────────────────────────
     PossessFormReward { id: "red_wolf", name: "拉达冈的红狼", model: 3181, icon_item: 1074026824, quality: 2, dlc: false, tag: FormTag::Cosmic },

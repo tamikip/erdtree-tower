@@ -193,6 +193,19 @@ try {
     }
 
     Write-Host 'PACK_STEP verify'
+    $qualityDll = Join-Path $RuntimeDir 'Quality.dll'
+    $defsDir = Join-Path (Split-Path -Parent $RuntimeDir) 'defs'
+    if ((Test-Path -LiteralPath $qualityDll -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $defsDir 'EquipParamWeapon.xml') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $stage 'changes.tsv') -PathType Leaf)) {
+        Write-Host '[4.5/5] 正在为黑暗之魂3拓展武器生成品质词条变体...' -ForegroundColor Cyan
+        $qualOut = Join-Path $stage '.quality'
+        & $Converter run 'Quality.dll' $stage $defsDir $qualOut
+        if ($LASTEXITCODE -ne 0) { throw "拓展武器品质变体生成失败（退出码 $LASTEXITCODE）" }
+        if (Test-Path -LiteralPath $qualOut -PathType Container) {
+            & robocopy $qualOut $stageAssets /E /XJ /IS /IT /MOV /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "写入品质变体失败 (robocopy=$LASTEXITCODE)" }
+            Remove-Item -LiteralPath $qualOut -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
     Write-Host '[5/5] 正在执行启动前自检...' -ForegroundColor Cyan
     & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
     if ($LASTEXITCODE -ne 0) { throw '启动前自检未通过' }

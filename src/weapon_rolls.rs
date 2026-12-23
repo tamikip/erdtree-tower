@@ -14,7 +14,7 @@ pub struct WeaponSpec {
 }
 
 static SPECS: LazyLock<HashMap<u32, WeaponSpec>> = LazyLock::new(|| {
-    include_str!("../scene-assets/affix-v2-audit.tsv").lines().skip(1).filter_map(|line| {
+    crate::assets::scene_text("affix-v2-audit.tsv", include_str!("../scene-assets/affix-v2-audit.tsv")).lines().skip(1).filter(|l| !l.trim().is_empty()).filter_map(|line| {
         let p: Vec<_> = line.split('\t').collect();
         (p[2] == "weapon").then(|| {
             let base_id = p[1].parse::<u32>().unwrap();
@@ -345,7 +345,7 @@ pub fn offer(run: &Run, source: Source, node: usize, slot: usize, weapon: u32, c
 
 pub fn instance_pool(weapon: u32) -> Option<Vec<u32>> {
     static ICE: LazyLock<std::collections::HashSet<u32>> = LazyLock::new(||
-        include_str!("../scene-assets/weapon-instance-ice.tsv").lines().map(|id| id.parse().unwrap()).collect());
+        crate::assets::scene_text("weapon-instance-ice.tsv", include_str!("../scene-assets/weapon-instance-ice.tsv")).lines().filter(|l| !l.trim().is_empty()).map(|id| id.trim().parse().unwrap()).collect());
     Some(weapon_pool(weapon_spec(weapon)?, ICE.contains(&(weapon / 100 * 100))))
 }
 

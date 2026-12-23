@@ -7,6 +7,41 @@
 use eldenring::cs::{ChrDebugSpawnRequest,GameMan,WorldChrMan};
 use fromsoftware_shared::F32Vector4;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool,Ordering};
+
+static ENEMY_SPAWNING:AtomicBool=AtomicBool::new(false);
+static FOOL_SPAWNING:AtomicBool=AtomicBool::new(false);
+static PUPPET_SPAWNING:AtomicBool=AtomicBool::new(false);
+
+pub fn set_enemy_spawning(active:bool) {ENEMY_SPAWNING.store(active,Ordering::Release);}
+pub fn enemy_spawning()->bool {ENEMY_SPAWNING.load(Ordering::Acquire)}
+pub fn set_fool_spawning(active:bool) {FOOL_SPAWNING.store(active,Ordering::Release);}
+pub fn fool_spawning()->bool {FOOL_SPAWNING.load(Ordering::Acquire)}
+pub fn set_puppet_spawning(active:bool) {PUPPET_SPAWNING.store(active,Ordering::Release);}
+pub fn puppet_spawning()->bool {PUPPET_SPAWNING.load(Ordering::Acquire)}
+
+/// 调试刷怪互斥判定（纯函数，便于单测）：
+/// `debug_chr_creator` 与 `last_created_chr` 全局唯一，任一子系统（主线敌人、愚者附身、影牌唤怪、联机镜像）
+/// 挂起刷怪期间，其余子系统必须等待其完成绑定，禁止清空 `last_created_chr` 抢占生成器。
+fn spawner_occupied(creator_busy:bool,enemy:bool,possess:bool,fool:bool,puppet:bool)->bool {
+    creator_busy||enemy||possess||fool||puppet
+}
+
+pub fn busy_for_enemy(world:&WorldChrMan)->bool {
+    spawner_occupied(world.debug_chr_creator.spawn,false,super::possess::spawning_busy(),fool_spawning(),puppet_spawning())
+}
+pub fn busy_for_possess(world:&WorldChrMan)->bool {
+    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),false,fool_spawning(),puppet_spawning())
+}
+pub fn busy_for_fool(world:&WorldChrMan)->bool {
+    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),super::possess::spawning_busy(),false,puppet_spawning())
+}
+pub fn busy_for_puppet(world:&WorldChrMan)->bool {
+    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),super::possess::spawning_busy(),fool_spawning(),false)
+}
+pub fn any_secondary_spawning()->bool {
+    super::possess::spawning_busy()||fool_spawning()||puppet_spawning()
+}
 
 #[derive(Clone,Copy,Debug,PartialEq)]
 struct Issued {block:i32,chr:i32,npc:i32,local:Option<[f32;3]>}
@@ -65,12 +100,23 @@ pub fn tick(world:&mut WorldChrMan,game:&GameMan) {
 
 #[cfg(test)]
 mod tests {
-    use super::stale;
+    use super::{spawner_occupied,stale};
     #[test]
     fn pending_spawns_are_dropped_once_the_scene_is_gone() {
         assert_eq!(stale(0x2d010000,false,Some(0x2d010000)),None,"same map: keep waiting for the model");
         assert_eq!(stale(0x2d010000,true,Some(0x2d010000)),Some("warp"));
         assert_eq!(stale(0x2d010000,false,None),Some("no_player"));
         assert_eq!(stale(0x2d010000,false,Some(0x0b0a0000)),Some("map_changed"));
+    }
+    #[test]
+    fn spawner_mutex_blocks_cross_system_preemption() {
+        assert!(!spawner_occupied(false,false,false,false,false));
+        // 战斗刷怪尚未绑定完（即使引擎刚把 creator.spawn 置 false）时，附身/唤影/镜像必须等待
+        assert!(spawner_occupied(false,true,false,false,false));
+        // 附身/唤影/镜像尚未绑定完时，战斗刷怪与彼此之间同样必须等待
+        assert!(spawner_occupied(false,false,true,false,false));
+        assert!(spawner_occupied(false,false,false,true,false));
+        assert!(spawner_occupied(false,false,false,false,true));
+        assert!(spawner_occupied(true,false,false,false,false));
     }
 }

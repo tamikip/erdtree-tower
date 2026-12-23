@@ -601,6 +601,98 @@ fn imported_spell_text(lang: usize, name: bool, text: &str, tier: u8, kind: u8) 
     }
 }
 
+/// 拓展包（黑暗之魂3 / 法魂）导入武器时遗漏了 WeaponEffect.fmg（ID 44），原版文本表查不到时游戏会显示原始 "WeaponEffect(1034)"。
+/// 这里按当前 FMG 表指针识别一次是否为 WeaponEffect.fmg（查询原版 1021「连续攻击能恢复血量」判定并缓存语言），
+/// 对 29 个已知缺失条目补全简中 / 繁中 / 英文文本。
+fn weapon_effect_text(id: i32, lang: usize) -> Option<&'static str> {
+    if id == 1051 {
+        // 法魂的 1051 用于按弹药决定伤害类型的弓（41080000/41090000），ERTE 的 1051 用于陨石短剑（1710000）
+        static HAS_CONVERGENCE_AMMO_BOW: LazyLock<bool> = LazyLock::new(|| {
+            erdtree_tower::rewards::CATALOG
+                .iter()
+                .any(|item| item.id == 41_080_000)
+        });
+        return Some(if *HAS_CONVERGENCE_AMMO_BOW {
+            match lang {
+                1 => "所產生的傷害類型由彈藥決定",
+                2 => "Applied damage is determined by ammo type",
+                _ => "所产生的伤害类型由弹药决定",
+            }
+        } else {
+            match lang {
+                1 => "對黑夜與重力系敵人特別有效",
+                2 => "Effective against night and gravity foes",
+                _ => "对黑夜与重力系敌人特别有效",
+            }
+        });
+    }
+    let (zh, tw, en) = match id {
+        1023 => ("攻击能附加火焰灼烧效果", "攻擊能附加火焰灼燒效果", "Attacks inflict fire burn"),
+        1024 => ("攻击能附加熔岩灼烧效果", "攻擊能附加熔岩灼燒效果", "Attacks inflict magma burn"),
+        1029 => ("对龙类与古龙特别有效", "對龍類與古龍特別有效", "Effective against dragons"),
+        1034 => ("对死诞者特别有效", "對死誕者特別有效", "Effective against Those Who Live in Death"),
+        1036 => ("能提升各类属性减伤率", "能提升各類屬性減傷率", "Boosts damage negation"),
+        1037 => ("攻击命中时会损耗自身血量", "攻擊命中時會損耗自身血量", "Drains HP upon attacking enemies"),
+        1039 => ("血量减少时，能提升攻击力", "血量減少時，能提升攻擊力", "Raises attack power when HP is low"),
+        1040 => ("周围发生出血时，能提升攻击力", "周圍發生出血時，能提升攻擊力", "Blood loss in vicinity increases attack power"),
+        1042 => ("能提升免疫力、健壮度与理智度", "能提升免疫力、健壯度與理智度", "Raises immunity, robustness, and focus"),
+        1045 => ("能强化黑夜的魔法", "能強化黑夜的魔法", "Boosts Night sorceries"),
+        1046 => ("能提升火属性减伤率与抗冻伤", "能提升火屬性減傷率與抗凍傷", "Raises fire negation and frost resistance"),
+        1047 => ("能强化熔岩与拷问的魔法", "能強化熔岩與拷問的魔法", "Boosts lava and inquisitor sorceries"),
+        1048 => ("能提升防御强度", "能提升防禦強度", "Boosts guarding ability"),
+        1049 => ("会降低精力的恢复速度", "會降低精力的恢復速度", "Reduces stamina recovery speed"),
+        1050 => ("只会造成一种类型的伤害", "只會造成一種類型的傷害", "Only one damage type is used"),
+        1052 => ("能提升强韧度", "能提升強韌度", "Raises poise"),
+        1119 => ("能提升观察力", "能提升觀察力", "Raises item discovery"),
+        1120 => ("攻击越是连续，越能提升攻击力", "攻擊越是連續，越能提升攻擊力", "Raises attack power with successive attacks"),
+        2004 | 2037 => ("打倒敌人时，能恢复血量", "打倒敵人時，能恢復血量", "Restores HP upon defeating enemies"),
+        2039 | 2051 => ("能缓慢恢复血量", "能緩慢恢復血量", "Gradually restores HP"),
+        6000 => ("累积死亡量表", "累積死亡量表", "Causes death blight buildup"),
+        6454 => ("累积猩红腐败量表", "累積猩紅腐敗量表", "Causes scarlet rot buildup"),
+        6603 => ("攻击能附加灵火灼烧效果", "攻擊能附加靈火灼燒效果", "Attacks inflict ghostflame burn"),
+        6704 => ("攻击时自身也会累积出血量表", "攻擊時自身也會累積出血量表", "Builds blood loss on wielder when attacking"),
+        6705 => ("容易成为敌人的攻击目标", "容易成為敵人的攻擊目標", "Constantly attracts enemies' aggression"),
+        6801 => ("造成燔祭", "造成燔祭", "Inflicts immolation"),
+        _ => return None,
+    };
+    Some(match lang {
+        1 => tw,
+        2 => en,
+        _ => zh,
+    })
+}
+
+fn weapon_effect_fallback(table: usize, query: i32, original: Lookup) -> Option<*const u16> {
+    if weapon_effect_text(query, 0).is_none() {
+        return None;
+    }
+    static TABLE_LANG: LazyLock<Mutex<HashMap<usize, Option<usize>>>> = LazyLock::new(Default::default);
+    let lang = {
+        let mut tables = TABLE_LANG.lock().ok()?;
+        if let Some(&cached) = tables.get(&table) {
+            cached?
+        } else {
+            let detected = (unsafe { fmg_string(original(table, 1021)) }).and_then(|s| match s.trim() {
+                "连续攻击能恢复血量" => Some(0),
+                "連續攻擊能恢復血量" => Some(1),
+                other if other.contains("Restores HP") || other.contains("successive attacks") => Some(2),
+                _ => None,
+            });
+            tables.insert(table, detected);
+            detected?
+        }
+    };
+    let text = weapon_effect_text(query, lang)?;
+    static CACHE: LazyLock<Mutex<HashMap<(i32, usize), Box<[u16]>>>> = LazyLock::new(Default::default);
+    let mut cache = CACHE.lock().ok()?;
+    Some(
+        cache
+            .entry((query, lang))
+            .or_insert_with(|| text.encode_utf16().chain([0]).collect())
+            .as_ptr(),
+    )
+}
+
 unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if let Some(label) = super::training::text(query) {
         return label;
@@ -632,6 +724,12 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     // HansFix 惜别泪滴：新增祷告在原版文本表里没有条目
     if raw.is_null() && query == super::tears::SPELL {
         if let Some(text) = super::tears::text(table, &|t, q| unsafe { original(t, q) }) {
+            return text;
+        }
+    }
+    // 拓展包缺失的 WeaponEffect 条目（避免菜单显示原始 WeaponEffect(1034)）
+    if raw.is_null() && query >= 1000 {
+        if let Some(text) = weapon_effect_fallback(table, query, original) {
             return text;
         }
     }
@@ -915,5 +1013,14 @@ mod tests {
         assert!(short_info.starts_with("能召唤壶男的灵魂\n"));
         assert!(!short_info.contains("骨灰词条"));
         assert!(short_info.contains(&roll.lines(0)[0]));
+    }
+
+    #[test]
+    fn expansion_weapon_effect_fallback_covers_erte_and_convergence_ids() {
+        assert_eq!(weapon_effect_text(1034, 0), Some("对死诞者特别有效"));
+        assert_eq!(weapon_effect_text(1034, 1), Some("對死誕者特別有效"));
+        assert_eq!(weapon_effect_text(1034, 2), Some("Effective against Those Who Live in Death"));
+        assert_eq!(weapon_effect_text(6801, 0), Some("造成燔祭"));
+        assert_eq!(weapon_effect_text(1021, 0), None);
     }
 }

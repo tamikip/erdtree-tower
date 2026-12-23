@@ -366,7 +366,7 @@ fn fmt(v: f32) -> String {
 
 /// 高级词条防具：物品编号 → (原版防具编号, 品质, 原来的防具类型 0 物理 / 1 魔法 / 2 锈蚀 / 3 艾尔登)
 static ARMOR: LazyLock<HashMap<u32, (u32, u8, u8)>> = LazyLock::new(|| {
-    include_str!("../scene-assets/affix-v2-audit.tsv").lines().skip(1).filter_map(|line| {
+    crate::assets::scene_text("affix-v2-audit.tsv", include_str!("../scene-assets/affix-v2-audit.tsv")).lines().skip(1).filter(|l| !l.trim().is_empty()).filter_map(|line| {
         let p: Vec<_> = line.split('\t').collect();
         (p.get(2) == Some(&"armor")).then(|| {
             let id = p[0].parse::<u32>().ok()? & 0x0fff_ffff;

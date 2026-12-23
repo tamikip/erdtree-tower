@@ -1060,8 +1060,13 @@ fn tick_shop_departure(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameM
     let allow_dynamic_fallback=pending.queued_at.elapsed()>=Duration::from_millis(1500);
     let player=world.main_player.as_ref().filter(|p|i32::from(p.current_block_id)>=0).map(|p|{
         let phys=&p.chr_ins.modules.physics;
-        let grounded=departure_grounded(phys.standing_on_solid_ground,phys.touching_solid_ground,phys.is_touching_ground,phys.is_falling,allow_dynamic_fallback);
-        (p.chr_ins.modules.data.hp>0&&!p.chr_ins.chr_flags1c5.death_flag(),grounded,p.chr_ins.chr_flags1c5.is_invincible())
+        let grounded=if super::possess::active() {
+            super::possess::vessel_grounded()
+        } else {
+            departure_grounded(phys.standing_on_solid_ground,phys.touching_solid_ground,phys.is_touching_ground,phys.is_falling,allow_dynamic_fallback)
+        };
+        let inv=!super::possess::active()&&p.chr_ins.chr_flags1c5.is_invincible();
+        (p.chr_ins.modules.data.hp>0&&!p.chr_ins.chr_flags1c5.death_flag(),grounded,inv)
     });
     if let Some(reason)=shop_departure_wait(game.warp_requested,player){
         if pending.last_reason!=Some(reason){
@@ -2326,6 +2331,8 @@ pub fn tick() {
             super::spirits::revival::sync(world,in_active_run&&!clear_fx&&active_embers.contains(&erdtree_tower::embers::Ember::SpiritBurst));
             super::plugin_host::tick(world,state.view.run.as_mut(),in_combat,in_active_run);
             {
+                let enemy_spawning=state.pending.as_ref().is_some_and(|p|!p.networked&&p.foes.iter().any(|f|f.fight.handle().is_none()));
+                super::spawn_guard::set_enemy_spawning(enemy_spawning);
                 let act=state.view.run.as_ref().map_or(1,|r|r.act);
                 let warping=unsafe{GameMan::instance()}.is_ok_and(|g|g.warp_requested)
                     ||world.main_player.as_ref().is_none_or(|p|i32::from(p.current_block_id)==-1);
@@ -2338,6 +2345,7 @@ pub fn tick() {
                 if state.party.is_none() {
                     let _=super::possess::take_coop_hits();
                     state.fool_puppets.clear(world);
+                    super::spawn_guard::set_puppet_spawning(false);
                 }
             }
             // 战斗结束时用 next_run 结算，保留插件在战斗中写入的职业进度。
@@ -3630,11 +3638,12 @@ fn tick_locked() {
     let player_data = unsafe { &mut *player.player_game_data.as_ptr() };
     let arena=state.view.run.as_ref().map_or_else(||super::arenas::for_act(1),|r|super::arenas::for_run(r,state.party.is_some()));
     if let Some((travel,started,_,_))=state.travel.as_mut() {
+        let on_ground=if super::possess::active(){super::possess::vessel_grounded()}else{player.chr_ins.modules.physics.standing_on_solid_ground};
         if !travel.unloaded_after_arrival && block==arena.block && !game.warp_requested {
-            travel.saw_arena |= started.elapsed()>Duration::from_secs(1) && player.chr_ins.modules.physics.standing_on_solid_ground;
+            travel.saw_arena |= started.elapsed()>Duration::from_secs(1) && on_ground;
         }
         else if travel.saw_arena && !player_dead {
-            if block<0 || game.warp_requested || !player.chr_ins.modules.physics.standing_on_solid_ground {return;}
+            if block<0 || game.warp_requested || !on_ground {return;}
             let node=travel.node;*travel=super::travel::Travel::new(node);*started=Instant::now();
             let _=super::travel::clear_switch();
             game.move_map_target=BlockId::from(arena.block);game.initial_area_entity_id=arena.combat_entry();game.warp_requested=true;
@@ -3660,10 +3669,13 @@ fn tick_locked() {
     if let Some((travel, started, _, _)) = &mut state.travel {
         let arrived =
             block == arena.block && !game.warp_requested && started.elapsed() > Duration::from_secs(1);
-        let grounded = !player_dead
-            && player.chr_ins.modules.physics.standing_on_solid_ground
-            && !player.chr_ins.modules.physics.is_falling
-            && !player.chr_ins.chr_flags1c5.is_invincible();
+        let grounded = !player_dead && if super::possess::active() {
+            super::possess::vessel_grounded()
+        } else {
+            player.chr_ins.modules.physics.standing_on_solid_ground
+                && !player.chr_ins.modules.physics.is_falling
+                && !player.chr_ins.chr_flags1c5.is_invincible()
+        };
         if game.warp_requested||block!=arena.block {
             travel.reused_scene=false;
             let _=super::native_talk::set_flag(super::travel::RESET_REQUEST,false);
@@ -5207,7 +5219,7 @@ fn tick_merchant(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::room
         state.view.run=Some(next);
         if unlocked_scale.is_some() {
             super::log(format!("MERCHANT_KILL_GOAL reached kills={kills} -> FalseGoldScale"));
-            report(state,"已击杀 6 名商人！全队获得结局信物「伪金天秤」（诅咒：卢恩获取 -50%）→ 平衡野兽·利布拉");
+            report(state,"已击杀 6 名商人！全队获得结局信物「伪金天秤」（诅咒：卢恩获取 -50%）→ 黑夜之魔·利普拉");
         } else {
             super::log(format!("MERCHANT_KILL counted kills={kills}/{}",erdtree_tower::ending::MERCHANT_KILL_GOAL));
         }
@@ -6910,11 +6922,18 @@ fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirit
         }
     }
     let player = world.main_player.as_mut().ok_or("角色未就绪")?;
-    if !state.view.ready || player.chr_ins.chr_flags1c5.is_invincible()
-        || player.chr_ins.modules.physics.is_falling || !player.chr_ins.modules.physics.standing_on_solid_ground {
+    let ready_to_fight = if super::possess::active() {
+        super::possess::vessel_grounded()
+    } else {
+        !player.chr_ins.chr_flags1c5.is_invincible()
+            && !player.chr_ins.modules.physics.is_falling
+            && player.chr_ins.modules.physics.standing_on_solid_ground
+    };
+    if !state.view.ready || !ready_to_fight {
         return Err("请等待角色站稳再开始战斗".into());
     }
-    if state.party.is_none()&&(world.debug_chr_creator.spawn || std::mem::size_of::<CSDebugChrCreatorInitData>() != 0x100) {
+    if state.party.is_none()&&(std::mem::size_of::<CSDebugChrCreatorInitData>() != 0x100
+        || (world.debug_chr_creator.spawn && !super::spawn_guard::any_secondary_spawning())) {
         return Err("角色生成器忙碌或结构不匹配，未生成敌人".into());
     }
     let mut next_run = run.clone();
@@ -6932,6 +6951,7 @@ fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirit
     });
     state.spawn_used = true;
     state.view.travelling = true;
+    if state.party.is_none() { super::spawn_guard::set_enemy_spawning(true); }
     report(state, format!("正在竞技场中心生成：{description}"));
     Ok(())
 }
@@ -7083,7 +7103,7 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
                 }
             }
         }
-        if map_ids.is_none() && foe.fight.handle().is_none() && foe.requested.is_none() && !spawning && !world.debug_chr_creator.spawn {
+        if map_ids.is_none() && foe.fight.handle().is_none() && foe.requested.is_none() && !spawning && !super::spawn_guard::busy_for_enemy(world) {
             if let Some(player) = world.main_player.as_ref() {
                 let Some(arena)=super::arenas::for_block(block) else {return (Outcome::LostEntity,None,bound);};
                 let local = arena.position(if dual {super::enemies::dual_placement(i)}else{super::enemies::placement(i,count)});
@@ -7108,7 +7128,7 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
                 unsafe {
                     let bytes = std::ptr::from_mut(init).cast::<u8>();
                     bytes.add(0x10).cast::<F32Vector4>().write(F32Vector4(0.0,yaw,0.0,0.0));
-                    bytes.add(0xc8).write(0);
+                    bytes.add(0xc8).write(u8::from(foe.spec.model == 0));
                 }
                 world.debug_chr_creator.last_created_chr = None;
                 super::spawn_guard::spawn(world,&ChrDebugSpawnRequest {
@@ -7512,7 +7532,7 @@ fn tick_chariot(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Result
         // 召唤师「群灵」：撑满时间时召唤物还活着，补回这次用掉的骨灰
         if let Some(plan)=keep_summoned_ash(world,&next) {state.ash_refunds=plan;state.ash_guard=Some(Instant::now());}
         state.view.run=Some(next);
-        if unlocked_spear.is_some() {report(state,"已通关 2 次问号房试炼！获得结局信物「暗漂圣矛片」→ 暗漂骑士·弗尔戈");}
+        if unlocked_spear.is_some() {report(state,"已通关 2 次问号房试炼！获得结局信物「光骑圣矛片」→ 黑夜光骑士·弗格尔");}
         super::log("Chariot survival complete; personal legendary chest unlocked");
     }
     set_flag(45007881,false)?;
@@ -7630,7 +7650,7 @@ fn tick_stormveil(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->
     state.view.run=Some(next);
     super::native_talk::set_flag(route.flag,false)?;
     state.stormveil=None;state.view.room=None;state.view.busy=false;
-    report(state,if unlocked_spear.is_some() {"挑战完成！已通关 2 次问号房试炼，获得结局信物「暗漂圣矛片」→ 暗漂骑士·弗尔戈。"} else {"挑战完成，请确认本次获得的护符赐福。"});Ok(())
+    report(state,if unlocked_spear.is_some() {"挑战完成！已通关 2 次问号房试炼，获得结局信物「光骑圣矛片」→ 黑夜光骑士·弗格尔。"} else {"挑战完成，请确认本次获得的护符赐福。"});Ok(())
 }
 
 /// 骨灰返还发出后最多等这么久确认（正常 0.5 秒内就到）
@@ -7708,7 +7728,7 @@ fn tick_descent(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Result
         let unlocked_spear=next.record_trial_clear();
         record_checked(&next)?;state.view.run=Some(next);
         set_flag(35007991,false)?;
-        if unlocked_spear.is_some() {report(state,"已通关 2 次问号房试炼！获得结局信物「暗漂圣矛片」→ 暗漂骑士·弗尔戈");}
+        if unlocked_spear.is_some() {report(state,"已通关 2 次问号房试炼！获得结局信物「光骑圣矛片」→ 黑夜光骑士·弗格尔");}
     }
     let complete=state.view.run.as_ref().unwrap().regional_event.opened!=0;
     set_flag(35007992,complete)?;
@@ -7749,19 +7769,23 @@ fn recover_entry(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->R
 }
 
 fn scene_players_ready(state:&Runtime,world:&WorldChrMan,arena:super::arenas::Arena)->bool {
-    let ready=|p:&eldenring::cs::PlayerIns|i32::from(p.current_block_id)==arena.block
+    let ready=|p:&eldenring::cs::PlayerIns,is_local:bool|i32::from(p.current_block_id)==arena.block
         &&(p.block_position.x-arena.center[0]).hypot(p.block_position.z-arena.center[2])<80.0
         &&(p.block_position.y-arena.center[1]).abs()<15.0
         &&p.chr_ins.modules.data.hp>0&&!p.chr_ins.chr_flags1c5.death_flag()
-        &&p.chr_ins.modules.physics.standing_on_solid_ground&&!p.chr_ins.modules.physics.is_falling;
+        &&if is_local && super::possess::active() {
+            super::possess::vessel_grounded()
+        } else {
+            p.chr_ins.modules.physics.standing_on_solid_ground&&!p.chr_ins.modules.physics.is_falling
+        };
     let Some(local)=world.main_player.as_ref() else{return false;};
-    if !ready(local){return false;}
+    if !ready(local,true){return false;}
     let Some(link)=state.party.as_ref() else {
         return unsafe {eldenring::cs::CSSessionManager::instance()}.is_ok_and(|s|s.players.len()<=1);
     };
     let Some(roster)=link.roster() else{return false;};
     link.stopped.is_none()&&!link.defeated&&roster.members.iter().all(|id|*id==roster.local
-        ||world.player_chr_set.characters().any(|p|p.player_session_holder.player_network_session.remote_identity==*id&&ready(p)))
+        ||world.player_chr_set.characters().any(|p|p.player_session_holder.player_network_session.remote_identity==*id&&ready(p,false)))
 }
 fn request_travel(
     state: &mut Runtime,
@@ -7806,10 +7830,15 @@ fn request_travel_with(
     }
     let player = world.main_player.as_ref().ok_or("角色未就绪")?;
     let phys = &player.chr_ins.modules.physics;
-    let grounded = departure_grounded(phys.standing_on_solid_ground, phys.touching_solid_ground, phys.is_touching_ground, phys.is_falling, allow_dynamic_fallback);
+    let grounded = if super::possess::active() {
+        super::possess::vessel_grounded()
+    } else {
+        departure_grounded(phys.standing_on_solid_ground, phys.touching_solid_ground, phys.is_touching_ground, phys.is_falling, allow_dynamic_fallback)
+    };
+    let blocked_inv = !super::possess::active() && player.chr_ins.chr_flags1c5.is_invincible();
     if game.warp_requested
         || !grounded
-        || player.chr_ins.chr_flags1c5.is_invincible()
+        || blocked_inv
     {
         return Err("请等待角色站稳并退出原版菜单后再出发。".into());
     }

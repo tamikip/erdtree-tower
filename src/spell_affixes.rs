@@ -2,7 +2,7 @@ use std::{collections::HashMap,sync::LazyLock};
 use crate::{Run,rewards::{Item,ItemKind}};
 
 pub struct Variant {pub item:Item,pub base:u32,pub tier:u8,pub kind:u8}
-pub static VARIANTS:LazyLock<Vec<Variant>>=LazyLock::new(||include_str!("../scene-assets/spell-affix-catalog.txt").lines().map(|line|{
+pub static VARIANTS:LazyLock<Vec<Variant>>=LazyLock::new(||crate::assets::scene_text("spell-affix-catalog.txt",include_str!("../scene-assets/spell-affix-catalog.txt")).lines().filter(|l|!l.trim().is_empty()).map(|line|{
     let p:Vec<_>=line.split('|').collect();
     Variant{item:Item{id:0x40000000|p[1].parse::<u32>().unwrap(),name:p[4],kind:match p[0]{"sorcery"=>ItemKind::Sorcery,"incantation"=>ItemKind::Incantation,_=>panic!("Invalid spell category")}},
         base:0x40000000|p[2].parse::<u32>().unwrap(),tier:p[3].parse().unwrap(),kind:p[5].parse().unwrap()}

@@ -29,7 +29,7 @@ foreach(var lang in languages){
  if(!string.IsNullOrWhiteSpace(row.Text))msg[(lang,f.ID,row.ID)]=row.Text;
  }
 }
-int Dlc(int f)=>f switch{11=>310,21=>311,25=>312,12=>313,22=>314,26=>315,13=>316,23=>317,27=>318,10=>319,20=>320,24=>321,35=>322,36=>323,37=>324,42=>331,43=>332,_=>-1};
+int Dlc(int f)=>f switch{11=>310,21=>311,25=>312,12=>313,22=>314,26=>315,13=>316,23=>317,27=>318,10=>319,20=>320,24=>321,35=>322,36=>323,37=>324,42=>331,43=>332,44=>333,_=>-1};
 var chinese=new Dictionary<(int,int),string>();
 string Text(int f,int id,string lang="zhocn") {
  if(lang=="zhocn" && chinese.TryGetValue((f,id),out var translated))return translated;
@@ -91,6 +91,14 @@ foreach(var name in tables.OrderBy(n=>n=="Magic"?0:1)){
  foreach(string k in name=="Magic"?new[]{"requirementFaith","requirementIntellect","requirementLuck"}:new[]{"properStrength","properAgility","properMagic","properFaith","properLuck"})
  row[k].Value=(byte)0;
  }
+ if(name=="EquipParamWeapon"){
+  int thr=Get(row,"throwAtkRate");
+  if(thr>=100)row["throwAtkRate"].Value=(short)Math.Clamp(thr-100,0,45);
+  foreach(string mk in new[]{"spEffectMsgId0","spEffectMsgId1","spEffectMsgId2"}){
+   int mid=Get(row,mk);
+   if(mid>0)Mark(44,mid);
+  }
+ }
  if(name=="SpEffectParam" && pack=="erte")foreach(var c in row.Cells)
  if(c.Value is int link && link is 50000500 or 50000501 && (c.Def.InternalName.Contains("Effect",StringComparison.OrdinalIgnoreCase)||c.Def.InternalName.Contains("spEff",StringComparison.OrdinalIgnoreCase)))c.Value=link+6000000;
  if(name=="EquipParamWeapon" || name=="EquipParamProtector")parts.Add(Get(row,"equipModelId"));
@@ -104,6 +112,7 @@ foreach(var name in tables.OrderBy(n=>n=="Magic"?0:1)){
  "SwordArtsParam"=>(42,"art",0),
  _=>(0,"",0)};
  if(f==0)continue;
+ if(f==11 && Get(row,"wepType")==0)continue;
  var title=Text(f,id);
  if(title.Length==0 || System.Text.RegularExpressions.Regex.IsMatch(title,@"(?i)dummy|test|error|^\?|^%|^<|^-$|^unarmed|测试|占位"))continue;
  int info=f==35?36:f==42?43:f+10,desc=f==35?37:f+14;
@@ -147,7 +156,9 @@ foreach(var lang in languages){
  string path=dst+"/msg/"+lang+"/item_dlc02.msgbnd.dcx";var b=BND4.Read(path);
  foreach(var f in b.Files.Where(f=>fmgs.ContainsKey(f.ID))){
  var fm=FMG.Read(f.Bytes);
+ var existingIds=f.ID==44?fm.Entries.Where(r=>!string.IsNullOrWhiteSpace(r.Text)).Select(r=>r.ID).ToHashSet():null;
  foreach(int id in fmgs[f.ID]){
+ if(existingIds!=null && existingIds.Contains(id))continue;
  var text=Text(f.ID,id,lang);
  if(text.Length==0)continue;
  fm.Entries.RemoveAll(r=>r.ID==id);fm.Entries.Add(new FMG.Entry(id,text.Replace("\\n","\n")));

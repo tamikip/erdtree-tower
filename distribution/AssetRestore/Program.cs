@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime;
 using System.Runtime.Serialization.Json;
 using System.Text;
 
@@ -13,6 +14,14 @@ namespace Tower.Assets
         const string MenuCommonPath = "menu/hi/01_common.tpf.dcx";
         const string EnglishMenuPath = "locales/en-US/menu/hi/01_common.tpf.dcx";
         static readonly string[] Targets = { MenuCommonPath, "sfx/sfxbnd_commoneffects.ffxbnd.dcx" };
+
+        /// <summary>主动回收并压缩大对象堆（LOH），避免连续重建数百 MB 容器时峰值提交内存暴涨触发 RADAR_PRE_LEAK_64。</summary>
+        internal static void CompactLoh()
+        {
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            GC.WaitForPendingFinalizers();
+        }
 
         static int Main(string[] args)
         {
@@ -199,15 +208,17 @@ namespace Tower.Assets
                         result = null;
                         staged.Add(Tuple.Create(temporary, target, file, resultHash));
 
-                        if (file.Path == MenuCommonPath && IconRestore.FindPending(package, manifest, validation, NoLinks, state, reportProgress: false).Count > 0)
+                        if (file.Path == MenuCommonPath && index == pending.Count - 1 &&
+                            IconRestore.FindPending(package, manifest, validation, NoLinks, state, reportProgress: false).Count > 0)
                             preloadedAtlas = decoded;
                         else
                             decoded = null;
 
                         Progress.Report("building", staged.Count, pending.Count, "正在生成本地资源", Progress.Name(file.Path) + " · 已完成");
-                        if (!keepSourceForNext && preloadedAtlas == null) GC.Collect();
+                        CompactLoh();
                     }
                     cachedSource = null;
+                    CompactLoh();
                     // 全部文件通过解码内容哈希校验后，再原子替换目标文件并落盘状态缓存
                     foreach (var item in staged)
                     {
@@ -218,6 +229,8 @@ namespace Tower.Assets
                     state.Save(NoLinks);
                     Console.WriteLine("本地资源生成完成，校验通过。");
                     IconRestore.Restore(package, game, manifest, validation, NoLinks, state, preloadedAtlas);
+                    preloadedAtlas = null;
+                    CompactLoh();
                 }
                 finally { menuDictionary?.Dispose(); foreach (var item in staged) if (File.Exists(item.Item1)) File.Delete(item.Item1); }
             }

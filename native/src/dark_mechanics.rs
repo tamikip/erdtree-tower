@@ -24,12 +24,12 @@ use std::time::{Duration, Instant};
 use eldenring::cs::{
     BehaviorParam_PC, Bullet, CSBulletManager, ChrAsmArmStyle, ChrAsmHand, ChrIns, ChrInsExt,
     EquipParamAccessory, EquipParamGoods, EquipParamProtector, EquipParamWeapon, FieldInsHandle,
-    ItemCategory, Magic, NpcParam, PlayerGameData, PlayerIns, ResistCorrectParam,
+    ItemCategory, Magic, NpcParam, NpcThinkParam, PlayerGameData, PlayerIns, ResistCorrectParam,
     SoloParam, SoloParamRepository, SpEffectParam, WorldChrMan, WorldChrManDbg,
     WorldChrManDbgFlags,
 };
 use eldenring::fd4::FD4TaskData;
-use eldenring::param::{RESIST_CORRECT_PARAM_ST, SP_EFFECT_PARAM_ST};
+use eldenring::param::{MAGIC_PARAM_ST, RESIST_CORRECT_PARAM_ST, SP_EFFECT_PARAM_ST};
 use erdtree_tower::armor_prefix::ArmorPrefix;
 use erdtree_tower::embers::{self, Ember};
 use erdtree_tower::weapon_rolls::{
@@ -989,6 +989,8 @@ fn active_weapon_trait_tier(player: &PlayerIns, kind: u8) -> Option<u8> {
 }
 
 static VANILLA_SCALING_PATCHED: AtomicBool = AtomicBool::new(false);
+static EXPANSION_CRIT_PATCHED: AtomicBool = AtomicBool::new(false);
+static RUNTIME_PARAM_FIXES_PATCHED: AtomicBool = AtomicBool::new(false);
 static NEUTRAL_ARMOR_PATCHED: AtomicBool = AtomicBool::new(false);
 
 /// 启动后一次性去掉高级词条防具的「防具类型」：减伤除以类型倍率（只剩原版 × 品质成长），重量除以类型的重量倍率
@@ -1022,9 +1024,360 @@ pub fn ensure_neutral_armor() {
     crate::log(format!("DARKMOD armor types removed: {updated} EquipParamProtector rows back to vanilla x quality"));
 }
 
-/// 启动后一次性将所有 affix-v2 词条武器的属性补正还原为对应原版武器比例（保留品质档位补正加成与随机元素伤害）
+fn read_magic_refs(row: &MAGIC_PARAM_ST) -> [(u8, i32); 10] {
+    [
+        (row.ref_category1(), row.ref_id1()),
+        (row.ref_category2(), row.ref_id2()),
+        (row.ref_category3(), row.ref_id3()),
+        (row.ref_category4(), row.ref_id4()),
+        (row.ref_category5(), row.ref_id5()),
+        (row.ref_category6(), row.ref_id6()),
+        (row.ref_category7(), row.ref_id7()),
+        (row.ref_category8(), row.ref_id8()),
+        (row.ref_category9(), row.ref_id9()),
+        (row.ref_category10(), row.ref_id10()),
+    ]
+}
+
+fn write_magic_refs(row: &mut MAGIC_PARAM_ST, slots: &[(u8, i32); 10]) {
+    row.set_ref_category1(slots[0].0);
+    row.set_ref_id1(slots[0].1);
+    row.set_ref_category2(slots[1].0);
+    row.set_ref_id2(slots[1].1);
+    row.set_ref_category3(slots[2].0);
+    row.set_ref_id3(slots[2].1);
+    row.set_ref_category4(slots[3].0);
+    row.set_ref_id4(slots[3].1);
+    row.set_ref_category5(slots[4].0);
+    row.set_ref_id5(slots[4].1);
+    row.set_ref_category6(slots[5].0);
+    row.set_ref_id6(slots[5].1);
+    row.set_ref_category7(slots[6].0);
+    row.set_ref_id7(slots[6].1);
+    row.set_ref_category8(slots[7].0);
+    row.set_ref_id8(slots[7].1);
+    row.set_ref_category9(slots[8].0);
+    row.set_ref_id9(slots[8].1);
+    row.set_ref_category10(slots[9].0);
+    row.set_ref_id10(slots[9].1);
+}
+
+/// 拓展包重映射动作（a409/a415/a417/a424/a436/a442/a445）的空槽位补齐：
+/// 避免左手施法（a409/a445）、首段起手（a415）或蓄力施法（a417/a424/a436/a442）触发空槽位挥空。
+fn fill_fallback_motion_slots(ref_type: u8, slots: &mut [(u8, i32); 10]) -> bool {
+    let orig = *slots;
+    if slots[0].1 <= 0 {
+        return false;
+    }
+    let s1 = slots[0];
+    let s2 = if slots[1].1 > 0 { slots[1] } else { s1 };
+    match ref_type {
+        9 => {
+            // 卡利亚大剑 a409：左手（45110/45120/45130）触发 r4/r3/r4，骑乘（145010..145030）触发 r5/r6/r5
+            for (idx, fill) in [(1, s1), (2, s1), (3, s1), (4, s1), (5, s2)] {
+                if slots[idx].1 <= 0 {
+                    slots[idx] = fill;
+                }
+            }
+        }
+        15 => {
+            // 陨石 a415：首段（45010）触发 r4/r6，持续引导（45012）触发 r1/r2/r3
+            if slots[3].1 <= 0 {
+                slots[3] = s2;
+            }
+        }
+        17 | 36 => {
+            // 投火 a417 / 雷枪 a436：不蓄力（45011）触发 r1，蓄力（45010）触发 r2
+            if slots[1].1 <= 0 {
+                slots[1] = s1;
+            }
+        }
+        24 => {
+            // 火焰啊，倾注吧 a424：不蓄力（45011）触发 r1/r2/r3/r7，蓄力（45010）触发 r4/r5/r6/r8
+            if slots[3].1 <= 0 {
+                slots[3] = s1;
+            }
+            if slots[1].1 > 0 && slots[4].1 <= 0 {
+                slots[4] = slots[1];
+            }
+            if slots[2].1 > 0 && slots[5].1 <= 0 {
+                slots[5] = slots[2];
+            }
+        }
+        42 => {
+            // 古龙雷击 a442：不蓄力（45011）触发 r1/r2/r5，蓄力（45010）触发 r3/r4/r6
+            if slots[2].1 <= 0 {
+                slots[2] = s1;
+            }
+            if slots[1].1 > 0 && slots[3].1 <= 0 {
+                slots[3] = slots[1];
+            }
+        }
+        45 => {
+            // 兰斯桑克斯的薙刀 a445：右手（45010）触发 r1/r2，左手（45110）触发 r1/r3
+            if slots[1].1 > 0 && slots[2].1 <= 0 {
+                slots[2] = slots[1];
+            }
+        }
+        _ => {}
+    }
+    *slots != orig
+}
+
+/// 拓展包中由 `Pools/Motions.cs` 重映射为原版动作的全部 66 个主包自定义动作法术基准 ID
+const REMAPPED_EXPANSION_SPELL_BASES: &[u32] = &[
+    4702, 4703, 4704, 4705, 4821, 4822, 5041, 6002, 6004, 6031, 6217, 6241, 6311, 6322, 6324,
+    6712, 6713, 6714, 6717, 6718, 6802, 6803, 6804, 6805, 6901, 6902, 6904, 6905, 6906, 6907,
+    6911, 6942, 6951, 7061, 7201, 7202, 7333, 7334, 7522, 7532, 7535, 7542, 7601, 7602, 7604,
+    2006505, 2006801, 2007002, 2007003, 2007303, 2007500, 2007501, 2007502, 2007505, 2007721,
+    2007724, 2007725, 2007731, 2007732, 2007733, 2007734, 2007735, 2007741, 2007751, 2007805,
+    2007811,
+];
+
+/// 修复主包与拓展包中已核实失效/半失效的新法术与祷告（返回是否修改、以及需要附加到弹体的施法者自身增益）
+fn repair_broken_magic_slots(
+    base_id: u32,
+    ref_type: &mut u8,
+    slots: &mut [(u8, i32); 10],
+    in_expansion: bool,
+) -> (bool, Option<(u32, i32)>) {
+    let orig_rt = *ref_type;
+    let orig_slots = *slots;
+    let mut shooter_sp: Option<(u32, i32)> = None;
+
+    match base_id {
+        // 涌动大泡沫（a548：45010 触发 r2，45011 触发 r1；主伤害在 r1）
+        7701 => {
+            if slots[0].1 > 0 && slots[1] != slots[0] {
+                slots[1] = slots[0];
+            }
+        }
+        // 扇形泡珠（a548：主伤害在 r2）
+        7700 => {
+            if slots[1].1 > 0 && slots[0] != slots[1] {
+                slots[0] = slots[1];
+            }
+        }
+        // 岩石百夫长（a413 只触发 r1，真实弹体在 r2）
+        // 神圣螺旋碎片（a427 只触发 r1，真实弹体在 r2/r3）
+        // 核心侍从（a530 只触发 r1，真实弹体在 r2/r3）
+        4713 | 2007723 | 2006761 => {
+            if slots[0].1 <= 0 && slots[1].1 > 0 {
+                slots[0] = slots[1];
+            }
+        }
+        // 塔祭司大螺旋（a429：45011 触发 r1，45010 触发 r2；真实弹体在 r4/r5）
+        2007722 => {
+            if slots[0].1 <= 0 && slots[3].1 > 0 {
+                slots[0] = slots[3];
+            }
+            if slots[1].1 <= 0 && slots[4].1 > 0 {
+                slots[1] = slots[4];
+            }
+        }
+        // 喷毒（a474 触发 r1..r6，真实毒弹体在 r7）
+        7204 => {
+            if slots[0].1 <= 0 && slots[6].1 > 0 {
+                slots[0] = slots[6];
+            }
+        }
+        // 癫火投掷（a489：45011 触发 r1，45010 触发 r2；真实弹体在 r3/r5）
+        7331 => {
+            if slots[0].1 <= 0 && slots[2].1 > 0 {
+                slots[0] = slots[2];
+            }
+            if slots[1].1 <= 0 && slots[4].1 > 0 {
+                slots[1] = slots[4];
+            }
+        }
+        // 熔炉巨人涡流（a547：45010 蓄力触发 r2/r3，45011 不蓄力触发 r1 为空）
+        6032 => {
+            if slots[0].1 <= 0 && slots[2].1 > 0 {
+                slots[0] = slots[2];
+            }
+        }
+        // 缚影者的凶兆（a487 触发 r1/r2 为纯特效空弹体，真实影域效果在 r3=10753410）
+        7534 => {
+            if slots[2].1 > 0 && slots[1] != slots[2] {
+                slots[1] = slots[2];
+            }
+        }
+        // 大琉璃之躯（a433 只触发 r1 纯特效弹体，90s 防护增益在 r3）
+        6444 => {
+            if slots[2].0 == 2 && slots[2].1 > 0 && slots[0].0 != 2 {
+                slots[0] = slots[2];
+            }
+        }
+        // 猎龙誓言（a460 只触发 r1 空白弹体；切到全包通用的双槽位增益动作 a487，同时触发 r2/r3 双 60s 增益）
+        7064 => {
+            if slots[1].0 == 2 && slots[1].1 > 0 && slots[2].0 == 2 && slots[2].1 > 0 {
+                *ref_type = 87;
+                slots[0] = slots[1];
+                slots[1] = slots[2];
+            }
+        }
+        // 刺客黑幕（a544 未触发 r3/r4；切到双槽位增益动作 a487，同时触发 20s 隐身与视觉增益）
+        6511 => {
+            if slots[2].0 == 2 && slots[2].1 > 0 && slots[3].0 == 2 && slots[3].1 > 0 {
+                *ref_type = 87;
+                slots[0] = slots[2];
+                slots[1] = slots[3];
+            }
+        }
+        // 熔炉百相之树（a491 只触发 r1；把攻击弹体 r3 移到 r1，并通过 spEffectIDForShooter 同步赋予 r2 的 80s 强韧减伤）
+        7521 => {
+            if slots[2].0 == 1 && slots[2].1 > 0 {
+                if slots[0].1 <= 0 {
+                    slots[0] = slots[2];
+                }
+                if slots[1].0 == 2 && slots[1].1 > 0 {
+                    shooter_sp = Some((slots[2].1 as u32, slots[1].1));
+                }
+            }
+        }
+        // 坚毅灵障（a544 只触发纯特效 r1；把主弹体 r5 移到 r1，并通过 spEffectIDForShooter 同步赋予 r3 的 80s 周期护盾）
+        7543 => {
+            if slots[4].0 == 1 && slots[4].1 > 0 {
+                slots[0] = slots[4];
+                if slots[2].0 == 2 && slots[2].1 > 0 {
+                    shooter_sp = Some((slots[4].1 as u32, slots[2].1));
+                }
+            }
+        }
+        // 梅蒂尔的类星体（a598 直接行为 7501..7594 缺失、r1..r3 为空弹体；保留 r1 球体特效，r2/r3 及 a415 的 r4 绑定有效魔力光束弹体 10470201）
+        4702 => {
+            slots[1] = (1, 10_470_201);
+            slots[2] = (1, 10_470_201);
+            if *ref_type == 15 {
+                slots[3] = (1, 10_470_201);
+            }
+        }
+        // 凶誓虹膜（拓展包重映射到 a417 后，不蓄力 45011 仅触发纯特效 r1，同步为伤害弹体 r2）
+        6324 => {
+            if *ref_type == 17 && slots[1].1 > 0 {
+                slots[0] = slots[1];
+            }
+        }
+        // 重力位移（拓展包重映射到 a402 后，蓄力 45010 触发空弹体 r2=10470202，同步为主弹体 r1）
+        4705 => {
+            if *ref_type == 2 && slots[0].1 > 0 {
+                slots[1] = slots[0];
+            }
+        }
+        // 亵渎殿堂（拓展包重映射到 a424 后，蓄力 45010 触发纯特效 r4/r5，同步为主伤害弹体 r1/r2）
+        7604 => {
+            if *ref_type == 24 && slots[0].1 > 0 {
+                slots[3] = slots[0];
+                if slots[1].1 > 0 {
+                    slots[4] = slots[1];
+                }
+            }
+        }
+        // 以下 5 个法术在主包依赖修改版 a436/a487/a489/a544 的 r6..r10 槽位；拓展包使用原版 TAE，需对齐到 r1/r2
+        6711 if in_expansion => {
+            if slots[0].1 <= 0 && slots[8].1 > 0 {
+                slots[0] = slots[8];
+            }
+            if slots[1].1 <= 0 && slots[9].1 > 0 {
+                slots[1] = slots[9];
+            }
+        }
+        7540 if in_expansion => {
+            if slots[0].1 <= 0 && slots[6].1 > 0 {
+                slots[0] = slots[6];
+            }
+            if slots[1].1 <= 0 && slots[5].1 > 0 {
+                slots[1] = slots[5];
+            }
+        }
+        6922 if in_expansion => {
+            if slots[0].1 <= 0 && slots[5].1 > 0 {
+                slots[0] = slots[5];
+            }
+            if slots[6].1 > 0 {
+                *ref_type = 87;
+                slots[1] = slots[6];
+            }
+        }
+        2007504 | 2006760 if in_expansion => {
+            if slots[0].1 <= 0 && slots[5].1 > 0 {
+                slots[0] = slots[5];
+            }
+            if slots[1].1 <= 0 && slots[6].1 > 0 {
+                slots[1] = slots[6];
+            }
+        }
+        _ => {}
+    }
+
+    if in_expansion && REMAPPED_EXPANSION_SPELL_BASES.contains(&base_id) {
+        fill_fallback_motion_slots(*ref_type, slots);
+    }
+
+    (*ref_type != orig_rt || *slots != orig_slots, shooter_sp)
+}
+
+/// 与 `extensions/pools/Motions.cs` 保持一致的施法槽位重排：
+/// 在保留词条变体自身强化后的 8000xxxx 弹体/攻击 ID 的前提下，按目标原版动作对齐 refId1..10。
+fn align_remapped_magic_refs(ref_type: u8, slots: &mut [(u8, i32); 10]) -> bool {
+    let orig = *slots;
+    let mut active: Vec<(u8, i32)> = slots.iter().copied().filter(|&(_, id)| id > 0).collect();
+    if !active.is_empty() {
+        let mut need_repack = slots[0].1 <= 0;
+        if ref_type == 45
+            && active.iter().any(|&(c, _)| c == 1)
+            && active.iter().any(|&(c, _)| c == 0)
+        {
+            let mut ordered = Vec::with_capacity(active.len());
+            if let Some(first_bullet) = active.iter().position(|&(c, _)| c == 1) {
+                ordered.push(active[first_bullet]);
+                ordered.extend(active.iter().copied().filter(|&(c, _)| c == 0));
+                ordered.extend(
+                    active
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, &(c, _))| c == 1 && i != first_bullet)
+                        .map(|(_, v)| *v),
+                );
+                ordered.extend(active.iter().copied().filter(|&(c, _)| c != 0 && c != 1));
+                active = ordered;
+                need_repack = true;
+            }
+        } else if ref_type == 29
+            && let (Some(b1_idx), Some(sp_idx)) = (
+                active.iter().position(|&(c, _)| c == 1),
+                active.iter().position(|&(c, _)| c == 2),
+            )
+        {
+            let mut ordered = Vec::with_capacity(active.len() + 1);
+            ordered.push(active[b1_idx]);
+            ordered.push(active[b1_idx]);
+            ordered.push(active[sp_idx]);
+            for (i, &entry) in active.iter().enumerate() {
+                if i != b1_idx && i != sp_idx {
+                    ordered.push(entry);
+                }
+            }
+            active = ordered;
+            need_repack = true;
+        }
+        if need_repack {
+            for (i, slot) in slots.iter_mut().enumerate() {
+                *slot = active.get(i).copied().unwrap_or((0, -1));
+            }
+        }
+    }
+    fill_fallback_motion_slots(ref_type, slots);
+    *slots != orig
+}
+
+/// 启动后一次性将所有 affix-v2 词条武器的属性补正还原为对应原版武器比例（保留品质档位补正加成与随机元素伤害），
+/// 同时修正拓展包武器异常偏高的致命一击倍率（ERTE 武器原表 throwAtkRate 普遍在 100..143，叠加原版基础 100 后显示 200..243）
 pub fn ensure_vanilla_weapon_scaling() {
-    if VANILLA_SCALING_PATCHED.load(Ordering::Relaxed) {
+    let scaling_done = VANILLA_SCALING_PATCHED.load(Ordering::Relaxed);
+    let crit_done = EXPANSION_CRIT_PATCHED.load(Ordering::Relaxed);
+    let param_fixes_done = RUNTIME_PARAM_FIXES_PATCHED.load(Ordering::Relaxed);
+    if scaling_done && crit_done && param_fixes_done {
         return;
     }
     let Ok(repo) = (unsafe { SoloParamRepository::instance_mut() }) else {
@@ -1032,6 +1385,109 @@ pub fn ensure_vanilla_weapon_scaling() {
     };
 
     if repo.solo_param_holders[EquipParamWeapon::INDEX as usize].get_res_cap(0).is_none() {
+        return;
+    }
+    if !param_fixes_done
+        && repo.solo_param_holders[NpcThinkParam::INDEX as usize].get_res_cap(0).is_some()
+        && repo.solo_param_holders[Magic::INDEX as usize].get_res_cap(0).is_some()
+        && repo.solo_param_holders[Bullet::INDEX as usize].get_res_cap(0).is_some()
+    {
+        // 1. 褪色者精英/Boss（血指老翁、巴格莱姆、维克、孤牢骑士、红熊）原版 NpcThinkParam 使用地图专属入侵逻辑 31000，
+        //    在爬塔竞技场不会激活 AI，统一切换为通用战斗逻辑 10000。
+        let mut think_fixed = 0usize;
+        for foe in super::tarnished_foes::TARNISHED {
+            if let Some(row) = repo.get_mut::<NpcThinkParam>(foe.think)
+                && row.logic_id() == 31_000
+            {
+                row.set_logic_id(10_000);
+                think_fixed += 1;
+            }
+        }
+        // 检测当前是否运行在拓展包（主包卢恩大剑 6713 使用自定义动作 a565，拓展包均重映射为 a409）
+        let in_expansion = repo.get::<Magic>(6713).is_some_and(|r| r.ref_type() != 165);
+
+        // 2. 拓展包法术词条施法动作同步：
+        //    拓展包构建阶段（Pools/Motions.cs）把 66 个主包自定义动作法术的基准行重映射到原版动作，
+        //    旧版构建未同步到 spell-affix-catalog.txt 的 1128 个词条变体，导致施法后上半身 HKS 卡死、无法正常普攻。
+        //    运行时先将所有词条变体对齐到基准行 refType 并重排各自 refId 槽位（保留词条强化的 8000xxxx ID）。
+        let mut affix_motion_fixed = 0usize;
+        for v in erdtree_tower::spell_affixes::VARIANTS.iter() {
+            let base_id = v.base & 0x0fff_ffff;
+            let affix_id = v.item.id & 0x0fff_ffff;
+            let Some(base_rt) = repo.get::<Magic>(base_id).map(|r| r.ref_type()) else {
+                continue;
+            };
+            let Some(row) = repo.get_mut::<Magic>(affix_id) else {
+                continue;
+            };
+            if row.ref_type() != base_rt {
+                row.set_ref_type(base_rt);
+                let mut slots = read_magic_refs(row);
+                if align_remapped_magic_refs(base_rt, &mut slots) {
+                    write_magic_refs(row, &slots);
+                }
+                affix_motion_fixed += 1;
+            }
+        }
+
+        // 3. 统一修复主包 + 拓展包已核实失效/半失效的新法术与祷告（含全部词条变体）：
+        //    包括涌动大泡沫/扇形泡珠、12 个槽位错位/增益空转法术、梅蒂尔的类星体、熔炉巨人涡流、
+        //    亚历山大的意志子爆炸缺攻击行，以及拓展包下 5 个漏重排法术与 13 个蓄力/左手挥空法术。
+        let mut magic_fixed = 0usize;
+        let mut shooter_sp_patches: Vec<(u32, i32)> = Vec::new();
+        for (id, row) in repo.rows_mut::<Magic>() {
+            let base_id = erdtree_tower::spell_affixes::base(0x4000_0000 | id) & 0x0fff_ffff;
+            let mut rt = row.ref_type();
+            let mut slots = read_magic_refs(row);
+            let (changed, sp_patch) =
+                repair_broken_magic_slots(base_id, &mut rt, &mut slots, in_expansion);
+            if changed {
+                row.set_ref_type(rt);
+                write_magic_refs(row, &slots);
+                magic_fixed += 1;
+            }
+            if let Some(patch) = sp_patch {
+                shooter_sp_patches.push(patch);
+            }
+        }
+        let mut bullet_fixed = 0usize;
+        for (_, row) in repo.rows_mut::<Bullet>() {
+            // 亚历山大的意志（4821）：周期子爆炸弹体 4490183 引用了不存在的 AtkParam_Pc 4490183，改为指向主爆炸攻击行 48221
+            if row.atk_id_bullet() == 4_490_183 {
+                row.set_atk_id_bullet(48_221);
+                bullet_fixed += 1;
+            }
+        }
+        for (bid, sp_id) in shooter_sp_patches {
+            if let Some(bul) = repo.get_mut::<Bullet>(bid)
+                && bul.sp_effect_id_for_shooter() <= 0
+            {
+                bul.set_sp_effect_id_for_shooter(sp_id);
+                bullet_fixed += 1;
+            }
+        }
+        RUNTIME_PARAM_FIXES_PATCHED.store(true, Ordering::Relaxed);
+        crate::log(format!(
+            "RUNTIME_PARAM_FIXES applied: tarnished_think={think_fixed}, affix_motions={affix_motion_fixed}, magic_repairs={magic_fixed}, bullet_repairs={bullet_fixed}, expansion={in_expansion}"
+        ));
+    }
+    if !crit_done {
+        let mut crit_fixed = 0usize;
+        for (_, row) in repo.rows_mut::<EquipParamWeapon>() {
+            let rate = row.throw_atk_rate();
+            if rate >= 100 {
+                row.set_throw_atk_rate((rate - 100).clamp(0, 45));
+                crit_fixed += 1;
+            }
+        }
+        EXPANSION_CRIT_PATCHED.store(true, Ordering::Relaxed);
+        if crit_fixed > 0 {
+            crate::log(format!(
+                "EXPANSION_WEAPON_FIX throwAtkRate normalized: {crit_fixed} EquipParamWeapon rows"
+            ));
+        }
+    }
+    if scaling_done {
         return;
     }
     let mut vanilla: HashMap<u32, ([f32; 5], i32)> = HashMap::new();
@@ -1673,6 +2129,109 @@ mod tests {
         }
         assert!(!is_friendly_team(6));
         assert!(!is_friendly_team(26));
+    }
+
+    #[test]
+    fn remapped_magic_ref_alignment_preserves_affix_ids_and_fills_a409_left_hand() {
+        // 卢恩大剑强效词条（24516）重映射到 a409（refType=9）：保留 8000xxxx 攻击 ID 并补齐左手/骑乘槽位
+        let mut a409 = [
+            (0, 80003936),
+            (0, 80003937),
+            (0, 80003938),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+        ];
+        assert!(align_remapped_magic_refs(9, &mut a409));
+        assert_eq!(a409[0], (0, 80003936));
+        assert_eq!(a409[1], (0, 80003937));
+        assert_eq!(a409[2], (0, 80003938));
+        assert_eq!(a409[3], (0, 80003936));
+        assert_eq!(a409[4], (0, 80003936));
+        assert_eq!(a409[5], (0, 80003937));
+        assert!(!align_remapped_magic_refs(9, &mut a409));
+
+        // 兰斯桑克斯的薙刀动作（refType=45）：r1 弹体优先，后续近战攻击
+        let mut a445 = [
+            (0, 80001001),
+            (1, 80001002),
+            (0, 80001003),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+        ];
+        assert!(align_remapped_magic_refs(45, &mut a445));
+        assert_eq!(a445[0], (1, 80001002));
+        assert_eq!(a445[1], (0, 80001001));
+        assert_eq!(a445[2], (0, 80001003));
+
+        // 黄金愤怒动作（refType=29）：r1/r2 弹体 + r3 特效
+        let mut a429 = [
+            (2, 80002001),
+            (1, 80002002),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+            (0, -1),
+        ];
+        assert!(align_remapped_magic_refs(29, &mut a429));
+        assert_eq!(a429[0], (1, 80002002));
+        assert_eq!(a429[1], (1, 80002002));
+        assert_eq!(a429[2], (2, 80002001));
+
+        // 熔炉百相之树（7521）：r1 补主弹体 80013960，并通过 shooter_sp 挂载 80s 增益 1752100
+        let mut rt = 91u8;
+        let mut tree = [(0, -1); 10];
+        tree[1] = (2, 1752100);
+        tree[2] = (1, 80013960);
+        let (changed, sp) = repair_broken_magic_slots(7521, &mut rt, &mut tree, false);
+        assert!(changed);
+        assert_eq!(tree[0], (1, 80013960));
+        assert_eq!(sp, Some((80013960, 1752100)));
+
+        // 猎龙誓言（7064）：切换双槽位 a487，r1/r2 同时挂双 60s 增益
+        let mut rt = 60u8;
+        let mut vow = [(0, -1); 10];
+        vow[0] = (1, 10706401);
+        vow[1] = (2, 1706400);
+        vow[2] = (2, 1706401);
+        let (changed, _) = repair_broken_magic_slots(7064, &mut rt, &mut vow, false);
+        assert!(changed);
+        assert_eq!(rt, 87);
+        assert_eq!(vow[0], (2, 1706400));
+        assert_eq!(vow[1], (2, 1706401));
+
+        // 拓展包 a424 蓄力补齐（7535 无拘绽放）：r4/r5 补齐自 r1/r2
+        let mut rt = 24u8;
+        let mut bloom = [(0, -1); 10];
+        bloom[0] = (1, 10753500);
+        bloom[1] = (1, 10753505);
+        let (changed, _) = repair_broken_magic_slots(7535, &mut rt, &mut bloom, true);
+        assert!(changed);
+        assert_eq!(bloom[3], (1, 10753500));
+        assert_eq!(bloom[4], (1, 10753505));
+
+        // 拓展包缺失 TAE 槽位（6711 贯穿卢恩矛）：主包不动，拓展包 r9/r10 移到 r1/r2
+        let mut rt = 36u8;
+        let mut spear = [(0, -1); 10];
+        spear[8] = (1, 10671100);
+        spear[9] = (1, 10671150);
+        assert!(!repair_broken_magic_slots(6711, &mut rt, &mut spear, false).0);
+        assert!(repair_broken_magic_slots(6711, &mut rt, &mut spear, true).0);
+        assert_eq!(spear[0], (1, 10671100));
+        assert_eq!(spear[1], (1, 10671150));
     }
 
     #[test]

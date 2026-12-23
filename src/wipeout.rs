@@ -134,22 +134,26 @@ pub fn frame_of(shot:&Shot,body:&Body,fov:f32,aspect:f32)->[f32;4] {
     let [x,y,z]=screen(shot,body.middle(),fov,aspect);let (z,t)=(z.max(0.5),(fov*0.5).tan());
     [0.5+x*0.5,0.5-y*0.5,(body.height*0.5).max(0.9)/(2.0*z*t*aspect),body.height*0.34/(z*t)]
 }
-struct Plan {foe:bool,size:f32,x:f32,y:f32,other:f32,eye:f32,behind:bool}
-/// 四个机位：主体（角色 / 敌人）占屏高多少、摆在哪，另一个摆在哪，相机多高
+struct Plan {foe:bool,size:f32,x:f32,y:f32,other:f32,eye_ratio:f32,eye_min:f32,eye_max:f32,behind:bool}
+/// 四个机位：主体（角色 / 敌人）占屏高多少、摆在哪，另一个摆在哪，相机按主体身高比例放低做仰拍（避免俯拍出半屏地面）
 const PLANS:[Plan;4]=[
-    Plan{foe:false,size:0.58,x:-0.20,y:-0.12,other:0.30,eye:1.00,behind:true},
-    Plan{foe:true,size:0.86,x:0.46,y:-0.14,other:-0.42,eye:1.70,behind:true},
-    Plan{foe:false,size:0.50,x:-0.16,y:-0.18,other:0.16,eye:0.38,behind:true},
-    Plan{foe:false,size:0.21,x:-0.40,y:-0.08,other:0.34,eye:0.55,behind:false},
+    Plan{foe:false,size:0.56,x:-0.20,y:-0.20,other:0.30,eye_ratio:0.34,eye_min:0.48,eye_max:1.05,behind:true},
+    Plan{foe:true,size:0.78,x:0.42,y:-0.16,other:-0.40,eye_ratio:0.28,eye_min:0.52,eye_max:1.65,behind:false},
+    Plan{foe:false,size:0.52,x:-0.16,y:-0.22,other:0.18,eye_ratio:0.28,eye_min:0.46,eye_max:0.95,behind:true},
+    Plan{foe:false,size:0.28,x:-0.36,y:-0.24,other:0.34,eye_ratio:0.32,eye_min:0.50,eye_max:1.05,behind:true},
 ];
-/// 选机位：绕主体转一圈，挑“两个人都落在想要的位置、没被墙挡住、和上一个机位不重样”的角度。
+/// 选机位：绕主体转一圈，挑“两个人都落在想要的位置、没被墙挡住、不拍半屏地面、和上一个机位不重样”的角度。
 /// fov 是纵向视角（弧度）；clear(起点,终点) 返回这条线上有多长是通的（0–1）
 pub fn shots(player:&Body,foe:&Body,fov:f32,aspect:f32,clear:&mut dyn FnMut([f32;3],[f32;3])->f32)->[Shot;4] {
+    shots_with_floor(player,foe,fov,aspect,clear,&mut |_|None)
+}
+/// 带地形高度查询的选机位：floor(坐标) 返回该点正下方的地面 y，防止坡地/台阶把镜头埋进地面或俯拍半屏地面
+pub fn shots_with_floor(player:&Body,foe:&Body,fov:f32,aspect:f32,clear:&mut dyn FnMut([f32;3],[f32;3])->f32,floor:&mut dyn FnMut([f32;3])->Option<f32>)->[Shot;4] {
     let t=(fov*0.5).tan();let mut out=[Shot::default();4];let mut used:Vec<f32>=Vec::new();
     for (plan,slot) in PLANS.iter().zip(&mut out) {
         let (subject,other)=if plan.foe {(foe,player)}else{(player,foe)};
         let reach=(subject.height/(plan.size*2.0*t)).clamp(1.9,16.0);
-        let up=if plan.foe {(subject.height*0.62).max(plan.eye)}else{plan.eye};
+        let up=(subject.height*plan.eye_ratio).clamp(plan.eye_min,plan.eye_max);
         let mut best:Option<(f32,Shot,f32)>=None;
         for step in 0..48 {
             let angle=step as f32/48.0*TAU;let (sin,cos)=angle.sin_cos();
@@ -157,21 +161,35 @@ pub fn shots(player:&Body,foe:&Body,fov:f32,aspect:f32,clear:&mut dyn FnMut([f32
             let open=clear(subject.middle(),place(reach)).clamp(0.0,1.0);
             // 被墙挡住就往里收，但不贴到脸上
             let r=if open<1.0 {(reach*open*0.9).max(1.6)}else{reach};
-            let eye=place(r);
+            let mut eye=place(r);
+            let mut above=up;
+            let mut slope_cost=0.0;
+            if let Some(fy)=floor(eye).filter(|v|v.is_finite()) {
+                // 镜头离正下方地面至少 0.45 米，防止坡地穿地；同时避开比主体更高的上坡机位
+                let min_eye=fy+0.45;
+                if eye[1]<min_eye {eye[1]=min_eye;}
+                above=(eye[1]-fy).clamp(0.35,6.0);
+                if fy>subject.pos[1]+0.15 {slope_cost+=(fy-subject.pos[1]).min(4.0)*1.8;}
+            }
             let toward=(-sin).atan2(-cos);let yaw=toward-(plan.x*t*aspect).atan();
             let d=[other.pos[0]-eye[0],other.pos[2]-eye[2]];let across=d[0].atan2(d[1])-yaw;
             let depth=d[0].hypot(d[1])*across.cos();
             let x=if depth>0.4 {across.tan()/(t*aspect)}else{9.0};
-            let mut cost=(x-plan.other).abs().min(3.0)*2.0+(1.0-r/reach).max(0.0)*3.0;
+            let rise=subject.pos[1]+subject.height*0.5-eye[1];
+            // 尽量保证仰拍（减少地面占比），但在极陡地形下仍保住主体不被切出画面底部
+            let min_pitch=(0.14*t).atan().min(rise.atan2(r)+(0.36*t).atan());
+            let pitch=(rise.atan2(r)-(plan.y*t).atan()).clamp(min_pitch.max(-0.35),0.55);
+            let horizon=0.5+0.5*pitch.tan()/t;
+            let mut cost=(x-plan.other).abs().min(3.0)*2.0+(1.0-r/reach).max(0.0)*3.0+slope_cost;
             if x.abs()>0.92 {cost+=2.0;}
-            if plan.behind&&depth<r {cost+=0.35;}
+            if horizon<0.62 {cost+=(0.62-horizon)*6.0;}
+            if depth<(other.height*0.85).max(1.6) {cost+=3.5;}
+            if plan.behind&&depth<r {cost+=0.75;}
             if open>=1.0 {cost+=(1.0-clear(other.middle(),eye).clamp(0.0,1.0))*1.5;}
             for old in &used {cost+=1.1*((angle-old).cos()-0.6).max(0.0)/0.4;}
             if best.as_ref().is_none_or(|(c,..)|cost<*c) {
-                let rise=subject.pos[1]+subject.height*0.5-eye[1];
-                let pitch=(rise.atan2(r)-(plan.y*t).atan()).clamp(-0.9,0.9);
                 let forward=[yaw.sin()*pitch.cos(),pitch.sin(),yaw.cos()*pitch.cos()];
-                best=Some((cost,Shot{eye,forward,yaw,horizon:0.5+0.5*pitch.tan()/t,above:up},angle));
+                best=Some((cost,Shot{eye,forward,yaw,horizon,above},angle));
             }
         }
         let (_,shot,angle)=best.expect("至少有一个角度");
@@ -298,8 +316,28 @@ mod tests {
                     assert!(p[2]>1.0&&e[2]>0.5,"{i} {distance} {p:?} {e:?}");
                     assert!(p[0].abs()<0.95&&e[0].abs()<0.95,"{i} {distance} {p:?} {e:?}");
                     assert!(shot.eye[1]>5.3,"贴地 {i}");
+                    assert!(shot.horizon>=0.62,"地平线太高会拍半屏地面 {i} {distance} {height} horizon={}",shot.horizon);
                 }
             }
+        }
+    }
+    #[test]
+    fn cameras_avoid_ground_heavy_framing_across_boss_heights_and_slopes() {
+        let (fov,aspect)=(0.838,16.0/9.0);
+        let player=Body{pos:[0.0,1.65,0.0],height:1.5};
+        for foe_h in [1.5,2.2,3.0,6.0,14.0] {
+            let foe=Body{pos:[4.0,1.65,1.5],height:foe_h};
+            for (i,shot) in shots(&player,&foe,fov,aspect,&mut |_,_|1.0).iter().enumerate() {
+                assert!(shot.horizon>=0.64,"foe_h={foe_h} shot={i} horizon={}",shot.horizon);
+            }
+        }
+        // 斜坡地形：+z 方向抬高，镜头既不能穿进地面，也要避开上坡俯拍
+        let foe=Body{pos:[3.5,1.65,0.0],height:3.0};
+        let mut slope=|p:[f32;3]|Some(1.65+p[2]*0.25);
+        for (i,shot) in shots_with_floor(&player,&foe,fov,aspect,&mut |_,_|1.0,&mut slope).iter().enumerate() {
+            let fy=1.65+shot.eye[2]*0.25;
+            assert!(shot.eye[1]>=fy+0.44,"shot {i} clipped slope: eye={} floor={fy}",shot.eye[1]);
+            assert!(shot.horizon>=0.60,"shot {i} on slope filmed too much ground: horizon={}",shot.horizon);
         }
     }
     #[test]

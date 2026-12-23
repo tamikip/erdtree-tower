@@ -56,5 +56,5 @@ scene-assets/dance/*.wav
 /extensions/local-v146/
 **/.wrangler/
 
-# A player's own sound track for the kill show
-tower-wipeout.wav
+# A player's own root override sound track for the kill show (bundled track is in scene-assets/sfx/tower-wipeout.wav)
+/tower-wipeout.wav

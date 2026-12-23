@@ -173,6 +173,15 @@ try {
     Copy-Tree $motionsOut $stageAssets -Move
     Remove-Item -LiteralPath $motionsOut -Recurse -Force -ErrorAction SilentlyContinue
 
+    if (Test-Path -LiteralPath (Join-Path $RuntimeDir 'Quality.dll') -PathType Leaf) {
+        $qualOut = Join-Path $stage '.quality'
+        Invoke-Converter @('run', 'Quality.dll', $stage, $Defs, $qualOut) '组合包武器品质词条生成失败'
+        if (Test-Path -LiteralPath $qualOut -PathType Container) {
+            Copy-Tree $qualOut $stageAssets -Move
+            Remove-Item -LiteralPath $qualOut -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     & (Join-Path $PSScriptRoot 'InstallGoals.ps1') -Stage $stage -Pack $Pack
 
     Write-Output 'PACK_STEP verify'
