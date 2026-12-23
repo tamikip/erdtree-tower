@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+use crate::renderer::hdr::{signal, Layer, Signal};
 use crate::renderer::RenderEngine;
 use crate::util::{self, Fence};
 use crate::RenderContext;
@@ -62,6 +63,12 @@ pub struct D3D12RenderEngine {
 
     projection_buffer: [[f32; 4]; 4],
     node_mask: u32,
+
+    /// TOWER_PATCH (HDR): where the UI is drawn first while the back buffer holds HDR values
+    layer: Option<Layer>,
+    /// Size and format the layer could not be made for; the UI then draws directly
+    no_layer: Option<((u64, u32), DXGI_FORMAT)>,
+    layered: bool,
 
     fence: Fence,
     frame_contexts: Vec<FrameContext>,
@@ -131,7 +138,7 @@ impl D3D12RenderEngine {
         let rtv_heap_start = unsafe { rtv_heap.GetCPUDescriptorHandleForHeapStart() };
 
         let (root_signature, pipeline_state) =
-            unsafe { create_shader_program(&device, rtv_format, node_mask) }?;
+            unsafe { create_shader_program(&device, rtv_format, node_mask, false) }?;
 
         let fence = Fence::new(&device)?;
 
@@ -151,6 +158,9 @@ impl D3D12RenderEngine {
             pipeline_state,
             projection_buffer: Default::default(),
             node_mask,
+            layer: None,
+            no_layer: None,
+            layered: false,
             fence,
             frame_contexts,
             frame_index: 0,
@@ -183,6 +193,9 @@ impl RenderEngine for D3D12RenderEngine {
 
     fn render(&mut self, draw_data: &DrawData, render_target: Self::RenderTarget) -> Result<()> {
         unsafe {
+            let signal = signal(self.rtv_format);
+            self.fit_layer(&render_target, signal)?;
+
             let fc = &self.frame_contexts[self.frame_index];
 
             if fc.fence_value != 0 {
@@ -222,11 +235,22 @@ impl RenderEngine for D3D12RenderEngine {
                 target: &render_target,
                 view: self.rtv_heap_start,
                 format: self.rtv_format,
+                signal,
             });
-            self.command_list.OMSetRenderTargets(1, Some(&self.rtv_heap_start), false, None);
+            self.layered = self.layer.is_some() && draw_data.total_vtx_count > 0;
+            match &self.layer {
+                Some(layer) if self.layered => layer.begin(&self.command_list),
+                _ => {
+                    self.command_list.OMSetRenderTargets(1, Some(&self.rtv_heap_start), false, None)
+                },
+            }
             self.command_list.SetDescriptorHeaps(&[Some(self.texture_heap.srv_heap.clone())]);
 
             self.render_draw_data(draw_data)?;
+
+            if let (true, Some(layer)) = (self.layered, &self.layer) {
+                layer.end(&self.command_list, &render_target, self.rtv_heap_start, signal);
+            }
 
             self.command_list.ResourceBarrier(&rtv_to_present_barriers);
             self.command_list.Close()?;
@@ -268,6 +292,30 @@ impl Drop for D3D12RenderEngine {
 }
 
 impl D3D12RenderEngine {
+    /// TOWER_PATCH (HDR): have a layer that fits `target` while the signal is HDR, and none otherwise
+    unsafe fn fit_layer(&mut self, target: &ID3D12Resource, signal: Signal) -> Result<()> {
+        let desc = target.GetDesc();
+        let (size, format) = ((desc.Width, desc.Height), self.rtv_format);
+        let fits = |l: &Layer| signal != Signal::Sdr && l.size == size && l.format == format;
+        if self.layer.as_ref().is_some_and(|l| !fits(l)) {
+            self.wait_idle()?;
+            self.layer = None;
+        }
+        if signal == Signal::Sdr || self.layer.is_some() || self.no_layer == Some((size, format)) {
+            return Ok(());
+        }
+        let made = create_shader_program(&self.device, Layer::FORMAT, self.node_mask, true)
+            .and_then(|ui| Layer::new(&self.device, size, format, self.node_mask, ui));
+        match made {
+            Ok(layer) => self.layer = Some(layer),
+            Err(e) => {
+                error!("No UI layer for HDR, drawing directly: {e:?}");
+                self.no_layer = Some((size, format));
+            },
+        }
+        Ok(())
+    }
+
     unsafe fn render_draw_data(&mut self, draw_data: &DrawData) -> Result<()> {
         if draw_data.total_vtx_count == 0 {
             return Ok(());
@@ -386,8 +434,12 @@ impl D3D12RenderEngine {
             },
         }));
         self.command_list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        self.command_list.SetPipelineState(&self.pipeline_state);
-        self.command_list.SetGraphicsRootSignature(&self.root_signature);
+        let (pipeline_state, root_signature) = match &self.layer {
+            Some(layer) if self.layered => (&layer.ui_pipeline, &layer.ui_signature),
+            _ => (&self.pipeline_state, &self.root_signature),
+        };
+        self.command_list.SetPipelineState(pipeline_state);
+        self.command_list.SetGraphicsRootSignature(root_signature);
         self.command_list.SetGraphicsRoot32BitConstants(
             0,
             16,
@@ -427,6 +479,8 @@ unsafe fn create_shader_program(
     device: &ID3D12Device,
     rtv_format: DXGI_FORMAT,
     node_mask: u32,
+    // Alpha adds up, for a layer that is composited later
+    layer: bool,
 ) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
     let parameters = [
         D3D12_ROOT_PARAMETER {
@@ -647,7 +701,7 @@ unsafe fn create_shader_program(
                     DestBlend: D3D12_BLEND_INV_SRC_ALPHA,
                     BlendOp: D3D12_BLEND_OP_ADD,
                     SrcBlendAlpha: D3D12_BLEND_ONE,
-                    DestBlendAlpha: D3D12_BLEND_ZERO,
+                    DestBlendAlpha: if layer { D3D12_BLEND_INV_SRC_ALPHA } else { D3D12_BLEND_ZERO },
                     BlendOpAlpha: D3D12_BLEND_OP_ADD,
                     LogicOp: Default::default(),
                     RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as _,
@@ -681,6 +735,99 @@ unsafe fn create_shader_program(
     let _ = ManuallyDrop::into_inner(pso_desc.pRootSignature);
 
     Ok((root_signature, pipeline_state))
+}
+
+/// TOWER_PATCH (HDR): a pass that covers the target, with `vs_main` and `ps_main` from `source`, one 32-bit constant
+/// (b0) and two textures (t0, t1)
+pub(crate) unsafe fn full_screen_pass(
+    device: &ID3D12Device,
+    node_mask: u32,
+    source: &str,
+    format: DXGI_FORMAT,
+) -> Result<(ID3D12RootSignature, ID3D12PipelineState)> {
+    let range = D3D12_DESCRIPTOR_RANGE {
+        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+        NumDescriptors: 2,
+        ..Default::default()
+    };
+    let parameters = [
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Constants: D3D12_ROOT_CONSTANTS { Num32BitValues: 1, ..Default::default() },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: &range,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        },
+    ];
+    let blob: ID3DBlob = util::try_out_err_blob(|v, err_blob| {
+        D3D12SerializeRootSignature(
+            &D3D12_ROOT_SIGNATURE_DESC {
+                NumParameters: 2,
+                pParameters: parameters.as_ptr(),
+                ..Default::default()
+            },
+            D3D_ROOT_SIGNATURE_VERSION_1_0,
+            v,
+            Some(err_blob),
+        )
+    })
+    .map_err(util::print_error_blob("Serializing root signature"))?;
+    let bytes = |b: &ID3DBlob| slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize());
+    let signature: ID3D12RootSignature = device.CreateRootSignature(node_mask, bytes(&blob))?;
+    let compile = |entry, target| -> Result<ID3DBlob> {
+        util::try_out_err_blob(|v, err_blob| {
+            D3DCompile(
+                source.as_ptr() as _,
+                source.len(),
+                None,
+                None,
+                None::<&ID3DInclude>,
+                entry,
+                target,
+                0,
+                0,
+                v,
+                Some(err_blob),
+            )
+        })
+        .map_err(util::print_error_blob("Compiling full-screen shader"))
+    };
+    let (vs, ps) = (compile(s!("vs_main"), s!("vs_5_0"))?, compile(s!("ps_main"), s!("ps_5_0"))?);
+    let code = |b: &ID3DBlob| D3D12_SHADER_BYTECODE {
+        pShaderBytecode: b.GetBufferPointer(),
+        BytecodeLength: b.GetBufferSize(),
+    };
+    let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+        pRootSignature: ManuallyDrop::new(Some(signature.clone())),
+        NodeMask: node_mask,
+        VS: code(&vs),
+        PS: code(&ps),
+        PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+        SampleMask: u32::MAX,
+        NumRenderTargets: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        RasterizerState: D3D12_RASTERIZER_DESC {
+            FillMode: D3D12_FILL_MODE_SOLID,
+            CullMode: D3D12_CULL_MODE_NONE,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    desc.RTVFormats[0] = format;
+    desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as _;
+    let pipeline = device.CreateGraphicsPipelineState(&desc);
+    let _ = ManuallyDrop::into_inner(desc.pRootSignature);
+    Ok((signature, pipeline?))
 }
 
 struct Buffer<T: Sized> {

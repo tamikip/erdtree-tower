@@ -146,6 +146,9 @@ pub use renderer::ime::{set_position as set_ime_position,before as ime_before,co
 /// TOWER_PATCH (POST): one full-screen pass between the finished game image and imgui
 #[cfg(feature = "dx12")]
 pub use renderer::post::{set as set_post,Frame as PostFrame};
+/// TOWER_PATCH (HDR): what the back buffer holds, and the HLSL to convert it
+#[cfg(feature = "dx12")]
+pub use renderer::hdr::{hdr,set_hdr,Signal,HLSL as HDR_HLSL};
 
 pub mod util;
 

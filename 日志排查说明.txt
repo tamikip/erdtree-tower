@@ -4,6 +4,9 @@
 新版记录 UTC 时间、进程号、日志序号、启动耗时、代码版本指纹和实际 DLL 路径。
 SESSION_START：核对实际加载的 DLL、版本和协议。
 RENDER_INIT、First overlay frame rendered：区分安装渲染钩子与实际开始绘制。
+GPU：每块显卡的型号、显存、驱动版本，以及显示器是否开了 HDR。
+HDR_WATCH：能否从 NVIDIA、AMD 的驱动得知游戏开关了 HDR；absent 表示没有这家的驱动。
+RENDER_TARGET：画面尺寸和格式、是否按 HDR 画（signal）、实际使用的显卡，以及同时加载的插帧、画质和录屏模块；变化时再记一行。
 UI：可见性、角色快照、输入捕获及菜单状态。
 ACTION：按钮请求被接受或拒绝及当时条件。
 STATE：地图、死亡标记、血量、种子、阶段、传送和联机进度；变化时记录，稳定时每 30 秒记录。

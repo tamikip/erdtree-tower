@@ -1,7 +1,8 @@
-// 击杀演出的着色器（wipeout_gpu.rs 在运行时编译）。
+// 击杀演出的着色器（wipeout_gpu.rs 在运行时编译，前面接上 hudhook 的 hdr.hlsl）。
+// 中间全按普通画面算：抓图时把 HDR 压回普通颜色，最后输出时再换回画面的信号。
 // 遮罩：mask.r = 角色，mask.g = 敌人；光晕 glow 是它们缩小后模糊的结果。
 cbuffer Look:register(b0) {
-    float time,seed,aspect,card;
+    float signal,seed,aspect,card;
     float tear,smear,mono,flash;
     float zoom,center_x,center_y,horizon;
     float text_h,outline,dark,solid;
@@ -25,7 +26,8 @@ float luma(float3 c) {return dot(c,float3(0.299,0.587,0.114));}
 Vary vs_plain(uint id:SV_VertexID) {
     Vary o;o.uv=corner(id);o.pos=place(o.uv);o.stat=float4(0,0,0,0);return o;
 }
-float4 ps_copy(Vary i):SV_Target {return float4(saturate(t0.SampleLevel(smp,i.uv,0).rgb),1.0);}
+float4 ps_copy(Vary i):SV_Target {return float4(signal_to_plain(signal_in(t0.SampleLevel(smp,i.uv,0).rgb,signal),signal),1.0);}
+float3 finish(float3 c) {return signal_out(plain_to_signal(saturate(c),signal),signal);}
 
 // ───── 遮罩：t0 正常，t1 染色标记（敌人红、角色蓝），t2 隐藏两人 ─────
 // 染色后“偏红 / 偏蓝”增加了多少
@@ -284,7 +286,7 @@ float3 cards(float2 uv) {
 }
 
 // 图卡与正片分成两个着色器：写在一起时 Wine / Proton 自带的编译器会算错颜色
-float4 ps_cards(Vary i):SV_Target {return float4(cards(i.uv)*fade,1.0);}
+float4 ps_cards(Vary i):SV_Target {return float4(finish(cards(i.uv)*fade),1.0);}
 float4 ps_show(Vary i):SV_Target {
     float2 uv=torn(i.uv);
     // 拖影：左右各取几次平均；不拖影时只取一次
@@ -295,5 +297,5 @@ float4 ps_show(Vary i):SV_Target {
     c*=1.0-0.045*step(0.5,frac(i.pos.y*0.25));
     c+=(h2(i.pos.xy+seed)-0.5)*0.016;
     float2 v=i.uv-0.5;c*=1.0-dot(v,v)*0.22;
-    return float4(saturate(c)*fade,1.0);
+    return float4(finish(saturate(c)*fade),1.0);
 }

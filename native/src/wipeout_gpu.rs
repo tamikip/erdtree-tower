@@ -7,7 +7,7 @@ use windows::{core::{Error,PCSTR,Result,HRESULT},Win32::{Foundation::RECT,Graphi
 /// 编译好的着色器（可以在后台线程准备）
 pub struct Shaders {plain:Vec<u8>,copy:Vec<u8>,mask_vs:Vec<u8>,mask:Vec<u8>,glow:Vec<u8>,show_vs:Vec<u8>,show:Vec<u8>,cards:Vec<u8>}
 const SOURCE:&str=include_str!("wipeout.hlsl");
-fn compile(source:&str,entry:&str,target:&str)->std::result::Result<Vec<u8>,String> {
+pub fn compile(source:&str,entry:&str,target:&str)->std::result::Result<Vec<u8>,String> {
     let (name,model)=(format!("{entry}\0"),format!("{target}\0"));
     let (mut code,mut errors):(Option<ID3DBlob>,Option<ID3DBlob>)=(None,None);
     let bytes=|b:&ID3DBlob|unsafe {std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(),b.GetBufferSize())}.to_vec();
@@ -18,7 +18,7 @@ fn compile(source:&str,entry:&str,target:&str)->std::result::Result<Vec<u8>,Stri
     }
 }
 impl Shaders {
-    pub fn compile()->std::result::Result<Self,String> {Self::from_source(SOURCE)}
+    pub fn compile()->std::result::Result<Self,String> {Self::from_source(&format!("{}{SOURCE}",hudhook::HDR_HLSL))}
     pub fn from_source(source:&str)->std::result::Result<Self,String> {
         let c=|entry,target|compile(source,entry,target);
         Ok(Self{plain:c("vs_plain","vs_5_0")?,copy:c("ps_copy","ps_5_0")?,mask_vs:c("vs_mask","vs_5_0")?,mask:c("ps_mask","ps_5_0")?,
@@ -37,9 +37,11 @@ pub struct Job {
     pub mask:Option<(usize,[f32;4],[f32;4])>,
     /// 画第几个机位、画面参数（与 wipeout::Look 相同的 32 个数）
     pub show:Option<(usize,[f32;32])>,
+    /// 后台缓冲的信号（hudhook::Signal::code）
+    pub signal:f32,
 }
 
-const READ:D3D12_RESOURCE_STATES=D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0);
+pub const READ:D3D12_RESOURCE_STATES=D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0);
 const FORMAT:DXGI_FORMAT=DXGI_FORMAT_R8G8B8A8_UNORM;
 const CONSTANTS:u32=32;
 /// 贴图编号：0–4 画面，5 标记，6 隐藏，7–10 遮罩，11–14 光晕，15 总览
@@ -50,14 +52,14 @@ const T_MASK:usize=5;const T_GLOW:usize=9;const T_GRAB:usize=13;const T_ONE:usiz
 const CELL:(u32,u32)=(480,270);
 
 fn fail(text:&str)->Error {Error::new(HRESULT(0x8000_4005_u32 as i32),text)}
-fn barrier(res:&ID3D12Resource,from:D3D12_RESOURCE_STATES,to:D3D12_RESOURCE_STATES)->D3D12_RESOURCE_BARRIER {
+pub fn barrier(res:&ID3D12Resource,from:D3D12_RESOURCE_STATES,to:D3D12_RESOURCE_STATES)->D3D12_RESOURCE_BARRIER {
     D3D12_RESOURCE_BARRIER{Type:D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,Flags:D3D12_RESOURCE_BARRIER_FLAG_NONE,Anonymous:D3D12_RESOURCE_BARRIER_0{
         Transition:ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER{
             // 只借用指针，不增减引用计数（ManuallyDrop，不会被释放）
             pResource:unsafe {std::mem::transmute_copy(res)},Subresource:D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,StateBefore:from,StateAfter:to})}}
 }
 fn heap(kind:D3D12_HEAP_TYPE)->D3D12_HEAP_PROPERTIES {D3D12_HEAP_PROPERTIES{Type:kind,CreationNodeMask:1,VisibleNodeMask:1,..Default::default()}}
-unsafe fn texture(device:&ID3D12Device,w:u32,h:u32,format:DXGI_FORMAT,target:bool,state:D3D12_RESOURCE_STATES)->Result<ID3D12Resource> {
+pub unsafe fn texture(device:&ID3D12Device,w:u32,h:u32,format:DXGI_FORMAT,target:bool,state:D3D12_RESOURCE_STATES)->Result<ID3D12Resource> {
     let desc=D3D12_RESOURCE_DESC{Dimension:D3D12_RESOURCE_DIMENSION_TEXTURE2D,Width:u64::from(w),Height:h,DepthOrArraySize:1,MipLevels:1,Format:format,
         SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0},Layout:D3D12_TEXTURE_LAYOUT_UNKNOWN,
         Flags:if target {D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET}else{D3D12_RESOURCE_FLAG_NONE},..Default::default()};
@@ -175,7 +177,8 @@ impl Gpu {
             list.CopyResource(&self.grab,target);
             list.ResourceBarrier(&[barrier(target,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET),barrier(&self.grab,D3D12_RESOURCE_STATE_COPY_DEST,READ)]);
             let to=match slot {Slot::Shot(s)=>s,Slot::Marker=>MARKER,Slot::Hidden=>HIDDEN};
-            self.draw_into(list,&self.copy,T_GRAB,to,None,&none);
+            let mut c=none;c[0]=job.signal;
+            self.draw_into(list,&self.copy,T_GRAB,to,None,&c);
             if sheet&&slot==Slot::Shot(0) {self.draw_into(list,&self.copy,T_ONE,SHEET,Some(cell(0,4)),&none);}
         }
         if let Some((shot,foe,player))=job.mask {
@@ -187,7 +190,8 @@ impl Gpu {
         if let Some((shot,look))=&job.show {
             // look[3] = 图卡编号，小于 0 是正片
             let pso=if look[3]>=0.0 {&self.cards}else{&self.show};
-            self.pass(list,pso,*shot,view,(0,0,self.size.0,self.size.1),look);
+            let mut look=*look;look[0]=job.signal;
+            self.pass(list,pso,*shot,view,(0,0,self.size.0,self.size.1),&look);
         }
     }}
     /// 把总览复制到可读内存；等 GPU 做完再调用 sheet()
@@ -208,7 +212,7 @@ impl Gpu {
     }}
 }
 
-unsafe fn root(device:&ID3D12Device)->Result<ID3D12RootSignature> {unsafe {
+pub unsafe fn root(device:&ID3D12Device)->Result<ID3D12RootSignature> {unsafe {
     let range=D3D12_DESCRIPTOR_RANGE{RangeType:D3D12_DESCRIPTOR_RANGE_TYPE_SRV,NumDescriptors:4,BaseShaderRegister:0,RegisterSpace:0,OffsetInDescriptorsFromTableStart:0};
     let params=[
         D3D12_ROOT_PARAMETER{ParameterType:D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,Anonymous:D3D12_ROOT_PARAMETER_0{Constants:D3D12_ROOT_CONSTANTS{ShaderRegister:0,RegisterSpace:0,Num32BitValues:CONSTANTS}},ShaderVisibility:D3D12_SHADER_VISIBILITY_ALL},
@@ -221,7 +225,7 @@ unsafe fn root(device:&ID3D12Device)->Result<ID3D12RootSignature> {unsafe {
     let blob=blob.ok_or_else(||fail("D3D12SerializeRootSignature"))?;
     device.CreateRootSignature(0,std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(),blob.GetBufferSize()))
 }}
-unsafe fn pipeline(device:&ID3D12Device,signature:&ID3D12RootSignature,vs:&[u8],ps:&[u8],format:DXGI_FORMAT)->Result<ID3D12PipelineState> {unsafe {
+pub unsafe fn pipeline(device:&ID3D12Device,signature:&ID3D12RootSignature,vs:&[u8],ps:&[u8],format:DXGI_FORMAT)->Result<ID3D12PipelineState> {unsafe {
     let code=|b:&[u8]|D3D12_SHADER_BYTECODE{pShaderBytecode:b.as_ptr().cast(),BytecodeLength:b.len()};
     let mut desc=D3D12_GRAPHICS_PIPELINE_STATE_DESC{pRootSignature:std::mem::transmute_copy(signature),VS:code(vs),PS:code(ps),
         SampleMask:u32::MAX,PrimitiveTopologyType:D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,NumRenderTargets:1,SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0},

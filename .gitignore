@@ -53,3 +53,6 @@ scene-assets/dance/*.wav
 /expansions/
 /extensions/local-v146/
 **/.wrangler/
+
+# A player's own sound track for the kill show
+tower-wipeout.wav

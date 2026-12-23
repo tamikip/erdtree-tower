@@ -15,8 +15,8 @@ pub const CUES:[(f32,&str);6]=[(0.0,"wipeout-hit"),(4.0,"wipeout-sweep"),(38.0,"
 #[repr(C)]
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct Look {
-    /// card：图卡编号，小于 0 = 正片
-    pub time:f32,pub seed:f32,pub aspect:f32,pub card:f32,
+    /// signal：输出信号（0 普通、1 HDR10、2 scRGB），由渲染那边填；card：图卡编号，小于 0 = 正片
+    pub signal:f32,pub seed:f32,pub aspect:f32,pub card:f32,
     /// 横向撕裂幅度（占屏宽）、横向拖影、灰度化、天空爆白
     pub tear:f32,pub smear:f32,pub mono:f32,pub flash:f32,
     pub zoom:f32,pub center_x:f32,pub center_y:f32,pub horizon:f32,
@@ -31,7 +31,7 @@ pub struct Look {
     pub ground:f32,pub masked:f32,pub fade:f32,pub height:f32,
 }
 impl Default for Look {
-    fn default()->Self {Self{time:0.0,seed:0.0,aspect:16.0/9.0,card:-1.0,tear:0.0,smear:0.0,mono:0.0,flash:0.0,zoom:1.0,center_x:0.5,center_y:0.5,horizon:0.5,
+    fn default()->Self {Self{signal:0.0,seed:0.0,aspect:16.0/9.0,card:-1.0,tear:0.0,smear:0.0,mono:0.0,flash:0.0,zoom:1.0,center_x:0.5,center_y:0.5,horizon:0.5,
         text:0.230,outline:0.0,dark:0.0,solid:0.0,waves:[0.0;4],ring:0.0,ring_alpha:0.0,ring_warm:0.0,dusk:0.0,burst:[0.5,0.4,0.0,0.0],ground:1.0,masked:1.0,fade:1.0,height:1080.0}}
 }
 impl Look {pub fn floats(&self)->[f32;32] {unsafe {std::mem::transmute(*self)}}}
@@ -62,7 +62,7 @@ fn within(frame:f32,from:f32,to:f32)->bool {frame>=from&&frame<to}
 pub fn look(frame:f32,aspect:f32)->Look {
     let (_,mono,flash,tear,smear,dusk)=beat(frame);
     let shot=shot_at(frame);
-    let mut l=Look{time:frame/FPS,seed:frame.floor(),aspect,mono,flash,tear,smear,dusk,..Default::default()};
+    let mut l=Look{seed:frame.floor(),aspect,mono,flash,tear,smear,dusk,..Default::default()};
     // 只有描边的几段：开场、三次切机位
     let hollow=within(frame,1.0,20.0)||within(frame,37.0,42.0)||within(frame,71.0,75.0)||within(frame,101.0,106.0);
     l.outline=if hollow {if frame<3.0 {0.55}else{1.0}}else{0.0};
@@ -96,6 +96,21 @@ pub fn advance(frame:f32,dt:f32,ready:usize)->f32 {
     let next=frame+dt.clamp(0.0,0.1)*FPS;
     let limit=CUTS.get(ready).map_or(f32::MAX,|c|c-0.01);
     next.min(limit.max(frame))
+}
+
+/// 自备的整段音轨（第 0 帧对着击杀那一刻）从哪一秒放到哪一秒；None 表示接着放。
+/// was 是上次看到的机位，heard 是音轨放到了第几秒。画面常要在第一次切机位前等照片，所以那之前单独放一小段，切过去再从头对齐；
+/// 之后只在切机位、又差得能听出来时才跳，免得断断续续
+pub fn track(was:Option<usize>,frame:f32,heard:f32)->Option<(f32,f32)> {
+    let (now,shot)=(frame/FPS,shot_at(frame));
+    match was {
+        None if shot==0=>Some((now,CUTS[0]/FPS)),
+        // 正好从切换点放起：这里就是起音，晚了一两帧也不能切掉
+        Some(0) if shot==1=>Some((CUTS[0]/FPS,f32::MAX)),
+        None|Some(0) if shot>0=>Some((now,f32::MAX)),
+        Some(was) if shot!=was&&(heard-now).abs()>0.08=>Some((now,f32::MAX)),
+        _=>None,
+    }
 }
 
 // ───────────── 机位 ─────────────
@@ -304,6 +319,17 @@ mod tests {
                 let (x,y)=(0.5+p[0]*0.5,0.5-p[1]*0.5);assert!((x-b[0]).abs()<b[2]&&(y-b[1]).abs()<b[3],"{b:?} {x} {y}");
             }
         }}
+    }
+    #[test]
+    fn own_track_waits_for_the_first_cut_and_only_jumps_when_off() {
+        assert_eq!(track(None,0.0,0.0),Some((0.0,CUTS[0]/FPS)));
+        // 等照片时停在切换点之前：不重放；切过去时从切换点开始
+        assert_eq!(track(Some(0),3.99,0.6),None);
+        assert_eq!(track(Some(0),6.5,0.6),Some((CUTS[0]/FPS,f32::MAX)));
+        assert_eq!(track(Some(1),20.0,9.0),None,"机位中间不跳");
+        assert_eq!(track(Some(1),43.0,43.0/FPS+0.05),None);
+        assert_eq!(track(Some(1),43.5,43.5/FPS+0.3),Some((43.5/FPS,f32::MAX)));
+        assert_eq!(track(None,50.0,0.0),Some((50.0/FPS,f32::MAX)));
     }
     #[test]
     fn sounds_follow_the_picture() {assert!(CUES.windows(2).all(|w|w[0].0<w[1].0)&&CUES[5].0<END);}

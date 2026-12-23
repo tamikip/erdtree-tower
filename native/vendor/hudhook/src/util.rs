@@ -121,9 +121,11 @@ where
 /// Use together with [`try_out_err_blob`] for printing Direct3D error blobs.
 pub fn print_error_blob<D: Display, E>(msg: D) -> impl Fn((E, ID3DBlob)) -> E {
     move |(e, err_blob): (E, ID3DBlob)| {
-        let buf_ptr = unsafe { err_blob.GetBufferPointer() } as *mut u8;
-        let buf_size = unsafe { err_blob.GetBufferSize() };
-        let s = unsafe { String::from_raw_parts(buf_ptr, buf_size, buf_size + 1) };
+        // TOWER_PATCH (SHADER_ERROR): the blob owns this memory, so read it without taking it over
+        let bytes = unsafe {
+            std::slice::from_raw_parts(err_blob.GetBufferPointer().cast::<u8>(), err_blob.GetBufferSize())
+        };
+        let s = String::from_utf8_lossy(bytes);
         error!("{msg}: {s}");
         e
     }

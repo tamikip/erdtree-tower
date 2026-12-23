@@ -105,6 +105,7 @@ mod custom_event_ui;
 mod dance_camera;
 mod wipeout;
 mod wipeout_gpu;
+mod slowmo;
 mod dance_motion;
 mod dance_stage;
 mod dance_art;
@@ -873,8 +874,21 @@ fn effective_renderer(configured:erdtree_tower::options::Renderer,wine:bool)->er
 }
 
 fn install_dx12(address:usize)->bool {
-    let result=Hudhook::builder().with::<ImguiDx12Hooks>(TowerPreview::new()).with_hmodule(HINSTANCE(address as _)).build().apply();
-    match result {Ok(())=>{log("DX12 hooks installed");true},Err(error)=>{log(format!("DX12 hook installation failed: {error:?}"));false}}
+    // 建不出 DX12 设备时 hudhook 会 panic：接住，别让初始化线程悄悄停掉
+    let result=std::panic::catch_unwind(||Hudhook::builder().with::<ImguiDx12Hooks>(TowerPreview::new()).with_hmodule(HINSTANCE(address as _)).build().apply());
+    match result {Ok(Ok(()))=>{log("DX12 hooks installed");true},error=>{log(format!("DX12 hook installation failed: {:?}",error.map_err(|_|"panicked, see crash-trace.txt")));false}}
+}
+/// 两种渲染都接不上：弹窗说明，否则玩家只会觉得 Mod 没生效
+fn renderer_failed() {
+    use hudhook::windows::{core::HSTRING,Win32::UI::WindowsAndMessaging::{MB_ICONWARNING,MB_OK,MB_SETFOREGROUND,MessageBoxW}};
+    log("Initialization stopped: no renderer could be installed");
+    std::thread::spawn(||{
+        let text=match options::get().language {
+            erdtree_tower::localization::Language::English=>format!("Erdtree Tower could not draw its interface in the game. None of its menus will show, so please quit the game for now.\n\nPlease update your graphics driver. On a PC with two GPUs, open Windows \"Graphics settings\" and set eldenring.exe to the high-performance GPU.\n\nIf that does not help, please send us the log:\n{}",LOG_PATH.display()),
+            _=>format!("爬塔的界面接不到游戏画面上，这次看不到任何爬塔菜单，请先退出游戏。\n\n请更新显卡驱动；双显卡的电脑，请在 Windows 的「图形设置」里把 eldenring.exe 设为使用高性能显卡。\n\n还是不行的话，请把日志发给我们：\n{}",LOG_PATH.display()),
+        };
+        unsafe {MessageBoxW(None,&HSTRING::from(text),&HSTRING::from("黄金树爬塔 / Erdtree Tower"),MB_OK|MB_ICONWARNING|MB_SETFOREGROUND);}
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -886,7 +900,11 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
     }
     let address = module.0 as usize;
     std::thread::spawn(move || {
+        // 游戏可能一启动就切 HDR，要赶在别的初始化之前盯住
+        let hdr=hudhook::hooks::hdr::watch();
         diagnostics::startup(address);
+        log(format!("HDR_WATCH {hdr}"));
+        std::thread::spawn(render_diagnostics::adapters);
         crash_trace::install(address,LOG_PATH.parent().map(std::path::Path::to_path_buf).unwrap_or_else(std::env::temp_dir));
         crash_guard::install();
         options::init(diagnostics::module_path(address));
@@ -936,12 +954,17 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         if renderer==erdtree_tower::options::Renderer::Window {
             use hudhook::mh::{MH_Initialize,MH_STATUS};
             match unsafe{MH_Initialize()} {
-                MH_STATUS::MH_OK|MH_STATUS::MH_ERROR_ALREADY_INITIALIZED=>overlay_gpu::install(address),
+                MH_STATUS::MH_OK|MH_STATUS::MH_ERROR_ALREADY_INITIALIZED=>overlay_gpu::install(address,true),
                 error=>{log(format!("Hook initialization failed: {error:?}"));return;}
             }
         } else {
-            wipeout::install();
-            if !install_dx12(address) {return;}
+            slowmo::install();wipeout::install();
+            hudhook::set_post(|frame| {render_diagnostics::present(frame);slowmo::present(frame);wipeout::present(frame);});
+            if !install_dx12(address) {
+                if wine {renderer_failed();return;}
+                log("Falling back to the separate window");
+                overlay_gpu::install(address,false);
+            }
         }
         if unsupported {
             // 界面已经装好：在画面上说明原因，不再安装任何游戏逻辑

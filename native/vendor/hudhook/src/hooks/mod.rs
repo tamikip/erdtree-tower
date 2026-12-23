@@ -19,6 +19,8 @@ pub mod dx11;
 pub mod dx12;
 #[cfg(feature = "dx12")]
 mod dx12_queue;
+#[cfg(feature = "dx12")]
+pub mod hdr;
 #[cfg(all(test, feature = "dx12"))]
 mod dx12_queue_tests;
 #[cfg(feature = "dx9")]

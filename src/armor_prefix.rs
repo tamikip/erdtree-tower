@@ -46,7 +46,7 @@ pub enum ArmorPrefix {
     Leap,
     /// 寸劲：重击蓄力时减少架势损失
     Steady,
-    /// 见切：翻滚无敌期间擦过敌人攻击时，周围敌人动作大幅减慢
+    /// 见切：翻滚无敌期间擦过敌人攻击时，全场敌人动作大幅减慢
     Mikiri,
     /// 疾风（四个部位都能出，多件叠加）：移动中提高精力恢复
     Gale,
@@ -268,7 +268,7 @@ impl ArmorPrefix {
             Self::LastLight => format!("回光：血量低于 10% 时，近战每次命中回复 {v}% 最大血量"),
             Self::Leap => format!("飞鸿：起跳后的 {v} 秒内无敌"),
             Self::Steady => format!("寸劲：重击蓄力时，受到攻击造成的架势损失 -{v}%"),
-            Self::Mikiri => format!("见切：翻滚无敌时擦过敌人的攻击，周围 8 米内的敌人动作减慢 90%，持续 {v} 秒（之后 5 秒不再触发）"),
+            Self::Mikiri => format!("见切：翻滚无敌时擦过敌人的攻击，全场敌人动作减慢 90%，持续 {v} 秒（之后 5 秒不再触发）"),
             Self::Gale => format!("疾风：移动且未攻击时，精力恢复 +{v}（多件叠加）"),
             Self::Cocktail => {
                 let c = Self::cocktail(tier);
@@ -314,7 +314,7 @@ impl ArmorPrefix {
             Self::LastLight => format!("{n}: Below 10% HP, each melee hit restores {v}% of max HP"),
             Self::Leap => format!("{n}: Invincible for {v} s after jumping"),
             Self::Steady => format!("{n}: Poise lost to hits -{v}% while charging a heavy attack"),
-            Self::Mikiri => format!("{n}: Dodging through an attack during i-frames slows enemies within 8 m by 90% for {v} s (5 s cooldown)"),
+            Self::Mikiri => format!("{n}: Dodging through an attack during i-frames slows all enemies by 90% for {v} s (5 s cooldown)"),
             Self::Gale => format!("{n}: Stamina recovery +{v} while moving without attacking (stacks across pieces)"),
             Self::Cocktail => {
                 let c = Self::cocktail(tier);

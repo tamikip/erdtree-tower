@@ -117,7 +117,7 @@
   "致命舞步": "Fatal Dance",
   "装备负重越轻，精力消耗越少\n空载时精力消耗减少 75%": "Lighter equip load reduces stamina costs\nby up to 75% at zero load.",
   "见切·时隙": "Mikiri Time-Slip",
-  "翻滚或后撤擦过攻击时，无敌 2 秒\n8 米内敌人减速 80%（2 秒）\n冷却 10 秒": "Narrowly dodge an attack to gain 2s of invulnerability\nand slow enemies within 8m by 80% for 2s\n10s cooldown",
+  "翻滚或后撤擦过攻击时，无敌 2 秒\n全场敌人减速 80%（2 秒）\n冷却 10 秒": "Narrowly dodge an attack to gain 2s of invulnerability\nand slow all enemies by 80% for 2s\n10s cooldown",
   "碎冰裂血": "Shattering Hemorrhage",
   "冻伤中的敌人触发出血时\n追加最大生命 25% 的伤害\n对 Boss 则为 10%\n随后解除冻伤，可再次积累": "Triggering Hemorrhage on a frostbitten foe\ndeals 25% max HP bonus damage (10% on bosses)\nand clears Frostbite so it can build up again.",
   "铁簇的重量": "Weight of the Iron Head",

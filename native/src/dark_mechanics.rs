@@ -4,7 +4,7 @@
 //! - `Ember::Unseen`（无形之幕）：运行时放开玩家远程弹体（箭矢/法术/祷告/投掷道具）的 `isDisableAiProjectileDodge`，卸下还原。
 //! - `Ember::Plague`（万疫之源）：运行时清空 `ResistCorrectParam` 抗性递增、钳制 `NpcParam` 免疫级抗性并摘除敌对角色免疫特效，卸下还原。
 //! - `Ember::FatalDance`（致命舞步）：按装备负重比例降低精力消耗（空载最多减免 75%）。
-//! - 见切·时隙：翻滚/后撤擦过攻击或弹体时，自身无敌、周围 8m 敌人减速 80%，持续 2 秒（冷却 10 秒）。
+//! - 见切·时隙：翻滚/后撤擦过攻击或弹体时，自身无敌、全场敌人减速 80%，持续 2 秒（冷却 10 秒），画面见 slowmo.rs。
 //! - `Ember::Shatter`（碎冰裂血）：冻伤中的敌人触发出血时追加 25% 最大生命伤害（Boss 上限 10%）并解除冻伤以便再次叠满。
 //!
 //! 动态武器机制词条（9875100 + kind * 4 + tier）：
@@ -690,6 +690,7 @@ struct Engine {
     mikiri_until: Option<Instant>,
     mikiri_ward_until: Option<Instant>,
     mikiri_cd_until: Option<Instant>,
+    mikiri_held: bool,
     mikiri_foes: Vec<SlowedFoe>,
     /// 本次见切的减速倍率（防具见切减速更多）
     mikiri_factor: f32,
@@ -723,17 +724,11 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
         let now = Instant::now();
         let active = !clear && eng.mikiri_until.is_some_and(|t| now < t);
         let factor = if eng.mikiri_factor > 0.0 { eng.mikiri_factor } else { (100 - embers::MIKIRI_SLOW_PERCENT) as f32 / 100.0 };
-        let player_pos = world.main_player.as_ref().map(|p| {
-            let pos = p.chr_ins.modules.physics.position;
-            [pos.0, pos.1, pos.2]
-        });
+        super::slowmo::drive(world, active, !clear && eng.mikiri_held);
         let player_handle = world.main_player.as_ref().map(|p| p.chr_ins.field_ins_handle);
 
-        if active
-            && let Some(ppos) = player_pos
-        {
+        if active {
             let allies = super::spirits::all_handles(world);
-            let r2 = embers::MIKIRI_RADIUS * embers::MIKIRI_RADIUS;
             for chr in world.chr_sets.iter().flatten().flat_map(|s| s.characters()) {
                 if Some(chr.field_ins_handle) == player_handle
                     || allies.contains(&chr.field_ins_handle)
@@ -745,19 +740,13 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
                 {
                     continue;
                 }
-                let q = chr.modules.physics.position;
-                let dx = q.0 - ppos[0];
-                let dy = q.1 - ppos[1];
-                let dz = q.2 - ppos[2];
-                if dx * dx + dy * dy + dz * dz <= r2 {
-                    let addr = chr as *const ChrIns as usize;
-                    if !eng.mikiri_foes.iter().any(|f| f.address == addr) {
-                        eng.mikiri_foes.push(SlowedFoe {
-                            handle: chr.field_ins_handle,
-                            address: addr,
-                            written: None,
-                        });
-                    }
+                let addr = chr as *const ChrIns as usize;
+                if !eng.mikiri_foes.iter().any(|f| f.address == addr) {
+                    eng.mikiri_foes.push(SlowedFoe {
+                        handle: chr.field_ins_handle,
+                        address: addr,
+                        written: None,
+                    });
                 }
             }
         }
@@ -767,17 +756,7 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
             if chr as *mut ChrIns as usize != foe.address {
                 return false;
             }
-            let in_range = active
-                && chr.modules.data.hp > 0
-                && !chr.chr_flags1c5.death_flag()
-                && player_pos.is_some_and(|p| {
-                    let q = chr.modules.physics.position;
-                    let dx = q.0 - p[0];
-                    let dy = q.1 - p[1];
-                    let dz = q.2 - p[2];
-                    dx * dx + dy * dy + dz * dz <= (embers::MIKIRI_RADIUS + 1.0).powi(2)
-                });
-            if in_range {
+            if active && chr.modules.data.hp > 0 && !chr.chr_flags1c5.death_flag() {
                 foe.written = apply_slow(&mut chr.modules.behavior.animation_speed, factor);
                 true
             } else {
@@ -831,6 +810,7 @@ pub fn sync_player(
             eng.stance_swinging = false;
             eng.mikiri_until = None;
             eng.mikiri_ward_until = None;
+            eng.mikiri_held = false;
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
             STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
             return;
@@ -882,7 +862,8 @@ pub fn sync_player(
         // 3. 见切（余烬 Ember::Mikiri / 防具主词条）：原版翻滚无敌帧擦过敌人攻击或敌方弹体
         let ember_mikiri = has(Ember::Mikiri);
         let armor_mikiri = if in_active_run { super::armor_mechanics::tier(player, ArmorPrefix::Mikiri) } else { None };
-        if (ember_mikiri || armor_mikiri.is_some())
+        eng.mikiri_held = ember_mikiri || armor_mikiri.is_some();
+        if eng.mikiri_held
             && VANILLA_DODGING.load(Ordering::Relaxed)
             && eng.mikiri_until.is_none_or(|t| now >= t)
             && eng.mikiri_cd_until.is_none_or(|t| now >= t)

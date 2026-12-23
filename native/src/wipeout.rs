@@ -15,11 +15,14 @@ use crate::wipeout_gpu::{Gpu,Job,Shaders,Slot};
 
 /// 四个机位 × 三张
 const STEPS:usize=12;
-/// 摆好之后等几次 Present 再拍：渲染本身晚两三帧，抗锯齿还要几帧才没有残影
+/// 摆好之后等几帧再拍：渲染本身晚两三帧，抗锯齿还要几帧才没有残影。
+/// 游戏帧和 Present 都要数够：插帧会让一个游戏帧出好几次 Present，只数 Present 会拍早
 const SETTLE:[u32;3]=[9,6,6];
-/// 击杀瞬间先等两次 Present，让游戏的 HUD 收起来
+/// 击杀瞬间先等两帧，让游戏的 HUD 收起来
 const KILL_WAIT:u32=3;
 const DONE:&str="done";
+/// 调试菜单的试播：没有指定敌人，找最近的一个
+pub const DEMO:&str="debug menu";
 const LIMIT:Duration=Duration::from_secs(15);
 /// 借来染色的两行 PhantomParam（敌人红、自己人蓝）；演出期间改写，结束写回原值
 const RED:u32=831;const BLUE:u32=841;
@@ -28,7 +31,7 @@ const RED:u32=831;const BLUE:u32=841;
 pub static SPEED:AtomicU32=AtomicU32::new(20);
 pub static PATIENCE:AtomicU32=AtomicU32::new(0);
 
-struct Request {foes:Vec<FieldInsHandle>,lead:Option<FieldInsHandle>,why:&'static str,at:Instant}
+struct Request {foes:Vec<FieldInsHandle>,lead:Option<FieldInsHandle>,demo:bool,why:&'static str,at:Instant}
 static REQUEST:Mutex<Option<Request>>=Mutex::new(None);
 /// 本场敌人最后一次还活着的时间：最后倒下的那个是主角
 static ALIVE:Mutex<Vec<(FieldInsHandle,Instant)>>=Mutex::new(Vec::new());
@@ -47,22 +50,26 @@ fn recent(at:&AtomicU64,ms:u64)->bool {let v=at.load(Ordering::Relaxed);v!=0&&st
 /// 两头共用的演出状态
 struct Show {
     kill:bool,done:usize,applied:Option<usize>,settled:u32,presents:u32,
+    /// 开始（或摆好这一张）之后过了几个游戏帧，由游戏侧数
+    ticks:u32,
     frame:f32,clock:Option<Instant>,began:Instant,cue:usize,over:bool,abort:Option<String>,
+    /// 自备音轨：上次看到的机位、这一段什么时候开始放、从第几秒放起
+    track:Option<(usize,Instant,f32)>,
     shots:[Shot;4],boxes:[([f32;4],[f32;4]);4],burst:[f32;2],fov:f32,
 }
 static SHOW:Mutex<Option<Show>>=Mutex::new(None);
 
 impl Show {
     /// 这次 Present 要做什么
-    fn step(&mut self,now:Instant,size:(u32,u32))->Job {
+    fn step(&mut self,now:Instant,size:(u32,u32),signal:f32)->Job {
         let dt=self.clock.replace(now).map_or(0.0,|c|(now-c).as_secs_f32());
-        let mut job=Job::default();self.presents+=1;
+        let mut job=Job{signal,..Default::default()};self.presents+=1;
         if !self.kill {
-            if self.presents<KILL_WAIT {return job;}
+            if self.presents<KILL_WAIT||self.ticks+1<KILL_WAIT {return job;}
             job.capture=Some(Slot::Shot(0));self.kill=true;
         } else if self.done<STEPS&&self.applied==Some(self.done) {
             self.settled+=1;let (shot,kind)=(self.done/3+1,self.done%3);
-            if self.settled>=SETTLE[kind]+PATIENCE.load(Ordering::Relaxed) {
+            if self.settled.min(self.ticks)>=SETTLE[kind]+PATIENCE.load(Ordering::Relaxed) {
                 job.capture=Some([Slot::Shot(shot),Slot::Marker,Slot::Hidden][kind]);
                 if kind==2 {let (foe,player)=self.boxes[shot-1];job.mask=Some((shot,foe,player));}
                 self.done+=1;self.settled=0;self.applied=None;
@@ -112,12 +119,12 @@ pub fn victory(foes:Vec<FieldInsHandle>) {
     let last=ALIVE.lock().ok().and_then(|mut a|{let last=a.iter().filter(|(h,_)|foes.contains(h)).max_by_key(|(_,at)|*at).map(|(h,_)|*h);a.clear();last});
     if last.is_some() {trigger(foes,last,"victory");}
 }
-/// 开始演出（下一次 CameraStep 接手）。lead：镜头对着谁；foes 留空就找最近的敌人
+/// 开始演出（下一次 CameraStep 接手）。lead：镜头对着谁
 pub fn trigger(foes:Vec<FieldInsHandle>,lead:Option<FieldInsHandle>,why:&'static str) {
     if !recent(&PRESENTED,2000) {crate::log(format!("WIPEOUT skipped ({why}): no in-game DX12 present (renderer={:?})",crate::options::get().renderer));return;}
     if covering() {return;}
     crate::log(format!("WIPEOUT requested ({why}) foes={}",foes.len()));
-    if let Ok(mut slot)=REQUEST.lock() {*slot=Some(Request{foes,lead,why,at:Instant::now()});}
+    if let Ok(mut slot)=REQUEST.lock() {*slot=Some(Request{demo:why==DEMO,foes,lead,why,at:Instant::now()});}
 }
 
 // ───────────── 游戏侧 ─────────────
@@ -209,7 +216,7 @@ fn nearest(world:&WorldChrMan)->Option<FieldInsHandle> {
 
 fn begin(world:&mut WorldChrMan,request:Request)->Result<(Stage,Show),String> {
     let mut foes=request.foes;
-    if foes.is_empty() {foes.extend(nearest(world));}
+    if request.demo {foes.extend(nearest(world));}
     foes.retain(|h|world.chr_ins_by_handle(h).is_some());
     let lead=request.lead.filter(|h|foes.contains(h)).or(foes.first().copied()).ok_or("no foe left in the scene")?;
     let pose=pose(world,&lead);
@@ -240,7 +247,7 @@ fn begin(world:&mut WorldChrMan,request:Request)->Result<(Stage,Show),String> {
         matrix:camera.pers_cam.matrix,locked:camera.is_movement_locked,
         speed:unsafe {CSFlipper::instance()}.map_or(1.0,|f|f.game_speed),hud:unsafe {CSFeManImp::instance()}.ok().map(|f|f.hud_state),
         foes,kept:HashMap::new(),rows:paint(),home:false,lead,pose};
-    Ok((stage,Show{kill:false,done:0,applied:None,settled:0,presents:0,frame:0.0,clock:None,began:now,cue:0,over:false,abort:None,shots,boxes,burst,fov}))
+    Ok((stage,Show{kill:false,done:0,applied:None,settled:0,presents:0,ticks:0,frame:0.0,clock:None,began:now,cue:0,over:false,abort:None,track:None,shots,boxes,burst,fov}))
 }
 fn set_speed(speed:f32) {if let Ok(flipper)=unsafe {CSFlipper::instance_mut()} {flipper.game_speed=speed;}}
 /// 游戏每帧会按菜单状态重写 HUD 的显示方式，所以演出期间在几个阶段都盖一遍
@@ -265,7 +272,7 @@ pub fn tick(data:&eldenring::fd4::FD4TaskData) {
     }
     ACTIVE.store(stamp(),Ordering::Relaxed);
     let stage=slot.as_mut().unwrap();
-    let state=SHOW.lock().ok().and_then(|s|s.as_ref().map(|s|(s.kill,s.done,s.over,s.abort.clone())));
+    let state=SHOW.lock().ok().and_then(|mut s|s.as_mut().map(|s|{s.ticks+=1;(s.kill,s.done,s.over,s.abort.clone())}));
     let same=world.main_player.as_ref().is_some_and(|p|std::ptr::from_ref(&p.chr_ins) as usize==stage.owner&&i32::from(p.current_block_id)==stage.block&&p.chr_ins.modules.data.hp>0)
         &&world.chr_cam.is_some_and(|c|c.as_ptr() as usize==stage.camera);
     let stop=match &state {
@@ -294,7 +301,7 @@ pub fn tick(data:&eldenring::fd4::FD4TaskData) {
     let matrix=aim(&shot);camera.is_movement_locked=true;camera.pers_cam.matrix=matrix;
     if let Ok(render)=unsafe {CSCamera::instance_mut()} {render.pers_cam_1.matrix=matrix;}
     dress(world,stage,done%3);
-    if let Ok(mut s)=SHOW.lock()&&let Some(s)=s.as_mut()&&s.done==done&&s.applied!=Some(done) {s.applied=Some(done);s.settled=0;}
+    if let Ok(mut s)=SHOW.lock()&&let Some(s)=s.as_mut()&&s.done==done&&s.applied!=Some(done) {s.applied=Some(done);s.settled=0;s.ticks=0;}
 }
 /// 全部还原。world 为空表示已经在读取画面，人物不在了，只还原全局的几样
 fn finish(world:Option<&mut WorldChrMan>,mut stage:Stage,why:&str) {
@@ -308,6 +315,8 @@ fn finish(world:Option<&mut WorldChrMan>,mut stage:Stage,why:&str) {
         crate::log(format!("WIPEOUT restored ({}) reason={why} after {:.2} s speed={} pose {:?} -> {after:?} cast={}",stage.why,stage.began.elapsed().as_secs_f32(),stage.speed,stage.pose,stage.kept.len()));
     } else {crate::log(format!("WIPEOUT restored ({}) reason={why}",stage.why));}
     if let Some(hud)=stage.hud&&let Ok(fe)=unsafe {CSFeManImp::instance_mut()} {fe.hud_state=hud;}
+    // 正常演完就让音轨的尾音放完
+    if why!=DONE {crate::sfx::stop_track();}
     if let Ok(mut show)=SHOW.lock() {*show=None;}
     if let Ok(mut ended)=ENDED.lock() {*ended=Some((Instant::now(),why==DONE));}
     ACTIVE.store(0,Ordering::Relaxed);
@@ -327,9 +336,8 @@ struct Render {
 }
 static RENDER:Mutex<Option<Render>>=Mutex::new(None);
 
-/// 启动时调用一次：后台编译着色器、画大字，并挂上呈现
+/// 启动时调用一次：后台编译着色器、画大字
 pub fn install() {
-    hudhook::set_post(present);
     std::thread::spawn(||{
         crate::sfx::preload();
         let at=Instant::now();
@@ -340,7 +348,8 @@ pub fn install() {
     });
 }
 
-fn present(frame:&hudhook::PostFrame) {
+/// 每次 Present（界面之前）
+pub fn present(frame:&hudhook::PostFrame) {
     let desc=unsafe {frame.target.GetDesc()};let size=(desc.Width as u32,desc.Height);
     SIZE.store(u64::from(size.0)<<32|u64::from(size.1),Ordering::Relaxed);PRESENTED.store(stamp(),Ordering::Relaxed);
     let Ok(mut render)=RENDER.lock() else{return};let render=render.get_or_insert_default();
@@ -358,7 +367,7 @@ fn present(frame:&hudhook::PostFrame) {
     if wanted&&render.gpu.is_none()&&!render.failed&&let Some(kit)=KIT.get() {
         let at=Instant::now();
         match unsafe {Gpu::new(frame.device,&kit.shaders,frame.target,frame.format,(kit.word.0,kit.word.1,&kit.word.2))} {
-            Ok(gpu)=>{crate::log(format!("WIPEOUT gpu ready {}x{} work={:?} format={:?}/{:?} in {:.0} ms",size.0,size.1,gpu.work,desc.Format,frame.format,at.elapsed().as_secs_f32()*1000.0));render.gpu=Some((device,frame.format,gpu));render.used=stamp();},
+            Ok(gpu)=>{crate::log(format!("WIPEOUT gpu ready {}x{} work={:?} format={:?}/{:?} signal={:?} in {:.0} ms",size.0,size.1,gpu.work,desc.Format,frame.format,frame.signal,at.elapsed().as_secs_f32()*1000.0));render.gpu=Some((device,frame.format,gpu));render.used=stamp();},
             Err(error)=>{render.failed=true;crate::log(format!("WIPEOUT gpu failed: {error} size={size:?} format={:?}/{:?}",desc.Format,frame.format));},
         }
     }
@@ -380,11 +389,19 @@ fn present(frame:&hudhook::PostFrame) {
         if show.began.elapsed()>Duration::from_millis(400) {show.abort.get_or_insert("gpu resources not ready".into());}
         return;
     };
-    let last=show.done;let job=show.step(Instant::now(),size);
+    let last=show.done;let job=show.step(Instant::now(),size,frame.signal.code());
     unsafe {gpu.record(frame.list,frame.target,frame.view,&job,true);}
     // 十二张都拍完：总览复制出来，方便排查
     if last<STEPS&&show.done==STEPS {unsafe {gpu.copy_sheet(frame.list);}render.sheet=8;}
-    while show.kill&&let Some((at,name))=timeline::CUES.get(show.cue)&&show.frame>=*at {show.cue+=1;crate::sfx::play(name);}
+    if !show.kill {return;}
+    if crate::sfx::has_track() {
+        let (was,heard)=show.track.map_or((None,0.0),|(shot,at,from)|(Some(shot),from+at.elapsed().as_secs_f32()));
+        let shot=timeline::shot_at(show.frame);
+        if let Some((from,until))=timeline::track(was,show.frame,heard) {crate::sfx::play_track(from,until);show.track=Some((shot,Instant::now(),from));}
+        else if let Some(track)=&mut show.track {track.0=shot;}
+        return;
+    }
+    while let Some((at,name))=timeline::CUES.get(show.cue)&&show.frame>=*at {show.cue+=1;crate::sfx::play(name);}
 }
 fn give_up(why:String) {if let Ok(mut shared)=SHOW.lock()&&let Some(show)=shared.as_mut() {show.abort.get_or_insert(why);}}
 
@@ -412,20 +429,36 @@ fn png(w:u32,h:u32,rgb:&[u8])->Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn show()->Show {Show{kill:false,done:0,applied:None,settled:0,presents:0,frame:0.0,clock:None,began:Instant::now(),cue:0,over:false,abort:None,shots:[Shot::default();4],boxes:[([0.5;4],[0.5;4]);4],burst:[0.5,0.4],fov:0.8}}
+    fn show()->Show {Show{kill:false,done:0,applied:None,settled:0,presents:0,ticks:0,frame:0.0,clock:None,began:Instant::now(),cue:0,over:false,abort:None,track:None,shots:[Shot::default();4],boxes:[([0.5;4],[0.5;4]);4],burst:[0.5,0.4],fov:0.8}}
     #[test]
     fn photos_come_in_order_and_the_picture_never_runs_ahead() {
-        let mut s=show();let mut now=Instant::now();let mut taken=Vec::new();let mut masks=Vec::new();
-        for _ in 0..2000 {
-            if s.kill&&s.done<STEPS&&s.applied.is_none() {s.applied=Some(s.done);}
-            let job=s.step(now,(1920,1080));now+=Duration::from_millis(16);
-            if let Some(slot)=job.capture {taken.push(slot);}
-            if let Some((shot,..))=job.mask {masks.push(shot);}
-            if let Some((shot,_))=job.show {assert!(shot==0||masks.contains(&shot),"{shot} {masks:?}");}
-            if s.over {break;}
+        // 插帧时一个游戏帧会出好几次 Present，照片仍要等够游戏帧
+        for per_frame in [1u32,2,4] {
+            let mut s=show();let mut now=Instant::now();let mut taken=Vec::new();let mut masks=Vec::new();
+            for present in 0..4000 {
+                if present%per_frame==0 {
+                    s.ticks+=1;
+                    if s.kill&&s.done<STEPS&&s.applied.is_none() {s.applied=Some(s.done);s.settled=0;s.ticks=0;}
+                }
+                let (step,waited)=(s.done%3,s.ticks);
+                let job=s.step(now,(1920,1080),1.0);now+=Duration::from_millis(16);assert_eq!(job.signal,1.0);
+                if let Some(slot)=job.capture {assert!(taken.is_empty()||waited>=SETTLE[step],"{per_frame} {slot:?} {waited}");taken.push(slot);}
+                if let Some((shot,..))=job.mask {masks.push(shot);}
+                if let Some((shot,_))=job.show {assert!(shot==0||masks.contains(&shot),"{shot} {masks:?}");}
+                if s.over {break;}
+            }
+            assert!(s.over);assert_eq!(masks,[1,2,3,4]);assert_eq!(taken.len(),13);
+            assert_eq!(taken[..4],[Slot::Shot(0),Slot::Shot(1),Slot::Marker,Slot::Hidden]);
         }
-        assert!(s.over);assert_eq!(masks,[1,2,3,4]);assert_eq!(taken.len(),13);
-        assert_eq!(taken[..4],[Slot::Shot(0),Slot::Shot(1),Slot::Marker,Slot::Hidden]);
+    }
+    #[test]
+    fn waits_after_a_win_do_not_count_the_show() {
+        let started=Instant::now()-Duration::from_secs(9);
+        *ENDED.lock().unwrap()=None;assert!(since(started)>=Duration::from_secs(9));
+        *ENDED.lock().unwrap()=Some((Instant::now()-Duration::from_secs(2),true));
+        assert!((2.0..3.0).contains(&since(started).as_secs_f32()));
+        let later=Instant::now()-Duration::from_secs(1);assert!((1.0..2.0).contains(&since(later).as_secs_f32()));
+        *ENDED.lock().unwrap()=None;
     }
     #[test]
     fn the_sheet_is_a_valid_png() {

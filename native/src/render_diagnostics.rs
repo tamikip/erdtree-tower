@@ -51,9 +51,49 @@ pub fn install() {
         }
     }
 }
+/// 启动时记一次：每块显卡的型号、显存、驱动，以及接着的显示器开没开 HDR
+pub fn adapters() {
+    use hudhook::windows::{core::Interface,Win32::Graphics::Dxgi::{*,Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020}};
+    let factory:IDXGIFactory1=match unsafe {CreateDXGIFactory1()} {Ok(f)=>f,Err(e)=>{super::log(format!("GPU list unavailable: {e}"));return;}};
+    for index in 0..8 {
+        let Ok(adapter)=(unsafe {factory.EnumAdapters1(index)}) else{break};
+        let Ok(desc)=(unsafe {adapter.GetDesc1()}) else{continue};
+        let driver=unsafe {adapter.CheckInterfaceSupport(&IDXGIDevice::IID)}.map_or_else(|_|"?".into(),|v|driver(v));
+        let displays:Vec<_>=(0..8).map_while(|i|unsafe {adapter.EnumOutputs(i)}.ok()).map(|output|{
+            let hdr=output.cast::<IDXGIOutput6>().and_then(|o|unsafe {o.GetDesc1()}).map(|d|(d.ColorSpace==DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,d.MaxLuminance));
+            match hdr {Ok((true,peak))=>format!("HDR({peak:.0} nits)"),Ok(_)=>"SDR".into(),Err(_)=>"?".to_owned()}
+        }).collect();
+        super::log(format!("GPU index={index} name=\"{}\" vendor={:04x} vram={}MB driver={driver} displays=[{}]",name(&desc.Description),desc.VendorId,desc.DedicatedVideoMemory>>20,displays.join(", ")));
+    }
+}
+fn name(text:&[u16])->String {String::from_utf16_lossy(&text[..text.iter().position(|c|*c==0).unwrap_or(text.len())]).trim().to_owned()}
+fn driver(v:i64)->String {format!("{}.{}.{}.{}",v>>48&0xffff,v>>32&0xffff,v>>16&0xffff,v&0xffff)}
+fn format_name(format:i32)->String {match format {10=>"RGBA16F".into(),24=>"RGB10A2".into(),28|29=>"RGBA8".into(),87|91=>"BGRA8".into(),other=>format!("DXGI_FORMAT({other})")}}
+/// 同进程里会碰画面的其他东西：插帧、画质 Mod、录像与悬浮窗
+pub fn companions()->String {
+    const NAMES:[&str;17]=["ReShade64.dll","ERSS-FG.dll","ERSS2.dll","OptiScaler.dll","SpecialK64.dll","sl.interposer.dll","sl.dlss_g.dll","nvngx_dlssg.dll","amd_fidelityfx_dx12.dll","amd_fidelityfx_framegeneration_dx12.dll",
+        "libxess_fg.dll","GameOverlayRenderer64.dll","RTSSHooks64.dll","DiscordHook64.dll","graphics-hook64.dll","nvapi64.dll","amdxc64.dll"];
+    let found:Vec<_>=NAMES.into_iter().filter(|name|super::diagnostics::loaded(name).is_some()).collect();
+    format!("modules=[{}]",found.join(", "))
+}
+/// 每次 Present：画面的尺寸、格式、HDR 或显卡变了就记一行
+pub fn present(frame:&hudhook::PostFrame) {
+    use hudhook::windows::{core::Interface,Win32::Graphics::Dxgi::*};
+    type Seen=(usize,u64,u32,i32,hudhook::Signal,Option<bool>);
+    static SEEN:Mutex<Option<Seen>>=Mutex::new(None);
+    let desc=unsafe {frame.target.GetDesc()};
+    let now=(frame.device.as_raw() as usize,desc.Width,desc.Height,desc.Format.0,frame.signal,hudhook::hdr());
+    let Ok(mut seen)=SEEN.lock() else{return};
+    if seen.replace(now)==Some(now) {return;}
+    let gpu=unsafe {CreateDXGIFactory1::<IDXGIFactory4>()}.and_then(|f|unsafe {f.EnumAdapterByLuid::<IDXGIAdapter1>(frame.device.GetAdapterLuid())}).and_then(|a|unsafe {a.GetDesc1()}).map_or_else(|e|format!("? ({e})"),|d|name(&d.Description));
+    let switch=match hudhook::hdr() {None=>"not seen",Some(true)=>"on",Some(false)=>"off"};
+    super::log(format!("RENDER_TARGET {}x{} format={} signal={:?} hdr_switch={switch} gpu=\"{gpu}\" {}",desc.Width,desc.Height,format_name(desc.Format.0),frame.signal,companions()));
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn driver_version_reads_like_the_control_panel() {assert_eq!(driver(32<<48|15<<16|6094),"32.0.15.6094");}
     #[test]
     fn trace_gate_is_bounded_and_preserves_distinct_stages() {
         let mut gate=Gate::default();let now=Instant::now();

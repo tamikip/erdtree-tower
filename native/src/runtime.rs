@@ -1455,7 +1455,8 @@ fn finish_victory_cleanup(state:&mut Runtime,world:&mut WorldChrMan) {
         super::log(format!("Party victory cleanup on departure after {:.1} s",started.elapsed().as_secs_f32()));
         return;
     }
-    if *swept||!stray_sweep_due(started.elapsed()) {return;}
+    // 击杀演出期间世界几乎停住，敌人的死亡也停着：这段时间不算，免得没死完就被撤下、拿不到卢恩
+    if *swept||!stray_sweep_due(super::wipeout::since(*started)) {return;}
     *swept=true;
     let replicas:Vec<_>=world.chr_sets.iter().flatten().flat_map(|set|set.characters()).filter(|chr|ids.contains(&chr.event_entity_id))
         .map(|chr|(chr.event_entity_id,chr.modules.data.hp,chr.chr_flags1c5.death_flag())).collect();

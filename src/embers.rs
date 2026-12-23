@@ -205,8 +205,7 @@ fn fatal_dance_stamina_cost_scales_with_load() {
         assert!((fatal_dance_stamina_cost_rate(weight,max)-rate).abs()<0.0001);
     }
 }
-/// 见切·时隙：翻滚/后撤无敌帧擦过敌人攻击时，周围 8 米敌人减速 80%，持续 2 秒，内置冷却 10 秒
-pub const MIKIRI_RADIUS:f32=8.0;
+/// 见切·时隙：翻滚/后撤无敌帧擦过敌人攻击时，全场敌人减速 80%，持续 2 秒，内置冷却 10 秒
 pub const MIKIRI_SLOW_PERCENT:u32=80;
 pub const MIKIRI_DURATION_MS:u64=2000;
 pub const MIKIRI_COOLDOWN_MS:u64=10_000;
@@ -268,7 +267,7 @@ impl Ember {
         Self::Unseen=>"魔法、祷告、箭矢与投掷道具\n不再触发敌人读指令闪避".into(),
         Self::Plague=>"破除敌人与 Boss 的异常免疫\n异常反复发作时抗性不再上涨".into(),
         Self::FatalDance=>format!("装备负重越轻，精力消耗越少\n空载时精力消耗减少 {FATAL_DANCE_MAX_PERCENT}%"),
-        Self::Mikiri=>format!("翻滚或后撤擦过攻击时，无敌 2 秒\n8 米内敌人减速 {MIKIRI_SLOW_PERCENT}%（2 秒）\n冷却 10 秒"),
+        Self::Mikiri=>format!("翻滚或后撤擦过攻击时，无敌 2 秒\n全场敌人减速 {MIKIRI_SLOW_PERCENT}%（2 秒）\n冷却 10 秒"),
         Self::Shatter=>format!("冻伤中的敌人触发出血时\n追加最大生命 {SHATTER_PERCENT}% 的伤害\n对 Boss 则为 {SHATTER_BOSS_PERCENT}%\n随后解除冻伤，可再次积累"),
         Self::PhysicalArrow=>"物理箭矢与弩箭\n造成的伤害翻倍".into(),
         Self::CrossFletch=>format!("属性箭矢命中时随机附加 {CROSS_BUILDUP} 点异常\n异常箭矢命中时追加 {CROSS_ELEMENT_PERCENT}% 随机属性伤害"),

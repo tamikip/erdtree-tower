@@ -34,6 +34,7 @@ use windows::Win32::Graphics::Dxgi::{
 
 use super::DummyHwnd;
 use super::dx12_queue::QueueDiscovery;
+use super::hdr::{ask, color_space_impl, SetColorSpace, COLOR_SPACE};
 use crate::mh::MhHook;
 use crate::renderer::{D3D12RenderEngine, Pipeline};
 use crate::{perform_eject, util, Hooks, ImguiRenderLoop, EJECT_REQUESTED, HOOK_EJECTION_BARRIER};
@@ -549,6 +550,11 @@ unsafe fn init_pipeline() -> Result<Mutex<Pipeline<D3D12RenderEngine>>> {
     let active_context =
         create_active_context(&swap_chain, &command_queue, &swap_chain_desc, rtv_format)?;
 
+    // TOWER_PATCH (HDR): the game may have switched before anyone was watching
+    if let Ok(desc) = swap_chain.GetContainingOutput().and_then(|output| output.GetDesc()) {
+        ask(&desc.DeviceName);
+    }
+
     let mut ctx = Context::create();
     let engine = D3D12RenderEngine::new(&command_queue, &mut ctx, rtv_format)?;
 
@@ -1005,16 +1011,29 @@ fn get_target_addrs() -> (
     D3D12CommandQueueExecuteCommandListsType,
     D3D12ResourceBarrierType,
     D3D12CommandListResetType,
+    SetColorSpace,
 ) {
     let dummy_hwnd = DummyHwnd::new();
 
     let factory: IDXGIFactory2 =
         unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }.unwrap();
-    let adapter = unsafe { factory.EnumAdapters(0) }.unwrap();
-
-    let device: ID3D12Device =
-        util::try_out_ptr(|v| unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, v) })
-            .expect("D3D12CreateDevice failed");
+    // TOWER_PATCH (ADAPTER): any device will do, the hooked functions are shared. The first adapter may be an old
+    // integrated GPU without DX12 while the game runs on another one.
+    let device = (0..)
+        .map_while(|index| unsafe { factory.EnumAdapters(index) }.ok())
+        .find_map(|adapter| {
+            util::try_out_ptr(|v| unsafe {
+                D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, v)
+            })
+            .map_err(|e| warn!("Adapter cannot create a DX12 device: {e:?}"))
+            .ok()
+        });
+    let device: ID3D12Device = device.unwrap_or_else(|| {
+        util::try_out_ptr(|v| unsafe {
+            D3D12CreateDevice(None::<&IUnknown>, D3D_FEATURE_LEVEL_11_0, v)
+        })
+        .expect("no adapter can create a DX12 device")
+    });
 
     let command_queue: ID3D12CommandQueue = unsafe {
         device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -1095,11 +1114,12 @@ fn get_target_addrs() -> (
         cqecl_ptr,
         unsafe { mem::transmute(list.vtable().ResourceBarrier) },
         unsafe { mem::transmute(list.vtable().Reset) },
+        unsafe { mem::transmute(swap_chain3.vtable().SetColorSpace1) },
     )
 }
 
 /// Hooks for DirectX 12.
-pub struct ImguiDx12Hooks([MhHook; 10]);
+pub struct ImguiDx12Hooks(Vec<MhHook>);
 
 impl ImguiDx12Hooks {
     /// Construct a set of [`MhHook`]s that will render UI via the
@@ -1135,6 +1155,7 @@ impl ImguiDx12Hooks {
             d3d12_command_queue_execute_command_lists_addr,
             d3d12_resource_barrier_addr,
             d3d12_command_list_reset_addr,
+            set_color_space_addr,
         ) = get_target_addrs();
 
         trace!(
@@ -1196,6 +1217,13 @@ impl ImguiDx12Hooks {
             d3d12_command_list_reset_impl as *mut _,
         ).expect("couldn't create ID3D12GraphicsCommandList::Reset hook");
 
+        // TOWER_PATCH (HDR): losing this one only costs correct colours when another mod turns HDR on
+        let hook_color_space =
+            MhHook::new(set_color_space_addr as *mut _, color_space_impl as *mut _).ok();
+        if let Some(hook) = &hook_color_space {
+            let _ = COLOR_SPACE.set(mem::transmute::<*mut c_void, SetColorSpace>(hook.trampoline()));
+        }
+
         RENDER_LOOP.get_or_init(|| Box::new(t));
 
         TRAMPOLINES.get_or_init(|| Trampolines {
@@ -1239,7 +1267,7 @@ impl ImguiDx12Hooks {
             ),
         });
 
-        Self([
+        let mut hooks = vec![
             hook_create_swap_chain,
             hook_create_swap_chain_for_hwnd,
             hook_present,
@@ -1250,7 +1278,9 @@ impl ImguiDx12Hooks {
             hook_cqecl,
             hook_barrier,
             hook_reset,
-        ])
+        ];
+        hooks.extend(hook_color_space);
+        Self(hooks)
     }
 }
 

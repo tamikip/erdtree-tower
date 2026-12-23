@@ -152,7 +152,7 @@ fn ime_here(ui:&Ui) {
 /// 击杀结算演出：不用打完一场就能看，对着最近的敌人播；两个数用来排查冻结与拍照
 fn wipeout(ui:&Ui) {
     use crate::wipeout::{PATIENCE,SPEED};
-    if ui.button("播放击杀演出") {crate::wipeout::trigger(Vec::new(),None,"debug menu");close();}
+    if ui.button("播放击杀演出") {crate::wipeout::trigger(Vec::new(),None,crate::wipeout::DEMO);close();}
     for (label,value,max) in [("演出时的游戏速度（‰）",&SPEED,300),("每张照片多等几帧",&PATIENCE,30)] {
         let mut v=value.load(Ordering::Relaxed);
         ui.set_next_item_width(220.0);

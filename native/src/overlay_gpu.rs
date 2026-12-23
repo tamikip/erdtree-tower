@@ -189,14 +189,15 @@ impl Keys {
     }
 }
 
-pub fn install(address:usize) {
+/// retry：停了以后要不要改用游戏内渲染（已经试过就不再试）
+pub fn install(address:usize,retry:bool) {
     std::thread::spawn(move||{
         let result=std::panic::catch_unwind(run);
         ACTIVE.store(false,Ordering::Release);
         crate::input::CAPTURE.store(false,Ordering::Release);
         match result {Ok(Ok(()))=>{},other=>{
-            crate::log(format!("OVERLAY stopped ({other:?}); falling back to game renderer"));
-            crate::install_dx12(address);
+            crate::log(format!("OVERLAY stopped ({other:?}); {}",if retry {"falling back to game renderer"}else{"no other renderer left"}));
+            if !retry||!crate::install_dx12(address) {crate::renderer_failed();}
         }}
     });
 }
@@ -217,6 +218,7 @@ fn run()->Result<()> {
     fonts.tex_id=engine.load_texture(atlas.data,atlas.width,atlas.height)?;
     ACTIVE.store(true,Ordering::Release);
     crate::log("UI_INIT stage=overlay_gpu; independent composition surface ready");
+    crate::log(format!("RENDER_TARGET separate window; {}",crate::render_diagnostics::companions()));
     let(mut keys,mut last,mut shown)=(Keys::default(),Instant::now(),false);
     loop {unsafe {
         let mut msg=MSG::default();

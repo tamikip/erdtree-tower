@@ -6,6 +6,8 @@ mod keys;
 pub(crate) mod msg_filter;
 mod pipeline;
 #[cfg(feature = "dx12")]
+pub(crate) mod hdr;
+#[cfg(feature = "dx12")]
 pub(crate) mod post;
 
 use imgui::{Context, DrawData};
