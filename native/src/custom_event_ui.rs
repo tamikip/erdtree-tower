@@ -69,8 +69,7 @@ pub struct ArenaBetOfferState {
 #[derive(Clone)]
 pub struct EndingEchoState {
     pub key: EventKey,
-    pub ending: erdtree_tower::ending::Ending,
-    pub has_relic: bool,
+    pub offers: Vec<erdtree_tower::ending::EndingRelic>,
 }
 
 #[derive(Clone, Debug)]
@@ -216,18 +215,8 @@ pub(crate) const POSSESS_UPGRADE_CONFIRM: i32 = 30_000_921;
 pub(crate) const POSSESS_UPGRADE_DONE: i32 = 30_000_922;
 pub(crate) const POSSESS_UPGRADE_MAX: i32 = 30_000_923;
 pub(crate) const ENDING_LABEL: i32 = 30_002_000;
-pub(crate) const ENDING_SHRINE_OPTION: i32 = ENDING_LABEL + 20;
-pub(crate) const ENDING_SHRINE_NEEDLE: i32 = ENDING_LABEL + 21;
-pub(crate) const ENDING_SHRINE_MOON: i32 = ENDING_LABEL + 22;
-pub(crate) const ENDING_SHRINE_FORGE_GATE: i32 = ENDING_LABEL + 23;
-pub(crate) const ENDING_SHRINE_FORGE_CROWN: i32 = ENDING_LABEL + 24;
-pub(crate) const ENDING_SHRINE_ALL_DONE: i32 = ENDING_LABEL + 25;
-pub(crate) const ENDING_SHRINE_NO_RUNES: i32 = ENDING_LABEL + 26;
-pub(crate) const ENDING_SHRINE_GRANTED: i32 = ENDING_LABEL + 27;
-pub(crate) const ENDING_SHRINE_CONFIRM_NEEDLE: i32 = ENDING_LABEL + 28;
-pub(crate) const ENDING_SHRINE_CONFIRM_MOON: i32 = ENDING_LABEL + 29;
-pub(crate) const ENDING_SHRINE_CONFIRM_GATE: i32 = ENDING_LABEL + 30;
-pub(crate) const ENDING_SHRINE_CONFIRM_CROWN: i32 = ENDING_LABEL + 31;
+const ENDING_SKIP_OPTION: i32 = ENDING_LABEL + 20;
+const ENDING_SKIP_CONFIRM: i32 = ENDING_LABEL + 21;
 pub(crate) fn fool_loadout_slot_label(slot: usize) -> i32 {
     FOOL_LOADOUT_SLOT_BASE + slot as i32
 }
@@ -476,28 +465,44 @@ fn format_arena_bet_talk(query: i32) -> Option<String> {
 }
 
 fn format_ending_talk(query: i32) -> Option<String> {
+    use erdtree_tower::ending::EndingRelic;
     let english = erdtree_tower::localization::english();
-    let (zh, en) = match query - ENDING_LABEL {
-        0 => ("接纳神之门残响 · 获取「神之门印记」（米塔恩结局）", "Embrace Divine Gate Echo: Obtain Gate Seal (Consort Ending)"),
-        1 => ("汲取圣树余辉 · 获得 2500 卢恩并回满生命", "Absorb Haligtree Grace: +2,500 Runes & Full Heal"),
-        2 => ("触碰黑夜裂隙 · 获取「黑夜王冠」（黑夜王结局）", "Touch the Night Rift: Obtain Night Crown (Nightlord Ending)"),
-        3 => ("封堵星隙 · 获得 2500 卢恩", "Seal the Star Rift: Gain 2,500 Runes"),
-        4 => ("失去当前 20% 生命，获取「神之门印记」（米塔恩结局信物）与 1 枚强化石？\n集齐「金针残片」与「神之门印记」后，第 3 幕登顶可挑战约定之王拉塔恩。", "Lose 20% current HP to claim the Gate Seal (Consort Ending relic) and 1 Upgrade Stone?\nCollect Needle Shard + Gate Seal to unlock Promised Consort Radahn at the Summit."),
-        5 => ("放弃印记，改为领取 2500 卢恩并回满生命？", "Decline the seal to gain 2,500 runes and restore full HP?"),
-        6 => ("失去当前 20% 生命，获取「黑夜王冠」（黑夜王结局信物）与 1 枚强化石？\n集齐「暗月裂片」与「黑夜王冠」后，第 3 幕登顶可挑战黑夜王·赫奥斯托。", "Lose 20% current HP to claim the Night Crown (Nightlord Ending relic) and 1 Upgrade Stone?\nCollect Moon Fragment + Night Crown to unlock Heolstor the Nightlord at the Summit."),
-        7 => ("放弃王冠，改为封堵裂隙领取 2500 卢恩？", "Decline the crown and seal the rift for 2,500 runes?"),
-        20 => ("聆听结局残响（收集结局信物）", "Attune Ending Relics"),
-        21 => ("获取「金针残片」· 米塔恩结局信物 1/2（免费）", "Claim Needle Shard · Consort Ending 1/2 (Free)"),
-        22 => ("获取「暗月裂片」· 黑夜王结局信物 1/2（免费）", "Claim Moon Fragment · Nightlord Ending 1/2 (Free)"),
-        23 => ("补铸「神之门印记」· 米塔恩结局信物 2/2（3000 卢恩）", "Forge Gate Seal · Consort Ending 2/2 (3,000 Runes)"),
-        24 => ("补铸「黑夜王冠」· 黑夜王结局信物 2/2（3000 卢恩）", "Forge Night Crown · Nightlord Ending 2/2 (3,000 Runes)"),
-        25 => ("已集齐当前营地可获取的全部结局信物。\n第 3 幕登顶传送门即可选择进入已解锁的隐藏结局！", "All available ending relics for this camp have been collected.\nChoose your unlocked ending at the Act 3 Summit portal!"),
-        26 => ("卢恩不足 3000，无法补铸该结局信物。", "Requires 3,000 runes to forge this ending relic."),
-        27 => ("结局信物已纳入行囊。路线图顶部可随时查看收集进度。", "Ending relic obtained. Check your progress at the top of the route map."),
-        28 => ("从篝火余烬中拾起「金针残片」（免费）？\n再于问号房「神之门的残响」（或第 3 幕营地）取得「神之门印记」，登顶即可进入米塔恩结局。", "Take the Needle Shard from the embers (Free)?\nPair with the Gate Seal (from Mystery Event or Act 3 Camp) to unlock the Consort Ending."),
-        29 => ("凝视星隙拾起「暗月裂片」（免费）？\n再于问号房「黑夜裂隙的呼唤」（或第 3 幕营地）取得「黑夜王冠」，登顶即可进入黑夜王结局。", "Take the Moon Fragment from the dark rift (Free)?\nPair with the Night Crown (from Mystery Event or Act 3 Camp) to unlock the Nightlord Ending."),
-        30 => ("花费 3000 卢恩在营地补铸「神之门印记」？\n集齐后第 3 幕登顶可直接进入「约定之世」米塔恩终局小幕。", "Spend 3,000 runes to forge the Gate Seal?\nUnlocks the Promised Consort finale at the Act 3 Summit."),
-        31 => ("花费 3000 卢恩在营地补铸「黑夜王冠」？\n集齐后第 3 幕登顶可直接进入「永夜降临」黑夜王终局小幕。", "Spend 3,000 runes to forge the Night Crown?\nUnlocks the Nightlord finale at the Act 3 Summit."),
+    let rel = query - ENDING_LABEL;
+    if (0..10).contains(&rel) {
+        let relic = EndingRelic::ALL[rel as usize];
+        let text = if english {
+            let debuff = erdtree_tower::localization::translate_en(relic.debuff_short());
+            let boss = erdtree_tower::localization::translate_en(relic.boss_label());
+            format!("Take [{}] -> {} ({})", relic.name_en(), boss, debuff)
+        } else {
+            format!("拾取「{}」· {}（{}）", relic.name(), relic.boss_label(), relic.debuff_short())
+        };
+        return Some(if english { text } else { erdtree_tower::localization::text(&text).into_owned() });
+    }
+    if (10..20).contains(&rel) {
+        let relic = EndingRelic::ALL[(rel - 10) as usize];
+        let text = if english {
+            let debuff = erdtree_tower::localization::translate_en(relic.debuff_short());
+            let boss = erdtree_tower::localization::translate_en(relic.boss_label());
+            format!(
+                "Claim [{}] from the Night Rift?\nUnlocks Summit Boss: {}\nCurse Cost: {}\n(In co-op, the entire party receives this relic and its curse.)",
+                relic.name_en(),
+                boss,
+                debuff
+            )
+        } else {
+            format!(
+                "从黑夜裂隙中拾取「{}」？\n登顶可挑战：{}\n持有诅咒：{}\n（联机时全队同步获得该信物并承担诅咒）",
+                relic.name(),
+                relic.boss_label(),
+                relic.debuff_short()
+            )
+        };
+        return Some(if english { text } else { erdtree_tower::localization::text(&text).into_owned() });
+    }
+    let (zh, en) = match query {
+        ENDING_SKIP_OPTION => ("封堵黑夜裂隙 · 获得 2500 卢恩", "Seal the Night Rift · Gain 2,500 Runes"),
+        ENDING_SKIP_CONFIRM => ("放弃拾取诅咒信物，改为封堵黑夜裂隙并领取 2500 卢恩？", "Decline the cursed relics and seal the Night Rift for 2,500 runes?"),
         _ => return None,
     };
     Some(if english {
@@ -515,8 +520,9 @@ pub fn talk_text(table: usize, query: i32, original: &dyn Fn(usize, i32) -> *con
     let is_fool_loadout = (FOOL_LOADOUT_OPTION..FOOL_LOADOUT_FORM_BASE + 90).contains(&query);
     let is_possess_upgrade = (POSSESS_UPGRADE_OPTION..=POSSESS_UPGRADE_MAX).contains(&query);
     let is_arena = (ARENA_LABEL..ARENA_LABEL + 14).contains(&query);
-    let is_ending = (ENDING_LABEL..=ENDING_SHRINE_CONFIRM_CROWN).contains(&query);
-    if !is_ember && !is_naidan && !is_remove && !is_fool_loadout && !is_possess_upgrade && !is_arena && !is_ending {
+    let is_ending = (ENDING_LABEL..=ENDING_SKIP_CONFIRM).contains(&query);
+    let is_summit = (crate::summit_ui::SUMMIT_LABEL..=crate::summit_ui::SUMMIT_LABEL_END).contains(&query);
+    if !is_ember && !is_naidan && !is_remove && !is_fool_loadout && !is_possess_upgrade && !is_arena && !is_ending && !is_summit {
         return None;
     }
     if original(table, LABEL).is_null() {
@@ -527,6 +533,8 @@ pub fn talk_text(table: usize, query: i32, original: &dyn Fn(usize, i32) -> *con
         crate::possess::loadout_generation()
     } else if is_arena {
         ARENA_GEN.load(Ordering::Relaxed)
+    } else if is_summit {
+        crate::summit_ui::talk_generation()
     } else {
         0
     };
@@ -548,6 +556,8 @@ pub fn talk_text(table: usize, query: i32, original: &dyn Fn(usize, i32) -> *con
         format_arena_bet_talk(query)?
     } else if is_ending {
         format_ending_talk(query)?
+    } else if is_summit {
+        crate::summit_ui::format_talk(query)?
     } else {
         format_ember_talk(query)?
     };
@@ -890,57 +900,29 @@ impl Session {
                 ));
             }
             (Event::EndingEcho(d), Page::Root) => {
-                use erdtree_tower::ending::{Ending, EndingRelic};
-                match d.ending {
-                    Ending::PromisedConsort => {
-                        if !d.has_relic {
-                            rows.push((
-                                ENDING_LABEL,
-                                Confirm(
-                                    ENDING_LABEL + 4,
-                                    Request::EndingRelicTake {
-                                        key: d.key,
-                                        relic: EndingRelic::GateSeal,
-                                    },
-                                ),
-                            ));
-                        }
-                        rows.push((
-                            ENDING_LABEL + 1,
-                            Confirm(
-                                ENDING_LABEL + 5,
-                                Request::EndingEchoSkip {
-                                    key: d.key,
-                                    heal: true,
-                                },
-                            ),
-                        ));
-                    }
-                    _ => {
-                        if !d.has_relic {
-                            rows.push((
-                                ENDING_LABEL + 2,
-                                Confirm(
-                                    ENDING_LABEL + 6,
-                                    Request::EndingRelicTake {
-                                        key: d.key,
-                                        relic: EndingRelic::NightCrown,
-                                    },
-                                ),
-                            ));
-                        }
-                        rows.push((
-                            ENDING_LABEL + 3,
-                            Confirm(
-                                ENDING_LABEL + 7,
-                                Request::EndingEchoSkip {
-                                    key: d.key,
-                                    heal: false,
-                                },
-                            ),
-                        ));
-                    }
+                for &relic in &d.offers {
+                    let idx = relic.index() as i32;
+                    rows.push((
+                        ENDING_LABEL + idx,
+                        Confirm(
+                            ENDING_LABEL + 10 + idx,
+                            Request::EndingRelicTake {
+                                key: d.key,
+                                relic,
+                            },
+                        ),
+                    ));
                 }
+                rows.push((
+                    ENDING_SKIP_OPTION,
+                    Confirm(
+                        ENDING_SKIP_CONFIRM,
+                        Request::EndingEchoSkip {
+                            key: d.key,
+                            heal: false,
+                        },
+                    ),
+                ));
             }
             _ => {}
         }

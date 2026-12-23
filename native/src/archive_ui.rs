@@ -24,7 +24,9 @@ pub struct Archive {records:Vec<Record>,codex:Codex,bosses:Vec<(u8,&'static str,
     /// 称号页：已解锁的称号编号（按全部旅程档案算）、选中的行
     titles:Vec<u8>,title_row:usize,
     weapon_row:usize,weapon_group:usize,appearance:crate::transmog_ui::Page,rune_row:usize,
-    inscription:crate::inscription_ui::InscriptionState}
+    inscription:crate::inscription_ui::InscriptionState,
+    /// 键位页：正在等待按键录制的功能项（Some 时屏蔽 Q/E/Esc 翻页与关闭）
+    key_listen:Option<erdtree_tower::options::Hotkey>}
 impl Archive {
     pub fn progression(records:Vec<Record>)->Self {
         let mut archive=Self::new(records);
@@ -44,7 +46,7 @@ impl Archive {
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|t|t.as_secs());
         let legacy=owner.map(|owner|(owner,crate::legacy::load(owner)));
         let class=recent_class(&recent).and_then(|c|Class::PLAYABLE.iter().position(|x|*x==c)).unwrap_or(0);
-        Self{records:recent,codex,bosses,affixes,tab:0,selected:0,focus:0,follow:true,opened:None,now,legacy,class,talent:0,column:1,notice:None,titles,title_row:0,weapon_row:1,weapon_group:0,appearance:Default::default(),rune_row:0,inscription:Default::default()}
+        Self{records:recent,codex,bosses,affixes,tab:0,selected:0,focus:0,follow:true,opened:None,now,legacy,class,talent:0,column:1,notice:None,titles,title_row:0,weapon_row:1,weapon_group:0,appearance:Default::default(),rune_row:0,inscription:Default::default(),key_listen:None}
     }
     fn unlocked(&self,item:Item)->bool {
         match item {
@@ -95,16 +97,39 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
     let shade=|a:u8|ImColor32::from_rgba(0,0,0,a);
     background.add_rect_filled_multicolor([0.0,0.0],size,shade(90),shade(90),shade(170),shade(170));drop(background);
     let opened=*archive.opened.get_or_insert(ui.time());let ready=ui.time()-opened>=0.3;
-    let pressed=|keys:&[Key]|ready&&!ui.io().want_text_input&&keys.iter().any(|k|ui.is_key_pressed(*k));
+    let listening = archive.tab==8 && archive.key_listen.is_some();
+    if listening {
+        if ui.is_key_pressed_no_repeat(Key::Escape) {
+            archive.key_listen=None;
+            crate::sfx::play("close");
+        } else if let Some(captured)=crate::options::capture_pressed(ui) {
+            if let Some(hk)=archive.key_listen.take() {
+                match crate::options::set_key(hk,captured) {
+                    Ok(clashes)=>{
+                        let short=erdtree_tower::options::short_key_label(captured);
+                        let msg=if clashes.is_empty() {
+                            format!("已将「{}」设为 {short}（立即生效）",hk.title())
+                        } else {
+                            format!("已将「{}」设为 {short}（与「{}」按键相同）",hk.title(),clashes.join("」「"))
+                        };
+                        archive.notice=Some((msg,ui.time()));
+                        crate::sfx::play("confirm");
+                    }
+                    Err(e)=>{archive.notice=Some((e,ui.time()));crate::sfx::play("close");}
+                }
+            }
+        }
+    }
+    let pressed=|keys:&[Key]|ready&&!listening&&!ui.io().want_text_input&&keys.iter().any(|k|ui.is_key_pressed(*k));
     let mut action=None;
-    let back=ready&&!ui.io().want_text_input&&[Key::Escape,Key::GamepadFaceRight,Key::GamepadBack].iter().any(|k|ui.is_key_pressed_no_repeat(*k));
+    let back=ready&&!listening&&!ui.io().want_text_input&&[Key::Escape,Key::GamepadFaceRight,Key::GamepadBack].iter().any(|k|ui.is_key_pressed_no_repeat(*k));
     if back && archive.tab==7 && archive.inscription.mode==2 && archive.legacy.is_some() && crate::oath_art::reliquary().is_some() {
         archive.inscription.mode=1;
         archive.notice=None;
         crate::sfx::play("close");
-    } else if back || (ready&&!ui.io().want_text_input&&crate::options::pressed(ui,erdtree_tower::options::Hotkey::Archive)) {action=Some(ArchiveAction::Close);}
-    if pressed(&[Key::E,Key::GamepadR1]) {archive.tab=(archive.tab+1)%TABS.len();archive.follow=true;}
-    if pressed(&[Key::Q,Key::GamepadL1]) {archive.tab=(archive.tab+TABS.len()-1)%TABS.len();archive.follow=true;}
+    } else if back || (ready&&!listening&&!ui.io().want_text_input&&crate::options::pressed(ui,erdtree_tower::options::Hotkey::Archive)) {action=Some(ArchiveAction::Close);}
+    if pressed(&[Key::E,Key::GamepadR1]) {archive.tab=(archive.tab+1)%TABS.len();archive.key_listen=None;archive.follow=true;}
+    if pressed(&[Key::Q,Key::GamepadL1]) {archive.tab=(archive.tab+TABS.len()-1)%TABS.len();archive.key_listen=None;archive.follow=true;}
     let layout=layout(archive);
     if archive.tab==0 {
         let count=archive.records.len();
@@ -144,6 +169,8 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
         if pressed(&[Key::Enter,Key::GamepadFaceDown]) {choose_great_rune(archive,archive.rune_row,ui.time());}
     } else if archive.tab==7 {
         if ready && !ui.io().want_text_input {crate::inscription_ui::handle_input(ui,&mut archive.inscription,&mut archive.legacy,&mut archive.notice);}
+    } else if archive.tab==8 {
+        // Keybind tab handles mouse clicks and live key capture above.
     } else {
         for (keys,dx,dy) in [(&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft][..],-1.0,0.0),(&[Key::RightArrow,Key::D,Key::GamepadDpadRight][..],1.0,0.0),
             (&[Key::UpArrow,Key::W,Key::GamepadDpadUp][..],0.0,-1.0),(&[Key::DownArrow,Key::S,Key::GamepadDpadDown][..],0.0,1.0)] {
@@ -183,12 +210,13 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
             4=>weapons(ui,archive,icon,ready,s,ox,oy),
             5=>crate::transmog_ui::draw(ui,&mut archive.appearance,icon,ready,s,ox,oy),
             6=>great_runes(ui,archive,icon,moved,ready,s,ox,oy),
-            _=>{
+            7=>{
                 crate::inscription_ui::draw(ui,icon,&mut archive.inscription,&mut archive.legacy,&mut archive.notice,ready,s,ox,oy);
                 if let Some((msg,at))=&archive.notice && ui.time()-at<3.2 {
                     text(800.0,814.0,msg,GOLD,0.88,0.5);
                 }
             }
+            _=>keybinds_tab(ui,archive,ready,s,ox,oy),
         }
         archive.follow=false;
         // 底部：操作提示与返回
@@ -203,7 +231,9 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
             5 if !crate::transmog::unlocked()=>&[(None,erdtree_tower::transmog::LOCKED_REASON)],
             5=>&[(Some(Input::new(Pad::Sticks,"")),"切换部位"),(Some(pages),"翻页"),(None,"点击防具立即幻化 · 外观按角色保存")],
             6=>&[(Some(pad::MOVE),"选择"),(Some(pad::CONFIRM),"选用"),(None,"开局自动装备，搭配卢恩弯弧触发大卢恩恩惠")],
-            _=>crate::inscription_ui::hints(&archive.inscription)};
+            7=>crate::inscription_ui::hints(&archive.inscription),
+            _=>&[(None,"点击右侧键帽录制新按键 · 立即生效并自动保存到 tower-options.ini"),(Some(pad::TABS),"切换分页")],
+        };
         pad::hints(ui,p(60.0,856.0),0.0,hint,22.0*s,15.0*s,DIM,pad::Tone::Light);
         let pos=p(1220.0,822.0);let extent=[320.0*s,60.0*s];
         ui.set_cursor_screen_pos(pos);ui.set_window_font_scale(s);
@@ -422,7 +452,115 @@ fn codex(ui:&Ui,archive:&mut Archive,layout:&Layout,icon:&mut dyn FnMut(u32)->Op
     text(p(1130.0,764.0),"只统计非调试旅程，整局结束后计入",DIM,0.76,0.0);
 }
 
-const TABS:[&str;8]=["往期旅程","图鉴","传承","称号","武器偏好","防具幻化","大卢恩","铭刻"];
+const TABS:[&str;9]=["往期旅程","图鉴","传承","称号","武器偏好","防具幻化","大卢恩","铭刻","键位"];
+
+fn keybinds_tab(ui:&Ui,archive:&mut Archive,ready:bool,s:f32,ox:f32,oy:f32) {
+    use erdtree_tower::options::Hotkey;
+    let p=|x:f32,y:f32|[ox+x*s,oy+y*s];
+    let text=|x:f32,y:f32,value:&str,color:[f32;4],scale:f32,align:f32| {
+        ui.set_window_font_scale(scale*s);
+        let t=crate::i18n::t(value);
+        ui.set_cursor_screen_pos([ox+x*s-ui.calc_text_size(&t)[0]*align,oy+y*s]);
+        ui.text_colored(color,&t);
+    };
+    let left_col:[Hotkey;8]=[
+        Hotkey::Map, Hotkey::Archive, Hotkey::Build, Hotkey::Chat,
+        Hotkey::Suspend, Hotkey::Settle, Hotkey::Recover, Hotkey::Debug,
+    ];
+    let right_col:[Hotkey;7]=[
+        Hotkey::PossessToggle, Hotkey::PossessPrev, Hotkey::PossessNext, Hotkey::PossessSkill,
+        Hotkey::FoolCycle, Hotkey::FoolSummon, Hotkey::Skip,
+    ];
+    let draw_panel=|x0:f32,title:&str,items:&[Hotkey],archive:&mut Archive| {
+        {
+            let draw=ui.get_window_draw_list();
+            panel(&draw,p(x0,172.0),p(x0+724.0,782.0),s);
+        }
+        text(x0+24.0,186.0,title,GOLD,1.02,0.0);
+        for (i,&hk) in items.iter().enumerate() {
+            let y=224.0+i as f32*67.0;
+            let is_listening=archive.key_listen==Some(hk);
+            let cur_short=crate::options::short_label(hk);
+            let unset=crate::options::label(hk)=="None";
+            {
+                let draw=ui.get_window_draw_list();
+                let bg=if is_listening {ImColor32::from_rgba(62,48,22,220)}else{ImColor32::from_rgba(20,18,14,175)};
+                let bd=if is_listening {ImColor32::from_rgba(244,206,118,240)}else{ImColor32::from_rgba(166,142,96,72)};
+                draw.add_rect(p(x0+18.0,y),p(x0+706.0,y+58.0),bg).filled(true).rounding(4.0*s).build();
+                draw.add_rect(p(x0+18.0,y),p(x0+706.0,y+58.0),bd).rounding(4.0*s).thickness(s).build();
+            }
+            text(x0+32.0,y+8.0,hk.title(),if is_listening{GOLD}else{WHITE},0.94,0.0);
+            text(x0+32.0,y+33.0,hk.hint(),DIM,0.72,0.0);
+
+            // 清除按钮
+            let clear_x=x0+474.0;
+            ui.set_cursor_screen_pos(p(clear_x,y+13.0));
+            ui.set_window_font_scale(s);
+            let clear_clicked=!unset&&ui.invisible_button(format!("hk-clr-{}",hk.id()),[60.0*s,32.0*s])&&ready;
+            let clear_hover=!unset&&ui.is_item_hovered();
+            if !unset {
+                let draw=ui.get_window_draw_list();
+                draw.add_rect(p(clear_x,y+13.0),p(clear_x+60.0,y+45.0),if clear_hover{ImColor32::from_rgba(92,38,32,220)}else{ImColor32::from_rgba(32,26,22,190)}).filled(true).rounding(4.0*s).build();
+                draw.add_rect(p(clear_x,y+13.0),p(clear_x+60.0,y+45.0),ImColor32::from_rgba(186,120,104,if clear_hover{220}else{90})).rounding(4.0*s).thickness(s).build();
+                drop(draw);
+                text(clear_x+30.0,y+19.0,"清除",if clear_hover{WHITE}else{MUTED},0.74,0.5);
+            }
+            if clear_clicked {
+                archive.key_listen=None;
+                if let Ok(_)=crate::options::set_key(hk,"None") {
+                    archive.notice=Some((format!("已清除「{}」的按键绑定",hk.title()),ui.time()));
+                    crate::sfx::play("close");
+                }
+            }
+
+            // 录制键帽按钮
+            let btn_x=x0+544.0;
+            ui.set_cursor_screen_pos(p(btn_x,y+11.0));
+            ui.set_window_font_scale(s);
+            let clicked=ui.invisible_button(format!("hk-set-{}",hk.id()),[148.0*s,36.0*s])&&ready;
+            let hover=ui.is_item_hovered();
+            {
+                let draw=ui.get_window_draw_list();
+                let fill=if is_listening{ImColor32::from_rgba(104,78,28,245)}else if hover{ImColor32::from_rgba(52,44,28,235)}else{ImColor32::from_rgba(28,25,20,230)};
+                let rim=if is_listening{ImColor32::from_rgba(255,222,138,255)}else if hover{ImColor32::from_rgba(232,196,122,220)}else{ImColor32::from_rgba(176,148,98,135)};
+                draw.add_rect(p(btn_x,y+11.0),p(btn_x+148.0,y+47.0),fill).filled(true).rounding(4.0*s).build();
+                draw.add_rect(p(btn_x,y+11.0),p(btn_x+148.0,y+47.0),rim).rounding(4.0*s).thickness(if is_listening{1.6}else{1.0}*s).build();
+            }
+            let btn_lbl=if is_listening{"请按键…"}else{cur_short};
+            text(btn_x+74.0,y+18.0,btn_lbl,if is_listening{GOLD}else if unset{DIM}else{WHITE},0.88,0.5);
+            if clicked {
+                archive.key_listen=if is_listening{None}else{Some(hk)};
+                crate::sfx::play("hover");
+            }
+        }
+    };
+    draw_panel(60.0,"通用与联机按键",&left_col,archive);
+    draw_panel(816.0,"愚者变身 / 影牌与调试按键",&right_col,archive);
+
+    // 右栏底部：恢复全部默认按钮
+    let rx=816.0+474.0;
+    let ry=722.0;
+    ui.set_cursor_screen_pos(p(rx,ry));
+    ui.set_window_font_scale(s);
+    let reset_clicked=ui.invisible_button("hk-reset-all",[218.0*s,40.0*s])&&ready;
+    let reset_hover=ui.is_item_hovered();
+    {
+        let draw=ui.get_window_draw_list();
+        draw.add_rect(p(rx,ry),p(rx+218.0,ry+40.0),if reset_hover{ImColor32::from_rgba(78,58,28,235)}else{ImColor32::from_rgba(32,27,20,220)}).filled(true).rounding(4.0*s).build();
+        draw.add_rect(p(rx,ry),p(rx+218.0,ry+40.0),ImColor32::from_rgba(216,180,108,if reset_hover{240}else{140})).rounding(4.0*s).thickness(s).build();
+    }
+    text(rx+109.0,ry+10.0,"恢复全部默认键位",if reset_hover{GOLD}else{WHITE},0.84,0.5);
+    if reset_clicked {
+        archive.key_listen=None;
+        match crate::options::reset_all_keys() {
+            Ok(())=>{archive.notice=Some(("已将全部键位恢复为默认设置（立即生效）".into(),ui.time()));crate::sfx::play("confirm");}
+            Err(e)=>{archive.notice=Some((e,ui.time()));crate::sfx::play("close");}
+        }
+    }
+    if let Some((msg,at))=&archive.notice && ui.time()-at<4.0 {
+        text(800.0,796.0,msg,GOLD,0.88,0.5);
+    }
+}
 pub fn title_style(style:erdtree_tower::titles::Style)->crate::fancy_text::Style {
     use crate::fancy_text::Effect;use erdtree_tower::titles::Style as T;
     let (color,accent)=style.colors();let rgb=|c:u32|[(c>>16) as u8,(c>>8) as u8,c as u8];

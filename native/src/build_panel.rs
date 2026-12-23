@@ -228,6 +228,49 @@ pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option
                     entry(ui, s, Badge::Icon(crate::reward_ui::talisman_icon(*id).and_then(&mut *icon), bg), &name, WHITE, &lines);
                 }
             }
+            if !run.endless {
+                use erdtree_tower::ending::{EndingRelic, MERCHANT_KILL_GOAL, ELITE_CLEAR_GOAL, TRIAL_CLEAR_GOAL};
+                heading(ui, s, "结局信物", Some(run.ending_relics.len()).filter(|n| *n > 0));
+                if run.ending_relics.is_empty() {
+                    empty(ui, s, "尚未持有结局信物（每枚对应 1 位终局 Boss，联机全队共享与投票）");
+                }
+                for &relic in &run.ending_relics {
+                    let title_col = if relic == EndingRelic::GateSeal {
+                        [0.96, 0.88, 0.60, 1.0]
+                    } else {
+                        [0.56, 0.74, 1.0, 1.0]
+                    };
+                    let mut lines = vec![(format!("解锁终局：{}", relic.boss_label()), BOON)];
+                    if !relic.debuff_short().is_empty() {
+                        lines.push((format!("持有代价：{}", relic.debuff_short()), RED));
+                    } else {
+                        lines.push(("无额外诅咒代价".to_owned(), MUTED));
+                    }
+                    let icon_id = EndingRelic::ALL
+                        .iter()
+                        .position(|&r| r == relic)
+                        .map(|idx| 990110 + idx as u32);
+                    let tex = icon_id.and_then(&mut *icon);
+                    let badge = match tex {
+                        Some(t) => Badge::Icon(Some(t), crate::weapon_bg::texture(3)),
+                        None => Badge::Level("★"),
+                    };
+                    entry(ui, s, badge, relic.name(), title_col, &lines);
+                }
+                if !run.in_finale() && run.act <= 3 {
+                    let pos = ui.cursor_screen_pos();
+                    let right = content_right(ui);
+                    let progress = format!(
+                        "信物进度：商人击杀 {}/{}（伪金天秤） · 精英通关 {}/{}（黑夜王冠） · 问号挑战 {}/{}（暗漂圣矛片） · 黑夜侵蚀精英（污秽骸印） · 60s 碎星拉塔恩（神之门印记） · 问号房黑夜裂隙（5 枚夜王信物）",
+                        run.merchant_kills, MERCHANT_KILL_GOAL,
+                        run.elite_clears, ELITE_CLEAR_GOAL,
+                        run.trial_clears, TRIAL_CLEAR_GOAL,
+                    );
+                    let y = wrapped(ui, pos, right, &progress, MUTED, 0.78 * s);
+                    ui.set_cursor_screen_pos([pos[0], y + 8.0 * s]);
+                    ui.dummy([0.0, 0.0]);
+                }
+            }
             heading(ui, s, "苦难律法", None);
             if run.endless {
                 let start = ui.cursor_screen_pos();

@@ -1069,3 +1069,413 @@ pub const FINGER_CREEPER_SKILLS: [SkillSlot; 4] = [
         moves: &[mv(3013, "卡利亚魔环弹", 2.45, 2.70, 2.82, 3.00, 3.72, 1.44, 1.05, 1.46, true, 1.75, false, 51)],
     },
 ];
+
+// ── 33. 黑夜王·赫奥斯托（c7580 · 首领） ───────────────────────────────────────
+pub const HEOLSTOR_LIGHT: &[MoveSpec] = &[
+    mv(3005, "黑夜瞬斩 I", 0.50, 0.72, 0.82, 0.96, 1.55, 1.38, 1.08, 1.50, false, 0.42, true, 1),
+    mv(3001, "暗夜斜切 II", 0.73, 0.90, 1.00, 1.15, 1.75, 1.38, 1.08, 1.48, false, 0.58, true, 2),
+    mv(3000, "裂夜重斩 III", 1.17, 1.34, 1.45, 1.60, 2.25, 1.36, 1.06, 1.46, true, 0.88, true, 3),
+];
+pub const HEOLSTOR_RIGHT: &[MoveSpec] = &[
+    mv(3006, "永夜旋斩 I", 0.97, 1.24, 1.35, 1.50, 2.18, 1.38, 1.06, 1.48, false, 0.76, true, 6),
+    mv(3003, "星夜二连裂空 II", 1.17, 3.92, 4.02, 4.18, 4.85, 1.38, 1.08, 1.46, true, 1.35, true, 7),
+];
+pub const HEOLSTOR_HEAVY: &[MoveSpec] = &[
+    mv(3018, "夜王重劈 I", 2.40, 2.55, 2.68, 2.85, 3.55, 1.44, 1.06, 1.46, true, 1.65, true, 11),
+    mv(3020, "双夜交叉斩 II", 2.27, 3.56, 3.68, 3.86, 4.60, 1.42, 1.08, 1.45, true, 1.95, true, 12),
+];
+pub const HEOLSTOR_SKILLS: [SkillSlot; 4] = [
+    SkillSlot {
+        short_name: "黑夜剑波",
+        stamina_cost: 24,
+        fp_cost: 16,
+        moves: &[mv(3007, "黑夜剑波裂斩", 1.43, 1.92, 2.05, 2.24, 3.05, 1.40, 1.06, 1.48, true, 1.15, true, 21)],
+    },
+    SkillSlot {
+        short_name: "夜幕强袭",
+        stamina_cost: 28,
+        fp_cost: 22,
+        moves: &[mv(3019, "夜幕重斩强袭", 2.73, 3.16, 3.28, 3.48, 4.25, 1.45, 1.06, 1.46, true, 1.85, true, 31)],
+    },
+    SkillSlot {
+        short_name: "黑夜六连舞",
+        stamina_cost: 34,
+        fp_cost: 28,
+        moves: &[mv(3021, "黑夜王六连剑舞", 1.43, 4.08, 4.22, 4.42, 5.20, 1.40, 1.10, 1.46, true, 2.10, true, 41)],
+    },
+    SkillSlot {
+        short_name: "永夜天幕",
+        stamina_cost: 42,
+        fp_cost: 36,
+        moves: &[mv(3016, "永夜裂界大招", 3.37, 6.75, 6.90, 7.15, 8.10, 1.50, 1.10, 1.45, true, 3.20, false, 51)],
+    },
+];
+
+// ── 34. 暗漂骑士·弗尔戈（c7600 · 首领） ───────────────────────────────────────
+pub const FULGHOR_LIGHT: &[MoveSpec] = &[
+    mv(3005, "暗漂疾刺 I", 1.13, 1.36, 1.46, 1.62, 2.25, 1.42, 1.06, 1.48, false, 0.86, true, 1),
+    mv(3003, "辉光横扫 II", 1.30, 1.42, 1.54, 1.70, 2.35, 1.42, 1.06, 1.48, false, 0.96, true, 2),
+    mv(3008, "暗潮重挑 III", 1.83, 2.20, 2.32, 2.48, 3.15, 1.44, 1.06, 1.46, true, 1.35, true, 3),
+];
+pub const FULGHOR_RIGHT: &[MoveSpec] = &[
+    mv(3004, "双连骑枪斩 I", 1.77, 2.16, 2.28, 2.45, 3.12, 1.44, 1.06, 1.46, false, 1.30, true, 6),
+    mv(3001, "暗漂突袭连击 II", 1.60, 2.60, 2.72, 2.90, 3.60, 1.42, 1.08, 1.46, true, 1.45, true, 7),
+];
+pub const FULGHOR_HEAVY: &[MoveSpec] = &[
+    mv(3006, "辉光裂地刺 I", 1.93, 2.30, 2.42, 2.60, 3.28, 1.44, 1.06, 1.46, true, 1.45, true, 11),
+    mv(3007, "夜光贯地重击 II", 2.23, 2.45, 2.58, 2.76, 3.45, 1.45, 1.06, 1.46, true, 1.62, true, 12),
+];
+pub const FULGHOR_SKILLS: [SkillSlot; 4] = [
+    SkillSlot {
+        short_name: "夜光长枪",
+        stamina_cost: 24,
+        fp_cost: 16,
+        moves: &[mv(3013, "夜光长枪突刺", 2.13, 2.50, 2.62, 2.80, 3.48, 1.46, 1.06, 1.48, true, 1.55, true, 21)],
+    },
+    SkillSlot {
+        short_name: "暗漂二连破",
+        stamina_cost: 28,
+        fp_cost: 22,
+        moves: &[mv(3009, "暗漂骑士二连破", 2.17, 2.55, 2.68, 2.86, 3.60, 1.45, 1.06, 1.46, true, 1.65, true, 31)],
+    },
+    SkillSlot {
+        short_name: "圣夜雷枪",
+        stamina_cost: 34,
+        fp_cost: 28,
+        moves: &[mv(3010, "圣夜雷枪轰击", 4.33, 4.50, 4.65, 4.88, 5.75, 1.55, 1.08, 1.46, true, 2.85, true, 41)],
+    },
+    SkillSlot {
+        short_name: "夜光箭雨",
+        stamina_cost: 38,
+        fp_cost: 34,
+        moves: &[mv(3012, "夜光箭雨齐射", 2.43, 4.85, 5.00, 5.25, 6.20, 1.46, 1.08, 1.46, true, 2.50, false, 51)],
+    },
+];
+
+// ── 35. 火焰主教（c3910 · 首领） ─────────────────────────────────────────────
+pub const FIRE_PRELATE_LIGHT: &[MoveSpec] = &[
+    mv(3023, "赤焰快锤 I", 0.60, 0.74, 0.84, 0.98, 1.55, 1.36, 1.05, 1.48, false, 0.48, true, 1),
+    mv(3026, "主教横扫 II", 0.77, 0.90, 1.00, 1.14, 1.72, 1.36, 1.05, 1.48, false, 0.60, true, 2),
+    mv(3012, "烈焰震锤 III", 0.80, 1.02, 1.12, 1.28, 1.95, 1.36, 1.05, 1.46, true, 0.68, true, 3),
+];
+pub const FIRE_PRELATE_RIGHT: &[MoveSpec] = &[
+    mv(3011, "赤铁斜劈 I", 1.13, 1.30, 1.42, 1.58, 2.25, 1.36, 1.05, 1.46, false, 0.85, true, 6),
+    mv(3013, "主教双连砸 II", 1.37, 2.62, 2.74, 2.92, 3.62, 1.36, 1.06, 1.46, true, 1.18, true, 7),
+];
+pub const FIRE_PRELATE_HEAVY: &[MoveSpec] = &[
+    mv(3010, "重锤裂地 I", 1.33, 1.50, 1.62, 1.78, 2.45, 1.36, 1.04, 1.46, true, 0.98, true, 11),
+    mv(3014, "焰锤爆地 II", 1.87, 2.04, 2.16, 2.34, 3.05, 1.38, 1.05, 1.45, true, 1.35, true, 12),
+];
+pub const FIRE_PRELATE_SKILLS: [SkillSlot; 4] = [
+    SkillSlot {
+        short_name: "主教吐火",
+        stamina_cost: 22,
+        fp_cost: 16,
+        moves: &[mv(3025, "火焰主教吐息", 1.30, 1.60, 1.72, 1.88, 2.48, 1.36, 1.05, 1.48, true, 0.95, false, 21)],
+    },
+    SkillSlot {
+        short_name: "主教冲锋",
+        stamina_cost: 26,
+        fp_cost: 20,
+        moves: &[mv(3018, "主教重锤冲锋", 1.53, 2.85, 2.98, 3.16, 3.92, 1.38, 1.08, 1.46, true, 1.65, true, 31)],
+    },
+    SkillSlot {
+        short_name: "赤焰爆发",
+        stamina_cost: 32,
+        fp_cost: 26,
+        moves: &[mv(3000, "赤焰大爆锤", 2.50, 2.68, 2.80, 2.98, 3.72, 1.44, 1.06, 1.46, true, 1.75, true, 41)],
+    },
+    SkillSlot {
+        short_name: "烈火三连震",
+        stamina_cost: 38,
+        fp_cost: 32,
+        moves: &[mv(3015, "主教烈火三连震", 1.60, 3.30, 3.44, 3.64, 4.35, 1.40, 1.08, 1.45, true, 1.95, true, 51)],
+    },
+];
+
+// ── 36. 火焰骑士（c5160 · 精英 · DLC） ───────────────────────────────────────
+pub const FIRE_KNIGHT_LIGHT: &[MoveSpec] = &[
+    mv(3001, "火剑疾刺 I", 0.57, 0.68, 0.78, 0.92, 1.48, 1.36, 1.06, 1.50, false, 0.44, true, 1),
+    mv(3005, "斜挑火刃 II", 0.70, 0.90, 1.00, 1.14, 1.72, 1.36, 1.06, 1.48, false, 0.56, true, 2),
+    mv(3002, "烈焰横斩 III", 0.77, 0.94, 1.04, 1.18, 1.80, 1.36, 1.06, 1.46, true, 0.62, true, 3),
+];
+pub const FIRE_KNIGHT_RIGHT: &[MoveSpec] = &[
+    mv(3000, "骑士直刺 I", 0.73, 0.84, 0.94, 1.08, 1.68, 1.36, 1.06, 1.48, false, 0.56, true, 6),
+    mv(3003, "旋身火劈 II", 0.93, 1.12, 1.22, 1.38, 2.02, 1.36, 1.05, 1.46, true, 0.74, true, 7),
+];
+pub const FIRE_KNIGHT_HEAVY: &[MoveSpec] = &[
+    mv(3006, "重焰斜斩 I", 1.27, 1.46, 1.58, 1.74, 2.38, 1.36, 1.05, 1.46, true, 0.96, true, 11),
+    mv(3007, "破甲大劈 II", 1.53, 1.72, 1.84, 2.00, 2.68, 1.38, 1.05, 1.46, true, 1.15, true, 12),
+];
+pub const FIRE_KNIGHT_SKILLS: [SkillSlot; 4] = [
+    SkillSlot {
+        short_name: "梅瑟莫火球",
+        stamina_cost: 20,
+        fp_cost: 14,
+        moves: &[mv(3004, "追踪火焰弹", 1.00, 1.25, 1.36, 1.52, 2.15, 1.36, 1.05, 1.48, true, 0.80, false, 21)],
+    },
+    SkillSlot {
+        short_name: "疾炎突刺",
+        stamina_cost: 24,
+        fp_cost: 18,
+        moves: &[mv(3014, "疾炎火刃突刺", 0.63, 0.82, 0.94, 1.10, 1.78, 1.36, 1.06, 1.48, true, 0.54, true, 31)],
+    },
+    SkillSlot {
+        short_name: "焰蛇斩",
+        stamina_cost: 28,
+        fp_cost: 22,
+        moves: &[mv(3013, "火焰骑士焰蛇斩", 1.07, 1.24, 1.36, 1.52, 2.22, 1.38, 1.06, 1.46, true, 0.86, true, 41)],
+    },
+    SkillSlot {
+        short_name: "烈焰横扫波",
+        stamina_cost: 32,
+        fp_cost: 26,
+        moves: &[mv(3008, "火焰波纹大斩", 1.27, 1.45, 1.58, 1.74, 2.48, 1.38, 1.06, 1.46, true, 0.98, true, 51)],
+    },
+];
+
+// ── 37. 角战士（c5250 · 精英 · DLC） ─────────────────────────────────────────
+pub const HORNED_WARRIOR_LIGHT: &[MoveSpec] = &[
+    mv(3001, "角刃快斩 I", 0.83, 1.00, 1.10, 1.25, 1.88, 1.38, 1.06, 1.48, false, 0.66, true, 1),
+    mv(3000, "曲剑斜扫 II", 0.87, 1.04, 1.14, 1.28, 1.92, 1.38, 1.06, 1.48, false, 0.68, true, 2),
+    mv(3003, "双刃强斩 III", 0.90, 1.16, 1.28, 1.44, 2.10, 1.38, 1.06, 1.46, true, 0.76, true, 3),
+];
+pub const HORNED_WARRIOR_RIGHT: &[MoveSpec] = &[
+    mv(3002, "旋身曲斩 I", 1.23, 1.46, 1.58, 1.74, 2.40, 1.38, 1.05, 1.46, false, 0.94, true, 6),
+    mv(3007, "角刃二连斩 II", 0.93, 2.82, 2.94, 3.12, 3.80, 1.38, 1.08, 1.46, true, 1.35, true, 7),
+];
+pub const HORNED_WARRIOR_HEAVY: &[MoveSpec] = &[
+    mv(3004, "霸体裂劈 I", 1.47, 1.64, 1.76, 1.92, 2.60, 1.38, 1.05, 1.46, true, 1.10, true, 11),
+    mv(3005, "角战重斩 II", 1.50, 1.66, 1.78, 1.95, 2.65, 1.38, 1.05, 1.46, true, 1.14, true, 12),
+];
+pub const HORNED_WARRIOR_SKILLS: [SkillSlot; 4] = [
+    SkillSlot {
+        short_name: "角灵突斩",
+        stamina_cost: 22,
+        fp_cost: 16,
+        moves: &[mv(3013, "角灵唤角突斩", 0.83, 1.18, 1.30, 1.46, 2.15, 1.38, 1.06, 1.48, true, 0.75, true, 21)],
+    },
+    SkillSlot {
+        short_name: "地角喷涌",
+        stamina_cost: 26,
+        fp_cost: 20,
+        moves: &[mv(3014, "幽影地角喷涌", 1.17, 1.48, 1.60, 1.76, 2.45, 1.38, 1.05, 1.48, true, 0.92, false, 31)],
+    },
+    SkillSlot {
+        short_name: "圣角震斩",
+        stamina_cost: 30,
+        fp_cost: 24,
+        moves: &[mv(3008, "圣角破地斩", 2.00, 2.15, 2.28, 2.46, 3.18, 1.42, 1.06, 1.46, true, 1.45, true, 41)],
+    },
+    SkillSlot {
+        short_name: "角战五连舞",
+        stamina_cost: 36,
+        fp_cost: 30,
+        moves: &[mv(3009, "角战士五连乱斩", 1.43, 3.18, 3.32, 3.52, 4.30, 1.40, 1.08, 1.46, true, 1.85, true, 51)],
+    },
+];
+
+// ── 38. 黑骑士（c5840 · 精英 · DLC） ─────────────────────────────────────────
+pub const BLACK_KNIGHT_LIGHT: &[MoveSpec] = &[
+    mv(3005, "黑铁快锤 I", 0.90, 1.06, 1.16, 1.30, 1.92, 1.38, 1.06, 1.48, false, 0.70, true, 1),
+    mv(3000, "重锤横挥 II", 1.00, 1.16, 1.26, 1.40, 2.04, 1.38, 1.06, 1.48, false, 0.78, true, 2),
+    mv(3001, "黑骑反手砸 III", 1.00, 1.16, 1.28, 1.42, 2.08, 1.38, 1.05, 1.46, true, 0.80, true, 3),
+];
+pub const BLACK_KNIGHT_RIGHT: &[MoveSpec] = &[
+    mv(3002, "盾压横扫 I", 1.23, 1.46, 1.58, 1.74, 2.38, 1.38, 1.05, 1.46, true, 0.95, true, 6),
+    mv(3010, "黑骑双连破 II", 1.00, 1.64, 1.76, 1.92, 2.58, 1.38, 1.06, 1.46, true, 0.98, true, 7),
+];
+pub const BLACK_KNIGHT_HEAVY: &[MoveSpec] = &[
+    mv(3006, "圣锤裂地 I", 1.40, 1.56, 1.68, 1.84, 2.52, 1.38, 1.05, 1.46, true, 1.05, true, 11),
+    mv(3007, "黑铁粉碎击 II", 1.40, 1.66, 1.78, 1.95, 2.62, 1.38, 1.05, 1.46, true, 1.08, true, 12),
+];
+pub const BLACK_KNIGHT_SKILLS: [SkillSlot; 4] = [
+    SkillSlot {
+        short_name: "坩埚圣舌",
+        stamina_cost: 22,
+        fp_cost: 16,
+        moves: &[mv(3008, "黑骑士圣击波", 1.10, 1.28, 1.40, 1.56, 2.25, 1.38, 1.06, 1.48, true, 0.86, true, 21)],
+    },
+    SkillSlot {
+        short_name: "圣焰震锤",
+        stamina_cost: 26,
+        fp_cost: 20,
+        moves: &[mv(3003, "黑骑士圣焰震锤", 1.50, 1.66, 1.78, 1.96, 2.68, 1.38, 1.06, 1.46, true, 1.12, true, 31)],
+    },
+    SkillSlot {
+        short_name: "黄金重砸",
+        stamina_cost: 30,
+        fp_cost: 24,
+        moves: &[mv(3004, "黄金圣锤重砸", 2.20, 2.34, 2.48, 2.66, 3.40, 1.42, 1.06, 1.46, true, 1.55, true, 41)],
+    },
+    SkillSlot {
+        short_name: "坩埚百相尾",
+        stamina_cost: 34,
+        fp_cost: 28,
+        moves: &[mv(3015, "黑骑士坩埚神通", 2.33, 2.68, 2.82, 3.00, 3.72, 1.44, 1.05, 1.46, true, 1.68, false, 51)],
+    },
+];
+
+// ── 39. 诺克斯剑士（c3300 · 精英） ───────────────────────────────────────────
+pub const NOX_SWORDSTRESS_LIGHT: &[MoveSpec] = &[
+    mv(3013, "流银快斩 I", 0.57, 0.70, 0.80, 0.94, 1.50, 1.38, 1.08, 1.50, false, 0.44, true, 1),
+    mv(3021, "流银二连挑 II", 0.63, 0.90, 1.00, 1.14, 1.72, 1.38, 1.08, 1.48, false, 0.54, true, 2),
+    mv(3001, "银剑顺斩 III", 0.77, 0.94, 1.04, 1.18, 1.80, 1.38, 1.06, 1.48, false, 0.62, true, 3),
+];
+pub const NOX_SWORDSTRESS_RIGHT: &[MoveSpec] = &[
+    mv(3022, "流银长鞭 I", 0.93, 1.06, 1.16, 1.32, 1.95, 1.38, 1.06, 1.48, false, 0.72, true, 6),
+    mv(3012, "旋身流银连鞭 II", 0.87, 1.76, 1.88, 2.04, 2.70, 1.38, 1.08, 1.46, true, 0.95, true, 7),
+];
+pub const NOX_SWORDSTRESS_HEAVY: &[MoveSpec] = &[
+    mv(3000, "流体剑重抽 I", 1.03, 1.18, 1.28, 1.44, 2.08, 1.38, 1.06, 1.46, true, 0.80, true, 11),
+    mv(3002, "银刃双连裂扫 II", 1.20, 1.36, 1.48, 1.64, 2.30, 1.38, 1.06, 1.46, true, 0.92, true, 12),
+];
+pub const NOX_SWORDSTRESS_SKILLS: [SkillSlot; 4] = [
+    SkillSlot {
+        short_name: "黑夜烟雾",
+        stamina_cost: 20,
+        fp_cost: 14,
+        moves: &[mv(3030, "黑夜女巫侵蚀雾", 1.33, 1.62, 1.74, 1.90, 2.52, 1.38, 1.05, 1.48, true, 0.95, false, 21)],
+    },
+    SkillSlot {
+        short_name: "流银疾鞭",
+        stamina_cost: 24,
+        fp_cost: 18,
+        moves: &[mv(3020, "流银剑三连鞭扫", 0.53, 1.66, 1.78, 1.94, 2.62, 1.38, 1.08, 1.48, true, 0.88, true, 31)],
+    },
+    SkillSlot {
+        short_name: "银瀑四连",
+        stamina_cost: 28,
+        fp_cost: 22,
+        moves: &[mv(3004, "诺克斯流银四连", 1.20, 2.16, 2.28, 2.45, 3.15, 1.38, 1.08, 1.46, true, 1.25, true, 41)],
+    },
+    SkillSlot {
+        short_name: "流银狂舞",
+        stamina_cost: 34,
+        fp_cost: 28,
+        moves: &[mv(3011, "流银剑六连狂舞", 0.67, 2.74, 2.88, 3.06, 3.78, 1.38, 1.10, 1.46, true, 1.55, true, 51)],
+    },
+];
+
+// ── 40. 火焰习武修士（c3900 · 精英） ─────────────────────────────────────────
+pub const FIRE_MONK_LIGHT: &[MoveSpec] = &[
+    mv(3000, "炎锤快挥 I", 0.90, 1.04, 1.14, 1.28, 1.88, 1.38, 1.06, 1.48, false, 0.70, true, 1),
+    mv(3001, "烈火反扫 II", 0.90, 1.04, 1.14, 1.28, 1.90, 1.38, 1.06, 1.48, false, 0.70, true, 2),
+    mv(3004, "修士二连击 III", 0.73, 1.82, 1.94, 2.10, 2.72, 1.36, 1.06, 1.46, true, 0.92, true, 3),
+];
+pub const FIRE_MONK_RIGHT: &[MoveSpec] = &[
+    mv(3009, "焰锤斜敲 I", 1.00, 1.14, 1.24, 1.40, 2.00, 1.38, 1.05, 1.48, false, 0.76, true, 6),
+    mv(3008, "烈焰二连重扫 II", 1.23, 2.36, 2.48, 2.65, 3.30, 1.36, 1.06, 1.46, true, 1.15, true, 7),
+];
+pub const FIRE_MONK_HEAVY: &[MoveSpec] = &[
+    mv(3006, "旋炎重击 I", 1.23, 1.44, 1.56, 1.72, 2.35, 1.36, 1.05, 1.46, true, 0.95, true, 11),
+    mv(3002, "炎锤震地 II", 1.60, 1.74, 1.86, 2.02, 2.68, 1.38, 1.05, 1.46, true, 1.20, true, 12),
+];
+pub const FIRE_MONK_SKILLS: [SkillSlot; 4] = [
+    SkillSlot {
+        short_name: "投掷火焰",
+        stamina_cost: 20,
+        fp_cost: 14,
+        moves: &[mv(3014, "巨人火焰弹", 1.33, 1.62, 1.74, 1.90, 2.55, 1.36, 1.05, 1.48, true, 0.95, false, 21)],
+    },
+    SkillSlot {
+        short_name: "焰流劈斩",
+        stamina_cost: 24,
+        fp_cost: 18,
+        moves: &[mv(3012, "烈火波浪斩", 1.50, 1.64, 1.76, 1.92, 2.58, 1.38, 1.06, 1.46, true, 1.12, true, 31)],
+    },
+    SkillSlot {
+        short_name: "火焰爆锤",
+        stamina_cost: 28,
+        fp_cost: 22,
+        moves: &[mv(3003, "火焰震地爆锤", 1.93, 2.08, 2.20, 2.38, 3.08, 1.40, 1.06, 1.46, true, 1.40, true, 41)],
+    },
+    SkillSlot {
+        short_name: "烈焰奔腾",
+        stamina_cost: 32,
+        fp_cost: 26,
+        moves: &[mv(3013, "火焰修士火柱冲击", 1.97, 2.12, 2.24, 2.42, 3.12, 1.40, 1.06, 1.46, true, 1.45, true, 51)],
+    },
+];
+
+// ── 41. 法姆·亚兹拉兽人（c3970 · 精英） ──────────────────────────────────────
+pub const BEASTMAN_AZULA_LIGHT: &[MoveSpec] = &[
+    mv(3011, "兽刃快劈 I", 0.53, 0.72, 0.82, 0.96, 1.55, 1.38, 1.08, 1.50, false, 0.44, true, 1),
+    mv(3002, "曲刀横撕 II", 0.63, 0.80, 0.90, 1.04, 1.65, 1.38, 1.08, 1.48, false, 0.50, true, 2),
+    mv(3005, "狂兽旋斩 III", 0.77, 0.92, 1.02, 1.16, 1.80, 1.38, 1.06, 1.48, true, 0.62, true, 3),
+];
+pub const BEASTMAN_AZULA_RIGHT: &[MoveSpec] = &[
+    mv(3000, "大曲刀斜劈 I", 1.07, 1.20, 1.30, 1.46, 2.08, 1.38, 1.06, 1.48, false, 0.80, true, 6),
+    mv(3012, "狂兽双连斩 II", 0.73, 1.64, 1.76, 1.92, 2.55, 1.38, 1.08, 1.46, true, 0.88, true, 7),
+];
+pub const BEASTMAN_AZULA_HEAVY: &[MoveSpec] = &[
+    mv(3003, "亚兹拉重斩 I", 1.30, 1.44, 1.56, 1.72, 2.38, 1.38, 1.05, 1.46, true, 0.96, true, 11),
+    mv(3006, "裂地狂劈 II", 1.97, 2.12, 2.24, 2.42, 3.12, 1.42, 1.06, 1.46, true, 1.42, true, 12),
+];
+pub const BEASTMAN_AZULA_SKILLS: [SkillSlot; 4] = [
+    SkillSlot {
+        short_name: "雷电投刃",
+        stamina_cost: 20,
+        fp_cost: 14,
+        moves: &[mv(3017, "亚兹拉迅捷投刃", 0.60, 0.88, 0.98, 1.12, 1.72, 1.36, 1.06, 1.48, true, 0.52, false, 21)],
+    },
+    SkillSlot {
+        short_name: "赤雷飞刀",
+        stamina_cost: 24,
+        fp_cost: 18,
+        moves: &[mv(3015, "古龙雷电飞刃", 1.67, 1.92, 2.04, 2.20, 2.80, 1.40, 1.05, 1.48, true, 1.20, false, 31)],
+    },
+    SkillSlot {
+        short_name: "暴雷双掷",
+        stamina_cost: 28,
+        fp_cost: 22,
+        moves: &[mv(3021, "赤雷狂兽双掷", 1.17, 1.50, 1.62, 1.78, 2.48, 1.38, 1.06, 1.48, true, 0.92, false, 41)],
+    },
+    SkillSlot {
+        short_name: "狂兽十连斩",
+        stamina_cost: 34,
+        fp_cost: 28,
+        moves: &[mv(3004, "法姆狂兽十连乱斩", 1.40, 2.65, 2.78, 2.96, 3.72, 1.40, 1.10, 1.46, true, 1.65, true, 51)],
+    },
+];
+
+// ── 42. 黑夜骑兵（c3150 · 精英） ─────────────────────────────────────────────
+pub const NIGHTS_CAVALRY_LIGHT: &[MoveSpec] = &[
+    mv(3003, "黑铁快扫 I", 1.00, 1.16, 1.26, 1.40, 2.02, 1.40, 1.06, 1.48, false, 0.78, true, 1),
+    mv(3001, "夜刃横劈 II", 1.13, 1.26, 1.38, 1.52, 2.15, 1.40, 1.06, 1.48, false, 0.86, true, 2),
+    mv(3008, "黑骑反挑 III", 1.13, 1.28, 1.40, 1.55, 2.18, 1.40, 1.06, 1.46, true, 0.88, true, 3),
+];
+pub const NIGHTS_CAVALRY_RIGHT: &[MoveSpec] = &[
+    mv(3010, "暗夜冲斩 I", 0.93, 1.10, 1.22, 1.38, 2.02, 1.40, 1.06, 1.48, false, 0.74, true, 6),
+    mv(3007, "黑夜双连劈 II", 1.60, 1.80, 1.92, 2.10, 2.80, 1.42, 1.06, 1.46, true, 1.22, true, 7),
+];
+pub const NIGHTS_CAVALRY_HEAVY: &[MoveSpec] = &[
+    mv(3004, "黑铁重砸 I", 1.50, 1.68, 1.80, 1.96, 2.68, 1.40, 1.05, 1.46, true, 1.14, true, 11),
+    mv(3005, "破阵大劈 II", 1.97, 2.16, 2.28, 2.46, 3.18, 1.42, 1.05, 1.46, true, 1.45, true, 12),
+];
+pub const NIGHTS_CAVALRY_SKILLS: [SkillSlot; 4] = [
+    SkillSlot {
+        short_name: "暗影疾刺",
+        stamina_cost: 22,
+        fp_cost: 16,
+        moves: &[mv(3011, "黑夜骑兵疾刺", 1.17, 1.50, 1.62, 1.78, 2.48, 1.40, 1.06, 1.48, true, 0.95, true, 21)],
+    },
+    SkillSlot {
+        short_name: "黑夜冲击",
+        stamina_cost: 26,
+        fp_cost: 20,
+        moves: &[mv(3000, "黑夜双连冲斩", 1.33, 2.58, 2.70, 2.88, 3.60, 1.40, 1.08, 1.46, true, 1.45, true, 31)],
+    },
+    SkillSlot {
+        short_name: "夜刃连斩",
+        stamina_cost: 30,
+        fp_cost: 24,
+        moves: &[mv(3009, "黑夜骑兵三连斩", 0.80, 2.70, 2.82, 3.00, 3.72, 1.38, 1.08, 1.46, true, 1.55, true, 41)],
+    },
+    SkillSlot {
+        short_name: "暗潮践踏",
+        stamina_cost: 34,
+        fp_cost: 28,
+        moves: &[mv(3006, "黑夜骑兵暗潮重斩", 1.97, 2.24, 2.38, 2.56, 3.30, 1.42, 1.06, 1.46, true, 1.48, true, 51)],
+    },
+];

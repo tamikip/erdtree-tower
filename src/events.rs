@@ -82,10 +82,9 @@ impl Run {
             weights.push((Draw::ArenaBet,4));
         }
         if self.event_rules>=11 {
-            // 隐藏结局信物事件：尚未持有对应信物时保持较高权重，便于 1~3 幕凑齐
-            let w_miq=if self.ending_relics.contains(&crate::ending::EndingRelic::GateSeal){2}else{8};
-            let w_night=if self.ending_relics.contains(&crate::ending::EndingRelic::NightCrown){2}else{8};
-            weights.push((Draw::MiquellaEcho,w_miq));
+            // 黑夜裂隙事件：仍有未获取的 5 枚裂隙夜王信物时保持较高权重（米塔恩信物已改为 60 秒速杀碎星拉塔恩，不再占问号池）
+            let unowned_rift=crate::ending::EndingRelic::RIFT_POOL.iter().any(|r|!self.ending_relics.contains(r));
+            let w_night=if unowned_rift {10} else {2};
             weights.push((Draw::NightRift,w_night));
         }
         let total:u32=weights.iter().map(|(_,w)|w).sum();
@@ -253,7 +252,7 @@ mod gamble_tests {
         // 每个事件的实际出现率接近各自权重（误差在 ±15% 以内）；event_rules 2 的旧旅程仍按旧权重
         // 新旅程（event_rules 8）移除了上锁宝箱，并含灵庙、重练炉、舞会及 4 个新增随机事件各 1 份
         assert_eq!(*counts.get(&Draw::Locked).unwrap_or(&0),0,"new runs no longer draw Locked");
-        let current:Vec<_>=EVENT_WEIGHTS.iter().copied().filter(|(d,_)|*d!=Draw::Locked).chain([(Draw::Mausoleum,1),(Draw::Furnace,1),(Draw::Dance,1),(Draw::EmberFurnace,1),(Draw::SpiritFurnace,1),(Draw::FrenzyAltar,1),(Draw::Survival,1)]).map(|(d,w)|(d,w*4)).chain([(Draw::Naidan,1),(Draw::ArenaBet,4),(Draw::MiquellaEcho,8),(Draw::NightRift,8)]).collect();
+        let current:Vec<_>=EVENT_WEIGHTS.iter().copied().filter(|(d,_)|*d!=Draw::Locked).chain([(Draw::Mausoleum,1),(Draw::Furnace,1),(Draw::Dance,1),(Draw::EmberFurnace,1),(Draw::SpiritFurnace,1),(Draw::FrenzyAltar,1),(Draw::Survival,1)]).map(|(d,w)|(d,w*4)).chain([(Draw::Naidan,1),(Draw::ArenaBet,4),(Draw::NightRift,10)]).collect();
         let current_total:u32=current.iter().map(|(_,w)|*w).sum();
         for (weights,total,counts) in [(current,current_total,&counts),(EVENT_WEIGHTS_V2.to_vec(),total_v2,&counts_v2)] {for (draw,weight) in weights {
             let expected=nodes as f64*weight as f64/total as f64;let seen=*counts.get(&draw).unwrap_or(&0) as f64;

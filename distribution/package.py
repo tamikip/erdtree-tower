@@ -135,6 +135,22 @@ subprocess.run(['dotnet', 'publish', str(project / 'distribution' / 'RegulationM
 copy_file(merge_build / 'Tower.RegulationMerge.exe', 'tools/regulation-merge/Tower.RegulationMerge.exe')
 for name in ['合并其他MOD的regulation.cmd', '停用regulation合并.cmd']:
     copy_file(Path(__file__).parent / name, name)
+# 拓展包一键导入/组合转换工具（零依赖：法魂 v3.0.4.1 / 剑心修罗 v0.4.6 及多包组合）
+ext_scripts = ['Convert-User.ps1', 'Combine-User.ps1', 'Select-User.ps1', 'InstallGoals.ps1',
+               'WeaponArts.ps1', 'WeaponArts.lua', 'goals-combined.dcx', 'goals-erte.dcx', '导入拓展包.cmd']
+for name in ext_scripts:
+    copy_file(project / 'extensions' / name, 'extensions/' + name)
+for name in ['encounters.tsv', 'supplies.tsv', 'motions.txt']:
+    copy_file(project / 'extensions' / 'pools' / name, 'extensions/pools/' + name)
+for sub in ('defs', 'runtime'):
+    ext_dir = project / 'extensions' / sub
+    if not ext_dir.is_dir():
+        ext_dir = project.parent / 'extensions' / sub
+    if not ext_dir.is_dir():
+        raise SystemExit(f'Missing required expansion converter directory: extensions/{sub}')
+    copy_tree(ext_dir, 'extensions/' + sub)
+if not (stage / 'extensions/runtime/TowerConverter.exe').is_file() or not (stage / 'extensions/defs/EquipParamWeapon.xml').is_file():
+    raise SystemExit('Expansion converter bundle is incomplete (missing TowerConverter.exe or defs)')
 for name in ['ErdtreeTowerLauncher.exe', 'ErdtreeTowerLauncher.exe.config']:
     copy_file(launcher_build / name, name)
 for library in sorted(launcher_build.glob('*.dll')):
@@ -180,7 +196,7 @@ for file in files:
             file.suffix.lower() in ['.pdb', '.bak'] or
             file.name in ['host.json', 'guest.json', 'GamePath.txt', 'GamePath.OnlineFix.txt', 'tower-options.ini', 'tower-debug.enable', 'ersc_settings.ini'] or
             (name.startswith('tower-') and file.suffix in ['.json', '.jsonl', '.class', '.fp', '.history']) or
-            '/runtime/' in name or '/party-runtime/' in name or '/onlinefix-runtime/' in name or '/onlinefix-party-runtime/' in name):
+            ('/runtime/' in name and not name.startswith('extensions/runtime/')) or '/party-runtime/' in name or '/onlinefix-runtime/' in name or '/onlinefix-party-runtime/' in name):
         raise RuntimeError(f'Private runtime file rejected: {name}')
 manifest = ''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(stage).as_posix()}\n' for p in files)
 (stage / 'SHA256SUMS.txt').write_text(manifest, encoding='utf-8')

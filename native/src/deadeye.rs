@@ -86,8 +86,8 @@ const DASH_MULT:f32=2.5;
 /// ChrCtrlFlags 第 16 位：只穿角色、不穿墙
 const GHOST_BIT:u32=16;
 fn quickstep(anim:i32)->bool {anim/1000==755_040&&(80..=89).contains(&(anim%100))}
-/// 松手后多久没有箭射出就当作取消（翻滚等）
-const RELEASE_WINDOW:Duration=Duration::from_millis(400);
+/// 松手后多久没有箭/弩箭射出就当作取消（翻滚等）
+const RELEASE_WINDOW:Duration=Duration::from_millis(600);
 
 /// 调试台给的瞳数（-1 = 不用，按旅程里记的）
 pub static DEBUG_EYES:AtomicI32=AtomicI32::new(-1);
@@ -350,10 +350,14 @@ pub fn rewrite_spawn(data:&mut [u8;0x110])->bool {
     let owner=u64::from_le_bytes(data[0..8].try_into().unwrap());
     if owner!=LOCAL.load(Ordering::Relaxed) {return false;}
     let behavior=i32::from_le_bytes(data[8..12].try_into().unwrap());
-    // 只拿箭的生成数据当死瞳标记的模板：投掷物、战技等别的弹体的数据拿来生成接触伤害会打不中
+    // 只拿箭的生成数据当死瞳标记的模板：投掷物、战技等别的弹体的数据拿来生成接触伤害会打不中；
+    // 弩箭发射同样触发 SHOT 结算阶段消耗（专注值、精力与第二阶段的瞳）
     if ids::ARROWS.contains(&behavior) {
         super::deadeye_mark::remember_template(data,RANGED_WEAPON.load(Ordering::Relaxed));
         SHOT.store(true,Ordering::Release);
+    } else if ids::BOLTS.contains(&behavior) {
+        SHOT.store(true,Ordering::Release);
+        STAGE2_ARMED.store(false,Ordering::Release);
     }
     if !ids::is_normal_shot(behavior) {return false;}
     if ids::BALLISTA.contains(&behavior) {return ballista_shot(data,behavior);}
@@ -447,7 +451,19 @@ fn pre_behavior(tag:&str) {
         MarkInput::Left=>ChrAsmArmStyle::LeftBothHands,
         MarkInput::Right=>ChrAsmArmStyle::RightBothHands,
     };
-    if !l2||f.latched||p.chr_ins.modules.data.hp<=0||p.chr_asm.equipment.arm_style!=ChrAsmArmStyle::OneHanded {return;}
+    // 单手拿死瞳匕首 + 副手武器（如左手黑弓）时，绝不能把残留/连按的 L2 漏给原版 HKS（否则 HKS 会强制双手共持左手弓）。
+    // 若不在冷却且玩家重新按下了新一次 L2，解除 latch 重新切匕首；否则直接吞掉这次残留/缓冲的 L2。
+    let fresh_press=req.new_action_presses.l2();
+    if f.latched && fresh_press && p.chr_asm.equipment.arm_style==ChrAsmArmStyle::OneHanded {
+        f.latched=false;
+    }
+    if !l2||f.latched||p.chr_ins.modules.data.hp<=0||p.chr_asm.equipment.arm_style!=ChrAsmArmStyle::OneHanded {
+        if p.chr_asm.equipment.arm_style==ChrAsmArmStyle::OneHanded {
+            swallow_l2(&mut p.chr_ins.modules.action_request);
+            f.swallowed+=1;
+        }
+        return;
+    }
     set_style(p,want);
     f.active=Some((want,Instant::now()));f.latched=true;
     super::log(format!("DEADEYE L2 ({tag}): grip -> {want:?} for the skill"));

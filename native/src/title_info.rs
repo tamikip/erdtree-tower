@@ -55,6 +55,8 @@ struct CachedWide {
 static CONFIG: OnceLock<Config> = OnceLock::new();
 static CACHE: Mutex<Option<CachedWide>> = Mutex::new(None);
 static LOGGED_HIT: AtomicBool = AtomicBool::new(false);
+static TITLE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SEEN_CLEAR_FRAME: AtomicBool = AtomicBool::new(false);
 
 /// Suppress the "improper quit" warning dialog (FMG 400003) natively by taking
 /// the engine's own clean-quit branch at `eldenring.exe+0x8269c6` (App Ver 2.7.2.0).
@@ -291,7 +293,67 @@ pub fn text_hook(query: i32, raw: *const u16) -> Option<*const u16> {
     if !LOGGED_HIT.swap(true, Ordering::AcqRel) {
         super::log(format!("Title info applied on FMG id={query} ({:?}): {}", cfg.slot, cfg.text));
     }
+    mark_title_entered();
     guard.as_ref().map(|c| c.out.as_ptr())
+}
+
+fn mark_title_entered() {
+    use fromsoftware_shared::FromStatic;
+    if crate::runtime::PLAYER_READY.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Ok(game) = unsafe { eldenring::cs::GameMan::instance() } {
+        if game.save_slot >= 0 || game.requested_save_slot_load_index >= 0 || game.warp_requested {
+            return;
+        }
+    }
+    if !TITLE_ACTIVE.swap(true, Ordering::AcqRel) {
+        SEEN_CLEAR_FRAME.store(false, Ordering::Release);
+    }
+}
+
+/// 当前是否确实停留在标题页（而非过场动画、读图、捏脸、局内传送或游玩中）。
+/// 供标题页星云粒子 (`title_fx`) 与标题页 BGM (`title_bgm`) 共用。
+pub fn active_on_title() -> bool {
+    use fromsoftware_shared::FromStatic;
+    if !TITLE_ACTIVE.load(Ordering::Acquire) {
+        return false;
+    }
+    if crate::runtime::PLAYER_READY.load(Ordering::Relaxed) {
+        TITLE_ACTIVE.store(false, Ordering::Release);
+        return false;
+    }
+    if let Ok(game) = unsafe { eldenring::cs::GameMan::instance() } {
+        if game.save_slot >= 0 || game.requested_save_slot_load_index >= 0 || game.warp_requested {
+            TITLE_ACTIVE.store(false, Ordering::Release);
+            return false;
+        }
+    }
+    if let Ok(fade) = unsafe { eldenring::cs::CSFade::instance() } {
+        let mut max_alpha = 0.0f32;
+        let mut fading_out_to_black = false;
+        for plate in &fade.fade_plates {
+            let a = plate.current_color.a;
+            if a > max_alpha {
+                max_alpha = a;
+            }
+            if plate.end_color.a >= 0.85 && a >= 0.50 {
+                fading_out_to_black = true;
+            }
+        }
+        if max_alpha < 0.15 {
+            SEEN_CLEAR_FRAME.store(true, Ordering::Release);
+        }
+        if SEEN_CLEAR_FRAME.load(Ordering::Acquire) && fading_out_to_black {
+            // 标题页已正常淡入后再次黑屏淡出（点击开始新游戏进过场动画 / 捏脸 / 读档），立即退出标题态
+            TITLE_ACTIVE.store(false, Ordering::Release);
+            return false;
+        }
+        if max_alpha >= 0.65 {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn seen() -> bool {

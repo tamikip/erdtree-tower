@@ -16,10 +16,14 @@ def verify(pack, folder):
     parts = pack.split('-')
     scene = folder / 'scene-assets'
     runtime = (folder / 'erdtree_tower_preview_v146.dll').read_bytes()
+    universal = b'ASSETS_ROOT scene_assets=' in runtime
     for name in ('shop-catalog.txt', 'shop-extras.txt', 'reward-catalog.txt', 'enemy-pools.txt',
                  'boss-pool.txt', 'party-pool-slots.tsv', 'expansion-encounters.tsv'):
         data = (scene / name).read_bytes()
-        check(data and (data in runtime or data.replace(b'\r\n', b'\n') in runtime), 'DLL mismatch: ' + name)
+        if universal:
+            check(bool(data), 'Empty runtime table: ' + name)
+        else:
+            check(data and (data in runtime or data.replace(b'\r\n', b'\n') in runtime), 'DLL mismatch: ' + name)
     stock = table(scene / 'shop-catalog.txt')
     extras = table(scene / 'shop-extras.txt')
     for key, group, price, zh, *_ in table(Path(__file__).with_name('supplies.tsv')):

@@ -5,10 +5,14 @@ use crate::runtime::{self,Action,View};
 
 #[derive(Clone)]
 struct Detail {icon:u32,name:String,info:String,caption:String,stats:String,skill:String}
-static RARITIES:LazyLock<HashMap<u32,u8>>=LazyLock::new(||include_str!("../../scene-assets/reward-rarities.tsv").lines().chain(include_str!("../../scene-assets/affix-rarities.tsv").lines()).chain(include_str!("../../scene-assets/affix-v2-rarities.tsv").lines()).chain(include_str!("../../scene-assets/talisman-rarities.tsv").lines()).map(|line| {
+static RARITIES:LazyLock<HashMap<u32,u8>>=LazyLock::new(||erdtree_tower::rewards::IMPORTED.iter().map(|&id|(id,0)).chain(erdtree_tower::spell_affixes::VARIANTS.iter().map(|v|(v.base,0))).chain(erdtree_tower::assets::scene_text("reward-rarities.tsv",include_str!("../../scene-assets/reward-rarities.tsv")).lines().filter(|l|!l.trim().is_empty()).chain(include_str!("../../scene-assets/affix-rarities.tsv").lines()).chain(include_str!("../../scene-assets/affix-v2-rarities.tsv").lines()).chain(include_str!("../../scene-assets/talisman-rarities.tsv").lines()).map(|line| {
     let (id,rarity)=line.split_once('\t').unwrap();(id.parse().unwrap(),rarity.parse().unwrap())
-}).chain(include_str!("../../scene-assets/spell-affix-rarities.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-rarities.tsv").lines()).map(|line|{let(id,tier)=line.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())})).chain(std::iter::once((0x40000000|super::smith::VOUCHER,0))).collect());
-pub fn item_quality(id:u32)->u8 {if super::terra_legendary::legendary(id){return 3;}erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)}
+})).chain(include_str!("../../scene-assets/spell-affix-rarities.tsv").lines().chain(include_str!("../../scene-assets/talisman-passive-rarities.tsv").lines()).map(|line|{let(id,tier)=line.split_once('\t').unwrap();(id.parse().unwrap(),tier.parse().unwrap())})).chain(std::iter::once((0x40000000|super::smith::VOUCHER,0))).collect());
+pub fn item_quality(id:u32)->u8 {
+    if super::terra_legendary::legendary(id)||erdtree_tower::talisman_passives::is_jewel(id){return 3;}
+    if let Some((tier,_))=super::spell_affixes::imported_affix(id){return tier.min(3);}
+    erdtree_tower::spell_affixes::variant(id).map(|v|v.tier).unwrap_or_else(||RARITIES.get(&erdtree_tower::rewards::spirit_base(id)).copied().unwrap_or(0)).min(3)
+}
 #[test]
 fn equipment_style_ignores_reward_rarity_without_affixes() {
     assert_eq!(item_quality(31230000),1);
@@ -182,7 +186,7 @@ fn card_light(tier:usize,selected:bool,hover:bool,time:f64)->u8 {
     (base+if tier==3 {15.0*(time*std::f64::consts::TAU/3.6).sin()}else{0.0}) as u8
 }
 static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
-    let mut result:HashMap<u32,Detail>=include_str!("../../scene-assets/reward-details.tsv").lines().chain(include_str!("../../scene-assets/affix-details.tsv").lines()).chain(include_str!("../../scene-assets/affix-v2-details.tsv").lines()).chain(include_str!("../../scene-assets/talisman-details.tsv").lines()).map(|line| {
+    let mut result:HashMap<u32,Detail>=erdtree_tower::assets::scene_text("reward-details.tsv",include_str!("../../scene-assets/reward-details.tsv")).lines().filter(|l|!l.trim().is_empty()).chain(include_str!("../../scene-assets/affix-details.tsv").lines()).chain(include_str!("../../scene-assets/affix-v2-details.tsv").lines()).chain(include_str!("../../scene-assets/talisman-details.tsv").lines()).map(|line| {
         let p:Vec<_>=line.split('\t').collect();
         let id:u32=p[0].parse().unwrap();
         // 武器名去掉已废弃的补正组合段，与奖励目录一致；有实例时再插入机制主词条
@@ -216,6 +220,35 @@ static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
             let note = format!("每枚随机 {} 条附加词条，装备后可在路线图的构筑面板查看。", variant.effects.len());
             detail.info = format!("{}\n{}", base.info, note);
             detail.caption = format!("{}\n\n{}", base.caption, note);
+        }
+    }
+    // 拓展包导入条目：融合「秘宝」补充传说前缀与词条说明；缺失详细文案的导入装备补齐兜底说明
+    for (id, detail) in &mut result {
+        if *id >> 28 == 2
+            && let Some(v) = erdtree_tower::talisman_passives::variant(*id)
+            && v.base == *id
+        {
+            let note = format!("每枚随机 {} 条附加词条，装备后可在路线图的构筑面板查看。", v.effects.len());
+            detail.name = v.item.name.into();
+            detail.info.push_str(&format!("\n{note}"));
+            detail.caption.push_str(&format!("\n\n{note}"));
+        }
+        if detail.caption.trim().is_empty()
+            && erdtree_tower::rewards::IMPORTED.contains(id)
+            && let Some(item) = erdtree_tower::rewards::lookup(*id)
+        {
+            let kind = if *id >> 28 == 0 {
+                erdtree_tower::weapon_training::type_name(*id).unwrap_or(item.kind.label())
+            } else {
+                item.kind.label()
+            };
+            detail.caption = if !detail.info.trim().is_empty() {
+                detail.info.clone()
+            } else if !detail.skill.trim().is_empty() {
+                format!("{kind}\n{}", detail.skill)
+            } else {
+                format!("{kind} · {}", detail.name)
+            };
         }
     }
     for item in erdtree_tower::rewards::CATALOG.iter().filter(|i|i.kind==erdtree_tower::rewards::ItemKind::Spirit) {
@@ -368,7 +401,7 @@ pub fn search_items(query:&str,limit:usize)->Vec<(u32,String)> {
         ||alternate_pinyin_matches(&d.info,&key,false)||alternate_pinyin_matches(&d.info,&key,true)))
         .map(|(id,d)|(*id,format!("{}　{}",d.name,d.info.replace("\\n","　").replace('\n',"　")))).collect();
     // HansFix：战灰（EquipParamGem，物品编号 0x80000000|行号）不在奖励表里，单独从随机战灰说明表补进搜索结果
-    for line in include_str!("../../scene-assets/random-ash-details.tsv").lines() {
+    for line in erdtree_tower::assets::scene_text("random-ash-details.tsv",include_str!("../../scene-assets/random-ash-details.tsv")).lines().filter(|l|!l.trim().is_empty()) {
         let mut p=line.splitn(3,'\t');
         let (Some(gem),Some(name),Some(info))=(p.next().and_then(|g|g.parse::<u32>().ok()),p.next(),p.next()) else{continue};
         let full=format!("战灰：{name}");
@@ -466,9 +499,13 @@ fn possess_form_summary(run:&Run,id:&str)->String {
     } else {
         String::new()
     };
+    let kt = crate::options::short_label(erdtree_tower::options::Hotkey::PossessToggle);
+    let kp = crate::options::short_label(erdtree_tower::options::Hotkey::PossessPrev);
+    let kn = crate::options::short_label(erdtree_tower::options::Hotkey::PossessNext);
+    let ks = crate::options::short_label(erdtree_tower::options::Hotkey::PossessSkill);
     if let Some(form)=crate::possess::forms().iter().find(|f|f.id==id) {
         return format!(
-            "{tag_line}\nF+1~4：{} / {} / {} / {}",
+            "{tag_line}\n按 {kt} 变身 · {kp} / {kn} 切怪（手柄 LB+L3 / LB+←→）\n{ks}+1~4：{} / {} / {} / {}",
             form.skills[0].short_name,
             form.skills[1].short_name,
             form.skills[2].short_name,
@@ -490,23 +527,27 @@ fn possess_form_detail(id:&str)->Option<Detail> {
         let light=form.light_combo.iter().map(|m|m.name).collect::<Vec<_>>().join(" → ");
         let right=form.right_combo.iter().map(|m|m.name).collect::<Vec<_>>().join(" → ");
         let heavy=form.heavy_combo.iter().map(|m|m.name).collect::<Vec<_>>().join(" → ");
+        let kt = crate::options::short_label(erdtree_tower::options::Hotkey::PossessToggle);
+        let kp = crate::options::short_label(erdtree_tower::options::Hotkey::PossessPrev);
+        let kn = crate::options::short_label(erdtree_tower::options::Hotkey::PossessNext);
+        let ks = crate::options::short_label(erdtree_tower::options::Hotkey::PossessSkill);
         let stats=format!(
-            "定位：{tier_label}\n流派：【{}】\n2 件羁绊：{}\n4 件羁绊：{}\n\n精力消耗：轻 {} / 右 {} / 重 {}\n战斗切怪（[ / ]）：回精 22% · 回蓝 15% · 5 秒伤害 +25%~30%\n招架支援：敌人可弹攻击时切怪直接弹刀破防（免伤 · 6 秒伤害 +45% · 精英弹刀减首领 CD 6 秒）",
+            "定位：{tier_label}\n流派：【{}】\n2 件羁绊：{}\n4 件羁绊：{}\n\n精力消耗：轻 {} / 右 {} / 重 {}\n战斗切怪（{kp} / {kn}）：回精 22% · 回蓝 15% · 5 秒伤害 +25%~30%\n招架支援：敌人可弹攻击时切怪直接弹刀破防（免伤 · 6 秒伤害 +45% · 精英弹刀减首领 CD 6 秒）",
             tag.name(), tag.desc_2(), tag.desc_4(),
             form.light_stamina, form.right_stamina, form.heavy_stamina,
         );
         let info=format!(
-            "【{}】解锁变身形态「{}」，空余槽位自动上阵。\nF+1~4：{} / {} / {} / {}",
+            "【{}】解锁变身形态「{}」，空余槽位自动上阵。\n变身/解除：{kt}（手柄 LB+L3 或 L3+R3） · 切怪：{kp} / {kn}（手柄 LB+←/→）\n{ks}+1~4（手柄 LT+RB/RT/LB/A）：{} / {} / {} / {}",
             tag.name(),
             form.name,
             form.skills[0].short_name, form.skills[1].short_name,
             form.skills[2].short_name, form.skills[3].short_name,
         );
         let caption=format!(
-            "左键连段：{light}\n右键派生：{right}\nCtrl重击：{heavy}"
+            "左键/RB 连段：{light}\n右键/LB 派生：{right}\nCtrl/RT 重击：{heavy}\n梅琳娜处可编排 4 个上场槽位，营地铁匠可用强化石升级变身"
         );
         let skill=format!(
-            "F+1：{}（{}精 / {}蓝）\nF+2：{}（{}精 / {}蓝）\nF+3：{}（{}精 / {}蓝）\nF+4：{}（{}精 / {}蓝）",
+            "{ks}+1：{}（{}精 / {}蓝）\n{ks}+2：{}（{}精 / {}蓝）\n{ks}+3：{}（{}精 / {}蓝）\n{ks}+4：{}（{}精 / {}蓝）",
             form.skills[0].short_name, form.skills[0].stamina_cost, form.skills[0].fp_cost,
             form.skills[1].short_name, form.skills[1].stamina_cost, form.skills[1].fp_cost,
             form.skills[2].short_name, form.skills[2].stamina_cost, form.skills[2].fp_cost,
@@ -553,6 +594,12 @@ fn card_summary(detail:&Detail)->String {
 fn offer_detail(run:&Run,node:usize,slot:usize,reward:&Reward)->Option<Detail> {
     if let Reward::PossessForm(id)=reward {return possess_form_detail(id);}
     let id=item_id(run,reward)?;let mut detail=DETAILS.get(&id)?.clone();
+    if let Some((tier,kind))=super::spell_affixes::imported_affix(id) {
+        let (prefix,desc)=erdtree_tower::spell_affixes::imported_affix_text(kind,tier,0);
+        detail.name=format!("{prefix}{}",detail.name);
+        if detail.info.trim().is_empty() {detail.info=desc.clone();} else {detail.info=format!("{desc}\n{}",detail.info);}
+        if detail.caption.trim().is_empty() {detail.caption=desc;} else {detail.caption=format!("{desc}\n\n{}",detail.caption);}
+    }
     if let Some((character,sort))=erdtree_tower::weapon_rolls::card_identity(run,node,slot,id) {
         let rolled=super::instance_description::roll_lines(character,id,sort,0)?;
         let old_lines=if id>>28==0 {rolled.len()} else {1};

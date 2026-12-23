@@ -18,6 +18,33 @@ const POOL_HP:&[(u32,u32,u32)]=&[
     (950000319,2834,2126), // 老将尼奥
 ];
 const POOL_TIERS:[u32;4]=[950000196,950000061,950400000,950810000];
+/// 夜王自带 8.6x~13.6x 幽影树区缩放 SpEffect（slot3），叠加爬塔第 4 幕倍率会顶爆引擎 524,287 血量上限并产生半截灰血条；
+/// 统一回落到与雾霾/光之灵/夜光骑士同档的 7120（4.844x）/ 7140（6.563x）。
+const NIGHTLORD_TIERS:&[(u32,i32,i32)]=&[
+    (75000084,20007070,7140), // 黑夜野兽·格拉迪乌斯（11.812x -> 6.563x）
+    (75110010,20007020,7120), // 黑夜爵·阿德尔（8.609x -> 4.844x）
+    (75610000,20007100,7120), // 平衡律法·利布拉（13.625x -> 4.844x）
+    (75802010,20007100,7120), // 黑夜王·赫奥斯托（13.625x -> 4.844x）
+];
+/// 火山官邸变体蛇人与岩浆史莱姆继承了原版 fireDamageCutRate=0.0（100% 火焰免疫），导致火系流派直伤归零；
+/// 统一改为 0.4（保留 60% 高火抗但不再免疫）。
+const FIRE_IMMUNE_ROWS:[u32;3]=[
+    939501138, // 蛇人（熔岩鞭）
+    939504038, // 巨型脑袋蛇人法师
+    955000000, // 岩浆史莱姆
+];
+const FIRE_IMMUNE_CUT_RATE:f32=0.4;
+fn balance_fire_immunity_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
+    if !FIRE_IMMUNE_ROWS.contains(&id) || row.fire_damage_cut_rate() > 0.01 {return false;}
+    row.set_fire_damage_cut_rate(FIRE_IMMUNE_CUT_RATE);
+    true
+}
+fn balance_nightlord_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
+    let Some(&(_,old,new))=NIGHTLORD_TIERS.iter().find(|&&(npc,_,_)|npc==id) else{return false};
+    if row.sp_effect_id3()!=old {return false;}
+    row.set_sp_effect_id3(new);
+    true
+}
 fn balance_pool_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
     match id {
         950000196 if row.sp_effect_id0()==9641100=>row.set_sp_effect_id0(ACT3_BOSS_TIER), // 坠星成兽
@@ -44,8 +71,20 @@ pub fn apply_pool_balance() {
         let Some(row)=repo.get_mut::<NpcParam>(id) else{return};
         changed+=usize::from(balance_pool_row(id,row));
     }
+    let mut nightlords=0;
+    for &(id,_,_) in NIGHTLORD_TIERS {
+        if let Some(row)=repo.get_mut::<NpcParam>(id) {
+            nightlords+=usize::from(balance_nightlord_row(id,row));
+        }
+    }
+    let mut fire_fixed=0;
+    for id in FIRE_IMMUNE_ROWS {
+        if let Some(row)=repo.get_mut::<NpcParam>(id) {
+            fire_fixed+=usize::from(balance_fire_immunity_row(id,row));
+        }
+    }
     DONE.store(true,Ordering::Relaxed);
-    super::log(format!("TOWER_POOL balanced {changed} enemy rows"));
+    super::log(format!("TOWER_POOL balanced {changed} enemy rows, {nightlords} nightlord rows, {fire_fixed} fire-immune rows"));
 }
 /// 无尽模式第 4 幕起将抽到的 1/2 幕敌人基准档位提升到第 3 幕同定位档位，确保所有池子敌人都有后期强度
 fn promoted_act3_tier(current_tier:i32,npc_id:i32)->Option<i32> {
@@ -58,8 +97,7 @@ fn promoted_act3_tier(current_tier:i32,npc_id:i32)->Option<i32> {
         _=>None,
     }
 }
-fn sync_endless_effect(act:u8)->bool {
-    let Some((hp,cut,atk))=erdtree_tower::scaling::endless_effect_params(act) else{return false;};
+fn write_extra_enemy_effect(hp:f32,cut:f32,atk:f32)->bool {
     let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return false;};
     let Some(row)=params.get_mut::<SpEffectParam>(ENDLESS_EFFECT as u32) else{return false;};
     row.set_max_hp_rate(hp);
@@ -77,6 +115,14 @@ fn sync_endless_effect(act:u8)->bool {
     row.set_thunder_attack_power_rate(atk);
     row.set_dark_attack_power_rate(atk);
     true
+}
+fn sync_endless_effect(act:u8)->bool {
+    let Some((hp,cut,atk))=erdtree_tower::scaling::endless_effect_params(act) else{return false;};
+    write_extra_enemy_effect(hp,cut,atk)
+}
+/// 1~3 幕「黑夜侵蚀」强化精英：复用 ENDLESS_EFFECT 行（1~3 幕无尽未启用），统一提升生命 +35%、减伤 8%、攻击 +20%，房主与客机同步生效
+fn sync_corrupted_elite_effect()->bool {
+    write_extra_enemy_effect(1.35,0.92,1.20)
 }
 /// Seamless Co-op 2.0.x 运行时写入 SoloParamRepository 的多人缩放 SpEffect 段（复制自原版 7800，spCategory=140, stateInfo=282）：
 /// - 2147200000+ / 2147201000+：普通敌人（mpc 100/200/10000100/10000200）
@@ -177,13 +223,14 @@ pub fn trace_boss_hp(world:&WorldChrMan, run:&erdtree_tower::Run, node:usize, ro
 #[derive(Default)]
 pub struct Growth {key:Option<(u64,u8,usize)>,applied:Vec<FieldInsHandle>,coop_checked:Vec<FieldInsHandle>,missing:bool,missing_coop:bool}
 impl Growth {
-    pub fn tick(&mut self,world:&mut WorldChrMan,key:(u64,u8,usize),step:u8,handles:&[FieldInsHandle],party_players:usize) {
+    pub fn tick(&mut self,world:&mut WorldChrMan,key:(u64,u8,usize),step:u8,handles:&[FieldInsHandle],party_players:usize,corrupted_elite:bool) {
         if self.key!=Some(key){*self=Self{key:Some(key),..Default::default()};}
         self.tick_coop_boss(world,handles,party_players);
         let endless=erdtree_tower::scaling::endless_rates(key.1).is_some();
-        if step==0&&!endless{return;}
+        let corrupted=corrupted_elite&&!endless;
+        if step==0&&!endless&&!corrupted{return;}
         if step>0&&!ready(step){if !self.missing{super::log(format!("TOWER_GROWTH missing effect {}",GROWTH_FIRST+i32::from(step)));self.missing=true;}return;}
-        let endless_ready=endless&&sync_endless_effect(key.1);
+        let extra_ready=if endless {sync_endless_effect(key.1)} else if corrupted {sync_corrupted_elite_effect()} else {false};
         for handle in handles {
             if self.applied.contains(handle){continue;}
             let Some(chr)=world.chr_ins_by_handle_mut(handle) else{continue};
@@ -196,9 +243,9 @@ impl Growth {
                     chr.remove_speffect(old_id);
                     if !chr.special_effect.entries().any(|e|e.param_id==next_id) {chr.apply_speffect(next_id,false);}
                 }
-                if endless_ready&&!chr.special_effect.entries().any(|e|e.param_id==ENDLESS_EFFECT) {
-                    chr.apply_speffect(ENDLESS_EFFECT,false);
-                }
+            }
+            if extra_ready&&!chr.special_effect.entries().any(|e|e.param_id==ENDLESS_EFFECT) {
+                chr.apply_speffect(ENDLESS_EFFECT,false);
             }
             if step>0 {
                 let id=GROWTH_FIRST+i32::from(step);
@@ -261,6 +308,21 @@ mod tests {
         assert_eq!(row.sp_effect_id0(),ACT3_BOSS_TIER);
         assert!(!balance_pool_row(950000196,&mut row));
         assert!(!balance_pool_row(950000198,&mut row));
+        row.set_sp_effect_id3(20007100);
+        assert!(balance_nightlord_row(75802010,&mut row));
+        assert_eq!(row.sp_effect_id3(),7120);
+        assert!(!balance_nightlord_row(75802010,&mut row));
+        row.set_sp_effect_id3(20007070);
+        assert!(balance_nightlord_row(75000084,&mut row));
+        assert_eq!(row.sp_effect_id3(),7140);
+        for id in FIRE_IMMUNE_ROWS {
+            row.set_fire_damage_cut_rate(0.0);
+            assert!(balance_fire_immunity_row(id,&mut row));
+            assert!((row.fire_damage_cut_rate()-FIRE_IMMUNE_CUT_RATE).abs()<1e-6);
+            assert!(!balance_fire_immunity_row(id,&mut row));
+        }
+        row.set_fire_damage_cut_rate(0.0);
+        assert!(!balance_fire_immunity_row(939500000,&mut row));
     }
     #[test]
     fn merchant_uses_current_act_boss_tier_and_shop_layer() {

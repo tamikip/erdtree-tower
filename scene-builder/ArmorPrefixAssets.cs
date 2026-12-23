@@ -36,7 +36,7 @@ static class ArmorPrefixAssets {
             if(offset<0||offset>=100)throw new Exception($"Offset out of range {name} {offset}");
             int id=First+Index(name)*100+offset;
             var r=new PARAM.Row(source){ID=id,Name=$"Tower armor prefix {name} {tier} {k}"};
-            foreach(var (f,v) in new (string,object)[]{("iconId",-1),("effectEndurance",-1f),("spCategory",0),("categoryPriority",0),("saveCategory",-1),("dontDeleteOnDead",0)})Set(r,f,v);
+            foreach(var (f,v) in new (string,object)[]{("iconId",-1),("effectEndurance",-1f),("spCategory",0),("categoryPriority",0),("saveCategory",-1),("dontDeleteOnDead",0),("artsConsumptionRate",1f)})Set(r,f,v);
             effects.Rows.Add(r);manifest.Add($"{id}\t{name}\t{tier}\t{k}\t{note}");return r;
         }
         void Cuts(PARAM.Row r,double factor){foreach(var f in Cut)Set(r,f,(float)factor);}
@@ -62,7 +62,7 @@ static class ArmorPrefixAssets {
             // 怒意：双手持握时
             {var r=Add("怒意",t,0,blank,"双手持握");Attacks(r,1+V(18,20,22,25)[t]/100);Cuts(r,1+V(8,10,12,15)[t]/100);}
             // 反扑：虚血夺回
-            {var r=Add("反扑",t,0,rallySource,"虚血夺回");Set(r,"regainRate",(float)(V(40,60,80,100)[t]/100));}
+            {var r=Add("反扑",t,0,rallySource,"虚血夺回");foreach(var f in new[]{"effectTargetSelf","effectTargetPlayer","effectTargetLive"})Set(r,f,1);Set(r,"regainRate",(float)(V(40,60,80,100)[t]/100));}
             // 残躯：低于 40% 起每 10% 一档
             for(int k=1;k<=4;k++){var r=Add("残躯",t,k,blank,$"第 {k} 档");Cuts(r,1-k*V(2.5,3.5,4,5)[t]/100);}
             // 搏命：低于 20% 一档、低于 10% 两档

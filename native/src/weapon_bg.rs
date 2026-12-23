@@ -214,7 +214,6 @@ struct SoloIconReq {
 
 type SoloIconFormatFn = unsafe extern "C" fn(*const SoloIconReq, *mut c_void) -> *const u16;
 static ORIG_SOLO_BUCKET: AtomicUsize = AtomicUsize::new(0);
-static ORIG_SOLO_NAME: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
 fn remap_solo_req(req: *const SoloIconReq) -> Option<SoloIconReq> {
@@ -243,18 +242,11 @@ unsafe extern "C" fn hook_solo_bucket(req: *const SoloIconReq, out: *mut c_void)
     }
 }
 
-unsafe extern "C" fn hook_solo_name(req: *const SoloIconReq, out: *mut c_void) -> *const u16 {
-    let orig: SoloIconFormatFn = unsafe { std::mem::transmute(ORIG_SOLO_NAME.load(Ordering::Acquire)) };
-    if let Some(mapped) = remap_solo_req(req) {
-        unsafe { orig(&mapped, out) }
-    } else {
-        unsafe { orig(req, out) }
-    }
-}
-
-/// Hooks `00_solo` large item icon formatting (`MENU_ItemIcon_%02d000d` & `MENU_ItemIcon_%05d`)
-/// so framed rarity iconIds (`50000..=55875` packed only in `01_common`) fall back to their
-/// vanilla `base_icon` in Shop / Inventory / Equipment large preview panes.
+/// Hooks ONLY the `00_solo` fallback bucket formatter (`0x73e8a0`, `MENU_ItemIcon_%02d000d`, called
+/// only after `01_common` atlas lookup at `0x74d18f` misses).
+/// IMPORTANT: Do NOT hook `0x73ecd0` (`MENU_ItemIcon_%05d`) — `0x74d13e` calls it BEFORE the
+/// `01_common` atlas lookup, so remapping `0x73ecd0` strips all framed rarity backgrounds (`50000..`)
+/// back to vanilla plain icons in every menu.
 pub fn install_solo_icon_hooks() -> Result<(), String> {
     use hudhook::mh::{MH_EnableHook, MhHook};
 
@@ -264,28 +256,16 @@ pub fn install_solo_icon_hooks() -> Result<(), String> {
         0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x8b, 0xda, 0x45,
         0x85, 0xc0, 0x79, 0x08, 0x33, 0xc0, 0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3, 0xb8, 0xd3,
     ];
-    const NAME_RVA: usize = 0x73e_cd0;
-    const NAME_SIG: [u8; 28] = [
-        0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x8b, 0xda, 0x45,
-        0x85, 0xc0, 0x79, 0x08, 0x33, 0xc0, 0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3, 0x0f, 0xb6,
-    ];
 
     let bucket_addr = super::items::checked_function(BUCKET_RVA, &BUCKET_SIG)? as *mut c_void;
-    let name_addr = super::items::checked_function(NAME_RVA, &NAME_SIG)? as *mut c_void;
 
     let h1 = unsafe { MhHook::new(bucket_addr, hook_solo_bucket as *mut c_void) }
         .map_err(|e| format!("solo bucket hook: {e:?}"))?;
-    let h2 = unsafe { MhHook::new(name_addr, hook_solo_name as *mut c_void) }
-        .map_err(|e| format!("solo name hook: {e:?}"))?;
     ORIG_SOLO_BUCKET.store(h1.trampoline() as usize, Ordering::Release);
-    ORIG_SOLO_NAME.store(h2.trampoline() as usize, Ordering::Release);
     unsafe { MH_EnableHook(bucket_addr) }
         .ok()
         .map_err(|e| format!("enable solo bucket hook: {e:?}"))?;
-    unsafe { MH_EnableHook(name_addr) }
-        .ok()
-        .map_err(|e| format!("enable solo name hook: {e:?}"))?;
-    crate::log("WEAPON_BG 00_solo large preview icon remap hooks enabled");
+    crate::log("WEAPON_BG 00_solo fallback bucket remap hook enabled (01_common framed icons preserved)");
     Ok(())
 }
 

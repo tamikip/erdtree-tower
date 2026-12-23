@@ -15,10 +15,6 @@ static CLASS_START:Mutex<Option<Class>>=Mutex::new(None);
 /// 训练场：选好的职业（hub 取走后重置职业）
 static TRAINING_CLASS:Mutex<Option<Class>>=Mutex::new(None);
 static ACTIVE:AtomicBool=AtomicBool::new(false);
-/// 登顶选择：最近一次询问的时刻、最新上下文、玩家选好的答案
-static SUMMIT:Mutex<(Option<std::time::Instant>,Option<crate::summit_ui::SummitContext>,Option<erdtree_tower::summit::Pick>)>=Mutex::new((None,None,None));
-/// 这么久没人再问（战斗被别的流程收走、断线等）就关掉选择界面
-const SUMMIT_TIMEOUT:std::time::Duration=std::time::Duration::from_millis(1500);
 mod slots;
 static SLOT:Mutex<Option<((u32,i32),u8)>>=Mutex::new(None);
 pub fn take_slot(owner:(u32,i32))->Option<u8>{
@@ -32,35 +28,13 @@ enum Screen {Summary{record:Record,gain:Option<Gain>,from_archive:bool,focus:usi
     best:Option<erdtree_tower::score::Score>,cues:Cues},Archive(Box<crate::archive_ui::Archive>),Notice{message:String,opened:Option<f64>,restart:Option<(f64,u64)>},TrialRewards{route:String,items:Vec<u32>,opened:Option<f64>},Seed{input:String,error:String,digit:u8,opened:Option<f64>},Law{screen:crate::law_ui::LawScreen,seed:Option<u64>,record:Option<(u32,String)>,class:Class},
     /// 选择职业；law 为 false 时（客机）选完直接开局
     Slots(Box<slots::Manager>),
-    /// 登顶：结算还是继续深入（summit_ui）
-    Summit{opened:Option<f64>,focus:usize},Class{screen:crate::class_ui::ClassScreen,seed:Option<u64>,law:bool,training:bool},
+    Class{screen:crate::class_ui::ClassScreen,seed:Option<u64>,law:bool,training:bool},
     /// 训练场面板（training_ui）
     Training}
 fn show(next:Screen) {
     let Ok(mut screens)=SCREEN.lock() else{return;};
-    if screens.iter().any(|s|match (s,&next) {(Screen::Notice{message:a,..},Screen::Notice{message:b,..})=>a==b,(Screen::Seed{..},Screen::Seed{..})|(Screen::Law{..},Screen::Law{..})|(Screen::Class{..},Screen::Class{..})|(Screen::Summit{..},Screen::Summit{..})|(Screen::Training,Screen::Training)=>true,_=>false}) {return;}
+    if screens.iter().any(|s|match (s,&next) {(Screen::Notice{message:a,..},Screen::Notice{message:b,..})=>a==b,(Screen::Seed{..},Screen::Seed{..})|(Screen::Law{..},Screen::Law{..})|(Screen::Class{..},Screen::Class{..})|(Screen::Training,Screen::Training)=>true,_=>false}) {return;}
     screens.push_back(next);ACTIVE.store(true,Ordering::Relaxed);
-}
-/// 登顶后每帧问一次：没选时弹出选择界面并返回 None，选好后返回决定（结算 / 隐藏结局 / 继续深入）
-pub fn ask_summit(context:crate::summit_ui::SummitContext)->Option<erdtree_tower::summit::Pick> {
-    let Ok(mut state)=SUMMIT.lock() else{return None;};
-    let asking=state.0.is_some_and(|at|at.elapsed()<SUMMIT_TIMEOUT);
-    if asking&&let Some(pick)=state.2.take() {state.0=None;return Some(pick);}
-    let default_focus=if context.in_finale.is_some() {0}
-        else if erdtree_tower::ending::Ending::PromisedConsort.unlocked(&context.relics)&&context.dlc_allowed {1}
-        else if erdtree_tower::ending::Ending::Nightlord.unlocked(&context.relics) {2}
-        else {3};
-    // 上一次询问已经过期：旧答案作废，重新问
-    *state=(Some(std::time::Instant::now()),Some(context),None);drop(state);
-    show(Screen::Summit{opened:None,focus:default_focus});None
-}
-fn summit_page(ui:&Ui,opened:&mut Option<f64>,focus:&mut usize)->bool {
-    let Ok(mut state)=SUMMIT.lock() else{return true;};
-    if state.0.is_none_or(|at|at.elapsed()>=SUMMIT_TIMEOUT) {return true;}
-    let Some(ctx)=state.1.clone() else{return true;};
-    let opened=*opened.get_or_insert_with(||{crate::sfx::play("open");ui.time()});
-    state.2=crate::summit_ui::draw(ui,opened,focus,&ctx);
-    state.2.is_some()
 }
 pub fn party_notice(message:String) {show(Screen::Notice{message,opened:None,restart:None});}
 pub fn trial_rewards(route:&str,before:&Run,after:&Run) {
@@ -185,7 +159,6 @@ fn render(ui:&Ui,current:&mut Screen,icon:&mut dyn FnMut(u32)->Option<TextureId>
         let elapsed=ui.time()-*opened;
         return summary_page(ui,record,*gain,focus,*from_archive,*best,elapsed,cues,icon,ready);
     }
-    if let Screen::Summit{opened,focus}=current {return summit_page(ui,opened,focus);}
     if let Screen::Seed{input,error,digit,opened}=current {let opened=*opened.get_or_insert(ui.time());return seed_page(ui,input,error,digit,ui.time()-opened>=0.35);}
     // 联机无法开始、试炼完成：新版卡片界面（notice_ui）
     if let Screen::Notice{message,opened,restart}=current {let opened=*opened.get_or_insert(ui.time());return crate::notice_ui::draw(ui,crate::notice_ui::Kind::Failure{message,restart},opened,icon);}

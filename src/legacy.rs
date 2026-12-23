@@ -1,7 +1,7 @@
 //! 职业传承：局外养成，不加数值。每个职业单独累计熟练度经验，升级后解锁新的开局护符，
 //! 可以用来替换这个职业默认的开局护符；开局时把选用的护符写进 Run，所以更换从下一局开始生效。
 use serde::{Deserialize,Serialize};
-use crate::{Class,Phase,Run,RuleResult,journal::{Outcome,Record}};
+use crate::{Class,Phase,Run,RuleResult,journal::Record};
 
 pub const MAX_LEVEL:u8=10;
 /// 召唤师默认的开局护符：祖灵角（击倒敌人回复专注，给召唤用）
@@ -16,6 +16,7 @@ pub fn default_talisman(class:Class)->u32 {
         Class::Prophet=>5020,    // 祷誓者：恩惠露滴护符（缓慢回复生命）
         Class::Confessor=>DEFAULT_TALISMAN, // 召唤师：祖灵角
         Class::DeadEye=>2100,     // 死瞳：远箭护符（弓的射程）
+        Class::Fool=>6010,        // 愚者：隐身面纱（窃影潜行）
     }
 }
 /// 新开局护符的解锁等级（与 talismans() 的第 2～5 项对应）
@@ -32,6 +33,7 @@ pub fn talismans(class:Class)->[u32;5] {
         Class::Prophet=>[6020,3060,3040,4090],    // 祷誓者：卡利亚徽章、古王护符、信徒的立誓布、献斗盾护符
         Class::Confessor=>[6010,3040,4000,1150],  // 召唤师：隐身面纱、信徒的立誓布、龙徽盾护符、绿龟护符
         Class::DeadEye=>[1020,2060,2150,1250],     // 死瞳：绿琥珀链坠、矛护符、硬箭护符、米莉森的义手
+        Class::Fool=>[1010,6110,6020,4000],        // 愚者：蓝琥珀链坠、祖灵角、卡利亚徽章、龙徽盾护符
     };
     [default_talisman(class),unlocks[0],unlocks[1],unlocks[2],unlocks[3]]
 }
@@ -195,7 +197,7 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::journal::Fight;
+    use crate::journal::{Fight, Outcome};
     #[test]
     fn old_default_talisman_saves_load_without_changing_the_run() {
         for class in [Class::Vagabond,Class::Hero,Class::Samurai,Class::Astrologer,Class::Prophet,Class::Confessor] {

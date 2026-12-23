@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         OnceLock,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -26,10 +26,16 @@ unsafe extern "system" {
     ) -> u32;
 }
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn IsWindow(hwnd: isize) -> i32;
+}
+
 const ALIAS: &str = "erdtree_title_bgm";
 const BASE_GAIN: f32 = 0.85;
 const FADE_IN_SECS: f32 = 1.2;
-const FADE_OUT_SECS: f32 = 0.85;
+const FADE_OUT_SECS: f32 = 0.45;
+const HEARTBEAT_TIMEOUT_MS: u64 = 250;
 
 // Verified for Elden Ring App Ver 2.7.2.0 (`CSSoundImp::SetBgmVolume` Wwise RTPC callsite).
 const RTPC_SITE_RVA: usize = 0x0dc_66a6;
@@ -43,13 +49,44 @@ const RTPC_SITE_EXPECTED: [u8; 18] = [
 
 static TRACK_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 static WORKER_STARTED: AtomicBool = AtomicBool::new(false);
+static WORKER_EXITED: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static WANT_PLAY: AtomicBool = AtomicBool::new(false);
 static TARGET_MCI_VOL: AtomicU32 = AtomicU32::new(0);
+static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
 static VANILLA_MUTED: AtomicBool = AtomicBool::new(false);
 static MUTE_LOGGED: AtomicBool = AtomicBool::new(false);
 static BGM_RTPC_ID: AtomicU32 = AtomicU32::new(0);
 static LAST_MUTE_ENFORCE_MS: AtomicU32 = AtomicU32::new(0);
 static START_TIME: OnceLock<Instant> = OnceLock::new();
+
+fn now_ms() -> u64 {
+    START_TIME.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Lock-free stop signal safe to call from `DllMain(DLL_PROCESS_DETACH)`.
+pub fn request_stop() {
+    SHUTDOWN.store(true, Ordering::Release);
+    WANT_PLAY.store(false, Ordering::Release);
+}
+
+/// Called from `WM_CLOSE` / `WM_DESTROY` / `WM_QUIT` so MCI audio cuts off immediately
+/// on the worker thread before Elden Ring finishes tearing down DX12/Steam.
+pub fn shutdown_now() {
+    request_stop();
+    if !WORKER_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_millis(160);
+    while !WORKER_EXITED.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn game_window_closed() -> bool {
+    let hwnd = crate::input::WINDOW.load(Ordering::Relaxed);
+    hwnd != 0 && unsafe { IsWindow(hwnd) } == 0
+}
 
 fn find_track_path() -> Option<PathBuf> {
     let base = crate::LOG_PATH.parent()?;
@@ -155,10 +192,37 @@ fn spawn_worker(path: PathBuf) {
             let mut open_failed = false;
 
             loop {
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(20));
                 let now = Instant::now();
                 let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.0, 0.1);
                 last_tick = now;
+
+                let shutdown = SHUTDOWN.load(Ordering::Acquire) || game_window_closed();
+                let last_hb = LAST_TICK_MS.load(Ordering::Relaxed);
+                let stale = is_open
+                    && last_hb > 0
+                    && now_ms().saturating_sub(last_hb) > HEARTBEAT_TIMEOUT_MS;
+
+                if shutdown || stale {
+                    if is_open {
+                        let _ = mci_exec(&format!("setaudio {ALIAS} volume to 0"));
+                        let _ = mci_exec(&stop_cmd);
+                        let _ = mci_exec(&close_cmd);
+                        is_open = false;
+                        fade = 0.0;
+                        last_sent_vol = u32::MAX;
+                        super::log(if shutdown {
+                            "Title BGM stopped immediately on exit"
+                        } else {
+                            "Title BGM stopped immediately (render heartbeat timeout)"
+                        });
+                    }
+                    if shutdown {
+                        WORKER_EXITED.store(true, Ordering::Release);
+                        break;
+                    }
+                    continue;
+                }
 
                 let want = WANT_PLAY.load(Ordering::Relaxed);
                 let target_vol = TARGET_MCI_VOL.load(Ordering::Relaxed);
@@ -205,6 +269,11 @@ fn spawn_worker(path: PathBuf) {
 
 /// Called once per overlay frame from `lib.rs`.
 pub fn tick() {
+    if SHUTDOWN.load(Ordering::Acquire) {
+        return;
+    }
+    LAST_TICK_MS.store(now_ms().max(1), Ordering::Relaxed);
+
     let Some(path) = track_path() else {
         return;
     };
@@ -213,17 +282,15 @@ pub fn tick() {
         spawn_worker(path.to_path_buf());
     }
 
-    let player_ready = crate::runtime::PLAYER_READY.load(Ordering::Relaxed);
-    let title_seen = crate::title_info::seen();
+    let on_title = crate::title_info::active_on_title();
     let (bgm_vol, master_vol) = game_volumes();
 
-    // Keep Wwise "BgmVolume" RTPC muted while on the title screen (re-enforced every 100ms in case
-    // the player tweaks settings on the title screen) so vanilla title brass never plays over our track.
-    if !player_ready {
-        let elapsed_ms = START_TIME
-            .get_or_init(Instant::now)
-            .elapsed()
-            .as_millis() as u32;
+    // 仅在实际处于标题页（或进入标题页前的启动静音期，且尚未开始载入/过场）时压低原版 Wwise BgmVolume；
+    // 一旦离开标题页（进过场动画、读图或进游戏），立刻恢复原版音量，避免过场动画没声音。
+    let pre_title_boot = !crate::title_info::seen()
+        && !crate::runtime::PLAYER_READY.load(Ordering::Relaxed);
+    if on_title || pre_title_boot {
+        let elapsed_ms = now_ms() as u32;
         let last = LAST_MUTE_ENFORCE_MS.load(Ordering::Relaxed);
         if !VANILLA_MUTED.load(Ordering::Relaxed) || elapsed_ms.wrapping_sub(last) >= 100 {
             if set_wwise_bgm_rtpc(0.0, 0) {
@@ -240,9 +307,8 @@ pub fn tick() {
         super::log(format!("Title BGM: restored vanilla Wwise BgmVolume RTPC to {restore:.2}"));
     }
 
-    let want_play = title_seen && !player_ready;
     TARGET_MCI_VOL.store(target_mci_volume(bgm_vol, master_vol), Ordering::Relaxed);
-    WANT_PLAY.store(want_play, Ordering::Relaxed);
+    WANT_PLAY.store(on_title, Ordering::Relaxed);
 }
 
 #[cfg(test)]

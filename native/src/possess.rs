@@ -1559,6 +1559,24 @@ pub fn active() -> bool {
     ACTIVE_FLAG.load(Ordering::Acquire)
 }
 
+pub fn is_boss_form_active() -> bool {
+    active() && is_boss_form_idx(selected_form_index())
+}
+
+pub fn recent_swap_or_parry(window: Duration) -> bool {
+    let now = Instant::now();
+    COMBAT_BALANCE
+        .try_lock()
+        .ok()
+        .is_some_and(|bal| {
+            bal.last_tag_burst_at
+                .is_some_and(|t| now.saturating_duration_since(t) <= window)
+                || bal
+                    .last_assist_parry_at
+                    .is_some_and(|t| now.saturating_duration_since(t) <= window)
+        })
+}
+
 pub fn request_toggle() {
     if !active() {
         if let Some(lock_rem) = global_lockout_left() {
@@ -1696,8 +1714,12 @@ fn trigger_switch_flash(rgb: [f32; 3], penalty: bool) {
 }
 
 pub fn set_toast(msg: impl Into<String>) {
+    set_toast_for(msg, TOAST_DURATION);
+}
+
+pub fn set_toast_for(msg: impl Into<String>, duration: Duration) {
     if let Ok(mut t) = TOAST.lock() {
-        *t = Some((msg.into(), Instant::now() + TOAST_DURATION));
+        *t = Some((msg.into(), Instant::now() + duration));
     }
 }
 
@@ -1817,11 +1839,11 @@ pub fn pre_behavior(_: &FD4TaskData) {
         && let Ok(mut inp) = SHARED_INPUT.try_lock()
     {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
-            GetAsyncKeyState, VK_1, VK_2, VK_3, VK_4, VK_A, VK_CONTROL, VK_D, VK_F, VK_LBUTTON,
+            GetAsyncKeyState, VK_1, VK_2, VK_3, VK_4, VK_A, VK_CONTROL, VK_D, VK_LBUTTON,
             VK_LMENU, VK_RBUTTON, VK_S, VK_SHIFT, VK_SPACE, VK_W,
         };
         let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
-        let f_held = down(VK_F.0);
+        let f_held = crate::options::vk(erdtree_tower::options::Hotkey::PossessSkill).is_some_and(down);
 
         let pressed = req.new_action_presses;
         let native_sp_move_held = req.action_requests.sp_move();
@@ -3104,12 +3126,14 @@ impl Controller {
         }
 
         // 2. 监听热键（键鼠 + 手柄同步支持）：
-        // 键盘：N 附身/解除，[ / ] 切换附身形态
+        // 键盘：自定义附身/解除（默认 N）、上/下一形态（默认 [ / ]）
         // 手柄：L3+R3 或 LB+L3 附身/解除，LB/LT + 十字键左/右 切换形态（战斗中同样触发弹刀招架）
         {
-            use windows::Win32::UI::Input::KeyboardAndMouse::{
-                GetAsyncKeyState, VK_N, VK_OEM_4, VK_OEM_6,
-            };
+            use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+            let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+            let vk_toggle = crate::options::vk(erdtree_tower::options::Hotkey::PossessToggle);
+            let vk_prev = crate::options::vk(erdtree_tower::options::Hotkey::PossessPrev);
+            let vk_next = crate::options::vk(erdtree_tower::options::Hotkey::PossessNext);
             let ok = !menu_blocking_combat_input();
             let pad = if ok { read_xinput() } else { None };
             let pad_toggle = pad.is_some_and(|p| {
@@ -3125,11 +3149,9 @@ impl Controller {
             let pad_prev = pad_mod && pad.is_some_and(|p| (p.buttons & XINPUT_DPAD_LEFT) != 0);
             let pad_next = pad_mod && pad.is_some_and(|p| (p.buttons & XINPUT_DPAD_RIGHT) != 0);
 
-            let n_down = (ok && unsafe { GetAsyncKeyState(i32::from(VK_N.0)) } < 0) || pad_toggle;
-            let prev_down =
-                (ok && unsafe { GetAsyncKeyState(i32::from(VK_OEM_4.0)) } < 0) || pad_prev;
-            let next_down =
-                (ok && unsafe { GetAsyncKeyState(i32::from(VK_OEM_6.0)) } < 0) || pad_next;
+            let n_down = (ok && vk_toggle.is_some_and(down)) || pad_toggle;
+            let prev_down = (ok && vk_prev.is_some_and(down)) || pad_prev;
+            let next_down = (ok && vk_next.is_some_and(down)) || pad_next;
             if n_down && !self.prev_n_down {
                 request_toggle();
             }
@@ -4443,6 +4465,62 @@ pub fn draw_hud(ui: &Ui, allowed: bool, _ready: bool) {
             });
     }
 
+    // 3. 变身态极简底部按键提示条（平时完全隐藏，仅在附身变身中显示）
+    if active() {
+        let idx = selected_form_index();
+        let form = &FORMS[idx];
+        let lvl = upgrade_level();
+        let lvl_tag = if lvl > 0 {
+            format!(" +{lvl}")
+        } else {
+            String::new()
+        };
+        let status = if is_boss_form_idx(idx) {
+            let rem = COMBAT_BALANCE
+                .try_lock()
+                .ok()
+                .and_then(|bal| bal.boss_remaining.get(&idx).copied())
+                .unwrap_or_else(effective_boss_duration);
+            format!("剩余 {:.1}s", rem.max(0.0))
+        } else {
+            "精英常驻 · 命中+4蓝".to_owned()
+        };
+        let controls = if read_xinput().is_some() {
+            "LB+←/→ 切怪  ·  LB+L3 解除  ·  LT+RB/RT/LB/A 技能".to_owned()
+        } else {
+            let kp = crate::options::short_label(erdtree_tower::options::Hotkey::PossessPrev);
+            let kn = crate::options::short_label(erdtree_tower::options::Hotkey::PossessNext);
+            let kt = crate::options::short_label(erdtree_tower::options::Hotkey::PossessToggle);
+            let ks = crate::options::short_label(erdtree_tower::options::Hotkey::PossessSkill);
+            format!("{kp} / {kn} 切怪  ·  {kt} 解除  ·  {ks}+1~4 技能  ·  左/右/Ctrl 出招")
+        };
+        let bar_text = format!("✦ {}{}（{}）  |  {}", form.name, lvl_tag, status, controls);
+        let bw = ui.calc_text_size(&bar_text)[0] + 34.0 * s;
+        let bx = (ds[0] - bw) * 0.5;
+        let by = ds[1] - 54.0 * s;
+        let _bg = ui.push_style_color(
+            hudhook::imgui::StyleColor::WindowBg,
+            [0.06, 0.05, 0.08, 0.80],
+        );
+        let _bd = ui.push_style_color(
+            hudhook::imgui::StyleColor::Border,
+            [0.72, 0.58, 0.90, 0.72],
+        );
+        ui.window("##possess_active_bar")
+            .position([bx, by], Condition::Always)
+            .size([bw, 32.0 * s], Condition::Always)
+            .flags(
+                WindowFlags::NO_DECORATION
+                    | WindowFlags::NO_INPUTS
+                    | WindowFlags::NO_NAV
+                    | WindowFlags::NO_FOCUS_ON_APPEARING,
+            )
+            .build(|| {
+                ui.set_cursor_pos([17.0 * s, 6.5 * s]);
+                ui.text_colored([0.94, 0.88, 0.76, 0.96], &bar_text);
+            });
+    }
+
     let toast = match TOAST.lock() {
         Ok(mut g) => {
             if g.as_ref().is_some_and(|(_, exp)| now >= *exp) {
@@ -4493,7 +4571,7 @@ mod tests {
 
     #[test]
     fn all_forms_follow_unified_light_heavy_four_skills_and_resource_costs() {
-        assert_eq!(FORMS.len(), 32);
+        assert_eq!(FORMS.len(), 42);
         let mut seen_models = std::collections::HashSet::new();
         for form in FORMS {
             assert!(seen_models.insert(form.model), "duplicate model {}", form.model);

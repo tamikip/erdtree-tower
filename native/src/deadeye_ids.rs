@@ -13,6 +13,8 @@ pub const SHOTS:Range<i32>=105_000_000..105_400_000;
 pub const ARROWS:Range<i32>=105_000_000..105_200_000;
 /// 大箭（只有大弓能射，没有小弓的瞳箭）
 pub const GREAT_ARROWS:Range<i32>=105_100_000..105_200_000;
+/// 弩箭（弩射的；蓄力射出同样触发死瞳阶段结算）
+pub const BOLTS:Range<i32>=105_200_000..105_300_000;
 /// 大弩箭（弩炮）
 pub const BALLISTA:Range<i32>=105_300_000..105_400_000;
 /// 普通射击的判定编号
@@ -79,6 +81,7 @@ mod tests {
         assert_eq!(split(105_000_810+JUMP_COPY),None);
         assert_eq!(split(100_109_990),None);
         assert!(is_normal_shot(105_302_320)&&is_normal_shot(105_000_400)&&!is_normal_shot(105_000_810)&&!is_normal_shot(105_203_500));
+        assert!(BOLTS.contains(&105_203_320)&&!ARROWS.contains(&105_203_320)&&!BALLISTA.contains(&105_203_320));
         assert_eq!(ammo_of(105_101_300+STAGE2_COPY),Some(51_010_000));
         // 变体段互不重叠，也不落进原版射击段
         for o in [STAGE2_COPY,EYE_COPY,JUMP_COPY] {assert!(!SHOTS.contains(&(SHOTS.start+o))&&!SHOTS.contains(&(SHOTS.end-1+o)));}

@@ -340,6 +340,7 @@ pub enum Trigger {
     Prayer, Vow, RepeatPrayer, LastPrayer, HighPrayer, LowPrayer,
     SoloSpirit, Call, Many, Farewell, Bond,
     Bow, EyeShot, Slide, SpentEye, Stage,
+    FoolActive, FoolVeil, FoolSwap, FoolPhantom, FoolBoss,
 }
 impl Trigger {
     pub fn label(self)->&'static str {
@@ -380,6 +381,11 @@ impl Trigger {
             Self::Slide => "死瞳滑铲后 3 秒内",
             Self::SpentEye => "消耗瞳数后 5 秒内",
             Self::Stage => "蓄力箭离弦后 3 秒内",
+            Self::FoolActive => "附身变身或怪影替身在场时",
+            Self::FoolVeil => "虚影潜行期间及其后 3 秒内",
+            Self::FoolSwap => "切牌、切换形态或支援招架后 4 秒内",
+            Self::FoolPhantom => "怪影替身在场期间",
+            Self::FoolBoss => "首领级形态变身期间",
         }
     }
 }
@@ -393,90 +399,102 @@ macro_rules! tr {
 use Fx::*;
 
 pub const TRAITS: [ClassTrait; Class::PLAYABLE.len() * TRAITS_PER_CLASS] = [
-    tr!(1, Vagabond, 1, Offense, "盾击余劲", Block, Break(2)),
-    tr!(2, Vagabond, 1, Defense, "铁壁誓约", Guard, PhysTaken(-2)),
-    tr!(3, Vagabond, 1, Utility, "持盾呼吸", Guard, Guard(-2)),
-    tr!(4, Vagabond, 2, Offense, "防反架势", Counter, PhysAtk(3)),
-    tr!(5, Vagabond, 2, Defense, "稳固架势", Block, Poise(-3)),
-    tr!(6, Vagabond, 2, Utility, "卸力回气", Block, StRecover(2)),
-    tr!(7, Vagabond, 3, Offense, "反戈", Counter, Break(4)),
-    tr!(8, Vagabond, 3, Defense, "余盾", LastGuard, ElemTaken(-4)),
-    tr!(9, Vagabond, 3, Utility, "借势追击", Riposte, StCost(-3)),
-    tr!(10, Vagabond, 4, Ascension, "坩埚铁壁", LastGuard, Guard(-5)),
-    tr!(11, Vagabond, 4, Ascension, "守城宿将", Riposte, PhysTaken(-4)),
-    tr!(12, Vagabond, 4, Ascension, "盾誓长存", Counter, Poise(-5)),
-    tr!(13, Hero, 1, Offense, "蛮力挥砍", TwoHeavy, PhysAtk(2)),
-    tr!(14, Hero, 1, Defense, "蓄势硬皮", Charge, PhysTaken(-2)),
-    tr!(15, Hero, 1, Utility, "战吼呼吸", BloodGrip, StRecover(1)),
-    tr!(16, Hero, 2, Offense, "碎甲猛击", Charge, Break(3)),
-    tr!(17, Hero, 2, Defense, "战痕", BloodGrip, Poise(-3)),
-    tr!(18, Hero, 2, Utility, "落斧", JumpSmash, StCost(-3)),
-    tr!(19, Hero, 3, Offense, "裂地跃击", JumpSmash, PhysAtk(4)),
-    tr!(20, Hero, 3, Defense, "沉肩", TwoHeavy, PhysTaken(-3)),
-    tr!(21, Hero, 3, Utility, "蓄力吐纳", Charge, StCost(-4)),
-    tr!(22, Hero, 4, Ascension, "狂血沸腾", BloodHeavy, PhysAtk(5)),
-    tr!(23, Hero, 4, Ascension, "不倒巨人", BloodGrip, PhysTaken(-4)),
-    tr!(24, Hero, 4, Ascension, "撼山之力", BloodHeavy, Break(5)),
-    tr!(25, Samurai, 1, Offense, "迅刃", Shadow, PhysAtk(2)),
-    tr!(26, Samurai, 1, Defense, "残影护身", Shadow, PhysTaken(-2)),
-    tr!(27, Samurai, 1, Utility, "轻身", Dodge, StCost(-2)),
-    tr!(28, Samurai, 2, Offense, "要害穿刺", Critical, PhysAtk(3)),
-    tr!(29, Samurai, 2, Defense, "血雾", AfterCrit, AllTaken(-3)),
-    tr!(30, Samurai, 2, Utility, "疾风步履", Shadow, StRecover(2)),
-    tr!(31, Samurai, 3, Offense, "居合追斩", Draw, PhysAtk(4)),
-    tr!(32, Samurai, 3, Defense, "脱身", AfterCrit, PhysTaken(-4)),
-    tr!(33, Samurai, 3, Utility, "暗影回锋", AfterCrit, StRecover(2)),
-    tr!(34, Samurai, 4, Ascension, "一闪", Draw, Break(5)),
-    tr!(35, Samurai, 4, Ascension, "疾风之影", AfterCrit, StCost(-5)),
-    tr!(36, Samurai, 4, Ascension, "无形锋刃", AfterCrit, PhysAtk(4)),
-    tr!(37, Astrologer, 1, Offense, "辉石共鸣", Sorcery, MagicAtk(2)),
-    tr!(38, Astrologer, 1, Defense, "星光护幕", Sorcery, PhysTaken(-2)),
-    tr!(39, Astrologer, 1, Utility, "星辰泉源", Orbit, SpellCost(-2)),
-    tr!(40, Astrologer, 2, Offense, "星轨聚焦", SwapStar, MagicAtk(3)),
-    tr!(41, Astrologer, 2, Defense, "奥术屏障", Orbit, ElemTaken(-3)),
-    tr!(42, Astrologer, 2, Utility, "冥想吐纳", SwapStar, StRecover(2)),
-    tr!(43, Astrologer, 3, Offense, "群星涌动", FullStar, MagicAtk(3)),
-    tr!(44, Astrologer, 3, Defense, "辉石皮肤", LowStar, Poise(-4)),
-    tr!(45, Astrologer, 3, Utility, "识海回流", LowStar, SpellCost(-4)),
-    tr!(46, Astrologer, 4, Ascension, "满月之力", FullStar, Break(5)),
-    tr!(47, Astrologer, 4, Ascension, "星轨守望", SwapStar, AllTaken(-4)),
-    tr!(48, Astrologer, 4, Ascension, "卡利亚秘法", FullStar, SpellCost(-4)),
-    tr!(49, Prophet, 1, Offense, "圣火颂歌", Prayer, ElemAtk(2)),
-    tr!(50, Prophet, 1, Defense, "虔信庇佑", Prayer, Poise(-2)),
-    tr!(51, Prophet, 1, Utility, "赐福甘露", Vow, Flask(2)),
-    tr!(52, Prophet, 2, Offense, "雷霆祷言", HighPrayer, ElemAtk(3)),
-    tr!(53, Prophet, 2, Defense, "律法之盾", Vow, ElemTaken(-3)),
-    tr!(54, Prophet, 2, Utility, "祷文简诵", RepeatPrayer, PrayerCost(-5)),
-    tr!(55, Prophet, 3, Offense, "双指之怒", Vow, Break(4)),
-    tr!(56, Prophet, 3, Defense, "圣树庇护", LastPrayer, AllTaken(-4)),
-    tr!(57, Prophet, 3, Utility, "余火再燃", LowPrayer, SpellCost(-4)),
-    tr!(58, Prophet, 4, Ascension, "绝境祈愿", LastPrayer, ElemAtk(5)),
-    tr!(59, Prophet, 4, Ascension, "圣杯满溢", Vow, FpFlask(5)),
-    tr!(60, Prophet, 4, Ascension, "黄金树荫", Vow, PhysTaken(-4)),
-    tr!(61, Confessor, 1, Offense, "灵契之力", SoloSpirit, Spirit(SpiritBonus::Attack(2))),
-    tr!(62, Confessor, 1, Defense, "冥河微光", Call, Spirit(SpiritBonus::PhysicalGuard(2))),
-    tr!(63, Confessor, 1, Utility, "招魂余韵", Call, Spirit(SpiritBonus::Regen(3))),
-    tr!(64, Confessor, 2, Offense, "群灵同心", Many, Spirit(SpiritBonus::Break(3))),
-    tr!(65, Confessor, 2, Defense, "灵界契约", SoloSpirit, Spirit(SpiritBonus::ElementGuard(3))),
-    tr!(66, Confessor, 2, Utility, "墓地挽歌", Farewell, Spirit(SpiritBonus::Regen(5))),
-    tr!(67, Confessor, 3, Offense, "英灵引导", Call, Spirit(SpiritBonus::Attack(4))),
-    tr!(68, Confessor, 3, Defense, "亡者之息", Farewell, Spirit(SpiritBonus::Guard(4))),
-    tr!(69, Confessor, 3, Utility, "群灵呼应", Many, Spirit(SpiritBonus::Poise(3))),
-    tr!(70, Confessor, 4, Ascension, "唤魂者", Farewell, Spirit(SpiritBonus::Attack(5))),
-    tr!(71, Confessor, 4, Ascension, "灵火续命", Bond, Spirit(SpiritBonus::Regen(8))),
-    tr!(72, Confessor, 4, Ascension, "魂火庇护", Bond, Spirit(SpiritBonus::Guard(5))),
-    tr!(73, DeadEye, 1, Offense, "穿甲箭", Bow, Break(2)),
-    tr!(74, DeadEye, 1, Defense, "轻羽步", Slide, PhysTaken(-2)),
-    tr!(75, DeadEye, 1, Utility, "凝神", Bow, StCost(-2)),
-    tr!(76, DeadEye, 2, Offense, "破盾重矢", Stage, Break(3)),
-    tr!(77, DeadEye, 2, Defense, "省力弓弦", EyeShot, Poise(-3)),
-    tr!(78, DeadEye, 2, Utility, "猎人换气", Slide, StRecover(2)),
-    tr!(79, DeadEye, 3, Offense, "连射呼吸", EyeShot, PhysAtk(3)),
-    tr!(80, DeadEye, 3, Defense, "猎手披风", Bow, PhysTaken(-3)),
-    tr!(81, DeadEye, 3, Utility, "回瞳", SpentEye, StCost(-4)),
-    tr!(82, DeadEye, 4, Ascension, "鹰眼穿心", Stage, PhysAtk(5)),
-    tr!(83, DeadEye, 4, Ascension, "不灭之瞳", SpentEye, AllTaken(-4)),
-    tr!(84, DeadEye, 4, Ascension, "猎风", Slide, PhysAtk(4)),
+    tr!(1, Vagabond, 1, Offense, "盾击余劲", Block, PhysAtk(3)),
+    tr!(2, Vagabond, 1, Defense, "铁壁誓约", Guard, PhysTaken(-3)),
+    tr!(3, Vagabond, 1, Utility, "持盾呼吸", Guard, Guard(-3)),
+    tr!(4, Vagabond, 2, Offense, "防反架势", Counter, PhysAtk(5)),
+    tr!(5, Vagabond, 2, Defense, "稳固架势", Block, AllTaken(-5)),
+    tr!(6, Vagabond, 2, Utility, "卸力回气", Block, StRecover(3)),
+    tr!(7, Vagabond, 3, Offense, "反戈", Counter, AllAtk(6)),
+    tr!(8, Vagabond, 3, Defense, "余盾", LastGuard, ElemTaken(-6)),
+    tr!(9, Vagabond, 3, Utility, "借势追击", Riposte, StCost(-5)),
+    tr!(10, Vagabond, 4, Ascension, "坩埚铁壁", LastGuard, Guard(-8)),
+    tr!(11, Vagabond, 4, Ascension, "守城宿将", Riposte, PhysTaken(-6)),
+    tr!(12, Vagabond, 4, Ascension, "盾誓长存", Counter, AllTaken(-8)),
+    tr!(13, Hero, 1, Offense, "蛮力挥砍", TwoHeavy, PhysAtk(3)),
+    tr!(14, Hero, 1, Defense, "蓄势硬皮", Charge, PhysTaken(-3)),
+    tr!(15, Hero, 1, Utility, "战吼呼吸", BloodGrip, StRecover(2)),
+    tr!(16, Hero, 2, Offense, "碎甲猛击", Charge, PhysAtk(5)),
+    tr!(17, Hero, 2, Defense, "战痕", BloodGrip, AllTaken(-5)),
+    tr!(18, Hero, 2, Utility, "落斧", JumpSmash, StCost(-5)),
+    tr!(19, Hero, 3, Offense, "裂地跃击", JumpSmash, PhysAtk(6)),
+    tr!(20, Hero, 3, Defense, "沉肩", TwoHeavy, PhysTaken(-5)),
+    tr!(21, Hero, 3, Utility, "蓄力吐纳", Charge, StCost(-6)),
+    tr!(22, Hero, 4, Ascension, "狂血沸腾", BloodHeavy, PhysAtk(8)),
+    tr!(23, Hero, 4, Ascension, "不倒巨人", BloodGrip, PhysTaken(-6)),
+    tr!(24, Hero, 4, Ascension, "撼山之力", BloodHeavy, AllAtk(8)),
+    tr!(25, Samurai, 1, Offense, "迅刃", Shadow, PhysAtk(3)),
+    tr!(26, Samurai, 1, Defense, "残影护身", Shadow, PhysTaken(-3)),
+    tr!(27, Samurai, 1, Utility, "轻身", Dodge, StCost(-3)),
+    tr!(28, Samurai, 2, Offense, "要害穿刺", Critical, PhysAtk(5)),
+    tr!(29, Samurai, 2, Defense, "血雾", AfterCrit, AllTaken(-5)),
+    tr!(30, Samurai, 2, Utility, "疾风步履", Shadow, StRecover(3)),
+    tr!(31, Samurai, 3, Offense, "居合追斩", Draw, PhysAtk(6)),
+    tr!(32, Samurai, 3, Defense, "脱身", AfterCrit, PhysTaken(-6)),
+    tr!(33, Samurai, 3, Utility, "暗影回锋", AfterCrit, StRecover(3)),
+    tr!(34, Samurai, 4, Ascension, "一闪", Draw, AllAtk(8)),
+    tr!(35, Samurai, 4, Ascension, "疾风之影", AfterCrit, StCost(-8)),
+    tr!(36, Samurai, 4, Ascension, "无形锋刃", AfterCrit, PhysAtk(6)),
+    tr!(37, Astrologer, 1, Offense, "辉石共鸣", Sorcery, MagicAtk(3)),
+    tr!(38, Astrologer, 1, Defense, "星光护幕", Sorcery, PhysTaken(-3)),
+    tr!(39, Astrologer, 1, Utility, "星辰泉源", Orbit, SpellCost(-3)),
+    tr!(40, Astrologer, 2, Offense, "星轨聚焦", SwapStar, MagicAtk(5)),
+    tr!(41, Astrologer, 2, Defense, "奥术屏障", Orbit, ElemTaken(-5)),
+    tr!(42, Astrologer, 2, Utility, "冥想吐纳", SwapStar, StRecover(3)),
+    tr!(43, Astrologer, 3, Offense, "群星涌动", FullStar, MagicAtk(5)),
+    tr!(44, Astrologer, 3, Defense, "辉石皮肤", LowStar, AllTaken(-6)),
+    tr!(45, Astrologer, 3, Utility, "识海回流", LowStar, SpellCost(-6)),
+    tr!(46, Astrologer, 4, Ascension, "满月之力", FullStar, MagicAtk(8)),
+    tr!(47, Astrologer, 4, Ascension, "星轨守望", SwapStar, AllTaken(-6)),
+    tr!(48, Astrologer, 4, Ascension, "卡利亚秘法", FullStar, SpellCost(-6)),
+    tr!(49, Prophet, 1, Offense, "圣火颂歌", Prayer, ElemAtk(3)),
+    tr!(50, Prophet, 1, Defense, "虔信庇佑", Prayer, AllTaken(-3)),
+    tr!(51, Prophet, 1, Utility, "赐福甘露", Vow, Flask(3)),
+    tr!(52, Prophet, 2, Offense, "雷霆祷言", HighPrayer, ElemAtk(5)),
+    tr!(53, Prophet, 2, Defense, "律法之盾", Vow, ElemTaken(-5)),
+    tr!(54, Prophet, 2, Utility, "祷文简诵", RepeatPrayer, PrayerCost(-8)),
+    tr!(55, Prophet, 3, Offense, "双指之怒", Vow, ElemAtk(6)),
+    tr!(56, Prophet, 3, Defense, "圣树庇护", LastPrayer, AllTaken(-6)),
+    tr!(57, Prophet, 3, Utility, "余火再燃", LowPrayer, SpellCost(-6)),
+    tr!(58, Prophet, 4, Ascension, "绝境祈愿", LastPrayer, ElemAtk(8)),
+    tr!(59, Prophet, 4, Ascension, "圣杯满溢", Vow, FpFlask(8)),
+    tr!(60, Prophet, 4, Ascension, "黄金树荫", Vow, PhysTaken(-6)),
+    tr!(61, Confessor, 1, Offense, "灵契之力", SoloSpirit, Spirit(SpiritBonus::Attack(3))),
+    tr!(62, Confessor, 1, Defense, "冥河微光", Call, Spirit(SpiritBonus::PhysicalGuard(3))),
+    tr!(63, Confessor, 1, Utility, "招魂余韵", Call, Spirit(SpiritBonus::Regen(5))),
+    tr!(64, Confessor, 2, Offense, "群灵同心", Many, Spirit(SpiritBonus::Attack(5))),
+    tr!(65, Confessor, 2, Defense, "灵界契约", SoloSpirit, Spirit(SpiritBonus::ElementGuard(5))),
+    tr!(66, Confessor, 2, Utility, "墓地挽歌", Farewell, Spirit(SpiritBonus::Regen(8))),
+    tr!(67, Confessor, 3, Offense, "英灵引导", Call, Spirit(SpiritBonus::Attack(6))),
+    tr!(68, Confessor, 3, Defense, "亡者之息", Farewell, Spirit(SpiritBonus::Guard(6))),
+    tr!(69, Confessor, 3, Utility, "群灵呼应", Many, Spirit(SpiritBonus::Guard(5))),
+    tr!(70, Confessor, 4, Ascension, "唤魂者", Farewell, Spirit(SpiritBonus::Attack(8))),
+    tr!(71, Confessor, 4, Ascension, "灵火续命", Bond, Spirit(SpiritBonus::Regen(12))),
+    tr!(72, Confessor, 4, Ascension, "魂火庇护", Bond, Spirit(SpiritBonus::Guard(8))),
+    tr!(73, DeadEye, 1, Offense, "穿甲箭", Bow, PhysAtk(3)),
+    tr!(74, DeadEye, 1, Defense, "轻羽步", Slide, PhysTaken(-3)),
+    tr!(75, DeadEye, 1, Utility, "凝神", Bow, StCost(-3)),
+    tr!(76, DeadEye, 2, Offense, "破盾重矢", Stage, AllAtk(5)),
+    tr!(77, DeadEye, 2, Defense, "省力弓弦", EyeShot, AllTaken(-5)),
+    tr!(78, DeadEye, 2, Utility, "猎人换气", Slide, StRecover(3)),
+    tr!(79, DeadEye, 3, Offense, "连射呼吸", EyeShot, PhysAtk(5)),
+    tr!(80, DeadEye, 3, Defense, "猎手披风", Bow, PhysTaken(-5)),
+    tr!(81, DeadEye, 3, Utility, "回瞳", SpentEye, StCost(-6)),
+    tr!(82, DeadEye, 4, Ascension, "鹰眼穿心", Stage, PhysAtk(8)),
+    tr!(83, DeadEye, 4, Ascension, "不灭之瞳", SpentEye, AllTaken(-6)),
+    tr!(84, DeadEye, 4, Ascension, "猎风", Slide, PhysAtk(6)),
+    tr!(85, Fool, 1, Offense, "窃影锋芒", FoolActive, AllAtk(3)),
+    tr!(86, Fool, 1, Defense, "虚影披风", FoolVeil, PhysTaken(-3)),
+    tr!(87, Fool, 1, Utility, "影牌调息", FoolSwap, StCost(-3)),
+    tr!(88, Fool, 2, Offense, "换影连袭", FoolSwap, AllAtk(5)),
+    tr!(89, Fool, 2, Defense, "幻影分担", FoolPhantom, AllTaken(-5)),
+    tr!(90, Fool, 2, Utility, "潜影吐纳", FoolVeil, StRecover(3)),
+    tr!(91, Fool, 3, Offense, "双影合击", FoolPhantom, AllAtk(6)),
+    tr!(92, Fool, 3, Defense, "霸体魔躯", FoolBoss, AllTaken(-6)),
+    tr!(93, Fool, 3, Utility, "魔影节流", FoolActive, StCost(-6)),
+    tr!(94, Fool, 4, Ascension, "王影降临", FoolBoss, AllAtk(8)),
+    tr!(95, Fool, 4, Ascension, "幽幕不侵", FoolVeil, AllTaken(-6)),
+    tr!(96, Fool, 4, Ascension, "千面余韵", FoolSwap, PhysAtk(6)),
 ];
 
 pub fn trait_by_id(id: u8) -> Option<&'static ClassTrait> {
@@ -513,7 +531,7 @@ pub const CORES: [CoreDef; 10] = [
     CoreDef { id: 5, name: "锻造锋刃核心", category: "物理", values: [3, 5, 8], unit: "%", summary_prefix: "物理攻击力 +", accent: [232, 184, 96] },
     CoreDef { id: 6, name: "星辰奥术核心", category: "法术", values: [3, 5, 8], unit: "%", summary_prefix: "魔法与元素攻击 +", accent: [148, 132, 238] },
     CoreDef { id: 7, name: "龙徽守护核心", category: "减伤", values: [3, 5, 7], unit: "%", summary_prefix: "全属性承伤 -", accent: [198, 174, 128] },
-    CoreDef { id: 8, name: "金色粪金龟核心", category: "掠夺", values: [6, 11, 16], unit: "%", summary_prefix: "卢恩获取 +", accent: [236, 202, 92] },
+    CoreDef { id: 8, name: "金色粪金龟核心", category: "掠夺", values: [3, 5, 8], unit: "%", summary_prefix: "卢恩获取 +", accent: [236, 202, 92] },
     CoreDef { id: 9, name: "行商契约核心", category: "交易", values: [4, 7, 10], unit: "%", summary_prefix: "商店折扣 -", accent: [194, 156, 224] },
     CoreDef { id: 10, name: "黄金弯弧核心", category: "开局", values: [350, 700, 1100], unit: " 卢恩", summary_prefix: "开局携带 +", accent: [242, 206, 118] },
 ];
@@ -795,20 +813,20 @@ mod tests {
         for t in &TRAITS {
             if t.class==Class::Confessor {
                 use SpiritBonus::*;
-                assert!(matches!(t.fx,[Spirit(Attack(1..=5)|PhysicalGuard(1..=5)|ElementGuard(1..=5)|Guard(1..=5)|Break(1..=5)|Poise(1..=5)|Regen(1..=8))]));
+                assert!(matches!(t.fx,[Spirit(Attack(1..=8)|PhysicalGuard(1..=8)|ElementGuard(1..=8)|Guard(1..=8)|Regen(1..=12))]),"{}",t.name);
                 continue;
             }
-            assert!(matches!(t.fx, [PhysAtk(1..=5)|MagicAtk(1..=5)|ElemAtk(1..=5)|Break(1..=5)
-                |PhysTaken(-5..=-1)|ElemTaken(-5..=-1)|AllTaken(-5..=-1)|Poise(-5..=-1)
-                |Guard(-5..=-1)|StRecover(1..=2)|StCost(-5..=-1)|ArtsCost(-5..=-1)
-                |SpellCost(-5..=-1)|PrayerCost(-5..=-1)|Flask(1..=5)|FpFlask(1..=5)]),"{}",t.name);
+            assert!(matches!(t.fx, [PhysAtk(1..=8)|MagicAtk(1..=8)|ElemAtk(1..=8)|AllAtk(1..=8)
+                |PhysTaken(-8..=-1)|ElemTaken(-8..=-1)|AllTaken(-8..=-1)
+                |Guard(-8..=-1)|StRecover(1..=3)|StCost(-8..=-1)|ArtsCost(-8..=-1)
+                |SpellCost(-8..=-1)|PrayerCost(-8..=-1)|Flask(1..=8)|FpFlask(1..=8)]),"{}",t.name);
         }
     }
     #[test]
     fn independent_loadouts_survive_save_and_switch() {
         let mut ins=Inscriptions::default();
-        for id in 1..=84 {ins.learn_trait(id,10,100000).unwrap();}
-        assert_eq!(ins.equipped_traits.len(),7*TRAIT_SLOTS);
+        for id in 1..=(Class::PLAYABLE.len() * TRAITS_PER_CLASS) as u8 {ins.learn_trait(id,10,100000).unwrap();}
+        assert_eq!(ins.equipped_traits.len(),Class::PLAYABLE.len()*TRAIT_SLOTS);
         let mut restored:Inscriptions=serde_json::from_str(&serde_json::to_string(&ins).unwrap()).unwrap();
         restored.sanitize();
         assert_eq!(restored,ins);
@@ -876,6 +894,27 @@ mod tests {
         assert_eq!(saved.spent_points(), 1860);
         assert_eq!(trait_by_id(72).unwrap().name, "魂火庇护");
         assert_eq!(trait_by_id(78).unwrap().trigger, Trigger::Slide);
+    }
+
+    #[test]
+    fn fool_tree_round_trips_without_renumbering_legacy_traits() {
+        let mut ins = Inscriptions::default();
+        for id in 85..=96 {
+            let t = trait_by_id(id).unwrap();
+            assert_eq!(t.class, Class::Fool);
+            assert_eq!(t.tier, (id - 85) / 3 + 1);
+            assert!(ins.learn_trait(id, t.unlock_level() - 1, t.cost()).is_err());
+            assert!(ins.learn_trait(id, t.unlock_level(), t.cost() - 1).is_err());
+            ins.learn_trait(id, t.unlock_level(), t.cost()).unwrap();
+        }
+        let mut saved: Inscriptions = serde_json::from_str(&serde_json::to_string(&ins).unwrap()).unwrap();
+        saved.sanitize();
+        assert_eq!(saved, ins);
+        assert_eq!(saved.learned_in(Class::Fool), 12);
+        assert_eq!(saved.equipped_traits, [85, 86, 87, 88, 89, 94]);
+        assert_eq!(saved.spent_points(), 1860);
+        assert_eq!(trait_by_id(84).unwrap().name, "猎风");
+        assert_eq!(trait_by_id(94).unwrap().trigger, Trigger::FoolBoss);
     }
 
     #[test]

@@ -234,20 +234,36 @@ fn starting_weapons(class:erdtree_tower::Class,gear:&mut [i32;16]) {
         erdtree_tower::Class::Hero=>{gear[3]=gear[1];gear[1]=15000000;},
         erdtree_tower::Class::Samurai=>gear[1]=1_030_000,
         erdtree_tower::Class::Confessor=>{gear[1]=2010000;},
-        // HansFix 死瞳：左手黑弓、右手死瞳匕首，不带盾和副手武器；主箭格普通箭、副箭格毒蛇箭；亡骨面具、黑夜骑兵铠甲、旅行手套、随从长裤
+        // HansFix 死瞳：左手黑弓、右手死瞳匕首，不带盾和副手武器；主/副箭格普通箭与毒蛇箭，主/副弩箭格普通弩箭与雷电弩箭；亡骨面具、黑夜骑兵铠甲、旅行手套、随从长裤
         erdtree_tower::Class::DeadEye=>{
             use erdtree_tower::Class as C;
             *gear=[-1;16];
             gear[0]=C::DEADEYE_BOW as i32;gear[1]=C::DEADEYE_DAGGER as i32;
             gear[6]=C::DEADEYE_ARROWS[0].0 as i32;gear[8]=C::DEADEYE_ARROWS[1].0 as i32;
+            gear[7]=C::DEADEYE_BOLTS[0].0 as i32;gear[9]=C::DEADEYE_BOLTS[1].0 as i32;
             for (i,id) in C::DEADEYE_ARMOR.iter().enumerate() {gear[12+i]=*id as i32;}
+        },
+        // 愚者：左手熨斗形盾、右手打刀，黑刀全套，不带多余装备与魔法
+        erdtree_tower::Class::Fool=>{
+            use erdtree_tower::Class as C;
+            *gear=[-1;16];
+            for (i,id) in C::FOOL_WEAPONS.iter().enumerate() {gear[i]=*id as i32;}
+            for (i,id) in C::FOOL_ARMOR.iter().enumerate() {gear[12+i]=*id as i32;}
         },
         _=>{},
     }
 }
-/// 开局弹药数量：死瞳固定箭、毒蛇箭各 20；其余职业照 CharaInitParam
+/// 开局弹药数量：死瞳固定箭、毒蛇箭、普通弩箭、雷电弩箭各 20；其余职业照 CharaInitParam
 fn ammo_quantity(class:erdtree_tower::Class,slot:usize,init:i32)->i32 {
-    if class==erdtree_tower::Class::DeadEye&&let Some(&(_,n))=erdtree_tower::Class::DEADEYE_ARROWS.get(match slot {6=>0,8=>1,_=>9}) {return n;}
+    if class==erdtree_tower::Class::DeadEye {
+        match slot {
+            6=>return erdtree_tower::Class::DEADEYE_ARROWS[0].1,
+            8=>return erdtree_tower::Class::DEADEYE_ARROWS[1].1,
+            7=>return erdtree_tower::Class::DEADEYE_BOLTS[0].1,
+            9=>return erdtree_tower::Class::DEADEYE_BOLTS[1].1,
+            _=>{},
+        }
+    }
     init.max(1)
 }
 use erdtree_tower::plugin_api::{ClassRules,CustomClassDef};
@@ -339,6 +355,9 @@ pub fn reset(data: &mut PlayerGameData, archetype: u8, custom:Option<&CustomClas
     starting_weapons(super::class_from_archetype(archetype).unwrap(),&mut gear);
     let kit=custom.filter(|c|c.rules.replaces_kit());
     let mut spells = [p.equip_spell_01(),p.equip_spell_02(),p.equip_spell_03(),p.equip_spell_04()];
+    if super::class_from_archetype(archetype)==Some(erdtree_tower::Class::Fool) {
+        spells=[-1,-1,-1,-1];
+    }
     if let Some(c)=kit {(gear,spells)=plugin_gear(&c.rules);}
     let equip_fn=empty_inventory(data)?;
     data.archetype=archetype;
@@ -353,7 +372,13 @@ pub fn reset(data: &mut PlayerGameData, archetype: u8, custom:Option<&CustomClas
         let category=if slot>=12 {ItemCategory::Protector} else {ItemCategory::Weapon};
         let full=if slot>=12 {id|0x10000000} else {id};
         let class=super::class_from_archetype(archetype).unwrap();
-        let quantity=match slot {6=>ammo_quantity(class,6,i32::from(p.arrow_num())),7=>i32::from(p.bolt_num()).max(1),8=>ammo_quantity(class,8,i32::from(p.sub_arrow_num())),9=>i32::from(p.sub_bolt_num()).max(1),_=>1};
+        let quantity=match slot {
+            6=>ammo_quantity(class,6,i32::from(p.arrow_num())),
+            7=>ammo_quantity(class,7,i32::from(p.bolt_num())),
+            8=>ammo_quantity(class,8,i32::from(p.sub_arrow_num())),
+            9=>ammo_quantity(class,9,i32::from(p.sub_bolt_num())),
+            _=>1
+        };
         if let Some(c)=kit {
             let count=if (6..10).contains(&slot) {c.rules.ammo_count[slot-6] as i32}else{1};
             super::items::give(&[(full,count,-1)])?;

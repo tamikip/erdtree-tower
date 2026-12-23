@@ -35,6 +35,7 @@
     expansion: {
       list: function () { post('expansion', 'list'); },
       select: function (id) { post('expansion', 'select', {id: id}); },
+      convert: function (id) { post('expansion', 'convert', {id: id}); },
       open: function () { post('expansion', 'open'); }
     },
 

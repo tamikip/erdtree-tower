@@ -438,7 +438,7 @@ impl Menu {
         let width=ui.content_region_avail()[0];
         let columns=if width>=ui.current_font_size()*19.0 {2}else{1};
         let cell=width/columns as f32-ui.current_font_size()*0.5;
-        for (i,(label,draw)) in [("神之门残响（米塔恩信物）",Draw::MiquellaEcho),("黑夜裂隙（夜王信物）",Draw::NightRift),("斗兽场开盘",Draw::ArenaBet),("奶蛋 · 泰拉事件",Draw::Naidan),("余烬熔炉",Draw::EmberFurnace),("骨灰融合炉",Draw::SpiritFurnace),("癫火祭坛",Draw::FrenzyAltar),("大混战 · 30 秒",Draw::Survival),("舞会",Draw::Dance),("试炼岔路 · 隐形桥",Draw::Trial),("恢复泉水",Draw::Spring),("骰子赌徒",Draw::Dice),("盲盒商人",Draw::Mystery),("词条重铸",Draw::Reforge),("重练炉",Draw::Furnace),("粪金龟",Draw::Scarabs),("灵庙引路人",Draw::Mausoleum),("多宝箱",Draw::Chests),("祭坛",Draw::Altar)].into_iter().enumerate() {
+        for (i,(label,draw)) in [("黑夜裂隙（夜王信物）",Draw::NightRift),("斗兽场开盘",Draw::ArenaBet),("奶蛋 · 泰拉事件",Draw::Naidan),("余烬熔炉",Draw::EmberFurnace),("骨灰融合炉",Draw::SpiritFurnace),("癫火祭坛",Draw::FrenzyAltar),("大混战 · 30 秒",Draw::Survival),("舞会",Draw::Dance),("试炼岔路 · 隐形桥",Draw::Trial),("恢复泉水",Draw::Spring),("骰子赌徒",Draw::Dice),("盲盒商人",Draw::Mystery),("词条重铸",Draw::Reforge),("重练炉",Draw::Furnace),("粪金龟",Draw::Scarabs),("灵庙引路人",Draw::Mausoleum),("多宝箱",Draw::Chests),("祭坛",Draw::Altar)].into_iter().enumerate() {
             if i%columns!=0 {ui.same_line();}
             if ui.button_with_size(crate::i18n::t(label),[cell,ui.current_font_size()*1.9]) {send(Command::EventTest(draw));}
         }

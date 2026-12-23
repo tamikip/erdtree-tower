@@ -15,6 +15,53 @@ static BY_BASE:LazyLock<HashMap<u32,Vec<usize>>>=LazyLock::new(||{
 pub fn variant(id:u32)->Option<&'static Variant>{BY_ID.get(&id).map(|i|&VARIANTS[*i])}
 pub fn base(id:u32)->u32{variant(id).map_or(id,|v|v.base)}
 pub fn supported(id:u32)->bool {BY_BASE.contains_key(&base(id))}
+/// 拓展包导入且未预生成 4 档静态变体的魔法/祷告（如融合的龙人魔法、ERTE 法术等）
+pub fn is_imported_spell(id:u32)->bool {
+    if id>>28!=4 || supported(id) {return false;}
+    crate::rewards::IMPORTED.contains(&id)
+        && crate::rewards::CATALOG.iter().any(|i|i.id==id && matches!(i.kind,ItemKind::Sorcery|ItemKind::Incantation))
+}
+/// 为导入法术确定性分配一条基础词条类型：0 = 强效（法术伤害），1 = 节能（专注消耗）
+pub fn imported_affix_kind(id:u32)->u8 {
+    (crate::mix(u64::from(id)^0x5ae1_1a4f)&1) as u8
+}
+/// 品质档（0 普通 / 1 稀有 / 2 史诗 / 3 传说）对应的数值百分比（与 SpellAffixAssets 一致）
+pub const fn imported_affix_percent(kind:u8,tier:u8)->u32 {
+    let t=if tier>3 {3} else {tier as usize};
+    match kind {
+        2=>[15,25,35,50][t],
+        _=>[10,18,28,40][t],
+    }
+}
+/// 导入法术词条前缀与说明（lang: 0=简中, 1=繁中, 2=英文）
+pub fn imported_affix_text(kind:u8,tier:u8,lang:usize)->(String,String) {
+    let t=usize::from(tier.min(3));
+    let k=usize::from(kind.min(2));
+    let pct=imported_affix_percent(kind,tier);
+    let tier_name=match lang {
+        1=>["普通","稀有","史詩","傳說"][t],
+        2=>["Common","Rare","Epic","Legendary"][t],
+        _=>["普通","稀有","史诗","传说"][t],
+    };
+    let kind_name=match lang {
+        1=>["強效","節能","輕盈"][k],
+        2=>["Potent","Efficient","Lightweight"][k],
+        _=>["强效","节能","轻盈"][k],
+    };
+    let prefix=if lang==2 {format!("{tier_name} · {kind_name} ")}else{format!("{tier_name}·{kind_name} ")};
+    let desc=match (lang,k) {
+        (1,0)=>format!("【法術詞條】強效：法術傷害 +{pct}%"),
+        (1,1)=>format!("【法術詞條】節能：專注消耗 -{pct}%"),
+        (1,_)=>format!("【法術詞條】輕盈：精力消耗 -{pct}%"),
+        (2,0)=>format!("[Spell Affix] Potent: Spell damage +{pct}%"),
+        (2,1)=>format!("[Spell Affix] Efficient: FP cost -{pct}%"),
+        (2,_)=>format!("[Spell Affix] Lightweight: Stamina cost -{pct}%"),
+        (_,0)=>format!("【法术词条】强效：法术伤害 +{pct}%"),
+        (_,1)=>format!("【法术词条】节能：专注消耗 -{pct}%"),
+        (_,_)=>format!("【法术词条】轻盈：精力消耗 -{pct}%"),
+    };
+    (prefix,desc)
+}
 /// 这个法术（不论哪种前缀）本局是否已经拿到过：同一个魔法 / 祷告拿到后不再以别的前缀出现
 pub fn owned(run:&Run,id:u32)->bool {let b=base(id);run.claimed_items.iter().any(|c|base(*c)==b)}
 pub fn roll(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32> {

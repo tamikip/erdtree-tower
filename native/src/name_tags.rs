@@ -33,7 +33,7 @@ pub fn publish(titles:&[(u64,u8)]) {
 /// 名牌改写放在 GameFlowStep_Post（菜单 / HUD 管理器更新完名牌数据之后、ScaleformStep 画界面之前）：
 /// 原先在 ChrIns_PostPhysics 里改，游戏随后在菜单阶段用原名重新填一遍，称号一直显示不出来
 pub fn late_tick(_:&eldenring::fd4::FD4TaskData) {
-    let Ok(world)=(unsafe {WorldChrMan::instance()}) else{return;};
+    let Ok(world)=(unsafe {WorldChrMan::instance_mut()}) else{return;};
     super::boss_bars::fix_capped_bars(world);
     let titles=TITLES.try_lock().map(|t|t.clone()).unwrap_or_default();
     sync(world,&titles);

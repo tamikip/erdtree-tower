@@ -27,6 +27,44 @@ pub fn orb_flow_row(tier: u8, kind: u8, orbs: u8) -> i32 {
 }
 
 pub(crate) const CHARGE_EFFECT: i32 = 100_280;
+const GUARD_COUNTER_WINDOW_EFFECT: i32 = 174;
+static SPEFFECT_FIXES_PATCHED: AtomicBool = AtomicBool::new(false);
+
+/// 启动后一次性修正 `ArmorPrefixAssets` / `WeaponMechanicAssets` 误继承自 9600011 的 `artsConsumptionRate = 1.25`
+/// 以及 `反扑`（9910800..9910839）的 `effectTargetSelf` / `effectTargetPlayer` / `effectTargetLive` 标志位。
+pub fn ensure_speffect_fixes() {
+    if SPEFFECT_FIXES_PATCHED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(repo) = (unsafe { SoloParamRepository::instance_mut() }) else {
+        return;
+    };
+    let mut fixed_arts = 0usize;
+    let mut fixed_rally = 0usize;
+    for id in (9_910_000..9_913_500u32).chain(9_899_700..9_899_740u32) {
+        let Some(row) = repo.get_mut::<SpEffectParam>(id) else {
+            continue;
+        };
+        if (row.arts_consumption_rate() - 1.0).abs() > 0.001 {
+            row.set_arts_consumption_rate(1.0);
+            fixed_arts += 1;
+        }
+        if (9_910_800..9_910_840).contains(&id) {
+            if !row.effect_target_self() || !row.effect_target_player() || !row.effect_target_live() {
+                row.set_effect_target_self(true);
+                row.set_effect_target_player(true);
+                row.set_effect_target_live(true);
+                fixed_rally += 1;
+            }
+        }
+    }
+    if fixed_arts > 0 || fixed_rally > 0 || repo.get::<SpEffectParam>(9_910_000).is_some() {
+        SPEFFECT_FIXES_PATCHED.store(true, Ordering::Relaxed);
+        super::log(format!(
+            "ARMOR_PREFIX speffect fixes applied: reset artsConsumptionRate on {fixed_arts} rows, fixed target flags on {fixed_rally} rally rows"
+        ));
+    }
+}
 const ZANSHIN_WINDOW: Duration = Duration::from_secs(3);
 const EXECUTE_WINDOW: Duration = Duration::from_secs(10);
 const BUBBLE_QUIET: Duration = Duration::from_secs(15);
@@ -190,29 +228,67 @@ pub fn tier(player: &PlayerIns, prefix: ArmorPrefix) -> Option<u8> {
 }
 
 pub(crate) fn is_guard_hit_anim(anim: i32) -> bool {
+    if anim < 0 {
+        return false;
+    }
     let motion = anim % 1_000_000;
-    matches!(motion, 22000..=22999)
+    // c0000 a00.tae: 19200..=19520 GuardDamage* / GuardBreak*, 10000..=10003 AddDamageGuardStart*
+    matches!(motion, 19200..=19520 | 10000..=10003)
 }
 
 pub(crate) fn is_guard_counter_anim(anim: i32) -> bool {
+    if anim < 0 {
+        return false;
+    }
     let motion = anim % 1_000_000;
-    matches!(motion, 34000..=34999)
+    // c0000 weapon TAEs: 30700 AttackRightLightCounter, 32700 AttackBothLightCounter
+    matches!(motion, 30700 | 32700)
 }
 
 pub(crate) fn is_jump_attack_anim(anim: i32) -> bool {
+    if anim < 0 {
+        return false;
+    }
     let motion = anim % 1_000_000;
-    matches!(motion, 37000..=38999)
+    // c0000 weapon TAEs: 1H R1/R2 (31030..31089 / 31230..31289), 2H R1/R2 (33030..33089 / 33230..33289), Dual L1 (34530..34589)
+    matches!(
+        motion,
+        31030..=31089 | 31230..=31289 | 33030..=33089 | 33230..=33289 | 34530..=34589
+    )
+}
+
+fn is_jump_land_attack_anim(anim: i32) -> bool {
+    if anim < 0 {
+        return false;
+    }
+    let motion = anim % 1_000_000;
+    // Jump_LandAttack_* (exact landing hit frame, catches low-height jump attacks that land on the start frame)
+    matches!(motion, 31070 | 31270 | 33070 | 33270 | 34570)
 }
 
 pub(crate) fn is_skill_anim(anim: i32) -> bool {
+    if anim < 0 {
+        return false;
+    }
     let set = anim / 1_000_000;
     let motion = anim % 1_000_000;
-    matches!(motion, 40000..=49999) || (set >= 100 && matches!(motion, 30000..=49999))
+    // c0000: a600..a999 are Ash of War / Weapon Skills (exclude a999 Idle/FallLoop < 29000);
+    // a00 (set 0) 40000..=44999 are shared SwordArts (a100..a399 are unique weapon normal attacks, a400..a599 are spells)
+    (set >= 600 && matches!(motion, 29000..=49999))
+        || (set == 0 && matches!(motion, 40000..=44999))
 }
 
 pub(crate) fn is_spell_anim(anim: i32) -> bool {
+    if anim < 0 {
+        return false;
+    }
+    let set = anim / 1_000_000;
     let motion = anim % 1_000_000;
-    matches!(motion, 60000..=69999)
+    // c0000: a400..a599 are sorcery/incantation cast TAEs (45000..49999, 145000..149999 mounted, 345000..349999 stealth);
+    // a00 (set 0) 45000..=49999 are shared Magic* animations
+    ((400..600).contains(&set)
+        && matches!(motion, 45000..=49999 | 145000..=149999 | 345000..=349999))
+        || (set == 0 && matches!(motion, 45000..=49999))
 }
 
 fn active_gesture_id(player: &PlayerIns, anim_id: i32) -> Option<u32> {
@@ -377,10 +453,11 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
         if charging { s.crack_until = Some(now + CRACK_AFTER); }
         if let Some(tr) = t(ArmorPrefix::Crack) && s.crack_until.is_some_and(|u| now < u) { want.insert(row(ArmorPrefix::Crack, tr, 0)); }
 
-        // 残心：见切后 3 秒内的下一次攻击
+        // 残心：见切后 3 秒内的下一次攻击（含法术）
+        let offensive_now = attacking || is_spell_anim(anim_id);
         if let Some((until, tr)) = s.zanshin {
             if now >= until && !s.zanshin_swinging { s.zanshin = None; }
-            else if attacking { s.zanshin_swinging = true; want.insert(row(ArmorPrefix::Zanshin, tr, 0)); }
+            else if offensive_now { s.zanshin_swinging = true; want.insert(row(ArmorPrefix::Zanshin, tr, 0)); }
             else if s.zanshin_swinging { s.zanshin = None; s.zanshin_swinging = false; }
             else { want.insert(row(ArmorPrefix::Zanshin, tr, 0)); }
         }
@@ -428,8 +505,9 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
 
         // ---- Batch 2 ----
 
-        // 壁垒 & 反震：检测防住攻击与防御反击
+        // 壁垒 & 反震：检测防住攻击与防御反击（结合真实格挡受击动画、原版 HKS 格挡反击窗口特效 174、以及举盾扣精兜底）
         let blocked = is_guard_hit_anim(anim_id)
+            || present.contains(&GUARD_COUNTER_WINDOW_EFFECT)
             || (guarding && stamina < s.last_stamina && !attacking && !dodging);
         if blocked && s.last_block.is_none_or(|b| now.duration_since(b) >= BLOCK_DEBOUNCE) {
             s.last_block = Some(now);
@@ -471,10 +549,12 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
             }
         }
 
-        // 坠星：跳跃攻击落地瞬间
-        if !grounded && (attacking || is_jump_attack_anim(anim_id)) {
+        // 坠星：跳跃攻击落地瞬间（同时兼容贴地瞬发直接切到 Jump_LandAttack 的情况）
+        if !grounded && is_jump_attack_anim(anim_id) {
             s.jump_attacking = true;
-        } else if grounded && s.jump_attacking {
+        } else if grounded
+            && (s.jump_attacking || (is_jump_land_attack_anim(anim_id) && anim_id != s.last_anim))
+        {
             s.jump_attacking = false;
             if let Some(tr) = t(ArmorPrefix::Meteor)
                 && s.last_meteor.is_none_or(|m| now.duration_since(m) >= METEOR_DEBOUNCE)
@@ -608,7 +688,7 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
         });
         s.last_pos = Some((pos, now));
         if alive && in_active_run {
-            if moved && !attacking { modifiers.stamina_recover += gale as i32; }
+            if moved && !offensive_now { modifiers.stamina_recover += gale as i32; }
             if let Some(tr) = t(ArmorPrefix::Execute) && s.execute_until.is_some_and(|u| now < u) {
                 let rate = 1.0 - ArmorPrefix::Execute.value(tr) / 100.0;
                 modifiers.phys_taken_rate *= rate;
@@ -712,7 +792,9 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
         }
         return;
     }
-    let melee = super::dark_mechanics::is_attack_anim(anim_id) && !super::dark_mechanics::is_bow_anim(anim_id);
+    let melee = super::dark_mechanics::is_attack_anim(anim_id)
+        && !super::dark_mechanics::is_bow_anim(anim_id)
+        && !is_spell_anim(anim_id);
     let using_skill = is_skill_anim(anim_id);
     let (hp, max_hp) = (player.chr_ins.modules.data.hp, player.chr_ins.modules.data.max_hp.max(1));
     let low = (hp as f32) < max_hp as f32 * 0.1;
@@ -972,6 +1054,49 @@ mod tests {
             assert_eq!(edge.observe(at+Duration::from_millis(2016),false,false,false),None);
         }
     }
+    #[test]
+    fn armor_animation_classifiers_match_c0000_tae() {
+        // 格挡受击：19200..=19520 & 10000..=10003；跑步急停 22100/22200 不得误判
+        assert!(is_guard_hit_anim(19200));
+        assert!(is_guard_hit_anim(19520));
+        assert!(is_guard_hit_anim(10000));
+        assert!(!is_guard_hit_anim(22100));
+        assert!(!is_guard_hit_anim(22200));
+
+        // 防御反击：30700 / 32700；双持 L1 (34000..=34999) 不得误判
+        assert!(is_guard_counter_anim(23_030700));
+        assert!(is_guard_counter_anim(25_032700));
+        assert!(!is_guard_counter_anim(23_034000));
+        assert!(!is_guard_counter_anim(23_034010));
+
+        // 跳劈：31030..31289 / 33030..33289 / 34530..34589；弩 37000 和骑马 38000 不得误判
+        assert!(is_jump_attack_anim(23_031030));
+        assert!(is_jump_attack_anim(23_031270));
+        assert!(is_jump_attack_anim(25_033070));
+        assert!(is_jump_attack_anim(23_034570));
+        assert!(is_jump_land_attack_anim(23_031270));
+        assert!(!is_jump_attack_anim(46_037000));
+        assert!(!is_jump_attack_anim(23_038000));
+
+        // 战技：a600..a999 (>=29000) 或 a00 40000..=44999；特殊模组武器普通平 A (a100..a399) 与法术 (a400..a599) 不得误判
+        assert!(is_skill_anim(600_040000));
+        assert!(is_skill_anim(755_040080));
+        assert!(is_skill_anim(40000));
+        assert!(!is_skill_anim(999_000000));
+        assert!(!is_skill_anim(102_030000));
+        assert!(!is_skill_anim(250_032000));
+        assert!(!is_skill_anim(400_045000));
+        assert!(!is_skill_anim(45021));
+
+        // 法术：a400..a599 或 a00 45000..=49999；场景事件 Event60000 不得误判
+        assert!(is_spell_anim(400_045000));
+        assert!(is_spell_anim(401_145000));
+        assert!(is_spell_anim(426_345000));
+        assert!(is_spell_anim(45021));
+        assert!(!is_spell_anim(60000));
+        assert!(!is_spell_anim(60260));
+    }
+
     #[test]
     fn row_ids_match_the_generated_manifest() {
         let manifest = include_str!("../../scene-assets/armor-prefix-rows.tsv");

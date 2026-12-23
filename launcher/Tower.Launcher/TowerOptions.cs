@@ -24,6 +24,14 @@ namespace Tower.Launcher
             ("skip", "跳过本关", "End"),
             ("recover", "入场自救", "F7"),
             ("map", "开关爬塔地图", "F3"),
+            ("chat", "队伍聊天 / 语音", "T"),
+            ("suspend", "暂退保存", "F6"),
+            ("possess_toggle", "愚者 · 变身 / 解除", "N"),
+            ("possess_prev", "愚者 · 上一形态", "LeftBracket"),
+            ("possess_next", "愚者 · 下一形态", "RightBracket"),
+            ("possess_skill", "愚者 · 技能修饰键", "F"),
+            ("fool_cycle", "愚者 · 切换影牌", "V"),
+            ("fool_summon", "愚者 · 消耗唤影", "B"),
         };
 
         /// <summary>DLC 模式：设置页显示的文字 ↔ 文件里的 dlc= 值（src/dlc.rs 的 Mode）</summary>

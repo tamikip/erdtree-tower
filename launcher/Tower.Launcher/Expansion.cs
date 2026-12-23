@@ -11,6 +11,7 @@ namespace Tower.Launcher
     internal static class Expansion
     {
         internal static readonly string[] KnownSingles = { "erte", "convergence", "shs" };
+        internal static readonly string[] ConvertibleSingles = { "convergence", "shs" };
         internal static readonly string[] Ids = { "erte", "convergence", "shs", "erte-convergence", "erte-shs", "convergence-shs", "erte-convergence-shs" };
         private static readonly Regex SinglePattern = new Regex("^[a-z0-9_]+$", RegexOptions.Compiled);
 
@@ -88,9 +89,18 @@ namespace Tower.Launcher
             return candidates.Where(id => Ready(root, id)).OrderBy(id => id, StringComparer.Ordinal).ToArray();
         }
 
+        internal static bool HasUserRuntime(string root) =>
+            File.Exists(Path.Combine(root, "extensions", "runtime", "TowerConverter.exe"))
+            && File.Exists(Path.Combine(root, "extensions", "defs", "EquipParamWeapon.xml"));
+
+        internal static bool CanConvertTools(string root) =>
+            HasUserRuntime(root)
+            && File.Exists(Path.Combine(root, "extensions", "Convert-User.ps1"));
+
         internal static bool CanCombineTools(string root) =>
-            File.Exists(Path.Combine(root, "extensions", "Combine.ps1"))
-            && File.Exists(Path.Combine(root, "expansions", "build-paths.json"));
+            (HasUserRuntime(root) && File.Exists(Path.Combine(root, "extensions", "Combine-User.ps1")))
+            || (File.Exists(Path.Combine(root, "extensions", "Combine.ps1"))
+                && File.Exists(Path.Combine(root, "expansions", "build-paths.json")));
 
         internal static IEnumerable<string> NetworkFiles(string id)
         {
@@ -114,7 +124,12 @@ namespace Tower.Launcher
                 hashes.Append(Hex(sha.ComputeHash(stream)));
             }
             var code = string.Concat(id.Split('-').Select(s=>s.Substring(0,1))).ToUpperInvariant();
-            return "146-" + code + "-" + Hex(sha.ComputeHash(Encoding.ASCII.GetBytes(hashes.ToString()))).Substring(0,16);
+            var build = "146";
+            try {
+                var m = NativeDllPattern.Match(File.ReadAllText(Path.Combine(dir, "preview.me3")));
+                if (m.Success) build = m.Groups[1].Value;
+            } catch (IOException) { }
+            return build + "-" + code + "-" + Hex(sha.ComputeHash(Encoding.ASCII.GetBytes(hashes.ToString()))).Substring(0,16);
         }
 
         internal static string Save(string id)
@@ -146,9 +161,11 @@ namespace Tower.Launcher
             IsValidId(id) && id.Contains("-") && id.Split('-').All(part => Ready(root, part))
             && CanCombineTools(root);
 
+        private static readonly Regex NativeDllPattern = new Regex(@"erdtree_tower_preview_v(\d+)\.dll", RegexOptions.Compiled);
+
         internal static readonly string[] Files = {
             "pack.id", "preview.me3", "Launch-Preview.ps1", "Tower-Loader.ps1",
-            "loader/bin/me3.exe", "erdtree_tower_preview_v146.dll", "scene-assets/regulation.bin",
+            "loader/bin/me3.exe", "scene-assets/regulation.bin",
             "scene-assets/reward-catalog.txt", "scene-assets/reward-details.tsv", "changes.tsv"
         };
         internal static string Folder(string root, string id) =>
@@ -162,6 +179,8 @@ namespace Tower.Launcher
                 if (Files.Any(f => !File.Exists(Path.Combine(dir,f))) ||
                     File.ReadAllText(Path.Combine(dir,"pack.id")).Trim() != id) return false;
                 var profile = File.ReadAllText(Path.Combine(dir,"preview.me3"));
+                var dllMatch = NativeDllPattern.Match(profile);
+                if (!dllMatch.Success || !File.Exists(Path.Combine(dir, dllMatch.Value))) return false;
                 return Regex.Matches(profile, @"(?m)^\s*savefile\s*=").Count == 1
                     && Regex.IsMatch(profile, "(?m)^\\s*savefile\\s*=\\s*\"" + Regex.Escape(Save(id)) + "\"\\s*$")
                     && Regex.IsMatch(profile, @"(?m)^\s*start_online\s*=\s*false\s*$");

@@ -66,6 +66,10 @@ pub struct Report {
     #[serde(default)] pub storm_finish:bool,
     #[serde(default)] pub chariot_ready:bool,
     #[serde(default)] pub chariot:bool,
+    /// 成员已持有的结局信物：房主合并全队并集后通过 Order::EndingRelics 同步给全队（连同 Debuff 一并生效）
+    #[serde(default,skip_serializing_if="Vec::is_empty")] pub ending_relics:Vec<crate::ending::EndingRelic>,
+    /// 登顶多信物投票选票：成员在登顶界面点选后随 Report 上报，房主汇总后广播 Order::SummitVotes
+    #[serde(default,skip_serializing_if="Option::is_none")] pub summit_vote:Option<crate::summit::Pick>,
     /// 成员带着的余烬：房主据此核对代为执行的敌人侧效果
     #[serde(default)] pub embers:Vec<crate::embers::Ember>,
     /// 成员算出的敌人侧余烬效果（最近 STRIKE_WINDOW 条，带序号），由房主执行没执行过的
@@ -128,10 +132,10 @@ impl ScarabClaim {
 }
 impl Report {
     pub fn new(run:&Run,epoch:u64,arrived:bool,bound:bool,alive:bool)->Self {
-        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:run.law,endless:run.endless,flask_uses:0,drawing:None,trial:run.regional_event.trial,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:true,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:run.regional_event.chariot,stormveil:run.regional_event.stormveil,storm_choice:None,storm_finish:false,embers:run.embers.clone(),star_bursts:vec![],plague_hits:vec![],fool_hits:vec![],fool_pose:None,strikes:vec![],drops:vec![],epoch,seed:run.seed,act:run.act,visited:run.visited.clone(),map_ready:run.phase==Phase::Map&&!run.contract_pending(),arrived,bound,alive}
+        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:run.law,endless:run.endless,flask_uses:0,drawing:None,trial:run.regional_event.trial,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:true,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:run.regional_event.chariot,stormveil:run.regional_event.stormveil,storm_choice:None,storm_finish:false,ending_relics:run.ending_relics.clone(),summit_vote:None,embers:run.embers.clone(),star_bursts:vec![],plague_hits:vec![],fool_hits:vec![],fool_pose:None,strikes:vec![],drops:vec![],epoch,seed:run.seed,act:run.act,visited:run.visited.clone(),map_ready:run.phase==Phase::Map&&!run.contract_pending(),arrived,bound,alive}
     }
     pub fn unavailable(epoch:u64)->Self {
-        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:Default::default(),endless:false,flask_uses:0,drawing:None,trial:false,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:false,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:false,stormveil:None,storm_choice:None,storm_finish:false,embers:vec![],star_bursts:vec![],plague_hits:vec![],fool_hits:vec![],fool_pose:None,strikes:vec![],drops:vec![],epoch,seed:0,act:1,visited:vec![],map_ready:false,arrived:false,bound:false,alive:false}
+        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:Default::default(),endless:false,flask_uses:0,drawing:None,trial:false,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:false,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:false,stormveil:None,storm_choice:None,storm_finish:false,ending_relics:vec![],summit_vote:None,embers:vec![],star_bursts:vec![],plague_hits:vec![],fool_hits:vec![],fool_pose:None,strikes:vec![],drops:vec![],epoch,seed:0,act:1,visited:vec![],map_ready:false,arrived:false,bound:false,alive:false}
     }
     pub fn at_hub(epoch:u64)->Self {Self{present:true,at_hub:true,alive:true,..Self::unavailable(epoch)}}
 }
@@ -165,8 +169,12 @@ pub enum Order {
     EventAborted{epoch:u64,wave:u8},
     EventDone{epoch:u64,wave:u8,killed:u8,owners:[u64;3]},
     Spawn{epoch:u64},Engage{epoch:u64},Victory{epoch:u64},
-    /// 全员进传送门后开奖；descend：第 3 幕 Boss 战后房主选了继续深入（全队一起转为无尽模式）
-    Rewards{epoch:u64,#[serde(default)] descend:bool,#[serde(default,skip_serializing_if="Option::is_none")] ending:Option<crate::ending::Ending>},Defeat{epoch:u64},Stop(String),
+    /// 全员进传送门后开奖；descend：第 3 幕 Boss 战后选了继续深入；ending/ending_target：进入对应信物的第 4 幕隐藏 Boss
+    Rewards{epoch:u64,#[serde(default)] descend:bool,#[serde(default,skip_serializing_if="Option::is_none")] ending:Option<crate::ending::Ending>,#[serde(default,skip_serializing_if="Option::is_none")] ending_target:Option<crate::ending::EndingRelic>},Defeat{epoch:u64},Stop(String),
+    /// 全队共享的结局信物集合（任一成员获得后由房主广播给全队，全员发放真实物品并承受 Debuff）
+    EndingRelics(Vec<crate::ending::EndingRelic>),
+    /// 登顶多信物全队投票快照（房主广播给所有队员在登顶界面实时显示票数）
+    SummitVotes{epoch:u64,ballots:Vec<crate::summit::SummitBallot>},
     /// 全队的称号：(Steam ID, 称号编号)；不分轮次，随时覆盖
     Titles(Vec<(u64,u8)>),
     /// 全队最近丢下的动态词条装备：(丢的人 Steam ID, 装备)；随时覆盖
@@ -498,10 +506,29 @@ impl Gate {
         list.sort_unstable_by_key(|(id,_)|*id);
         list
     }
+    /// 全队当前持有的结局信物并集（按信物索引排序，任一队员获得即共享给全队）
+    pub fn ending_relics(&self)->Vec<crate::ending::EndingRelic> {
+        let mut out:Vec<crate::ending::EndingRelic>=Vec::new();
+        for (_,r) in &self.peers {
+            let Some(r)=r.as_ref().filter(|r|r.present) else{continue};
+            for &relic in &r.ending_relics {
+                if !out.contains(&relic) {out.push(relic);}
+            }
+        }
+        out.sort_unstable_by_key(|r|r.index());
+        out
+    }
+    /// 当前登顶投票的全体在线成员票箱（按 Steam ID 顺序）
+    pub fn summit_ballots(&self)->Vec<crate::summit::SummitBallot> {
+        self.peers.iter().map(|(id,r)|crate::summit::SummitBallot {
+            player:*id,
+            pick:r.as_ref().filter(|r|r.present&&r.epoch==self.epoch).and_then(|r|r.summit_vote),
+        }).collect()
+    }
     /// 奖励传送门：每个活着的队员都交互过才发奖励（倒下的队员不用等），至少一人进入
     pub fn rewards(&self)->Option<Order> {
         (self.stage==Stage::Reward&&self.all(|r|r.bound&&(!r.alive||r.portal))
-            &&self.peers.iter().any(|(_,r)|r.as_ref().is_some_and(|r|r.alive&&r.portal))).then_some(Order::Rewards{epoch:self.epoch,descend:false,ending:None})
+            &&self.peers.iter().any(|(_,r)|r.as_ref().is_some_and(|r|r.alive&&r.portal))).then_some(Order::Rewards{epoch:self.epoch,descend:false,ending:None,ending_target:None})
     }
     /// 仍有非房主队员未离开战斗/领奖阶段（尚未回到路线图或大赐福）：供房主低频重发 Rewards 自愈静默丢包
     pub fn rewards_pending(&self,host:u64)->bool {
@@ -825,7 +852,7 @@ mod tests {
             for id in 1..count {gate.report(id,touched.clone()).unwrap();assert!(gate.rewards().is_none());}
             let mut dead=Report::new(&run,0,true,true,false);
             gate.report(count,dead.clone()).unwrap();
-            assert!(matches!(gate.rewards(),Some(Order::Rewards{epoch:0,descend:false,ending:None})));
+            assert!(matches!(gate.rewards(),Some(Order::Rewards{epoch:0,descend:false,ending:None,ending_target:None})));
             gate.report(count,touched.clone()).unwrap();assert!(gate.rewards().is_some());
             gate.disconnect(count);assert!(gate.rewards().is_none());
             for id in 1..=count {gate.report(id,dead.clone()).unwrap();}

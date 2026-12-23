@@ -337,7 +337,7 @@ impl State {
         if active {
             self.master_alpha = (self.master_alpha + dt / 1.4).min(1.0);
         } else {
-            self.master_alpha = (self.master_alpha - dt / 0.75).max(0.0);
+            self.master_alpha = (self.master_alpha - dt / 0.25).max(0.0);
         }
         if self.master_alpha <= 0.001 {
             return;
@@ -466,8 +466,7 @@ fn draw_sprite(draw: &DrawListMut<'_>, tex: TextureId, center: [f32; 2], half: f
 }
 
 pub fn draw(ui: &Ui) {
-    let active = crate::title_info::seen()
-        && !crate::runtime::PLAYER_READY.load(Ordering::Relaxed);
+    let active = crate::title_info::active_on_title();
 
     let (Some(glow_tex), Some(flare_tex), Some(nebula_tex)) =
         (texture(0), texture(1), texture(2))

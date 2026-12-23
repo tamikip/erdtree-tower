@@ -13,7 +13,7 @@ pub const TYPES:&[(u8,&str)]=&[
 ];
 pub fn known(kind:u8)->bool {TYPES.iter().any(|&(id,_)|id==kind)}
 static WEAPON_TYPES:std::sync::LazyLock<std::collections::HashMap<u32,u32>>=std::sync::LazyLock::new(||
-    include_str!("../scene-assets/weapon-types.tsv").lines().map(|line| {
+    crate::assets::scene_text("weapon-types.tsv",include_str!("../scene-assets/weapon-types.tsv")).lines().filter(|l|!l.trim().is_empty()).map(|line| {
         let (id,raw)=line.split_once('\t').unwrap();
         // Imported ammo and special items share the weapon table. Keep them unclassified.
         (id.parse().unwrap(),param_kind(raw.parse().unwrap()).unwrap_or(0))

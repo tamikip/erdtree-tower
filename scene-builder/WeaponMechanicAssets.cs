@@ -48,7 +48,7 @@ static class WeaponMechanicAssets {
         for(int t=0;t<4;t++)for(int k=1;k<=RageMax;k++) {
             int id=RageFirst+t*10+k-1;
             var r=new PARAM.Row(blank){ID=id,Name=$"Tower weapon mechanic 血狂 {t} {k}"};
-            foreach(var (f,v) in new (string,object)[]{("iconId",-1),("effectEndurance",-1f),("spCategory",0),("categoryPriority",0),("saveCategory",-1),("dontDeleteOnDead",0)})Set(r,f,v);
+            foreach(var (f,v) in new (string,object)[]{("iconId",-1),("effectEndurance",-1f),("spCategory",0),("categoryPriority",0),("saveCategory",-1),("dontDeleteOnDead",0),("artsConsumptionRate",1f)})Set(r,f,v);
             foreach(var f in Attack)Set(r,f,(float)(1+k*RagePercent[t]/100));
             effects.Rows.Add(r);manifest.Add($"{id}\t血狂\t{t} {k}");
         }

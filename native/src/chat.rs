@@ -123,7 +123,8 @@ impl Panel {
             self.blur();
             return false;
         }
-        let opening=!self.open&&!io.want_text_input&&!io.key_ctrl&&!io.key_alt&&ui.is_key_pressed_no_repeat(Key::T);
+        let chat_hk=erdtree_tower::options::Hotkey::Chat;
+        let opening=!self.open&&!io.want_text_input&&!io.key_ctrl&&!io.key_alt&&crate::options::label(chat_hk)!="None"&&ui.is_key_pressed_no_repeat(crate::options::key(chat_hk));
         if opening{self.open=true;self.focus=true;self.notice=None;}
         let active=self.open;
         crate::input::chat_capture(active);
@@ -149,7 +150,13 @@ impl Panel {
                 .size([width,0.],Condition::Always).always_auto_resize(true).no_inputs().focus_on_appearing(false)
                 .title_bar(false).movable(false).save_settings(false).bg_alpha(0.75).build(||{
                     ui.set_window_font_scale(CHAT_SCALE);
-                    ui.text_colored(gold,if preview{tr("单机预览  ·  T 回复","單機預覽  ·  T 回覆","Preview  ·  T to reply")}else{tr("队伍  ·  T 回复","隊伍  ·  T 回覆","Party  ·  T to reply")});
+                    let chat_key=crate::options::short_label(erdtree_tower::options::Hotkey::Chat);
+                    let header=if preview{
+                        format!("{}  ·  {chat_key} {}",tr("单机预览","單機預覽","Preview"),tr("回复","回覆","to reply"))
+                    }else{
+                        format!("{}  ·  {chat_key} {}",tr("队伍","隊伍","Party"),tr("回复","回覆","to reply"))
+                    };
+                    ui.text_colored(gold,&header);
                     for (_,line) in lines.iter().rev(){ui.text_wrapped(preview_line(line));}
                 });
             return false;

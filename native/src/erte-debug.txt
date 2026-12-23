@@ -1,10 +1,10 @@
-4901|49010010|49000002|2|黑夜之雾·卡莉果（深夜）|黑夜之霧·卡莉果（深夜）|Caligo, Miasma of Night (Everdark)
+4901|49010010|49000002|2|黑夜之雾·卡莉果|黑夜之霧·卡莉果|Caligo, Miasma of Night
 7500|75000084|75000000|3|黑夜野兽·格拉狄乌斯|黑夜野獸·格拉狄烏斯|Gladius, Beast of Night
-7511|75110010|75110001|2|黑夜之爵·艾德尔（深夜）|黑夜之爵·艾德爾（深夜）|Adel, Baron of Night (Everdark)
+7511|75110010|75110001|2|黑夜之爵·艾德尔|黑夜之爵·艾德爾|Adel, Baron of Night
 7520|75200020|75200000|3|黑夜智虫·格诺斯特|黑夜智蟲·格諾斯特|Gnoster, Wisdom of Night
 7521|75210000|75210000|2|光之灵·阿尼姆斯|光之靈·阿尼姆斯|Animus, Ascendant Light
 7530|75300010|75300000|3|石盾·法提斯|石盾·法提斯|Faurtis Stoneshield
-7561|75610000|75600020|2|平衡野兽·利布拉（深夜）|平衡野獸·利布拉（深夜）|Libra, Creature of Night (Everdark)
+7561|75610000|75600020|2|平衡野兽·利布拉|平衡野獸·利布拉|Libra, Creature of Night
 7580|75802010|75800000|3|黑夜王·赫奥斯托|黑夜王·赫奧斯托|Heolstor the Nightlord
 7600|76000010|76000000|3|暗漂骑士·弗尔戈|暗漂騎士·弗爾戈|Fulghor, Champion of Nightglow
 7610|76100010|76109000|3|污秽之王|污穢之王|Dreglord

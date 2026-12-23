@@ -29,7 +29,7 @@ type PointTarget=unsafe extern "C" fn(*mut u8,*const [f32;4])->*mut u8;
 fn channeling(id:i32)->bool {matches!(id,407045010|407045012|407045110|407045112)}
 fn comet_bullet(id:i32)->bool {
     static ORIGINALS:std::sync::LazyLock<std::collections::HashMap<i32,i32>>=std::sync::LazyLock::new(||
-        include_str!("../../scene-assets/spell-affix-bullets.tsv").lines().map(|line|{
+        erdtree_tower::assets::scene_text("spell-affix-bullets.tsv",include_str!("../../scene-assets/spell-affix-bullets.tsv")).lines().filter(|l|!l.trim().is_empty()).map(|line|{
             let (id,base)=line.split_once('\t').unwrap();(id.parse().unwrap(),base.parse().unwrap())
         }).collect());
     (10420000..=10420004).contains(&ORIGINALS.get(&id).copied().unwrap_or(id))

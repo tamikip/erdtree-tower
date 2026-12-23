@@ -19,6 +19,9 @@ unsafe extern "system" fn window_proc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
         _=>unsafe{DefWindowProcW(hwnd,msg,w,l)}}
 }
 unsafe extern "system" fn game_proc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT {
+    if matches!(msg,WM_CLOSE|WM_DESTROY|WM_NCDESTROY|WM_QUIT) {
+        crate::title_bgm::shutdown_now();
+    }
     let typing=ACTIVE.load(Ordering::Acquire)&&crate::input::typing();
     let l=match unsafe{hudhook::ime_before(hwnd,msg,w,l,typing,&|ch|{
         if let Ok(mut events)=EVENTS.lock(){if events.len()<1023{

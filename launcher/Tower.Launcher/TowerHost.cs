@@ -139,6 +139,7 @@ namespace Tower.Launcher
                 case "game.queryStatus": PushStatus(); PushExpansion(); break;
                 case "expansion.list": PushExpansion(); break;
                 case "expansion.select": _ = SelectExpansionAsync(Text(payload,"id")); break;
+                case "expansion.convert": _ = ConvertExpansionAsync(Text(payload,"id")); break;
                 case "expansion.open": OpenFolder(Directory.CreateDirectory(Path.Combine(paths.InstallDir,"expansions")).FullName); break;
                 case "game.download": _ = UpdateAsync(false); break;
                 case "game.resume": _ = UpdateAsync(lastVerify, lastTargetTag, true); break;
@@ -1165,6 +1166,7 @@ namespace Tower.Launcher
             var singles = Expansion.DiscoverSingles(paths.InstallDir);
             var ready = Expansion.DiscoverReady(paths.InstallDir);
             var canCombineTools = Expansion.CanCombineTools(paths.InstallDir);
+            var canConvertTools = Expansion.CanConvertTools(paths.InstallDir);
             form.Post("expansion", "state", new {
                 active = settings.ExpansionId,
                 combining,
@@ -1172,9 +1174,109 @@ namespace Tower.Launcher
                 singles,
                 labels = Expansion.DiscoverLabels(paths.InstallDir, singles),
                 canCombineTools,
+                canConvertTools,
+                convertible = Expansion.ConvertibleSingles,
                 buildable = Expansion.Ids.Where(id => Expansion.CanCombine(paths.InstallDir, id)).ToArray(),
                 ready
             });
+        }
+
+        async Task ConvertExpansionAsync(string id)
+        {
+            if (combining != "" || launching || lobbyConnecting || running != null) { Toast("请等待当前任务或游戏结束", "warn"); return; }
+            id = (id ?? "").Trim().ToLowerInvariant();
+            if (!Expansion.ConvertibleSingles.Contains(id, StringComparer.Ordinal))
+            {
+                Toast("当前仅支持一键导入法魂或剑心修罗", "warn");
+                return;
+            }
+            if (!Expansion.CanConvertTools(paths.InstallDir))
+            {
+                Toast("缺少内置拓展包转换工具，请更新启动器或核验 extensions/runtime 目录", "error", 6000);
+                return;
+            }
+            if (!CanPrepareLaunch()) return;
+            var gameDir = GameDir() ?? FindGameDir() ?? ChooseGameDir(false);
+            if (gameDir == null) return;
+
+            var label = id == "convergence" ? "法魂 (The Convergence v3.0.4.1，内置简中汉化)" : "剑心修罗 (SHS v0.4.6)";
+            var folderHint = id == "convergence"
+                ? "请选择「法魂」原 Mod 文件夹（包含 regulation.bin 的 mod 目录）"
+                : "请选择「剑心修罗」原 Mod 文件夹（包含 regulation.bin 的 SHS 目录，旁需保留 dll 目录）";
+
+            string? sourceDir = null;
+            using (var dlg = new FolderBrowserDialog { Description = folderHint, ShowNewFolderButton = false })
+            {
+                if (dlg.ShowDialog(form) != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                    return;
+                sourceDir = dlg.SelectedPath;
+            }
+
+            bool overwrite = false;
+            var targetDir = Expansion.Folder(paths.InstallDir, id);
+            if (Directory.Exists(targetDir))
+            {
+                var confirm = MessageBox.Show(form,
+                    LauncherLanguage.Pick(
+                        $"「{label}」已存在。继续重新导入将先自动备份旧目录，再重新转换。\n确定继续吗？",
+                        $"「{label}」已存在。繼續重新匯入將先自動備份舊目錄，再重新轉換。\n確定繼續嗎？",
+                        $"{label} is already installed. Re-importing will back up the old folder first. Continue?"),
+                    label, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                if (confirm != DialogResult.OK) return;
+                overwrite = true;
+            }
+
+            combining = id;
+            packStep = "copy";
+            PushExpansion();
+            var logs = Path.Combine(paths.LaunchLogs, "convert-" + id + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            try
+            {
+                var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+                var script = Path.Combine(paths.InstallDir, "extensions", "Convert-User.ps1");
+                var args = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Pack {id} -Source {Quote(sourceDir)} -Game {Quote(gameDir)}";
+                if (overwrite) args += " -Overwrite";
+                var proc = LoggedLaunch.Start(exe, args, paths.InstallDir, logs);
+                var reader = new LaunchLogReader(Path.Combine(logs, "stdout.log"));
+                while (!proc.Completion.IsCompleted && !form.IsDisposed)
+                {
+                    await Task.WhenAny(proc.Completion, Task.Delay(800));
+                    foreach (var line in reader.Read())
+                    {
+                        if (!line.StartsWith("PACK_STEP ", StringComparison.Ordinal) || form.IsDisposed) continue;
+                        packStep = line.Substring(10).Trim();
+                        PushExpansion();
+                    }
+                }
+                await proc.Completion;
+                if (form.IsDisposed) return;
+                if (proc.ExitCode != 0 || !Expansion.Ready(paths.InstallDir, id))
+                {
+                    var errDetail = "";
+                    try
+                    {
+                        var errFile = Path.Combine(logs, "stderr.log");
+                        if (File.Exists(errFile))
+                        {
+                            var first = File.ReadLines(errFile).FirstOrDefault(l => !string.IsNullOrWhiteSpace(l));
+                            if (!string.IsNullOrWhiteSpace(first)) errDetail = "：" + first.Trim();
+                        }
+                    }
+                    catch { }
+                    throw new InvalidOperationException($"{errDetail}（日志：{logs}）");
+                }
+                Toast($"{label} 转换完成！现在可以勾选并应用启用。", "success", 7000);
+            }
+            catch (Exception ex)
+            {
+                if (!form.IsDisposed) Toast("导入转换失败" + ex.Message, "error", 9500);
+            }
+            finally
+            {
+                combining = "";
+                packStep = "";
+                if (!form.IsDisposed) PushExpansion();
+            }
         }
 
         async Task SelectExpansionAsync(string id)
@@ -1198,8 +1300,15 @@ namespace Tower.Launcher
                 var logs = Path.Combine(paths.LaunchLogs,"combine-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
                 try {
                     var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
-                    var script = Path.Combine(paths.InstallDir,"extensions","Combine.ps1");
-                    var proc = LoggedLaunch.Start(exe,$"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Pack {id}",paths.InstallDir,logs);
+                    var userCombine = Path.Combine(paths.InstallDir,"extensions","Combine-User.ps1");
+                    var useUserCombine = Expansion.HasUserRuntime(paths.InstallDir) && File.Exists(userCombine);
+                    var script = useUserCombine ? userCombine : Path.Combine(paths.InstallDir,"extensions","Combine.ps1");
+                    var combineArgs = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Pack {id}";
+                    if (useUserCombine) {
+                        var gameDir = GameDir() ?? FindGameDir();
+                        if (!string.IsNullOrEmpty(gameDir)) combineArgs += $" -Game {Quote(gameDir!)}";
+                    }
+                    var proc = LoggedLaunch.Start(exe, combineArgs, paths.InstallDir, logs);
                     var reader = new LaunchLogReader(Path.Combine(logs,"stdout.log"));
                     while (!proc.Completion.IsCompleted && !form.IsDisposed) {
                         await Task.WhenAny(proc.Completion,Task.Delay(1000));

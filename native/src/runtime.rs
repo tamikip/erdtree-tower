@@ -117,7 +117,7 @@ fn apply_skip(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
     for flag in [45020970,45020971,45020972,35007990,45011859,super::map_guards::COMBAT] {
         if let Err(error)=super::native_talk::set_flag(flag,false){super::log(error);}
     }
-    state.travel=None;state.reward_wait=None;state.reward_portal=Default::default();state.summit=Default::default();state.event_start=None;state.survival_engaged=None;
+    state.travel=None;state.reward_wait=None;state.reward_portal=Default::default();state.summit=Default::default();state.summit_talk.close();state.event_start=None;state.survival_engaged=None;
     super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);clear_arena_bet(state,None);
     state.descent=None;state.stormveil=None;state.chariot_clock=None;state.party_spirits=None;
     state.skip_target=None;state.skip_fight=None;state.skip_portal=false;state.command=None;
@@ -266,6 +266,8 @@ struct Pending {
     // [fix] Since when every remaining live foe has sat untouched at full HP after the others died.
     stall: Option<Instant>,
     godskin_pace:GodskinPace,
+    /// 敌人绑定且正式开战的时刻（用于 60 秒内速杀碎星拉塔恩判定）
+    bound_at: Option<Instant>,
 }
 /// skipped：这一波守卫建不起来或迟迟加载不全时记下波次，按「无敌人」直接结算（兜底，房间不再卡死）
 struct PartyScene {run:Run,block:i32,wave:u8,started:Instant,guards:Option<super::map_guards::Guards>,hunt:Option<super::map_scarabs::Hunt>,skipped:Option<u8>,arena_balanced:bool,arena_decay_ticks:u64}
@@ -695,6 +697,8 @@ struct Runtime {
     reward_portal:super::reward_delay::Completion,
     /// 单人登顶时的选择（联机时在队伍的 event.summit 里，由房主选）
     summit:erdtree_tower::summit::Choice,
+    /// 第三幕 / 终局登顶后的原生法环对话窗口
+    summit_talk:super::summit_ui::NativeSummit,
     /// 联机成员收到胜利后待撤下的敌人实体：尸体留到传送时再撤；(联机场次, 实体, 收到胜利的时间, 是否已撤下不同步的活敌人)
     victory_cleanup:Option<(u64,Vec<u32>,Instant,bool)>,
     /// 本局结束（死亡或通关）时这场战斗的敌人：先留在场上，复活或 15 秒后再撤，不在死亡瞬间消失
@@ -709,10 +713,13 @@ struct Runtime {
     skip_portal:bool,
     retry_ready_since:Option<Instant>,
     resume_combat:Option<usize>,
+    /// 暂退/重连恢复旅程后，等待祝福/余烬/铭刻/词条重挂抬高 max_hp 的短暂窗口，按暂退时的血量比例同步拉回 hp，避免反复 F6 掉血
+    pending_resume_hp:Option<(u32,u32,i32,Instant)>,
     retry_rescue:super::retry_rescue::Rescue,
     member_spawn_gaps:Option<MemberSpawnGaps>,
     /// 徘徊赐福实物道具：背包数量跟随旅程剩余次数
     retry_item:super::retry_item::Sync,
+    ending_relic_sync:super::ending_relics::Sync,
     action_guard: super::input::ActionGuard,
     last_blessing_sync: Option<Instant>,
     room: Option<super::rooms::Room>,
@@ -799,6 +806,7 @@ fn fresh_runtime()->Runtime {
         reward_wait: None,
         reward_portal:Default::default(),
         summit:Default::default(),
+        summit_talk:Default::default(),
         victory_cleanup:None,
         lingering:None,
         death_retry:false,
@@ -806,9 +814,11 @@ fn fresh_runtime()->Runtime {
         skip_fight:None,skip_portal:false,
         retry_ready_since:None,
         resume_combat:None,
+        pending_resume_hp:None,
         retry_rescue:Default::default(),
         member_spawn_gaps:None,
         retry_item:Default::default(),
+        ending_relic_sync:Default::default(),
         action_guard: Default::default(),
         last_blessing_sync: None,
         room: None,
@@ -1127,7 +1137,7 @@ fn apply_party_order(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan
             if state.view.run.is_some()||!state.hub.as_ref().is_some_and(|h|h.active) {return Err("新局同步时角色尚未返回大赐福".into());}
             stop_map_combat(state,world);
             state.pending=None;state.party_scene=None;state.party_spirits=None;state.room=None;state.attendant=None;
-            state.reward_wait=None;state.reward_portal=Default::default();state.summit=Default::default();state.travel=None;state.event_start=None;state.survival_engaged=None;
+            state.reward_wait=None;state.reward_portal=Default::default();state.summit=Default::default();state.summit_talk.close();state.travel=None;state.event_start=None;state.survival_engaged=None;
             super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);clear_arena_bet(state,None);
             state.spawn_used=false;state.command=None;state.view.ballots.clear();state.view.shared_event=false;
             state.view.busy=false;state.view.travelling=false;state.view.enemy_hp=None;
@@ -1384,12 +1394,17 @@ fn tick_auto_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)-
             let saved_fp=std::fs::read_to_string(super::hub::path(owner,"fp")).ok().and_then(|s|s.parse::<i32>().ok());
             SESSION_PATH.lock().map_err(|_|"存档锁不可用")?.replace(super::hub::path(owner,"json"));
             state.hub.as_mut().unwrap().reconnected(world);
+            let mut reconnect_max_hp=0i32;
             if let Some(player)=world.main_player.as_mut() {
                 let data=&mut player.chr_ins.modules.data;
-                data.hp=data.hp.min((i64::from(data.max_hp)*i64::from(run.hp)/i64::from(run.max_hp.max(1))).max(1) as i32);
+                let den=i64::from(run.max_hp.max(1));
+                let scaled=((i64::from(data.max_hp)*i64::from(run.hp)+den/2)/den).clamp(1,i64::from(data.max_hp.max(1))) as i32;
+                data.hp=data.hp.min(scaled);
+                reconnect_max_hp=data.max_hp;
                 if let Some(fp)=saved_fp{data.fp=data.fp.min(fp.max(0));}
             }
             record_checked(&run)?;
+            state.pending_resume_hp=(reconnect_max_hp>0).then_some((run.hp,run.max_hp.max(1),reconnect_max_hp,Instant::now()));
             state.view.run=Some(run);state.party=Some(link);state.view.room=None;state.identity=None;state.flasks=None;
             state.command=None;state.view.busy=false;state.view.travelling=false;state.view.ballots.clear();game.save_requested=true;
             report(state,"已重连原队伍；保留个人进度，离线期间的奖励不补发。");
@@ -1583,7 +1598,7 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
                     guest_fool_victory=Some(super::enemies::node_roster(run,id));
                 }
                 state.reward_wait=Some((Instant::now(),run.clone()));state.view.busy=true;
-                state.reward_portal=Default::default();state.summit=Default::default();
+                state.reward_portal=Default::default();state.summit=Default::default();state.summit_talk.close();
                 let healed=heal_victory(world,run);if !healed.is_empty(){super::log(&healed);state.view.status=healed;state.view.prompt=state.view.prompt.wrapping_add(1);}
                 // 召唤师「群灵」：与房主、单人相同，胜利时召唤物还活着就补回这次用掉的骨灰
                 if let Some(plan)=keep_summoned_ash(world,run) {state.ash_refunds=plan;state.ash_guard=Some(Instant::now());}
@@ -1598,8 +1613,10 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
                 }
                 record_fight(run,Some(id),true);
                 super::log(format!("Party victory received epoch={}",link.epoch));
-                // 击杀结算演出：队员本机的敌人按预置实体找
-                if let Ok(ids)=super::enemies::map_entities(&super::enemies::node_roster(run,id)) {
+                // 击杀结算演出：仅击败幕 Boss（含终幕 Boss）时触发，队员本机的敌人按预置实体找
+                if run.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Boss)
+                    && let Ok(ids)=super::enemies::map_entities(&super::enemies::node_roster(run,id))
+                {
                     let foes=world.chr_sets.iter().flatten().flat_map(|set|set.characters()).filter(|c|c.event_entity_id!=0&&ids.contains(&c.event_entity_id)).map(|c|c.field_ins_handle).collect();
                     super::wipeout::trigger(foes,None,"party victory");
                 }
@@ -1738,7 +1755,7 @@ fn begin_death_retry(state:&mut Runtime,world:&mut WorldChrMan,next:Run) {
         if let Err(error)=super::native_talk::set_flag(flag,false){super::log(error);}
     }
     if let Err(error)=clear_chariot(){super::log(error);}
-    state.travel=None;state.reward_wait=None;state.reward_portal=Default::default();state.summit=Default::default();
+    state.travel=None;state.reward_wait=None;state.reward_portal=Default::default();state.summit=Default::default();state.summit_talk.close();
     state.flasks=None;state.event_start=None;state.survival_engaged=None;state.descent=None;state.stormveil=None;state.chariot_clock=None;
     super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);clear_arena_bet(state,Some(world));
     state.boss_fight=Default::default();state.law_fight=Default::default();state.ember_fight=Default::default();state.bout.end(world);
@@ -2003,7 +2020,8 @@ fn suspend_snapshot(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Re
     }
     let run=state.view.run.as_ref().ok_or("当前没有正在进行的旅程")?;
     let mut saved=erdtree_tower::suspension::prepare(run,unsafe {player.player_game_data.as_ref()}.rune_count,state.flasks.as_ref().map(|f|f.total()))?;
-    saved.hp=(i64::from(saved.max_hp)*i64::from(player.chr_ins.modules.data.hp)/i64::from(player.chr_ins.modules.data.max_hp.max(1))).clamp(1,i64::from(saved.max_hp.max(1))) as u32;
+    let den=i64::from(player.chr_ins.modules.data.max_hp.max(1));
+    saved.hp=((i64::from(saved.max_hp)*i64::from(player.chr_ins.modules.data.hp)+den/2)/den).clamp(1,i64::from(saved.max_hp.max(1))) as u32;
     SESSION_PATH.lock().map_err(|_|"存档锁不可用")?.replace(super::hub::path(owner,"json"));
     super::suspension::save(owner,&saved)?;record_checked(&saved)?;
     Ok(saved)
@@ -2258,6 +2276,7 @@ pub fn tick() {
             }
             sync_action_guard(&mut state,world);
             let active_embers:Vec<_>=state.view.run.as_ref().map_or_else(Vec::new,|r|r.embers.clone());
+            let active_relics:Vec<_>=state.view.run.as_ref().map_or_else(Vec::new,|r|r.ending_relics.clone());
             let in_active_run=state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Won|Phase::Dead))
                 && !state.hub.as_ref().is_some_and(|h|h.active);
             super::spirit_affixes::set_run_seed(if in_active_run {state.view.run.as_ref().map_or(0,|r|r.spirit_affix_seed())}else{0});
@@ -2268,17 +2287,35 @@ pub fn tick() {
                 && run.is_some_and(|r|r.class==erdtree_tower::Class::Confessor) {
                 super::inscriptions::sync_spirits(world,modifiers.spirit_traits);
             }
+            super::armor_mechanics::ensure_speffect_fixes();
             super::armor_mechanics::sync(world,in_active_run,&mut modifiers);
             let immune_dummy=state.dummy.as_ref().and_then(|d|d.fixed_target(world));
             let party_plague=state.party.as_ref().is_some_and(|p|p.host()&&p.gate.held_embers().contains(&erdtree_tower::embers::Ember::Plague));
             super::dark_mechanics::sync_player(world,&active_embers,in_active_run,&mut modifiers,immune_dummy,party_plague);
+            super::ending_relics::apply_modifiers(&active_relics,in_active_run,&mut modifiers);
+            super::ending_relics::sync_damage_state(world,&active_relics,in_active_run);
             if let Some(player)=world.main_player.as_mut(){
                 super::inscriptions::sync(&mut player.chr_ins,in_active_run,modifiers);
             }
             super::dark_mechanics::ensure_neutral_armor();
             super::weapon_mechanics::ensure_weapon_extras();
             super::weapon_mechanics::sync(world,in_active_run);
+            if let Some((saved_hp,saved_max,last_max,since))=state.pending_resume_hp {
+                let fighting=state.view.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Combat{..}));
+                if !in_active_run||fighting||since.elapsed()>=Duration::from_secs(3) {
+                    state.pending_resume_hp=None;
+                } else if let Some(player)=world.main_player.as_mut() {
+                    let data=&mut player.chr_ins.modules.data;
+                    if data.hp>0&&data.max_hp>last_max {
+                        let den=i64::from(saved_max.max(1));
+                        let target=((i64::from(data.max_hp)*i64::from(saved_hp)+den/2)/den).clamp(1,i64::from(data.max_hp)) as i32;
+                        if target>data.hp {data.hp=target;}
+                        state.pending_resume_hp=Some((saved_hp,saved_max,data.max_hp,since));
+                    }
+                }
+            }
             super::weapon_bg::ensure_patched();
+            super::spell_affixes::ensure_imported_applied();
             super::random_ashes::disable_rain_gem();
             super::starsurge::debug_tick(world);
             let clear_fx=state.view.travelling||state.view.run.is_none();
@@ -2755,39 +2792,24 @@ fn tick_locked() {
                 }
             }
         }
-        if let Some(run)=state.view.run.as_ref() {
-            super::native_talk::set_ending_shrine_state(run.act,run.endless,run.in_finale(),state.view.runes,run.ending_relics.clone());
-        }
-        if let Some((relic,cost))=super::native_talk::take_ending_relic_request()
+        // 联机结局信物全队共享：任一队员获得信物（含诅咒）后，房主广播并集，全队立即入袋并生效诅咒
+        if let Some(synced)=state.party.as_ref().map(|p|p.synced_relics.clone()).filter(|v|!v.is_empty())
             && let Some(run)=state.view.run.as_ref().filter(|r|!matches!(r.phase,Phase::Dead|Phase::Won))
+            && synced.iter().any(|r|!run.ending_relics.contains(r))
         {
-            if let Ok(world)=unsafe {WorldChrMan::instance_mut()}
-                && let Some(player)=world.main_player.as_mut()
-            {
-                let data=unsafe {player.player_game_data.as_mut()};
-                if cost==0 || data.rune_count>=cost {
-                    let mut next=run.clone();
-                    if cost>0 {
-                        data.rune_count=data.rune_count.saturating_sub(cost);
-                        next.gold=data.rune_count;
-                        state.view.runes=data.rune_count;
-                    }
-                    if next.grant_ending_relic(relic) {
-                        if let Err(error)=record_checked(&next) {
-                            super::log(format!("ENDING_RELIC save failed: {error}"));
-                            report(&mut state,format!("保存结局信物失败：{error}"));
-                        } else {
-                            if let Some(pending)=state.pending.as_mut() {
-                                pending.next_run.grant_ending_relic(relic);
-                            }
-                            state.view.run=Some(next);
-                            super::log(format!("CAMP_ENDING_RELIC granted={relic:?} cost={cost}"));
-                            report(&mut state,format!("获得结局信物「{}」（{}）。",relic.name(),relic.ending().name()));
-                        }
-                    }
-                } else {
-                    report(&mut state,format!("卢恩不足 {cost}，无法补铸「{}」。",relic.name()));
-                }
+            let mut next=run.clone();
+            let added=next.merge_ending_relics(&synced);
+            if !added.is_empty() {
+                let _=record_checked(&next);
+                if let Some(pending)=state.pending.as_mut() {pending.next_run.merge_ending_relics(&synced);}
+                if let Some((_,ref mut wait_run))=state.reward_wait {wait_run.merge_ending_relics(&synced);}
+                state.view.run=Some(next);
+                let names:Vec<_>=added.iter().map(|r|{
+                    if r.debuff_short().is_empty() {format!("「{}」",r.name())}
+                    else {format!("「{}」（{}）",r.name(),r.debuff_short())}
+                }).collect();
+                super::log(format!("PARTY_ENDING_RELICS synced added={added:?}"));
+                report(&mut state,format!("全队获得结局信物：{}",names.join("、")));
             }
         }
     }
@@ -3342,6 +3364,9 @@ fn tick_locked() {
                         report(&mut state,format!("{error}。保留的旅程与队伍不一致，请在大赐福选择“开始新旅程”。"));return;
                     }
                 }
+                let is_fresh_start=run.preparing_combat.is_none()&&run.act==1&&run.visited.is_empty()&&run.completed_nodes==0;
+                let resume_max_hp=world.main_player.as_ref().map_or(0,|p|p.chr_ins.modules.data.max_hp);
+                state.pending_resume_hp=(!is_fresh_start&&resume_max_hp>0).then_some((run.hp,run.max_hp.max(1),resume_max_hp,Instant::now()));
                 state.resume_combat=run.preparing_combat;
                 state.view.room=None;state.view.run=Some(run);state.identity=None;state.flasks=None;
                 state.suspension=Default::default();super::suspension::notice("");
@@ -3751,32 +3776,110 @@ fn tick_locked() {
             if let Err(error)=link.force_rewards(){report(&mut state,error);}else{super::log("SKIP party rewards opened by host");}
         }
         let entered=state.party.as_mut().is_some_and(|p|touched&&!p.rewards&&!std::mem::replace(&mut p.portal,true));
-        // 登顶（第 3 幕 Boss 或第 4 幕隐藏结局 Boss）：进传送门后选择结算、隐藏结局或继续深入。联机等全员进入后由房主选，结果随开奖指令发给全队
+        // 登顶（第 3 幕 Boss 或第 4 幕隐藏结局 Boss）：使用原生法环对话窗口选择终局去向（单人即选即生效，联机全队投票）
         let summit=next.summit_pending();
-        let in_party=state.party.is_some();
-        let choice=if let Some(link)=state.party.as_mut() {link.host().then_some(&mut link.event.summit)}else{
-            if touched {state.summit.resolve(summit);}
-            Some(&mut state.summit)
-        };
-        if let Some(choice)=choice&&choice.waiting() {
-            let ctx=super::summit_ui::SummitContext {
-                relics:next.ending_relics.clone(),
-                in_finale:next.in_finale().then(||next.ending_route).flatten(),
-                dlc_allowed:erdtree_tower::dlc::enemies_allowed(),
-                party:in_party,
-            };
-            if let Some(pick)=super::run_screen::ask_summit(ctx) {choice.pick(pick);super::log(format!("SUMMIT picked={pick:?}"));}
+        let summit_block=world.main_player.as_ref().map(|p|i32::from(p.current_block_id)).unwrap_or(-1);
+        let mut summit_msg: Option<String> = None;
+        if let Some(link)={
+            let s=&mut *state;
+            if let Some(link)=s.party.as_mut() {
+                let talk=&mut s.summit_talk;
+                if summit && link.event.summit_voting && !link.rewards {
+                    if talk.is_dismissed() && touched {
+                        talk.reopen();
+                    }
+                    let ctx=super::summit_ui::SummitContext {
+                        relics:next.ending_relics.clone(),
+                        in_finale:next.in_finale().then(||next.ending_route).flatten(),
+                        dlc_allowed:erdtree_tower::dlc::enemies_allowed(),
+                        party:true,
+                        is_host:link.host(),
+                        my_vote:link.event.summit_vote,
+                        ballots:link.event.summit_ballots.clone(),
+                    };
+                    match talk.poll(world,summit_block,&ctx) {
+                        Ok(Some(super::summit_ui::NativeOutcome::Action(action)))=>match action {
+                            super::summit_ui::SummitAction::Vote(pick)=>{
+                                link.event.summit_vote=Some(pick);
+                                super::log(format!("SUMMIT_VOTE player={} pick={pick:?}",link.config.player));
+                            }
+                            super::summit_ui::SummitAction::ForceFinalize if link.host()=>{
+                                link.event.summit_force=true;
+                                super::log("SUMMIT_VOTE host force-finalized");
+                            }
+                            _=>{}
+                        },
+                        Ok(Some(super::summit_ui::NativeOutcome::Cancelled))=>{
+                            let _=super::native_talk::set_flag(45020971,false);
+                            summit_msg=Some("已收起登顶投票菜单，再次交互传送门可随时重新打开。".into());
+                        }
+                        Ok(None)=>{}
+                        Err(error)=>{
+                            talk.close();
+                            super::log(format!("SUMMIT_NATIVE error: {error}"));
+                            summit_msg=Some(format!("原生登顶对话打开失败：{error}"));
+                        }
+                    }
+                } else if link.rewards {
+                    talk.close();
+                }
+                Some(())
+            } else {
+                None
+            }
+        } {
+            let _ = link;
+        } else {
+            if touched {
+                state.summit.resolve(summit);
+                if state.summit_talk.is_dismissed() {
+                    state.summit_talk.reopen();
+                }
+            }
+            if state.summit.waiting() {
+                let ctx=super::summit_ui::SummitContext {
+                    relics:next.ending_relics.clone(),
+                    in_finale:next.in_finale().then(||next.ending_route).flatten(),
+                    dlc_allowed:erdtree_tower::dlc::enemies_allowed(),
+                    party:false,
+                    is_host:true,
+                    my_vote:None,
+                    ballots:Vec::new(),
+                };
+                match state.summit_talk.poll(world,summit_block,&ctx) {
+                    Ok(Some(super::summit_ui::NativeOutcome::Action(super::summit_ui::SummitAction::Vote(pick))))=>{
+                        state.summit.pick(pick);
+                        super::log(format!("SUMMIT picked={pick:?}"));
+                    }
+                    Ok(Some(super::summit_ui::NativeOutcome::Cancelled))=>{
+                        state.summit=Default::default();
+                        state.summit_talk.close();
+                        let _=super::native_talk::set_flag(45020971,false);
+                        summit_msg=Some("已暂不决定，再次交互传送门即可重新选择终局去向。".into());
+                    }
+                    Ok(Some(_))|Ok(None)=>{}
+                    Err(error)=>{
+                        state.summit=Default::default();
+                        state.summit_talk.close();
+                        let _=super::native_talk::set_flag(45020971,false);
+                        super::log(format!("SUMMIT_NATIVE error: {error}"));
+                        summit_msg=Some(format!("原生登顶对话打开失败：{error}"));
+                    }
+                }
+            }
         }
+        if let Some(msg)=summit_msg {report(&mut state,msg);}
         let portal_used=state.party.as_ref().map_or(if summit{state.summit.answer().is_some()}else{touched},|p|p.rewards);
         // 最后一幕的 Boss：普通模式没有三选一，传送门直接结束旅程；无尽模式第 3 幕起继续领奖进入下一幕
         let last=matches!(next.phase,Phase::Combat{id} if (next.act>=3&&!next.endless||next.act>=erdtree_tower::MAX_ENDLESS_ACT)&&next.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Boss));
-        if entered {report(&mut state,if summit{"已进入传送门，等待全部队友进入，再由房主选择终局去向。"}else if last{"已进入传送门，等待全部队友进入后一起结束旅程。"}else{"已进入传送门，等待全部队友进入后一起领取奖励。"});}
+        if entered {report(&mut state,if summit{"已进入传送门，等待全部队友进入后开启全队登顶投票。"}else if last{"已进入传送门，等待全部队友进入后一起结束旅程。"}else{"已进入传送门，等待全部队友进入后一起领取奖励。"});}
         match state.reward_portal.poll(super::wipeout::since(started), player_dead, portal_used) {
             ResultState::Waiting => {
                 state.reward_wait = Some((started, next));
                 return;
             }
             ResultState::PlayerDied => {
+                state.summit_talk.close();
                 state.skip_portal=false;
                 let _ = super::native_talk::set_flag(45020970, false);
                 let _ = super::native_talk::set_flag(45020971, false);
@@ -3787,10 +3890,11 @@ fn tick_locked() {
                     .and_then(|_|super::native_talk::set_flag(45020970,true))
                     .and_then(|_|super::native_talk::set_flag(45020972,true));
                 state.reward_wait = Some((started, next));
-                report(&mut state, portal.err().unwrap_or_else(|| if summit {"登顶！传送门已激活，交互后选择结算或继续深入。"}else if last {"传送门已激活，交互后结束旅程。"}else{"传送门已激活，交互后领取奖励。"}.into()));
+                report(&mut state, portal.err().unwrap_or_else(|| if summit {"登顶！传送门已激活，交互后选择终局去向（联机全队投票）。"}else if last {"传送门已激活，交互后结束旅程。"}else{"传送门已激活，交互后领取奖励。"}.into()));
                 return;
             }
             ResultState::Ready => {
+                state.summit_talk.close();
                 settle_portal_ashes(&mut state,world);
                 state.skip_portal=false;
                 if let Some(link)=state.party.as_mut(){if let Err(error)=link.open_rewards(){link.stop(error.clone());report(&mut state,error);return;}}
@@ -3806,7 +3910,8 @@ fn tick_locked() {
                 next.spirit_peak=Some(spirit_peak(&next,super::spirit_tune::inventory_peak(player_data)));
                 let summit_pick=if summit {
                     if let Some(link)=state.party.as_ref() {
-                        if let Some(e)=link.event.ending {erdtree_tower::summit::Pick::Ending(e)}
+                        if let Some(r)=link.event.ending_target {erdtree_tower::summit::Pick::Relic(r)}
+                        else if let Some(e)=link.event.ending {erdtree_tower::summit::Pick::Ending(e)}
                         else if link.event.descend {erdtree_tower::summit::Pick::Descend}
                         else {erdtree_tower::summit::Pick::Settle}
                     } else {
@@ -3816,10 +3921,12 @@ fn tick_locked() {
                     erdtree_tower::summit::Pick::Settle
                 };
                 let is_party=state.party.is_some();
+                let before_relics=next.ending_relics.clone();
                 let result = next
                     .observe_hp(normalized_hp(hp, max_hp))
                     .and_then(|_| match summit_pick {
                         erdtree_tower::summit::Pick::Descend => next.descend(),
+                        erdtree_tower::summit::Pick::Relic(r) => if is_party {next.enter_ending_relic_synced(r)}else{next.enter_ending_relic(r)},
                         erdtree_tower::summit::Pick::Ending(e) => if is_party {next.enter_ending_synced(e)}else{next.enter_ending(e)},
                         erdtree_tower::summit::Pick::Settle => Ok(()),
                     })
@@ -3828,6 +3935,15 @@ fn tick_locked() {
                     state.view.busy = false;
                     report(&mut state, error);
                     return;
+                }
+                let newly_unlocked:Vec<_>=next.ending_relics.iter().copied().filter(|r|!before_relics.contains(r)).collect();
+                if !newly_unlocked.is_empty() {
+                    let labels:Vec<_>=newly_unlocked.iter().map(|r|{
+                        if r.debuff_short().is_empty() {format!("「{}」→ {}",r.name(),r.boss_label())}
+                        else {format!("「{}」（{}）→ {}",r.name(),r.debuff_short(),r.boss_label())}
+                    }).collect();
+                    super::log(format!("COMBAT_RELIC_UNLOCKED {newly_unlocked:?}"));
+                    report(&mut state,format!("解锁结局信物：{}",labels.join("、")));
                 }
             }
         }
@@ -3845,10 +3961,12 @@ fn tick_locked() {
         return;
     }
 
-    // 徘徊赐福实物道具：背包里的数量对齐旅程剩余次数（单人进行中才有，结束或联机时收回）
+    // 徘徊赐福与 10 枚真实结局信物道具：背包与当前旅程状态自动对齐（大赐福/结束时自动收回）
     if !loading && !player_dead {
         let runtime=&mut *state;
+        let in_active_run=!runtime.hub.as_ref().is_some_and(|h|h.active);
         runtime.retry_item.tick(player_data,runtime.view.run.as_ref(),runtime.party.is_none());
+        runtime.ending_relic_sync.tick(player_data,runtime.view.run.as_ref(),in_active_run);
     }
     if !loading
         && !player_dead
@@ -3996,9 +4114,15 @@ fn tick_locked() {
         if (bound||pending.next_run.embers.contains(&erdtree_tower::embers::Ember::SpiritTwin))&&block==pending.block&&!pending.next_run.law.lone_wolf() {if let Err(error)=pending.spirits.poll(world,block,!player_dead) {super::log(format!("Spirit activation failed: {error}"));}}
         let runtime=&mut *state;
         let mut rise=None;
+        if bound && runtime.party.as_ref().is_none_or(|p|p.fighting)
+            && let Some(pending)=runtime.pending.as_mut()
+        {
+            pending.bound_at.get_or_insert_with(Instant::now);
+        }
         if let Some(pending)=runtime.pending.as_ref().filter(|_|bound)&&let Phase::Combat{id}=pending.next_run.phase {
             let run=&pending.next_run;
-            runtime.boss_fight.begin((run.seed,run.act,id),erdtree_tower::boss_affixes::roll(run,id),run.law.empowered_affixes());
+            let corrupted=super::ending_relics::is_corrupted_elite(run,id);
+            runtime.boss_fight.begin((run.seed,run.act,id),erdtree_tower::boss_affixes::roll(run,id),run.law.empowered_affixes()||corrupted);
             let handles:Vec<_>=pending.foes.iter().filter_map(|f|f.fight.handle()).collect();
             let authority=runtime.party.as_ref().is_none_or(|p|p.host());
             let flasks=runtime.flasks.as_ref().map(|f|f.total());
@@ -4006,7 +4130,7 @@ fn tick_locked() {
             let hits=runtime.party.as_ref().filter(|p|p.host()).map(|p|p.gate.leech_hits(p.config.player)).unwrap_or_default();
             runtime.boss_fight.tick(world,&handles,authority,runtime.party.is_some(),flasks,team.as_deref(),&hits);
             let party_players=runtime.party.as_ref().map_or(0,|p|p.gate.members().len());
-            runtime.growth.tick(world,(run.seed,run.act,id),erdtree_tower::scaling::growth_step(run,id),&handles,party_players);
+            runtime.growth.tick(world,(run.seed,run.act,id),erdtree_tower::scaling::growth_step(run,id),&handles,party_players,corrupted);
             super::scaling::trace_boss_hp(world,run,id,if runtime.party.is_some() {"host"} else {"solo"},&handles);
             runtime.view.boss_affixes=runtime.boss_fight.title();runtime.view.boss_alert=runtime.boss_fight.alert();runtime.view.boss_affix_list=runtime.boss_fight.affixes().to_vec();
             // Boss 房的 Boss 卡在 1 点生命太久：视为转阶段锁血，直接放行
@@ -4040,7 +4164,12 @@ fn tick_locked() {
             }
         }
         if bound {host_embers(&mut state,world);}
-        if bound&&let Some(pending)=state.pending.as_ref() {super::wipeout::observe(world,&pending.foes.iter().filter_map(|f|f.fight.handle()).collect::<Vec<_>>());}
+        if bound&&let Some(pending)=state.pending.as_ref()
+            && !pending.next_run.training
+            && matches!(pending.next_run.phase, Phase::Combat { id } if pending.next_run.nodes.get(id).is_some_and(|n| n.kind == erdtree_tower::NodeKind::Boss))
+        {
+            super::wipeout::observe(world,&pending.foes.iter().filter_map(|f|f.fight.handle()).collect::<Vec<_>>());
+        }
         if bound {
             let runtime=&mut *state;
             if let Some(pending)=runtime.pending.as_mut() {
@@ -4067,8 +4196,15 @@ fn tick_locked() {
         state.view.enemy_hp = enemy_hp;
         return;
     }
-    // 击杀结算演出：单人、房主与训练场都从这里开始（跳过的战斗不算）
-    if outcome==Outcome::Victory&&!skipped&&let Some(pending)=state.pending.as_ref() {super::wipeout::victory(pending.foes.iter().filter_map(|f|f.fight.handle()).collect());}
+    // 击杀结算演出：仅击败幕 Boss（含终幕 Boss）时触发（跳过战斗、训练场与普通/精英房不触发）
+    if outcome==Outcome::Victory
+        && !skipped
+        && let Some(pending)=state.pending.as_ref()
+        && !pending.next_run.training
+        && matches!(pending.next_run.phase, Phase::Combat { id } if pending.next_run.nodes.get(id).is_some_and(|n| n.kind == erdtree_tower::NodeKind::Boss))
+    {
+        super::wipeout::victory(pending.foes.iter().filter_map(|f|f.fight.handle()).collect());
+    }
     if practice::active(&state) {practice::over(&mut state,world,outcome);return;}
     if outcome!=Outcome::Victory {state.skip_fight=None;}
     if outcome==Outcome::Victory {
@@ -4096,6 +4232,7 @@ fn tick_locked() {
     if outcome==Outcome::Victory {host_embers(&mut state,world);}
     state.boss_fight=Default::default();state.view.boss_affixes=None;
     state.law_fight=Default::default();state.view.law_clock=None;state.ember_fight=Default::default();state.bout.end(world);
+    let mut radahn_msg:Option<String>=None;
     {
         let runtime=&mut *state;
         runtime.boss_summons.clear(world);
@@ -4103,11 +4240,27 @@ fn tick_locked() {
         if outcome==Outcome::Victory {
             let specs:Vec<_>=pending.foes.iter().map(|f|f.spec).collect();
             runtime.fool.on_victory(world,&mut pending.next_run,&specs);
+            // 神之门印记：60 秒内击败「碎星」拉塔恩（c4730）
+            if !skipped && !pending.next_run.training && !pending.next_run.endless && !pending.next_run.in_finale()
+                && specs.iter().any(|s|s.model==4730)
+                && let Some(started)=pending.bound_at
+            {
+                let secs=started.elapsed().as_secs_f32();
+                if secs<=erdtree_tower::ending::RADAHN_SPEEDKILL_SECS {
+                    if pending.next_run.grant_ending_relic(erdtree_tower::ending::EndingRelic::GateSeal) {
+                        super::log(format!("RADAHN_SPEEDKILL elapsed={secs:.2}s -> granted GateSeal"));
+                        radahn_msg=Some(format!("60 秒内速杀「碎星」拉塔恩（{secs:.1}s）！获得结局信物「神之门印记」→ 约定之王拉塔恩！"));
+                    }
+                } else {
+                    super::log(format!("RADAHN_SPEEDKILL missed elapsed={secs:.2}s (>60s)"));
+                }
+            }
         } else {
             runtime.fool.clear(world);
         }
         pending.completed = true;
     }
+    if let Some(msg)=radahn_msg {report(&mut state,msg);}
     let pending = state.pending.as_mut().unwrap();
     let fought=if let Phase::Combat{id}=pending.next_run.phase {Some(id)} else {None};
     let names:Vec<&'static str>=pending.foes.iter().map(|f|f.spec.name).collect();
@@ -4129,7 +4282,7 @@ fn tick_locked() {
             let _=super::native_talk::set_flag(45007990,false);
             if let Phase::Combat{id}=next.phase {
                 give_elite_tear(world,&next,id);
-                let bonus=erdtree_tower::boss_affixes::bonus_runes(&next,id);
+                let bonus=super::ending_relics::scale_bonus_runes(&next,erdtree_tower::boss_affixes::bonus_runes(&next,id));
                 if let Some(player)=world.main_player.as_mut().filter(|_|bonus>0) {
                     let data=unsafe {player.player_game_data.as_mut()};
                     data.rune_count=data.rune_count.saturating_add(bonus).min(999_999_999);
@@ -4145,7 +4298,7 @@ fn tick_locked() {
             if let Some(plan)=keep_summoned_ash(world,&next) {state.ash_refunds=plan;state.ash_guard=Some(Instant::now());}
             world.summon_buddy_manager.disappear_requested=true;
             state.reward_wait = Some((Instant::now(), next));
-            state.reward_portal=Default::default();state.summit=Default::default();
+            state.reward_portal=Default::default();state.summit=Default::default();state.summit_talk.close();
             if state.skip_fight.take().is_some() {state.skip_portal=true;super::log("SKIP fight judged as victory");}
             state.view.busy = true;
             report(&mut state, format!("敌人已击败，传送门即将出现。{healed}"));
@@ -4298,7 +4451,7 @@ fn begin_boss_test(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan,t
     if let Some(fight)=state.pending.take(){retire_group(&fight,world);}
     if let Some(scene)=state.party_scene.take(){scene.retire(world);}
     state.view.run=Some(next);state.view.room=None;state.view.shared_event=false;
-    state.spawn_used=false;state.command=None;state.reward_portal=Default::default();state.summit=Default::default();
+    state.spawn_used=false;state.command=None;state.reward_portal=Default::default();state.summit=Default::default();state.summit_talk.close();
     super::debug_menu::clear_roster();
     if let Some(player)=world.main_player.as_mut(){
         let vitals=&mut player.chr_ins.modules.data;vitals.hp=vitals.max_hp;vitals.fp=vitals.max_fp;
@@ -4332,7 +4485,7 @@ fn begin_event_test(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan,
     if let Some(fight)=state.pending.take(){retire_group(&fight,world);}
     if let Some(scene)=state.party_scene.take(){scene.retire(world);}
     state.view.run=Some(next);state.view.room=None;state.view.shared_event=false;
-    state.spawn_used=false;state.command=None;state.reward_portal=Default::default();state.summit=Default::default();state.event_start=None;state.survival_engaged=None;
+    state.spawn_used=false;state.command=None;state.reward_portal=Default::default();state.summit=Default::default();state.summit_talk.close();state.event_start=None;state.survival_engaged=None;
     super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);clear_arena_bet(state,None);
     super::debug_menu::clear_roster();
     request_travel(state,world,game,node)?;
@@ -4516,7 +4669,7 @@ fn event_spirit_affixes_cover_guards_and_survival_without_double_ticking_combat(
     run.phase=Phase::Node{id:0};
     run.regional_event.guards=true;
     let mut pending=Pending{entity_base:None,networked:false,all_at_once:false,spirits:Default::default(),
-        foes:vec![],next_run:run.clone(),block:123,completed:false,stall:None,godskin_pace:Default::default()};
+        foes:vec![],next_run:run.clone(),block:123,completed:false,stall:None,godskin_pace:Default::default(),bound_at:None};
     assert!(event_spirit_affixes(&run,&pending,123));
     pending.all_at_once=true;
     assert!(event_spirit_affixes(&run,&pending,123));
@@ -4637,10 +4790,10 @@ fn member_combat(state:&mut Runtime,world:&mut WorldChrMan) {
         world.chr_sets.iter().flatten().flat_map(|set|set.characters())
             .find(|chr|chr.event_entity_id==entity&&chr.npc_id==spec.model&&chr.npc_param_id==spec.npc&&enemy_loaded(unsafe {chr.chr_set_entry.as_ref()}.chr_load_status))
             .map(|chr|chr.field_ins_handle)).collect()).unwrap_or_default();
-    // 层数成长与无缝联机 Boss 多人缩放：房主与成员在本机挂同一个效果，最大生命才一致（见 scaling::Growth）
+    // 层数成长、黑夜侵蚀强化与无缝联机 Boss 多人缩放：房主与成员在本机挂同一个效果，最大生命才一致（见 scaling::Growth）
     let step=erdtree_tower::scaling::growth_step(run,id);
     let party_players=state.party.as_ref().map_or(0,|p|p.gate.members().len());
-    state.growth.tick(world,key,step,&handles,party_players);
+    state.growth.tick(world,key,step,&handles,party_players,super::ending_relics::is_corrupted_elite(run,id));
     super::scaling::trace_boss_hp(world,run,id,"guest",&handles);
     // 诊断与兜底：本机副本生命已到 0 却没有死亡（与房主不同步、卡在原地继续攻击），每只敌人记一次；
     // 非 Boss 副本持续 2.5 秒仍停在 0 血无死亡标记时直接本地隐藏，避免僵尸怪持续攻击客机（Boss 留给胜利清理，不打断二阶段）。
@@ -4956,11 +5109,20 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
         if let Some(idx)=super::possess::form_index_by_id(&form_id) {
             let active_slots=super::possess::active_loadout_slots();
             let form=super::possess::forms()[idx].name;
+            let kt = super::options::short_label(erdtree_tower::options::Hotkey::PossessToggle);
+            let kp = super::options::short_label(erdtree_tower::options::Hotkey::PossessPrev);
+            let kn = super::options::short_label(erdtree_tower::options::Hotkey::PossessNext);
             if active_slots.contains(&idx) {
                 super::possess::select_form_silent(idx);
-                super::possess::set_toast(format!("✦ 解锁并装备变身形态「{form}」！按 N 变身，[ / ] 切换"));
+                super::possess::set_toast_for(
+                    format!("✦ 已装备「{form}」！按 {kt}（手柄 LB+L3）变身，{kp} / {kn}（LB+←→）切怪，铁匠可强化"),
+                    Duration::from_secs(6),
+                );
             } else {
-                super::possess::set_toast(format!("✦ 解锁变身形态「{form}」！可在梅琳娜「记忆变身形态」中编入 4 槽"));
+                super::possess::set_toast_for(
+                    format!("✦ 已解锁「{form}」！在梅琳娜「记忆变身形态」编入 4 槽后按 {kt} 变身"),
+                    Duration::from_secs(6),
+                );
             }
             super::log(format!("POSSESS_REWARD claimed id={form_id} ({form})"));
         }
@@ -5037,6 +5199,20 @@ fn tick_merchant(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::room
     let Some(run)=state.view.run.as_ref() else{return Ok(false);};
     let host=state.party.as_ref().is_none_or(|p|p.host());
     let newly_down=!room.merchant_down&&!run.bells.down(run.act,room.node)&&room.merchant_dead(world);
+    if newly_down {
+        let mut next=run.clone();
+        let unlocked_scale=next.record_merchant_kill(next.act,room.node);
+        let kills=next.merchant_kills;
+        if let Err(err)=record_checked(&next) {super::log(format!("MERCHANT_KILL save failed: {err}"));}
+        state.view.run=Some(next);
+        if unlocked_scale.is_some() {
+            super::log(format!("MERCHANT_KILL_GOAL reached kills={kills} -> FalseGoldScale"));
+            report(state,"已击杀 6 名商人！全队获得结局信物「伪金天秤」（诅咒：卢恩获取 -50%）→ 平衡野兽·利布拉");
+        } else {
+            super::log(format!("MERCHANT_KILL counted kills={kills}/{}",erdtree_tower::ending::MERCHANT_KILL_GOAL));
+        }
+    }
+    let run=state.view.run.as_ref().unwrap();
     if newly_down&&!erdtree_tower::merchant::hunter_appears(run.seed,run.act,room.node) {
         room.merchant_down=true;room.suspend_dialogues()?;
         room.view.message="商人已倒下，本次未出现铃珠猎人，可通过传送门继续。".into();
@@ -5583,19 +5759,9 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                     is_guest:state.party.as_ref().is_some_and(|p|!p.host()),
                 });
             }
-            Draw::MiquellaEcho if run.regional_event.opened==0 => {
-                ui::open_ending_echo(ui::EndingEchoState {
-                    key,
-                    ending:erdtree_tower::ending::Ending::PromisedConsort,
-                    has_relic:run.ending_relics.contains(&erdtree_tower::ending::EndingRelic::GateSeal),
-                });
-            }
-            Draw::NightRift if run.regional_event.opened==0 => {
-                ui::open_ending_echo(ui::EndingEchoState {
-                    key,
-                    ending:erdtree_tower::ending::Ending::Nightlord,
-                    has_relic:run.ending_relics.contains(&erdtree_tower::ending::EndingRelic::NightCrown),
-                });
+            Draw::NightRift|Draw::MiquellaEcho if run.regional_event.opened==0 => {
+                let offers=erdtree_tower::ending::rift_offers(run.seed,run.act,room.node,&run.ending_relics);
+                ui::open_ending_echo(ui::EndingEchoState { key, offers });
             }
             _=>{}
         }
@@ -5867,18 +6033,13 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                     return Ok(true);
                 }
                 ui::Request::EndingRelicTake{relic,..}=>{
-                    let player=world.main_player.as_mut().ok_or("角色尚未加载")?;
-                    let vitals=&mut player.chr_ins.modules.data;
-                    let drop_hp=(vitals.hp/5).max(0);
-                    vitals.hp=(vitals.hp-drop_hp).max(1);
-                    let data=unsafe {player.player_game_data.as_mut()};
-                    let _=super::smith::prepare(data);
                     next.grant_ending_relic(relic);
                     next.regional_event.opened=1;
                     record_checked(&next)?;
                     state.view.run=Some(next);
-                    room.view.message=format!("已接纳残响，获得结局信物「{}」与 1 枚强化石！请从传送门离开。",relic.name());
-                    super::log(format!("ENDING_ECHO_EVENT granted={relic:?}"));
+                    let curse=if relic.debuff_short().is_empty() {"无额外诅咒".to_owned()} else {format!("诅咒：{}",relic.debuff_short())};
+                    room.view.message=format!("已从黑夜裂隙取得结局信物「{}」（{curse}），登顶可挑战「{}」。请从传送门离开。",relic.name(),relic.boss_label());
+                    super::log(format!("NIGHT_RIFT_EVENT granted={relic:?}"));
                     return Ok(true);
                 }
                 ui::Request::EndingEchoSkip{heal,..}=>{
@@ -5887,15 +6048,16 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                         let vitals=&mut player.chr_ins.modules.data;
                         vitals.hp=vitals.max_hp;
                     }
+                    let reward=super::ending_relics::scale_bonus_runes(&next,2500);
                     let data=unsafe {player.player_game_data.as_mut()};
-                    data.rune_count=data.rune_count.saturating_add(2500).min(999_999_999);
+                    data.rune_count=data.rune_count.saturating_add(reward).min(999_999_999);
                     next.gold=data.rune_count;
                     state.view.runes=data.rune_count;
                     next.regional_event.opened=1;
                     record_checked(&next)?;
                     state.view.run=Some(next);
-                    room.view.message=if heal {"已汲取圣树余辉：生命回满，获得 2500 卢恩。请从传送门离开。".into()}else{"已封堵黑夜星隙：获得 2500 卢恩。请从传送门离开。".into()};
-                    super::log(format!("ENDING_ECHO_EVENT skipped heal={heal}"));
+                    room.view.message=format!("已封堵黑夜裂隙：获得 {reward} 卢恩。请从传送门离开。");
+                    super::log(format!("NIGHT_RIFT_EVENT skipped runes={reward}"));
                     return Ok(true);
                 }
             }
@@ -5956,7 +6118,7 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
             state.pending=Some(Pending {
                 entity_base:None,networked:false,all_at_once:true,
                 spirits:Default::default(),foes:pair.into_iter().map(|spec|Foe::new(spec,false)).collect(),
-                next_run:run.clone(),block:room.block,completed:false,stall:None,godskin_pace:Default::default(),
+                next_run:run.clone(),block:room.block,completed:false,stall:None,godskin_pace:Default::default(),bound_at:None,
             });
         }
         // 观战模式：开启玩家无敌且单人下置为中立阵营，避免两只斗士分心打玩家
@@ -6168,7 +6330,7 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
             state.pending=Some(Pending {
                 entity_base:None,networked:false,all_at_once:true,
                 spirits:Default::default(),foes:roster.into_iter().map(|spec|Foe::new(spec,false)).collect(),
-                next_run:run.clone(),block:room.block,completed:false,stall:None,godskin_pace:Default::default(),
+                next_run:run.clone(),block:room.block,completed:false,stall:None,godskin_pace:Default::default(),bound_at:None,
             });
             state.survival_engaged=None;
         }
@@ -6241,8 +6403,7 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                     format!("斗兽场开盘：红方「{}」 vs 蓝方「{}」！与庄家交谈押注观战（胜者 2 倍返还），或亲自下场双杀夺宝。",pair[0].name,pair[1].name)
                 }
             }
-            Draw::MiquellaEcho=>"神之门的残响：与引导者交谈，接纳金光获取米塔恩结局信物「神之门印记」（附强化石），或汲取圣树余辉回满生命并获得 2500 卢恩。".into(),
-            Draw::NightRift=>"黑夜裂隙的呼唤：与引导者交谈，触碰漆黑裂隙获取黑夜王结局信物「黑夜王冠」（附强化石），或封堵星隙获得 2500 卢恩。".into(),
+            Draw::NightRift|Draw::MiquellaEcho=>"黑夜裂隙：与引导者交谈，承担信物诅咒拾取 1 枚夜王信物（残响音叉 / 霜雾龙鳞 / 雷颌残牙 / 三生虫珀 / 三首猎链），或封堵裂隙领取 2500 卢恩。".into(),
             _=>String::new(),
         };
     }
@@ -6501,7 +6662,7 @@ fn tick_regional_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super
             state.pending=Some(Pending {
                 entity_base:None,networked:false,all_at_once:false,
                 spirits:Default::default(),foes:roster.into_iter().map(|spec|Foe::new(spec,false)).collect(),
-                next_run:run.clone(),block:room.block,completed:false,stall:None,godskin_pace:Default::default(),
+                next_run:run.clone(),block:room.block,completed:false,stall:None,godskin_pace:Default::default(),bound_at:None,
             });
         }
         let pending=state.pending.as_mut().unwrap();
@@ -6767,7 +6928,7 @@ fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirit
         entity_base:None,networked:state.party.is_some(),all_at_once:false,
         spirits,
         foes: roster.into_iter().map(|spec| Foe::new(spec, solo_boss_phases)).collect(),
-        next_run, block: i32::from(player.current_block_id), completed: false, stall: None,godskin_pace:Default::default(),
+        next_run, block: i32::from(player.current_block_id), completed: false, stall: None,godskin_pace:Default::default(),bound_at:None,
     });
     state.spawn_used = true;
     state.view.travelling = true;
@@ -7345,10 +7506,13 @@ fn tick_chariot(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Result
         if let Some(v)=state.view.room.as_mut(){v.loading=false;v.message=match clock {ChariotClock::Warmup(_)=>format!("战车将在 {remaining} 秒后出现"),ChariotClock::Loading(_)=>"正在加载战车……".into(),ChariotClock::Surviving(_)=>format!("泥头车生存：剩余 {remaining} 秒")};}
         let complete=if let Some(link)=state.party.as_mut(){link.event.storm_finish=finished;link.event.storm_decision==Some(Decision::Complete)}else{finished};
         if !complete{return Ok(());}
-        let mut next=state.view.run.clone().ok_or("旅程未加载")?;next.stormveil_decide(Decision::Complete)?;record_checked(&next)?;
+        let mut next=state.view.run.clone().ok_or("旅程未加载")?;next.stormveil_decide(Decision::Complete)?;
+        let unlocked_spear=next.record_trial_clear();
+        record_checked(&next)?;
         // 召唤师「群灵」：撑满时间时召唤物还活着，补回这次用掉的骨灰
         if let Some(plan)=keep_summoned_ash(world,&next) {state.ash_refunds=plan;state.ash_guard=Some(Instant::now());}
         state.view.run=Some(next);
+        if unlocked_spear.is_some() {report(state,"已通关 2 次问号房试炼！获得结局信物「暗漂圣矛片」→ 暗漂骑士·弗尔戈");}
         super::log("Chariot survival complete; personal legendary chest unlocked");
     }
     set_flag(45007881,false)?;
@@ -7456,7 +7620,9 @@ fn tick_stormveil(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->
     let mut next=state.view.run.clone().ok_or("旅程未加载")?;
     if next.regional_event.stormveil!=Some(Progress::Running){return Err("跑城进度不匹配".into());}
     super::elite::validate()?;
-    next.stormveil_decide(Decision::Complete)?;next.leave_regional_event()?;
+    next.stormveil_decide(Decision::Complete)?;
+    let unlocked_spear=next.record_trial_clear();
+    next.leave_regional_event()?;
     record_checked(&next)?;
     // 召唤师「群灵」：抵达葛瑞克门前时召唤物还活着，补回这次用掉的骨灰
     if let Some(plan)=keep_summoned_ash(world,&next) {state.ash_refunds=plan;state.ash_guard=Some(Instant::now());}
@@ -7464,7 +7630,7 @@ fn tick_stormveil(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->
     state.view.run=Some(next);
     super::native_talk::set_flag(route.flag,false)?;
     state.stormveil=None;state.view.room=None;state.view.busy=false;
-    report(state,"挑战完成，请确认本次获得的护符赐福。");Ok(())
+    report(state,if unlocked_spear.is_some() {"挑战完成！已通关 2 次问号房试炼，获得结局信物「暗漂圣矛片」→ 暗漂骑士·弗尔戈。"} else {"挑战完成，请确认本次获得的护符赐福。"});Ok(())
 }
 
 /// 骨灰返还发出后最多等这么久确认（正常 0.5 秒内就到）
@@ -7538,8 +7704,11 @@ fn tick_descent(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)->Result
     if let Some(receipt)=state.view.run.as_ref().unwrap().regional_event.receipt.clone() {
         if loot::count(data,receipt.item)<receipt.reward_target {super::items::give_reward(data,receipt.item)?;}
         if loot::count(data,receipt.item)<receipt.reward_target{return Err("奖励尚未进入背包，请清理容量".into());}
-        let mut next=state.view.run.as_ref().unwrap().clone();next.complete_descent()?;record_checked(&next)?;state.view.run=Some(next);
+        let mut next=state.view.run.as_ref().unwrap().clone();next.complete_descent()?;
+        let unlocked_spear=next.record_trial_clear();
+        record_checked(&next)?;state.view.run=Some(next);
         set_flag(35007991,false)?;
+        if unlocked_spear.is_some() {report(state,"已通关 2 次问号房试炼！获得结局信物「暗漂圣矛片」→ 暗漂骑士·弗尔戈");}
     }
     let complete=state.view.run.as_ref().unwrap().regional_event.opened!=0;
     set_flag(35007992,complete)?;
@@ -7761,7 +7930,7 @@ fn request_travel_with(
             }
             Err(error)=>{reuse=false;super::log(format!("TRAVEL_REUSE placement unavailable; reloading: {error}"));}
         }
-        state.reward_portal=Default::default();state.summit=Default::default();
+        state.reward_portal=Default::default();state.summit=Default::default();state.summit_talk.close();
     }
     state.pending = None;
     state.view.enemy_hp = None;

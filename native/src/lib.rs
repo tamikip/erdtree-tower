@@ -31,6 +31,7 @@ mod spawn_grace;
 mod glintblade;
 mod capture;
 mod summit_ui;
+mod ending_relics;
 mod training;
 mod training_ui;
 mod suspension;
@@ -583,11 +584,15 @@ impl ImguiRenderLoop for TowerPreview {
     fn before_wnd_proc(
         &self,
         hwnd: hudhook::windows::Win32::Foundation::HWND,
-        _: u32,
+        msg: u32,
         _: hudhook::windows::Win32::Foundation::WPARAM,
         _: hudhook::windows::Win32::Foundation::LPARAM,
     ) -> hudhook::BeforeWndProc {
         input::WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
+        // WM_DESTROY / WM_CLOSE / WM_QUIT / WM_NCDESTROY：游戏退出时立刻切断标题 BGM
+        if matches!(msg, 0x0002 | 0x0010 | 0x0012 | 0x0082) {
+            title_bgm::shutdown_now();
+        }
         hudhook::BeforeWndProc::Continue
     }
 
@@ -893,25 +898,57 @@ fn renderer_failed() {
     });
 }
 
+fn init_assets(module_address: usize) {
+    let log_dir = LOG_PATH.parent().map(std::path::Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+    let dll_dir = diagnostics::module_path(module_address)
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let log_assets = log_dir.join("scene-assets");
+    let scene_assets = if log_assets.is_dir() {
+        std::fs::canonicalize(&log_assets).unwrap_or(log_assets)
+    } else if let Some(ref d) = dll_dir && d.join("scene-assets").is_dir() {
+        let p = d.join("scene-assets");
+        std::fs::canonicalize(&p).unwrap_or(p)
+    } else {
+        log_assets
+    };
+    let pack_root = scene_assets
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .or(dll_dir)
+        .unwrap_or(log_dir);
+    erdtree_tower::assets::init(scene_assets, pack_root);
+}
+
 #[unsafe(no_mangle)]
 /// # Safety
 /// Called by the Windows loader; the module remains loaded while tasks are registered.
 pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_void) -> i32 {
+    if reason == 0 {
+        title_bgm::request_stop();
+        return 1;
+    }
     if reason != 1 {
         return 1;
     }
     let address = module.0 as usize;
     std::thread::spawn(move || {
+        // 必须在任何数据表 LazyLock 初始化之前登记当前包的 scene-assets 与包根目录（单 DLL 通用架构）
+        init_assets(address);
         // 游戏可能一启动就切 HDR，要赶在别的初始化之前盯住
         let hdr=hudhook::hooks::hdr::watch();
         diagnostics::startup(address);
+        if let (Some(assets), Some(root)) = (erdtree_tower::assets::scene_assets_dir(), erdtree_tower::assets::pack_root_dir()) {
+            let imported = erdtree_tower::rewards::IMPORTED.len();
+            let encounters = erdtree_tower::assets::optional_scene_text("expansion-encounters.tsv").lines().filter(|l| !l.trim().is_empty()).count();
+            log(format!("ASSETS_ROOT scene_assets=\"{}\" pack_root=\"{}\" imported={} expansion_encounters={}", assets.display(), root.display(), imported, encounters));
+        }
         log(format!("HDR_WATCH {hdr}"));
         std::thread::spawn(render_diagnostics::adapters);
         crash_trace::install(address,LOG_PATH.parent().map(std::path::Path::to_path_buf).unwrap_or_else(std::env::temp_dir));
         crash_guard::install();
         options::init(diagnostics::module_path(address));
         diagnostics::watchdog();
-        fool::register();
+        // 愚者现已升级为正式职业 Class::Fool（含独立传承与铭刻树），不再作为自定义插件重复注册
         // 加载器在游戏启动阶段加载插件；稍等片刻再扫描并初始化导出 erdtree_tower_plugin_init 的插件 DLL
         std::thread::spawn(||{std::thread::sleep(std::time::Duration::from_secs(20));plugins::loaded();plugin_host::init_loaded_plugins();});
         if std::env::var("ERDTREE_TOWER_PREVIEW").as_deref() != Ok("1") {
@@ -1057,11 +1094,11 @@ mod tests {
         assert_eq!(class_from_archetype(0), Some(Class::Vagabond));
         assert_eq!(class_from_archetype(4), Some(Class::Astrologer));
         assert_eq!(class_from_archetype(5), Some(Class::Prophet));
-        for (archetype,class) in [(2,Class::Hero),(6,Class::Confessor),(3,Class::DeadEye)] {
+        for (archetype,class) in [(2,Class::Hero),(6,Class::Confessor),(3,Class::DeadEye),(8,Class::Fool)] {
             assert_eq!(class_from_archetype(archetype),Some(class));
         }
-        // 职业重做前的剑士、囚犯、一贫如洗已移除（盗贼出身 3 被死瞳沿用）
-        for archetype in [1,8,9,10, 255] {
+        // 职业重做前的剑士、一贫如洗已移除（盗贼出身 3 被死瞳沿用，囚犯出身 8 被愚者沿用）
+        for archetype in [1,9,10, 255] {
             assert_eq!(class_from_archetype(archetype), None);
         }
     }

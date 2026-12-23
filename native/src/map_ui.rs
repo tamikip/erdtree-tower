@@ -239,6 +239,7 @@ pub fn class_name(class: Class) -> &'static str {
         Class::Prophet => "祷誓者",
         Class::Confessor => "召唤师",
         Class::DeadEye => "死瞳",
+        Class::Fool => "愚者",
     }
 }
 
@@ -323,8 +324,8 @@ fn sidebar(ui:&Ui,run:&Run,view:&View,vitals:&str,origin:[f32;2],extent:[f32;2],
         drop(font);
     }
     let region_str=if let Some(ending)=run.ending_route.filter(|_|run.in_finale()) {
-        if ending==erdtree_tower::ending::Ending::Nightlord {
-            format!("终局整备 · 先锋夜王 → {}",ending.boss_name())
+        if let Some(target)=run.ending_target {
+            format!("终局整备 · 终战 {}",target.boss_label())
         } else {
             format!("终局整备 · 终战 {}",ending.boss_name())
         }
@@ -367,16 +368,38 @@ fn sidebar(ui:&Ui,run:&Run,view:&View,vitals:&str,origin:[f32;2],extent:[f32;2],
     }
     // 结局信物进度（1~3 幕普通旅程显示）
     if !run.endless && !run.in_finale() && run.act<=3 {
-        use erdtree_tower::ending::Ending;
-        let (ch,ct)=Ending::PromisedConsort.progress(&run.ending_relics);
-        let (nh,nt)=Ending::Nightlord.progress(&run.ending_relics);
-        let c_done=ch>=ct;let n_done=nh>=nt;
-        let c_txt=if c_done{"米塔恩 ✓".to_owned()}else{format!("米塔恩 {ch}/{ct}")};
-        let n_txt=if n_done{"夜王 ✓".to_owned()}else{format!("夜王 {nh}/{nt}")};
+        let count=run.ending_relics.len();
         text(20.0,y,"结局信物",MUTED,13.5,0.0);
-        let right_txt=format!("{c_txt}  ·  {n_txt}");
-        let right_col=if c_done&&n_done{[0.96,0.88,0.60,1.0]}else if n_done{[0.49,0.66,1.0,1.0]}else if c_done{[0.96,0.88,0.60,1.0]}else{WHITE};
+        let right_txt=if count==0 {
+            "0 / 10（按构筑查看）".to_owned()
+        } else {
+            format!("已持 {count} / 10 枚")
+        };
+        let right_col=if count==0 {MUTED}
+            else if run.ending_relics.contains(&erdtree_tower::ending::EndingRelic::GateSeal) {[0.96,0.88,0.60,1.0]}
+            else {[0.49,0.66,1.0,1.0]};
         text(inner-20.0,y,&right_txt,right_col,13.5,1.0);
+        if ui.is_mouse_hovering_rect(at(16.0,y-2.0),at(inner-16.0,y+22.0)) {
+            let mut tip=String::from("结局信物（1 枚信物对应 1 位终局 Boss，联机全队共享）");
+            if !run.ending_relics.is_empty() {
+                tip.push_str("\n\n当前持有：");
+                for r in &run.ending_relics {
+                    if r.debuff_short().is_empty() {
+                        tip.push_str(&format!("\n· {} → {}",r.name(),r.boss_label()));
+                    } else {
+                        tip.push_str(&format!("\n· {} → {}（{}）",r.name(),r.boss_label(),r.debuff_short()));
+                    }
+                }
+            }
+            tip.push_str(&format!(
+                "\n\n挑战进度：商人击杀 {}/{} · 精英通关 {}/{} · 试炼挑战 {}/{}",
+                run.merchant_kills,erdtree_tower::ending::MERCHANT_KILL_GOAL,
+                run.elite_clears,erdtree_tower::ending::ELITE_CLEAR_GOAL,
+                run.trial_clears,erdtree_tower::ending::TRIAL_CLEAR_GOAL
+            ));
+            ui.set_window_font_scale(scale);
+            ui.tooltip_text(crate::i18n::t(tip));
+        }
         y+=26.0;
     }
     crate::law_ui::ornament(&ui.get_window_draw_list(),at(inner*0.5,y),(inner*0.5-18.0)*scale,scale);
@@ -680,6 +703,12 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
         let is_vanguard = run.in_finale()
             && run.ending_route == Some(erdtree_tower::ending::Ending::Nightlord)
             && node.kind == NodeKind::Elite;
+        let is_corrupted = crate::ending_relics::is_corrupted_elite(run, id);
+        if is_corrupted && !visited {
+            let pulse = (ui.time() as f32 * 2.6).sin() * 0.5 + 0.5;
+            draw.add_circle(pos, radius * zoom + 5.0, ImColor32::from_rgba(128, 70, 224, (70.0 + pulse * 55.0) as u8)).filled(true).build();
+            draw.add_circle(pos, radius * zoom + 8.0 + pulse * 4.5, ImColor32::from_rgba(182, 128, 255, (195.0 - pulse * 75.0) as u8)).thickness(2.2).build();
+        }
         let boss_drawn = if node.kind == NodeKind::Boss || is_vanguard {
             let roster = crate::enemies::node_roster(run, id);
             let boss_name = crate::enemies::debug_group_name(&roster);
@@ -688,7 +717,7 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
             false
         };
         if !boss_drawn && !crate::map_art::icon_scaled(&draw,pos,node.kind,if enabled||visited{1.0}else{0.8}*fade,zoom){glyph(&draw, pos, node.kind, color);}
-        // 节点下方的小牌子：当前位置（深绿底）、最终试炼（深墨底）、先锋夜王（夜蓝底），不再把字直接压在纸和图标上
+        // 节点下方的小牌子：当前位置（深绿底）、最终试炼（深墨底）、黑夜侵蚀（暗紫底）
         let plate=|label:&str,dy:f32,fill:ImColor32| {
             let tw=ui.calc_text_size(crate::i18n::t(label))[0];let (w,h)=(tw+18.0,ui.text_line_height()+6.0);let y=pos[1]+dy;
             draw.add_rect([pos[0]-w*0.5,y],[pos[0]+w*0.5,y+h],fill).filled(true).rounding(h*0.5).build();
@@ -698,6 +727,7 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
         if run.visited.last()==Some(&id) {plate("当前位置",radius+8.0,ImColor32::from_rgba(44,84,56,235));}
         if node.kind==NodeKind::Boss {plate("最终试炼",radius+22.0,ImColor32::from_rgba(52,38,22,235));}
         else if is_vanguard {plate("先锋夜王",radius+22.0,ImColor32::from_rgba(26,38,66,235));}
+        else if is_corrupted && !visited && run.visited.last()!=Some(&id) {plate("黑夜侵蚀",radius+14.0,ImColor32::from_rgba(58,28,96,235));}
         if visited {
             draw.add_circle([pos[0] + 18.0, pos[1] + 17.0], 4.0, color)
                 .filled(true)
@@ -714,9 +744,11 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
         if hovered==Some(id) {
                 use crate::fancy_text::{self,Effect,Layer,Style};
                 let name=if node.kind==NodeKind::Boss {
-                    crate::enemies::node_roster(run,id).first().map_or("首领",|enemy|enemy.name).to_owned()
+                    crate::enemies::debug_group_name(&crate::enemies::node_roster(run,id))
                 } else if is_vanguard {
                     format!("先锋夜王 · {}",crate::enemies::node_roster(run,id).first().map_or("夜王",|enemy|enemy.name))
+                } else if is_corrupted {
+                    "黑夜侵蚀 · 强化精英（击败全队得《污秽骸印》）".to_owned()
                 } else {node.kind.label().to_owned()};
                 let affixes=erdtree_tower::boss_affixes::roll(run,id);
                 let size=ui.current_font_size();

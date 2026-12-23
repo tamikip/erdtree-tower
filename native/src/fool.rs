@@ -13,13 +13,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eldenring::cs::{ChrDebugSpawnRequest, FieldInsHandle, WorldChrMan};
+use eldenring::cs::{
+    ChrDebugSpawnRequest, FieldInsHandle, NpcThinkParam, SoloParamRepository, WorldChrMan,
+};
+use eldenring::rotation::Quaternion;
 use erdtree_tower::{
     Class, NodeKind, Run,
-    plugin_api::{ClassRules, CustomClassDef, MAX_CUSTOM_STATE_VALUE_BYTES},
+    plugin_api::MAX_CUSTOM_STATE_VALUE_BYTES,
 };
-use fromsoftware_shared::F32Vector4;
-use hudhook::imgui::{Condition, ImColor32, TextureId, Ui, WindowFlags};
+use fromsoftware_shared::{F32Vector4, FromStatic};
+use hudhook::imgui::{Condition, ImColor32, StyleVar, TextureId, Ui, WindowFlags};
 
 use crate::enemies::Enemy;
 
@@ -32,14 +35,32 @@ const SUMMON_COOLDOWN: Duration = Duration::from_secs(6);
 const VEIL_DURATION: Duration = Duration::from_secs(4);
 const SPAWN_BIND_TIMEOUT: Duration = Duration::from_secs(4);
 const TOAST_DURATION: Duration = Duration::from_secs(4);
-
-const FOOL_PORTRAIT_W: u32 = 220;
-const FOOL_PORTRAIT_H: u32 = 210;
-const FOOL_PORTRAIT: &[u8] = include_bytes!("fool_portrait.rgba");
+const HUD_SHOW_DURATION: Duration = Duration::from_secs(4);
+const HUD_FADE_SECS: f32 = 0.55;
 
 static ACTIVE_PHANTOM: Mutex<Option<FieldInsHandle>> = Mutex::new(None);
 static PHANTOM_ACTIVE: AtomicBool = AtomicBool::new(false);
+static VEIL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LAST_CYCLE_AT: Mutex<Option<Instant>> = Mutex::new(None);
 static TEXT_INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn veil_active() -> bool {
+    VEIL_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn recent_cycle(window: Duration) -> bool {
+    LAST_CYCLE_AT
+        .try_lock()
+        .ok()
+        .and_then(|g| *g)
+        .is_some_and(|t| t.elapsed() <= window)
+}
+
+fn mark_cycle_now() {
+    if let Ok(mut g) = LAST_CYCLE_AT.lock() {
+        *g = Some(Instant::now());
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct PhantomPower {
@@ -121,37 +142,12 @@ pub fn scale_phantom_damage(hit: &crate::damage::Hit, damage: i32) -> i32 {
 }
 
 pub fn is_fool(run: &Run) -> bool {
-    run.extensions.custom_class.as_deref() == Some(CLASS_ID)
+    run.class == Class::Fool || run.extensions.custom_class.as_deref() == Some(CLASS_ID)
 }
 
-/// 注册内置职业「愚者」及其油画立绘到职业列表（不计入外部联机插件指纹）。
-pub fn register() {
-    let def = CustomClassDef {
-        id: CLASS_ID.to_owned(),
-        name: "愚者".to_owned(),
-        role: "窃影 · 幻化替身".to_owned(),
-        passive_name: "窃影".to_owned(),
-        passive_desc: "击败任意敌人可收录其一次性影牌（上限 6 张，含拓展包怪物与首领）。战斗中按 V 切牌、按 B 消耗该影牌与专注唤出强度随角色属性与幕数自适应的全招式友方替身，同时自身进入 4 秒虚影潜行（减伤 30%）。".to_owned(),
-        base_class: Class::Confessor,
-        starting_items: Vec::new(),
-        starting_talisman: 6010, // 隐身面纱
-        rules: ClassRules {
-            flags: ClassRules::REPLACE_KIT | ClassRules::DISABLE_BASE_PASSIVE,
-            // 槽位顺序：[左手1, 右手1, 左手2, 右手2, 左手3, 右手3]
-            weapons: [33_000_000, 1_030_000, 31_330_000, 0, 0, 0],
-            ammo: [0; 4],
-            ammo_count: [0; 4],
-            // 黑刀全套
-            armor: [180_000, 180_100, 180_200, 180_300],
-            // 辉石魔砾 + 黑夜彗星
-            spells: [4000, 4620],
-        },
-    };
-    crate::plugin_host::register_builtin_class(
-        def,
-        Some((FOOL_PORTRAIT_W, FOOL_PORTRAIT_H, FOOL_PORTRAIT)),
-    );
-}
+/// 愚者已晋升为正式职业 `Class::Fool`，此函数仅保留空壳兼容旧调用点。
+#[allow(dead_code)]
+pub fn register() {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShadowCard {
@@ -387,6 +383,7 @@ struct HudSnapshot {
     deck: Vec<HudCard>,
     selected: usize,
     last_cycle_at: Option<Instant>,
+    hud_visible_until: Option<Instant>,
     phantom_name: Option<String>,
     phantom_left_secs: f32,
     cooldown_left_secs: f32,
@@ -434,10 +431,117 @@ fn card_icon_id(model: i32) -> Option<u32> {
         .and_then(|def| crate::reward_ui::possess_form_icon(def.id))
 }
 
+struct SavedThink {
+    id: u32,
+    team_attack_effectivity: u8,
+    do_admirer: u8,
+    eye_dist: u16,
+    eye_ang_x: u8,
+    eye_ang_y: u8,
+    disable_dark: u8,
+    disable_local_steering: u8,
+}
+
+fn boost_phantom_think(think_id: i32, saved: &mut Option<SavedThink>) {
+    let Ok(id) = u32::try_from(think_id) else {
+        return;
+    };
+    if saved.as_ref().is_some_and(|s| s.id == id) {
+        return;
+    }
+    restore_phantom_think(saved);
+    let Ok(repo) = (unsafe { SoloParamRepository::instance_mut() }) else {
+        return;
+    };
+    let Some(row) = repo.get_mut::<NpcThinkParam>(id) else {
+        return;
+    };
+    *saved = Some(SavedThink {
+        id,
+        team_attack_effectivity: row.team_attack_effectivity(),
+        do_admirer: row.think_attr_do_admirer(),
+        eye_dist: row.eye_dist(),
+        eye_ang_x: row.eye_ang_x(),
+        eye_ang_y: row.eye_ang_y(),
+        disable_dark: row.disable_dark(),
+        disable_local_steering: row.disable_local_steering(),
+    });
+    // 关闭友军轮流出手谦让与绕圈围观，并拉满全向视野，让 B 唤出的影牌怪落地即全力追击出手
+    row.set_team_attack_effectivity(0);
+    row.set_think_attr_do_admirer(0);
+    if row.eye_dist() < 120 {
+        row.set_eye_dist(120);
+    }
+    if row.eye_ang_x() < 180 {
+        row.set_eye_ang_x(180);
+    }
+    if row.eye_ang_y() < 180 {
+        row.set_eye_ang_y(180);
+    }
+    row.set_disable_dark(1);
+    row.set_disable_local_steering(0);
+}
+
+fn restore_phantom_think(saved: &mut Option<SavedThink>) {
+    let Some(orig) = saved.take() else {
+        return;
+    };
+    let Ok(repo) = (unsafe { SoloParamRepository::instance_mut() }) else {
+        return;
+    };
+    if let Some(row) = repo.get_mut::<NpcThinkParam>(orig.id) {
+        row.set_team_attack_effectivity(orig.team_attack_effectivity);
+        row.set_think_attr_do_admirer(orig.do_admirer);
+        row.set_eye_dist(orig.eye_dist);
+        row.set_eye_ang_x(orig.eye_ang_x);
+        row.set_eye_ang_y(orig.eye_ang_y);
+        row.set_disable_dark(orig.disable_dark);
+        row.set_disable_local_steering(orig.disable_local_steering);
+    }
+}
+
+fn is_friendly_team(team: u8) -> bool {
+    matches!(team, 0 | 1 | 2 | 3 | 4 | 5 | 47 | 48)
+}
+
+fn nearest_hostile_pos(world: &WorldChrMan, from: [f32; 3], exclude: Option<FieldInsHandle>) -> Option<[f32; 3]> {
+    let phandle = world.main_player.as_ref().map(|p| p.chr_ins.field_ins_handle);
+    let allies = crate::spirits::all_handles(world);
+    let mut best: Option<(f32, [f32; 3])> = None;
+    for chr in world.chr_sets.iter().flatten().flat_map(|s| s.characters()) {
+        let h = chr.field_ins_handle;
+        if Some(h) == phandle
+            || Some(h) == exclude
+            || allies.contains(&h)
+            || is_friendly_team(chr.team_type)
+            || chr.npc_id == 1000
+            || chr.modules.data.hp <= 0
+            || chr.chr_flags1c5.death_flag()
+            || chr.debug_flags.character_disabled()
+        {
+            continue;
+        }
+        let p = chr.modules.physics.position;
+        let dx = p.0 - from[0];
+        let dy = p.1 - from[1];
+        let dz = p.2 - from[2];
+        let dsq = dx * dx + dy * dy + dz * dz;
+        if best.is_none_or(|(b, _)| dsq < b) {
+            best = Some((dsq, [p.0, p.1, p.2]));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn yaw_to_quat(yaw: f32) -> Quaternion {
+    Quaternion(0.0, (yaw * 0.5).sin(), 0.0, (yaw * 0.5).cos())
+}
+
 struct PendingPhantom {
     card: ShadowCard,
     act: u8,
     requested_at: Instant,
+    target_yaw: f32,
 }
 
 struct ActivePhantom {
@@ -445,6 +549,7 @@ struct ActivePhantom {
     handle: FieldInsHandle,
     address: usize,
     expires: Instant,
+    last_nudge: Instant,
 }
 
 #[derive(Default)]
@@ -454,10 +559,12 @@ pub struct Manager {
     deck_dirty: bool,
     selected: usize,
     last_cycle_at: Option<Instant>,
+    hud_visible_until: Option<Instant>,
     prev_v_down: bool,
     prev_b_down: bool,
     pending: Option<PendingPhantom>,
     active: Option<ActivePhantom>,
+    saved_think: Option<SavedThink>,
     cooldown_until: Option<Instant>,
     veil_until: Option<Instant>,
     veil_last_hp: Option<i32>,
@@ -482,6 +589,7 @@ impl Manager {
         if self.run_seed != Some(run.seed) {
             self.run_seed = Some(run.seed);
             self.deck_dirty = false;
+            self.hud_visible_until = None;
             self.deck = match raw.as_deref() {
                 None => vec![ShadowCard::starter()],
                 Some(s) => decode_deck(s),
@@ -525,10 +633,10 @@ impl Manager {
             && !crate::input::menu_input_active();
 
         let (v_down, shift_down, b_down) = {
-            use windows::Win32::UI::Input::KeyboardAndMouse::{
-                GetAsyncKeyState, VK_B, VK_SHIFT, VK_V,
-            };
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
             let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+            let vk_cycle = crate::options::vk(erdtree_tower::options::Hotkey::FoolCycle);
+            let vk_summon = crate::options::vk(erdtree_tower::options::Hotkey::FoolSummon);
             // 同步适配手柄：LB + 十字键上 = 随时切牌（V），LB + 十字键下 = 消耗唤影（B）
             let pad = if cycle_ok {
                 crate::possess::read_xinput_buttons()
@@ -539,30 +647,33 @@ impl Manager {
             let pad_v = pad_lb && pad.is_some_and(|(btns, _, _)| (btns & 0x0001) != 0);
             let pad_b = summon_ok && pad_lb && pad.is_some_and(|(btns, _, _)| (btns & 0x0002) != 0);
             (
-                (cycle_ok && down(VK_V.0)) || pad_v,
+                (cycle_ok && vk_cycle.is_some_and(down)) || pad_v,
                 cycle_ok && down(VK_SHIFT.0),
-                (summon_ok && down(VK_B.0)) || pad_b,
+                (summon_ok && vk_summon.is_some_and(down)) || pad_b,
             )
         };
 
         let mut changed = false;
         if v_down && !self.prev_v_down {
+            self.touch_hud();
             if self.deck.is_empty() {
                 self.set_toast("影牌已耗尽，击败敌人可窃取新影牌");
             } else {
                 let delta = if shift_down { -1 } else { 1 };
                 self.cycle(delta);
                 self.last_cycle_at = Some(Instant::now());
+                mark_cycle_now();
             }
             changed = true;
         }
         if b_down && !self.prev_b_down {
+            self.touch_hud();
             if in_combat {
                 push_cmd(HudCommand::Summon);
             } else {
                 self.set_toast("仅可在战斗中消耗影牌唤影");
-                changed = true;
             }
+            changed = true;
         }
         self.prev_v_down = v_down;
         self.prev_b_down = b_down;
@@ -570,18 +681,21 @@ impl Manager {
         for cmd in take_cycle_cmds() {
             match cmd {
                 HudCommand::Cycle(delta) => {
+                    self.touch_hud();
                     if !self.deck.is_empty() {
                         self.cycle(delta);
                         self.last_cycle_at = Some(Instant::now());
-                        changed = true;
+                        mark_cycle_now();
                     }
+                    changed = true;
                 }
                 HudCommand::Select(idx) if idx < self.deck.len() => {
+                    self.touch_hud();
                     if self.selected != idx {
                         self.selected = idx;
                         self.last_cycle_at = Some(Instant::now());
-                        changed = true;
                     }
+                    changed = true;
                 }
                 _ => {}
             }
@@ -597,8 +711,14 @@ impl Manager {
         }
     }
 
+    fn touch_hud(&mut self) {
+        self.hud_visible_until = Some(Instant::now() + HUD_SHOW_DURATION);
+    }
+
     fn set_toast(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), Instant::now() + TOAST_DURATION));
+        let now = Instant::now();
+        self.toast = Some((text.into(), now + TOAST_DURATION));
+        self.hud_visible_until = Some(now + HUD_SHOW_DURATION.max(TOAST_DURATION));
     }
 
     fn restore_player_veil(&mut self, world: &mut WorldChrMan) {
@@ -609,6 +729,7 @@ impl Manager {
             }
             self.veil_applied = false;
         }
+        VEIL_ACTIVE.store(false, Ordering::Release);
         self.veil_until = None;
         self.veil_last_hp = None;
     }
@@ -617,6 +738,7 @@ impl Manager {
         if let Some(a) = self.active.take() {
             dismiss_chr(world, &a.handle, a.address);
         }
+        restore_phantom_think(&mut self.saved_think);
         set_active_phantom(None);
         self.pending = None;
         self.cooldown_until = None;
@@ -728,6 +850,7 @@ impl Manager {
             if now >= until {
                 self.restore_player_veil(world);
             } else if let Some(player) = world.main_player.as_mut() {
+                VEIL_ACTIVE.store(true, Ordering::Release);
                 player.chr_ins.base_transparency = 0.34;
                 player.chr_ins.base_transparency_modifier = 0.34;
                 self.veil_applied = true;
@@ -747,21 +870,62 @@ impl Manager {
             }
         }
 
-        // 2. 维护活跃替身生命周期
-        if let Some(act) = &self.active {
+        // 2. 维护活跃替身生命周期 + 远离敌人时自动朝向/影袭拉近，避免发呆逛街
+        if let Some(act) = &mut self.active {
             let expired = now >= act.expires;
-            let alive = world
+            let live_pos = world
                 .chr_ins_by_handle(&act.handle)
                 .filter(|c| std::ptr::from_ref(*c) as usize == act.address)
-                .is_some_and(|c| {
+                .filter(|c| {
                     c.modules.data.hp > 0
                         && !c.chr_flags1c5.death_flag()
                         && !c.debug_flags.character_disabled()
+                })
+                .map(|c| {
+                    let p = c.modules.physics.position;
+                    let ta = &c.modules.time_act;
+                    let anim = ta.anim_queue.get(ta.read_idx as usize).map_or(-1, |a| a.anim_id);
+                    ([p.0, p.1, p.2], anim)
                 });
-            if expired || !alive {
+            if expired || live_pos.is_none() {
                 let old = self.active.take().unwrap();
                 if expired {
                     dismiss_chr(world, &old.handle, old.address);
+                }
+                restore_phantom_think(&mut self.saved_think);
+                set_active_phantom(None);
+            } else if let Some((cpos, anim)) = live_pos
+                && now.duration_since(act.last_nudge) >= Duration::from_millis(900)
+            {
+                let motion = anim % 1_000_000;
+                let attacking = (3000..4000).contains(&motion) || (30000..=49999).contains(&motion);
+                if !attacking
+                    && let Some(epos) = nearest_hostile_pos(world, cpos, Some(act.handle))
+                {
+                    let dx = epos[0] - cpos[0];
+                    let dz = epos[2] - cpos[2];
+                    let flat_dist = (dx * dx + dz * dz).sqrt();
+                    let face_yaw = dx.atan2(dz);
+                    let q = yaw_to_quat(face_yaw);
+                    if let Some(chr) = world
+                        .chr_ins_by_handle_mut(&act.handle)
+                        .filter(|c| std::ptr::from_ref(&**c) as usize == act.address)
+                    {
+                        chr.team_type = 47;
+                        chr.modules.physics.orientation = q;
+                        chr.modules.physics.interpolated_orientation = q;
+                        // 超过 11m 仍未出手时直接影步贴脸（3.2m 处），强制立刻接战
+                        if flat_dist > 11.0 {
+                            let inv = 1.0 / flat_dist.max(0.001);
+                            let nx = epos[0] - dx * inv * 3.2;
+                            let ny = epos[1] + 0.15;
+                            let nz = epos[2] - dz * inv * 3.2;
+                            chr.modules.physics.position.0 = nx;
+                            chr.modules.physics.position.1 = ny;
+                            chr.modules.physics.position.2 = nz;
+                        }
+                    }
+                    act.last_nudge = now;
                 }
             }
         }
@@ -780,10 +944,10 @@ impl Manager {
                     && chr.modules.data.hp > 0
                     && !chr.chr_flags1c5.death_flag()
                 {
-                    bound = Some((handle, address, pending.card.clone(), pending.act));
+                    bound = Some((handle, address, pending.card.clone(), pending.act, pending.target_yaw));
                 }
             }
-            if let Some((handle, address, card, act)) = bound {
+            if let Some((handle, address, card, act, target_yaw)) = bound {
                 let (stats, scadu, p_max_hp) = world.main_player.as_ref().map_or(
                     ([15, 15, 15, 15, 15], 0, 1000),
                     |p| {
@@ -797,12 +961,15 @@ impl Manager {
                 );
                 let (hp, atk_mult, cut_mult) =
                     adaptive_phantom_scales(act, card.tier, stats, scadu, p_max_hp);
+                let q = yaw_to_quat(target_yaw);
                 if let Some(chr) = world.chr_ins_by_handle_mut(&handle) {
                     chr.team_type = 47; // SpiritSummon：对所有敌对怪物主动进攻，对玩家与队友零友伤
                     chr.chr_flags1c6.set_had_dropped_item(true);
                     chr.chr_flags1c6.set_has_dropped_runes(true);
                     chr.base_transparency = 0.78;
                     chr.base_transparency_modifier = 0.78;
+                    chr.modules.physics.orientation = q;
+                    chr.modules.physics.interpolated_orientation = q;
                     chr.modules.data.base_hp = hp;
                     chr.modules.data.max_uncapped_hp = hp;
                     chr.modules.data.max_hp = hp;
@@ -818,11 +985,13 @@ impl Manager {
                     handle,
                     address,
                     expires: now + PHANTOM_DURATION,
+                    last_nudge: now,
                 });
                 self.pending = None;
                 world.debug_chr_creator.last_created_chr = None;
             } else if now.duration_since(pending.requested_at) >= SPAWN_BIND_TIMEOUT {
                 let failed_card = self.pending.take().unwrap().card;
+                restore_phantom_think(&mut self.saved_think);
                 crate::log(format!("FOOL_SUMMON bind timed out: {}, refunding card", failed_card.name));
                 if insert_card(&mut self.deck, failed_card) {
                     self.selected = self.deck.len().saturating_sub(1);
@@ -871,13 +1040,11 @@ impl Manager {
         let idx = self.selected.min(self.deck.len() - 1);
         let card = self.deck[idx].clone();
         let cost = card.fp_cost();
-        let Some((pos, yaw, cur_fp)) = world.main_player.as_ref().map(|p| {
+        let Some((ppos, player_yaw, cur_fp)) = world.main_player.as_ref().map(|p| {
             let ph = &p.chr_ins.modules.physics;
-            let yaw = ph.orientation.1;
-            let px = ph.position.0 + yaw.sin() * 2.8;
-            let py = ph.position.1 + 0.15;
-            let pz = ph.position.2 + yaw.cos() * 2.8;
-            ([px, py, pz], yaw, p.chr_ins.modules.data.fp)
+            // orientation 是四元数 (0, sin(yaw/2), 0, cos(yaw/2))，不能直接把 .1 当欧拉角用
+            let yaw = 2.0 * ph.orientation.1.atan2(ph.orientation.3);
+            ([ph.position.0, ph.position.1, ph.position.2], yaw, p.chr_ins.modules.data.fp)
         }) else {
             return;
         };
@@ -885,17 +1052,42 @@ impl Manager {
             self.set_toast(format!("专注值不足（需要 {cost} FP）"));
             return;
         }
+        // 优先直接刷在最近敌对目标身前 3.2m（距离玩家不超过 12m）并正对敌人，彻底避免背对发呆
+        let (pos, yaw) = if let Some(epos) = nearest_hostile_pos(world, ppos, None) {
+            let dx = epos[0] - ppos[0];
+            let dz = epos[2] - ppos[2];
+            let dist = (dx * dx + dz * dz).sqrt();
+            let dir_yaw = dx.atan2(dz);
+            let spawn_dist = if dist <= 4.5 {
+                (dist * 0.55).max(1.8)
+            } else {
+                (dist - 3.0).clamp(2.8, 12.0)
+            };
+            let inv = 1.0 / dist.max(0.001);
+            let sx = ppos[0] + dx * inv * spawn_dist;
+            let sz = ppos[2] + dz * inv * spawn_dist;
+            let sy = if dist <= 15.0 { epos[1].max(ppos[1]) + 0.15 } else { ppos[1] + 0.15 };
+            ([sx, sy, sz], dir_yaw)
+        } else {
+            (
+                [ppos[0] + player_yaw.sin() * 2.8, ppos[1] + 0.15, ppos[2] + player_yaw.cos() * 2.8],
+                player_yaw,
+            )
+        };
 
         // 一次性消耗该影牌并立即持久化牌库
         self.deck.remove(idx);
         self.selected = self.selected.min(self.deck.len().saturating_sub(1));
         self.save_deck(run);
 
-        // 遣散上一只替身
+        // 遣散上一只替身并还原其 AI 参数
         if let Some(old) = self.active.take() {
             dismiss_chr(world, &old.handle, old.address);
             set_active_phantom(None);
         }
+
+        // 临时强化本次影牌对应的 NpcThinkParam 进攻欲望与全向视野（离场时还原）
+        boost_phantom_think(card.think, &mut self.saved_think);
 
         // 扣除专注 + 开启 4 秒虚影潜行
         if let Some(player) = world.main_player.as_mut() {
@@ -903,6 +1095,7 @@ impl Manager {
             self.veil_last_hp = Some(player.chr_ins.modules.data.hp);
         }
         self.veil_until = Some(now + VEIL_DURATION);
+        VEIL_ACTIVE.store(true, Ordering::Release);
         self.cooldown_until = Some(now + SUMMON_COOLDOWN);
 
         unsafe {
@@ -937,6 +1130,7 @@ impl Manager {
             card,
             act: run.act,
             requested_at: now,
+            target_yaw: yaw,
         });
     }
 
@@ -974,6 +1168,7 @@ impl Manager {
                 .collect();
             hud.selected = self.selected.min(self.deck.len().saturating_sub(1));
             hud.last_cycle_at = self.last_cycle_at;
+            hud.hud_visible_until = self.hud_visible_until;
             hud.phantom_name = self.active.as_ref().map(|a| a.name.clone());
             hud.phantom_left_secs = self
                 .active
@@ -1042,6 +1237,17 @@ pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible
         Ok(s) if s.active => s.clone(),
         _ => return,
     };
+    let now = Instant::now();
+    let Some(until) = snap.hud_visible_until else {
+        return;
+    };
+    let left = until.saturating_duration_since(now).as_secs_f32();
+    if left <= 0.0 {
+        return;
+    }
+    let hud_alpha = (left / HUD_FADE_SECS).clamp(0.0, 1.0);
+    let rgba = |r: u8, g: u8, b: u8, a: u8| rgba(r, g, b, (f32::from(a) * hud_alpha) as u8);
+    let _alpha_style = ui.push_style_var(StyleVar::Alpha(hud_alpha));
 
     let size = ui.io().display_size;
     let s = (size[0] / 1600.0).min(size[1] / 900.0).clamp(0.68, 1.45);
@@ -1066,7 +1272,6 @@ pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible
         .build(|| {
             ui.set_window_font_scale(0.80 * s);
             let draw = ui.get_window_draw_list();
-            let now = Instant::now();
 
             // 切牌瞬间的金色流光脉冲（0.28s）
             let pulse = snap
@@ -1287,6 +1492,7 @@ pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible
             if let Some(card) = snap.deck.get(snap.selected) {
                 if let Some(tex) = card.icon_id.and_then(|id| icon(id)) {
                     draw.add_image(tex, [ix + 1.5 * s, iy + 1.5 * s], [ix + icon_side - 1.5 * s, iy + icon_side - 1.5 * s])
+                        .col(rgba(255, 255, 255, 255))
                         .build();
                 } else {
                     // 无预设图鉴贴图的普通/拓展怪：绘制精致星夜塔罗纹章
@@ -1489,11 +1695,14 @@ pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible
                 }
             }
 
-            // 6. 底部按键提示条（微缩键帽样式）
+            // 6. 底部按键提示条（微缩键帽样式，动态跟随自定义键位）
+            let k_cycle = crate::options::short_label(erdtree_tower::options::Hotkey::FoolCycle);
+            let k_summon = crate::options::short_label(erdtree_tower::options::Hotkey::FoolSummon);
+            let k_toggle = crate::options::short_label(erdtree_tower::options::Hotkey::PossessToggle);
             let foot_y = cy + 126.0 * s;
             let mut fx = hero_x;
             let v_bd = if pulse > 0.05 { rgba(248, 218, 134, 240) } else { rgba(206, 178, 124, 125) };
-            let kw_v = draw_pill(ui, &draw, fx, foot_y, "V", rgba(24, 28, 42, 225), v_bd, [0.96, 0.88, 0.68, 0.98], s);
+            let kw_v = draw_pill(ui, &draw, fx, foot_y, k_cycle, rgba(24, 28, 42, 225), v_bd, [0.96, 0.88, 0.68, 0.98], s);
             fx += kw_v + 4.0 * s;
             ui.set_cursor_screen_pos([fx, foot_y + 2.0 * s]);
             ui.text_colored([0.82, 0.79, 0.72, 0.92], "随时切牌");
@@ -1507,7 +1716,7 @@ pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible
             } else {
                 (rgba(22, 24, 34, 200), rgba(132, 124, 112, 95), [0.68, 0.65, 0.60, 0.82], [0.64, 0.62, 0.58, 0.78])
             };
-            let kw_b = draw_pill(ui, &draw, fx, foot_y, "B", b_bg, b_bd, b_key_col, s);
+            let kw_b = draw_pill(ui, &draw, fx, foot_y, k_summon, b_bg, b_bd, b_key_col, s);
             fx += kw_b + 4.0 * s;
             ui.set_cursor_screen_pos([fx, foot_y + 2.0 * s]);
             ui.text_colored(b_txt_col, "消耗唤影");
@@ -1520,15 +1729,15 @@ pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible
                 ui.set_cursor_screen_pos([hero_x + hero_w - lw, foot_y + 2.0 * s]);
                 ui.text_colored([0.96, 0.84, 0.52, 0.95], &label);
             } else if snap.deck.get(snap.selected).is_some_and(|c| c.can_possess) {
-                let label = "[N] 可附身";
-                let lw = ui.calc_text_size(label)[0];
+                let label = format!("[{k_toggle}] 可附身");
+                let lw = ui.calc_text_size(&label)[0];
                 ui.set_cursor_screen_pos([hero_x + hero_w - lw, foot_y + 2.0 * s]);
-                ui.text_colored([0.96, 0.82, 0.46, 0.92], label);
+                ui.text_colored([0.96, 0.82, 0.46, 0.92], &label);
             } else if snap.deck.len() > 1 {
-                let label = "Shift+V 反切";
-                let lw = ui.calc_text_size(label)[0];
+                let label = format!("Shift+{k_cycle} 反切");
+                let lw = ui.calc_text_size(&label)[0];
                 ui.set_cursor_screen_pos([hero_x + hero_w - lw, foot_y + 2.0 * s]);
-                ui.text_colored([0.62, 0.60, 0.56, 0.72], label);
+                ui.text_colored([0.62, 0.60, 0.56, 0.72], &label);
             }
         });
 }

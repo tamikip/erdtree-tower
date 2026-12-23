@@ -26,6 +26,8 @@ const THIRST_WINDOW: Duration = Duration::from_secs(30);
 const ACCRUE_WINDOW: Duration = Duration::from_secs(3);
 /// 血狂：停手多久清空
 const RAGE_IDLE: Duration = Duration::from_secs(5);
+/// 血狂：同一刀内多段动画切换去抖（避免蓄力/跳劈切 Start→Loop→Land 重复扣血）
+const RAGE_SWING_DEBOUNCE: Duration = Duration::from_millis(350);
 /// 同一敌人两次命中至少隔这么久才算两下（多段判定的同一刀只算一次）
 const HIT_DEBOUNCE: Duration = Duration::from_millis(120);
 
@@ -148,6 +150,22 @@ fn current_anim(chr: &ChrIns) -> i32 {
     t.anim_queue.get(t.read_idx as usize).map_or(-1, |a| a.anim_id)
 }
 
+fn is_rage_subphase_anim(anim: i32) -> bool {
+    if anim < 0 {
+        return false;
+    }
+    let motion = anim % 1_000_000;
+    // 跳劈滞空/落地收招 与 重击松手收招阶段，属于同一刀的续段，不再二次扣血
+    matches!(
+        motion,
+        30505 | 30515 | 30605 | 30615 | 30625 | 30635
+            | 32505 | 32515 | 32605 | 32615 | 32625 | 32635
+            | 31060..=31089 | 31260..=31289
+            | 33060..=33089 | 33260..=33289
+            | 34560..=34589
+    )
+}
+
 fn drop_rage(s: &mut State, chr: &mut ChrIns) {
     if let Some(id) = s.rage_row.take() {
         chr.remove_speffect(id);
@@ -182,8 +200,9 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
                 if s.rage_layers > 0 && (hp < s.rage_hp || s.rage_last.is_none_or(|t| now.duration_since(t) >= RAGE_IDLE)) {
                     drop_rage(s, chr);
                 }
-                let attacking = super::dark_mechanics::is_attack_anim(anim);
-                if attacking && anim != s.last_anim {
+                let attacking = super::dark_mechanics::is_attack_anim(anim) && !is_rage_subphase_anim(anim);
+                let swing_ready = s.rage_last.is_none_or(|t| now.duration_since(t) >= RAGE_SWING_DEBOUNCE);
+                if attacking && anim != s.last_anim && swing_ready {
                     let cost = (max_hp / 100).max(1);
                     chr.modules.data.hp = (hp - cost).max(1);
                     s.rage_layers = (s.rage_layers + 1).min(BLOOD_RAGE_MAX);

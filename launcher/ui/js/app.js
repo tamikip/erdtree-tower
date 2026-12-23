@@ -906,7 +906,7 @@
   }
 
   /* ---------------- 弹窗 ---------------- */
-  var packs = { active: '', ready: [], singles: ['erte', 'convergence', 'shs'], labels: {}, canCombineTools: false };
+  var packs = { active: '', ready: [], singles: ['erte', 'convergence', 'shs'], labels: {}, canCombineTools: false, canConvertTools: false, convertible: ['convergence', 'shs'] };
   function getPackOrder() {
     var list = Array.isArray(packs.singles) && packs.singles.length ? packs.singles : ['erte', 'convergence', 'shs'];
     return list;
@@ -914,7 +914,7 @@
   function packSingleName(key, en) {
     var custom = packs.labels && packs.labels[key];
     if (custom) return custom;
-    var names = {erte:en ? 'Dark Souls III' : '暗黑之魂3', convergence:en ? 'Convergence' : '法魂', shs:en ? 'Shura' : '剑心修罗'};
+    var names = {erte:en ? 'Dark Souls III' : '黑暗之魂3', convergence:en ? 'Convergence' : '法魂', shs:en ? 'Shura' : '剑心修罗'};
     return names[key] || key.replace(/_/g, ' ').toUpperCase();
   }
   function packName(id, en) {
@@ -927,6 +927,9 @@
     if (!packs.canCombineTools) return false;
     return id.split('-').every(function (part) { return (packs.ready || []).indexOf(part) >= 0; });
   }
+  function isConvertibleSingle(key) {
+    return !!packs.canConvertTools && (packs.convertible || ['convergence', 'shs']).indexOf(key) >= 0;
+  }
   var packDraft = null;
   function renderPackList(container, draft) {
     if (!container) return;
@@ -938,30 +941,38 @@
     var cached = !id || (packs.ready || []).indexOf(id) >= 0;
     var canBuild = canBuildCombo(id);
     var disabled = busy || id === packs.active || (!cached && !canBuild);
-    var steps = en ? {copy:'Preparing files', params:'Merging parameters', icons:'Building icon atlases', motions:'Merging animations and effects', compile:'Compiling', verify:'Checking files'} :
-      {copy:'准备文件', params:'合并装备和法术参数', icons:'生成图标图集', motions:'合并动作和特效', compile:'编译爬塔模块', verify:'核验奖励与存档配置'};
+    var steps = en ? {copy:'Preparing files', params:'Importing parameters', icons:'Building icon atlases', motions:'Merging animations & effects', pools:'Building enemies & shops', compile:'Compiling', verify:'Verifying files'} :
+      {copy:'准备文件', params:'导入装备与法术参数', icons:'生成图标图集', motions:'合并动作与特效', pools:'生成敌人与商店池', compile:'准备爬塔模块', verify:'核验奖励与存档配置'};
     steps.routing = en ? 'Checking weapon behaviors' : '核对武器攻击判定';
-    var hint = busy ? ((steps[packs.packStep] || (en ? 'Building' : '生成中')) + (en ? ' · Keep this window open' : ' · 请保持启动器开启')) :
+    var hint = busy ? ((steps[packs.packStep] || (en ? 'Working' : '处理中')) + (en ? ' · Keep this window open' : ' · 请保持启动器开启')) :
       !id ? (en ? 'Original launch settings' : '沿用基础版启动设置') :
       cached ? (en ? 'Ready · Separate save' : '已生成 · 独立存档') :
-      canBuild ? (en ? 'First build takes a few minutes (hardlinked, minimal extra disk). Reused next time.' : '首次勾选组合会自动合并（硬链接省硬盘），下次直接复用。') :
-      (en ? 'Use Generate.cmd to configure the build tools.' : '请运行 Generate.cmd 选 4 配置合并工具。');
-    var sig = (en ? 'en:' : 'zh:') + packOrder.map(function (k) {
+      canBuild ? (en ? 'First merge takes 1–2 minutes (reused next time).' : '首次勾选组合将自动零依赖合并，下次直接复用。') :
+      (en ? 'Import the required single packs first.' : '请先导入所需的单包拓展。');
+    var sig = (en ? 'en:' : 'zh:') + (packs.canConvertTools ? 'c1:' : 'c0:') + packOrder.map(function (k) {
       return k + ':' + (((packs.ready || []).indexOf(k) >= 0) ? '1' : '0');
     }).join(',');
     var existing = container.querySelector('#packList');
     if (existing && existing.dataset.sig === sig) {
       var curStrong = existing.querySelector('.pack-current strong');
       if (curStrong) curStrong.textContent = packName(packs.active, en);
-      existing.querySelectorAll('[data-pack]').forEach(function (btn) {
-        var key = btn.dataset.pack;
+      existing.querySelectorAll('[data-pack]').forEach(function (card) {
+        var key = card.dataset.pack;
         var checked = selected.indexOf(key) >= 0;
         var ready = (packs.ready || []).indexOf(key) >= 0;
-        btn.setAttribute('aria-pressed', String(checked));
-        btn.disabled = !!(busy || (!ready && !checked));
-        btn.onclick = function () {
+        var isOff = !!(busy || (!ready && !checked));
+        card.setAttribute('aria-pressed', String(checked));
+        card.dataset.disabled = String(isOff);
+        card.tabIndex = isOff ? -1 : 0;
+        card.onclick = function (e) {
+          if (isOff || e.target.closest('.pack-import, .pack-link')) return;
           renderPackList(container, packOrder.filter(function (k) { return (selected.indexOf(k) >= 0) !== (k === key); }).join('-'));
         };
+      });
+      existing.querySelectorAll('[data-pack-import]').forEach(function (btn) {
+        var key = btn.dataset.packImport;
+        btn.disabled = !!busy;
+        btn.onclick = function (e) { e.stopPropagation(); bridge.expansion.convert(key); };
       });
       var sumStrong = existing.querySelector('.pack-summary strong');
       var sumSmall = existing.querySelector('.pack-summary small');
@@ -975,7 +986,7 @@
       }
       if (applyBtn) {
         applyBtn.disabled = !!disabled;
-        applyBtn.textContent = busy ? (en ? 'Building…' : '生成中…') : !cached ? (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择');
+        applyBtn.textContent = busy ? (en ? 'Working…' : '处理中…') : !cached ? (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择');
         applyBtn.onclick = function () { packDraft = null; bridge.expansion.select(id); };
       }
       return;
@@ -983,24 +994,66 @@
     container.innerHTML =
       '<div id="packList" data-sig="' + esc(sig) + '"><div class="pack-current">' + (en ? 'Active' : '当前启用') +
       '<strong>' + esc(packName(packs.active,en)) + '</strong><button class="btn-ghost" id="packsFolder">' + (en ? 'Folder' : '打开目录') + '</button></div><p>' +
-      (en ? 'Check any combination of packs; each combo has its own save. Match your teammates in co-op.' :
-       '可自由勾选任意组合，每种组合独立存档。联机时请与队友勾选相同组合。') + '</p>' +
+      (en ? 'Check any combination of packs; each combo has its own save. Import Convergence or Shura directly from your downloaded Mod folder.' :
+       '可自由勾选任意组合，每种组合独立存档。法魂 / 剑心修罗支持直接选择原 Mod 目录一键导入转换（零环境依赖）。') + '</p>' +
       packOrder.map(function (key) {
         var checked = selected.indexOf(key) >= 0, ready = (packs.ready || []).indexOf(key) >= 0;
+        var isOff = !!(busy || (!ready && !checked));
         var label = packSingleName(key,en);
-        return '<button class="pack-option" data-pack="' + key + '" aria-pressed="' + checked + '"' +
-          (busy || (!ready && !checked) ? ' disabled' : '') + '><span>' + esc(label) + '</span>' +
-          (!ready ? '<small>' + (en ? 'Not installed' : '未生成') + '</small>' : '<i aria-hidden="true"></i>') + '</button>';
+        var importBtn = isConvertibleSingle(key)
+          ? '<button type="button" class="pack-import" data-pack-import="' + key + '"' + (busy ? ' disabled' : '') + '>' +
+            (ready ? (en ? 'Re-import' : '重新导入') : (en ? 'Import Mod' : '导入原 Mod')) + '</button>'
+          : '';
+        var sub = '';
+        if (key === 'erte') {
+          sub = '<span class="pack-sub">' +
+            (en ? 'Slim pack (1.45 GB, one-click install) · ' : '精简包（1.45 GB，解压一键安装）· ') +
+            '<a href="https://gitcode.com/tamikip/erdtree-tower/releases/tag/erte-v146" class="pack-link" data-pack-url="https://gitcode.com/tamikip/erdtree-tower/releases/tag/erte-v146">' +
+            (en ? 'Download (GitCode)' : '拓展包下载 (GitCode)') + '</a></span>';
+        } else if (key === 'convergence') {
+          sub = '<span class="pack-sub">' +
+            (en ? 'v3.0.4.1 (CN built-in) · ' : 'v3.0.4.1 原版（内置简中）· ') +
+            '<a href="https://www.nexusmods.com/eldenring/mods/3419" class="pack-link" data-pack-url="https://www.nexusmods.com/eldenring/mods/3419">' +
+            (en ? 'Nexus #3419' : '原版下载 (Nexus #3419)') + '</a></span>';
+        } else if (key === 'shs') {
+          sub = '<span class="pack-sub">' +
+            (en ? 'v0.4.6 (SHS/ + dll/) · ' : 'v0.4.6（选 SHS 目录）· ') +
+            '<a href="https://www.bilibili.com/video/BV1CxqBBzEGF/" class="pack-link" data-pack-url="https://www.bilibili.com/video/BV1CxqBBzEGF/">' +
+            (en ? 'Author Page (Bilibili)' : '作者发布页 (B站)') + '</a></span>';
+        }
+        return '<div class="pack-option" data-pack="' + key + '" role="button" tabindex="' + (isOff ? '-1' : '0') +
+          '" aria-pressed="' + checked + '" data-disabled="' + isOff + '">' +
+          '<span class="pack-info"><strong class="pack-title">' + esc(label) + '</strong>' + sub + '</span>' +
+          importBtn +
+          (!ready ? '<small>' + (en ? 'Not installed' : '未生成') + '</small>' : '<i aria-hidden="true"></i>') + '</div>';
       }).join('') +
       '<div class="pack-foot"><div class="pack-summary"><strong>' + esc(packName(id,en)) + '</strong><small>' + hint + '</small></div>' +
       '<div class="pack-actions"><button class="btn-ghost" id="packOff"' + (busy || !packs.active && !id ? ' disabled' : '') + '>' +
       (en ? 'Disable all' : '关闭全部') + '</button><button class="btn-ghost primary" id="packApply"' +
-      (disabled ? ' disabled' : '') + '>' + (busy ? (en ? 'Building…' : '生成中…') : !cached ?
+      (disabled ? ' disabled' : '') + '>' + (busy ? (en ? 'Working…' : '处理中…') : !cached ?
       (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择')) + '</button></div></div></div>';
-    container.querySelectorAll('#packList [data-pack]').forEach(function (button) {
-      button.onclick = function () {
-        var key = button.dataset.pack;
+    container.querySelectorAll('#packList [data-pack]').forEach(function (card) {
+      card.onclick = function (e) {
+        if (card.dataset.disabled === 'true' || e.target.closest('.pack-import, .pack-link')) return;
+        var key = card.dataset.pack;
         renderPackList(container, packOrder.filter(function (k) { return (selected.indexOf(k) >= 0) !== (k === key); }).join('-'));
+      };
+      card.onkeydown = function (e) {
+        if ((e.key === 'Enter' || e.key === ' ') && e.target === card && card.dataset.disabled !== 'true') {
+          e.preventDefault();
+          var key = card.dataset.pack;
+          renderPackList(container, packOrder.filter(function (k) { return (selected.indexOf(k) >= 0) !== (k === key); }).join('-'));
+        }
+      };
+    });
+    container.querySelectorAll('#packList [data-pack-import]').forEach(function (button) {
+      button.onclick = function (e) { e.stopPropagation(); bridge.expansion.convert(button.dataset.packImport); };
+    });
+    container.querySelectorAll('#packList [data-pack-url]').forEach(function (link) {
+      link.onclick = function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (bridge.openExternal) bridge.openExternal(link.dataset.packUrl);
       };
     });
     container.querySelector('#packsFolder').onclick = bridge.expansion.open;
@@ -2179,6 +2232,14 @@
     ControlLeft: 'LeftCtrl', ControlRight: 'RightCtrl', ShiftLeft: 'LeftShift', ShiftRight: 'RightShift',
     AltLeft: 'LeftAlt', AltRight: 'RightAlt', NumpadEnter: 'NumEnter', NumpadMultiply: 'NumMultiply',
     NumpadSubtract: 'NumSubtract', NumpadAdd: 'NumAdd', NumpadDecimal: 'NumDecimal', NumpadDivide: 'NumDivide',
+    BracketLeft: 'LeftBracket', BracketRight: 'RightBracket', Minus: 'Minus', Equal: 'Equal',
+    Semicolon: 'Semicolon', Quote: 'Apostrophe', Comma: 'Comma', Period: 'Period',
+    Slash: 'Slash', Backslash: 'Backslash', Backquote: 'Grave',
+  };
+  var KEY_LABELS = {
+    LeftBracket: '[', RightBracket: ']', Minus: '-', Equal: '=',
+    Semicolon: ';', Apostrophe: "'", Comma: ',', Period: '.',
+    Slash: '/', Backslash: '\\', Grave: '~',
   };
   'Backspace Tab Enter Space Home End Insert Delete PageUp PageDown Pause ScrollLock'.split(' ')
     .forEach(function (k) { KEY_CODES[k] = k; });
@@ -2189,7 +2250,7 @@
     m = /^Numpad(\d)$/.exec(code);
     return m ? 'Num' + m[1] : null;
   }
-  function keyLabel(v) { return !v || v === 'None' ? '未设置' : String(v); }
+  function keyLabel(v) { return !v || v === 'None' ? '未设置' : (KEY_LABELS[v] || String(v)); }
   var stopKeyCapture = null;
   function keyControl(r, box) {
     var btn = el('button', 'key-btn', esc(keyLabel(setState[r.key])));

@@ -8,8 +8,8 @@ $parts=$Pack.Split('-')
 $hasShs='shs' -in $parts
 $primary=if($hasShs){'shs'}else{'erte'}
 $source=(Get-Item -LiteralPath "$Root/$primary/scene-assets/action/script/c0000.hks").FullName
-$expected=if($hasShs){'18F3A0F5D7B44EBC98011D83280910A3F7FC110446C52EF6FBAEC3ED63297929'}else{'1F23BA36B0FC5901C1DA97AB23869DC41D7EB1CAE8FA1960327B4B36B28FE007'}
-if((Get-FileHash -LiteralPath $source).Hash -ne $expected){throw "Unsupported $primary player script"}
+$expected=if($hasShs){@('385811537D45077259BE4877E663A771E03E9D2983E79DFA8EC850B8432BD1D5','18F3A0F5D7B44EBC98011D83280910A3F7FC110446C52EF6FBAEC3ED63297929')}else{@('1F23BA36B0FC5901C1DA97AB23869DC41D7EB1CAE8FA1960327B4B36B28FE007')}
+if((Get-FileHash -LiteralPath $source).Hash -notin $expected){throw "Unsupported $primary player script"}
 if([IO.Path]::GetFullPath($OutputFile) -eq $source){throw 'Refusing to change the primary pack'}
 $text=[IO.File]::ReadAllText($source)
 $nl=if($text.Contains("`r`n")){"`r`n"}else{"`n"}
@@ -62,7 +62,10 @@ if($hasShs){
  Edit $gate ($gate+' and not TowerSingleArt(arts_id)')
  if('convergence' -in $parts){
   foreach($suffix in 'button == ACTION_ARM_L2','GetVariable("IsEnoughArtPointsL2") == 1'){
-   Edit "if c_SwordArtsID == 384 and $suffix then" ('if c_SwordArtsID == 384 and TowerArtMode(384) ~= "normal" and '+$suffix+' then')
+   $anchor="if c_SwordArtsID == 384 and $suffix then"
+   if($text.Contains($anchor)){
+    Edit $anchor ('if c_SwordArtsID == 384 and TowerArtMode(384) ~= "normal" and '+$suffix+' then')
+   }
   }
  }
  # Onslaught and Hound Assault need different selectors from SHS.

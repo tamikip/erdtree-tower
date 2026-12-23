@@ -8,7 +8,12 @@ import shutil
 import sys
 import tempfile
 
-TARGETS = ('menu/hi/01_common.tpf.dcx', 'locales/en-US/menu/hi/01_common.tpf.dcx')
+TARGETS = (
+    'menu/hi/01_common.tpf.dcx',
+    'locales/en-US/menu/hi/01_common.tpf.dcx',
+    'menu/low/01_common.tpf.dcx',
+    'locales/en-US/menu/low/01_common.tpf.dcx',
+)
 PART_SIZE = 64 * 1024 * 1024
 
 

@@ -92,6 +92,7 @@ fn preferred(class:Class,roll:u64)->Kind {
         Class::Prophet=>&[Kind::Mystic,Kind::Guard],
         Class::Confessor=>&[Kind::Mystic],
         Class::DeadEye=>&[Kind::Hawkeye,Kind::Feather],
+        Class::Fool=>&[Kind::Mystic,Kind::Execution],
     };
     kinds[roll as usize%kinds.len()]
 }

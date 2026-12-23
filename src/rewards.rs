@@ -19,15 +19,18 @@ impl Item {
             &&!matches!(self.id&0x0fffffff,1100|2140|4060|6040|6060|6070|6080|6090)))
     }
 }
-pub static CATALOG:LazyLock<Vec<Item>>=LazyLock::new(||parse(include_str!("../scene-assets/reward-catalog.txt")).into_iter().chain(parse(include_str!("../scene-assets/crystal-tears.txt"))).collect());
+pub static CATALOG:LazyLock<Vec<Item>>=LazyLock::new(||parse(crate::assets::scene_text("reward-catalog.txt",include_str!("../scene-assets/reward-catalog.txt"))).into_iter().chain(parse(include_str!("../scene-assets/crystal-tears.txt"))).collect());
+/// 当前拓展包通过 `changes.tsv` 追加的奖励编号（基础版为空集，拓展包运行时自动载入）
+pub static IMPORTED:LazyLock<std::collections::HashSet<u32>>=LazyLock::new(||
+    parse(crate::assets::optional_pack_text("changes.tsv")).into_iter().map(|item|item.id).collect());
 pub fn progression_good(id:u32)->bool {
     static IDS:LazyLock<std::collections::HashSet<u32>>=LazyLock::new(||CATALOG.iter().filter(|i|matches!(i.kind,ItemKind::Tool|ItemKind::Crystal)).map(|i|i.id).collect());
     IDS.contains(&id)
 }
 /// 公开版移除的 RNG Lands - Ruby 法术，只保留编号用于读取旧存档
 pub static RETIRED_SPELLS:LazyLock<std::collections::HashSet<u32>>=LazyLock::new(||include_str!("../scene-assets/retired-spell-rows.txt").lines().filter_map(|l|l.strip_prefix("EquipParamGoods|")).map(|id|0x40000000|id.parse::<u32>().unwrap()).collect());
-static OLD_CATALOG:LazyLock<Vec<Item>>=LazyLock::new(||parse(include_str!("../scene-assets/reward-catalog-v29.txt")));
-fn parse(text:&'static str)->Vec<Item> {text.lines().map(|line| {
+static OLD_CATALOG:LazyLock<Vec<Item>>=LazyLock::new(||parse(crate::assets::scene_text("reward-catalog-v29.txt",include_str!("../scene-assets/reward-catalog-v29.txt"))));
+fn parse(text:&'static str)->Vec<Item> {text.lines().filter(|l|!l.trim().is_empty()).map(|line| {
     let mut parts=line.split('|');
     let (kind,tag)=match parts.next().unwrap() {
         "weapon"=>(ItemKind::Weapon,0),"armor"=>(ItemKind::Armor,0x10000000),

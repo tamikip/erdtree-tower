@@ -180,10 +180,10 @@ fn backup_files(files:&[std::path::PathBuf],folder:&Path)->Result<(),String> {
     Ok(())
 }
 pub fn draw(ui:&hudhook::imgui::Ui,view:Option<&super::runtime::View>) {
-    use hudhook::imgui::Key;
+    crate::options::poll_reload();
     let eligible=!ui.io().want_text_input
         &&view.and_then(|v|v.run.as_ref()).is_some_and(|r|!matches!(r.phase,erdtree_tower::Phase::Dead|erdtree_tower::Phase::Won));
-    if eligible&&ui.is_key_pressed_no_repeat(Key::F6){REQUEST.store(true,Ordering::Release);}
+    if eligible&&crate::options::pressed(ui,erdtree_tower::options::Hotkey::Suspend){REQUEST.store(true,Ordering::Release);}
 }
 
 #[cfg(test)]

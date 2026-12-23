@@ -619,7 +619,8 @@ impl Hub {
                         super::suspension::clear(self.owner)?;self.paused=false;self.resume=None;
                         room.retire(world);self.room=None;self.active=false;
                         let player=world.main_player.as_mut().unwrap();
-                        player.chr_ins.modules.data.hp=(i64::from(player.chr_ins.modules.data.max_hp)*i64::from(run.hp)/i64::from(run.max_hp.max(1))).clamp(1,i64::from(player.chr_ins.modules.data.max_hp)) as i32;
+                        let den=i64::from(run.max_hp.max(1));
+                        player.chr_ins.modules.data.hp=((i64::from(player.chr_ins.modules.data.max_hp)*i64::from(run.hp)+den/2)/den).clamp(1,i64::from(player.chr_ins.modules.data.max_hp.max(1))) as i32;
                         if let Some(fp)=std::fs::read_to_string(path(self.owner,"fp")).ok().and_then(|s|s.parse::<i32>().ok()) {player.chr_ins.modules.data.fp=fp.clamp(0,player.chr_ins.modules.data.max_fp);}
                         return Ok(Some(run));
                     }

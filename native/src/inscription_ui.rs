@@ -211,6 +211,7 @@ fn class_accent(class: Class) -> [u8; 3] {
         Class::Prophet => [240, 206, 112],
         Class::Confessor => [138, 212, 224],
         Class::DeadEye => [196, 52, 60],
+        Class::Fool => [174, 138, 224],
     }
 }
 
@@ -372,7 +373,7 @@ fn inscription_art_has_distinct_assets() {
     for id in TRAITS.iter().map(|t| trait_texture_id(t.id))
         .chain(CORES.iter().map(|c| CORE_ICON_BASE + u32::from(c.id) - 1))
     {
-        assert!((990970..=991051).contains(&id) || (991080..=991091).contains(&id), "{id}");
+        assert!((990970..=991051).contains(&id) || (991080..=991091).contains(&id) || (991100..=991111).contains(&id), "{id}");
         assert!(ids.insert(id), "{id}");
         let bytes = std::fs::read(root.join(format!("{id}.rgba"))).unwrap();
         assert_eq!(bytes.len(), 160 * 160 * 4);
@@ -382,9 +383,10 @@ fn inscription_art_has_distinct_assets() {
 }
 
 fn trait_texture_id(id: u8) -> u32 {
-    // 跳过大卢恩图标段。
+    // 跳过大卢恩图标段与黄金树印记。
     match id {
         73..=84 => 991080 + u32::from(id - 73),
+        85..=96 => 991100 + u32::from(id - 85),
         _ => TRAIT_ICON_BASE + u32::from(id) - 1,
     }
 }

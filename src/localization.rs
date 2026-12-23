@@ -38,7 +38,13 @@ static TRADITIONAL_TABLES:LazyLock<[Convert;3]>=LazyLock::new(||[
     Convert::new(include_str!("../localization/zh-TW/phrases.tsv")),
     Convert::new(include_str!("../localization/zh-TW/variants.tsv")),
 ]);
+static EXPANSION_NAMES:LazyLock<HashMap<&'static str,(&'static str,&'static str)>>=LazyLock::new(||
+    crate::assets::optional_scene_text("expansion-encounters.tsv").lines().filter(|l|!l.trim().is_empty()).filter_map(|line|{
+        let mut p=line.split('|').skip(3);
+        Some((p.next()?,(p.next()?,p.next()?)))
+    }).collect());
 pub fn to_traditional(text:&str)->Cow<'_,str> {
+    if let Some(&(_,tw))=EXPANSION_NAMES.get(text) {return Cow::Borrowed(tw);}
     if !cjk(text) {return Cow::Borrowed(text);}
     let [st,phrases,variants]=&*TRADITIONAL_TABLES;
     let converted=variants.apply(&phrases.apply(&st.apply(text)));
@@ -103,6 +109,7 @@ static CATALOG:LazyLock<Catalog>=LazyLock::new(||{
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/runtime-en.json")).expect("Invalid runtime English catalog"));
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/native-en.json")).expect("Invalid native English catalog"));
     exact.extend(serde_json::from_str::<HashMap<String,String>>(include_str!("../localization/debug-en.json")).expect("Invalid debug English catalog"));
+    exact.extend(EXPANSION_NAMES.iter().map(|(&zh,&(en,_))|(zh.into(),en.into())));
     let mut patterns:Vec<_>=exact.iter().filter_map(|(source,target)|Pattern::new(source,target)).collect();
     patterns.sort_by_key(|p|std::cmp::Reverse(p.weight));
     let mut prefixes:HashMap<String,Vec<String>>=HashMap::new();

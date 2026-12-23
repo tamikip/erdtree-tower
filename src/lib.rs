@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod assets;
 pub mod coordinator;
 pub mod ending;
 pub mod summit;
@@ -67,9 +68,9 @@ pub mod plugin_api;
 
 pub type RuleResult<T> = Result<T, String>;
 
-/// 六个职业，沿用原版出身的名字与编号（存档里按名字记录）：
-/// 流浪骑士→守誓骑士、勇者→狂战士、武士→影刃、观星者→星辉术士、预言家→祷誓者、密使→召唤师、强盗→死瞳（HansFix）。
-/// 职业重做前的剑士、盗贼、囚犯、一贫如洗已经移除，它们的旧存档不再继续（见 Run::retired_save）
+/// 八个职业，沿用原版出身的名字与编号（存档里按名字记录）：
+/// 流浪骑士→守誓骑士、勇者→狂战士、武士→影刃、观星者→星辉术士、预言家→祷誓者、密使→召唤师、强盗→死瞳、囚犯→愚者。
+/// 职业重做前的剑士、盗贼、一贫如洗已经移除，它们的旧存档不再继续（见 Run::retired_save）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Class {
     Vagabond,
@@ -80,16 +81,18 @@ pub enum Class {
     Confessor,
     /// HansFix 死瞳：弓箭手，出身沿用强盗（3）。存档里记作 DeadEye；职业重做前的旧「Bandit」存档仍按旧职业退役
     DeadEye,
+    /// 愚者：窃影幻化与怪物附身，出身沿用囚犯（8）。存档里记作 Fool（同时兼容旧档 Confessor + tower:fool）
+    Fool,
 }
 
 impl Class {
     /// 选职业界面的顺序
-    pub const PLAYABLE:[Self;7]=[Self::Vagabond,Self::Hero,Self::Samurai,Self::Astrologer,Self::Prophet,Self::Confessor,Self::DeadEye];
+    pub const PLAYABLE:[Self;8]=[Self::Vagabond,Self::Hero,Self::Samurai,Self::Astrologer,Self::Prophet,Self::Confessor,Self::DeadEye,Self::Fool];
     pub fn sorcerer(self)->bool {self==Self::Astrologer}
     pub fn cleric(self)->bool {matches!(self,Self::Prophet|Self::Confessor)}
     /// 原版出身编号（CharaInitParam 3000+编号）
     pub fn archetype(self)->u8 {match self {
-        Self::Vagabond=>0,Self::Hero=>2,Self::DeadEye=>3,Self::Astrologer=>4,Self::Prophet=>5,Self::Confessor=>6,Self::Samurai=>7,
+        Self::Vagabond=>0,Self::Hero=>2,Self::DeadEye=>3,Self::Astrologer=>4,Self::Prophet=>5,Self::Confessor=>6,Self::Samurai=>7,Self::Fool=>8,
     }}
     pub fn from_archetype(archetype:u8)->Option<Self> {Self::PLAYABLE.into_iter().find(|c|c.archetype()==archetype)}
     /// HansFix 死瞳的开局装备（参数编号）：死瞳匕首由 scene-builder 的 deadeye-patch 从单刃小刀 1090000 复制；
@@ -97,7 +100,11 @@ impl Class {
     pub const DEADEYE_DAGGER:u32=1_095_000;
     pub const DEADEYE_BOW:u32=41_070_000;
     pub const DEADEYE_ARROWS:[(u32,i32);2]=[(50_000_000,20),(50_020_000,20)];
+    pub const DEADEYE_BOLTS:[(u32,i32);2]=[(52_000_000,20),(52_010_000,20)];
     pub const DEADEYE_ARMOR:[u32;4]=[930_000,230_100,100_200,220_300];
+    /// 愚者的开局装备：熨斗形盾（左手1）、打刀（右手1）、黑刀全套（不带法杖与魔法）
+    pub const FOOL_WEAPONS:[u32;2]=[31_330_000,9_000_000];
+    pub const FOOL_ARMOR:[u32;4]=[180_000,180_100,180_200,180_300];
     /// 职业擅长的武器类型（武器编号 ÷ 1000000）：武器奖励约七成从这些类型里出
     pub fn weapon_types(self)->&'static [u32] {match self {
         Self::Vagabond=>&[2,3,18,31,32],          // 直剑、大剑、斧枪、中盾、大盾
@@ -107,6 +114,7 @@ impl Class {
         Self::Prophet=>&[34,16,17],               // 圣印记、矛、大矛
         Self::Confessor=>&[1,2,30,31],            // 匕首、直剑、小盾、中盾
         Self::DeadEye=>&[40,41,42,1],              // 小弓、长弓、大弓、匕首
+        Self::Fool=>&[1,33,7,9],                  // 匕首、法杖、曲剑、刀
     }}
 }
 
@@ -289,15 +297,29 @@ pub struct Run {
     /// 这一局已经打赢第 3 幕 Boss：之后倒下或离开也照样算登顶
     #[serde(default,skip_serializing_if="std::ops::Not::not")]
     pub summited: bool,
-    /// 局内收集的隐藏结局信物（金针残片/神之门印记 → 米塔恩；暗月裂片/黑夜王冠 → 黑夜王）
+    /// 局内收集的隐藏结局信物（10 枚真实贵重物品，全队共享，可同时持有多枚）
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     pub ending_relics: Vec<ending::EndingRelic>,
+    /// 第 4 幕选定/投票胜出的具体结局信物（精准锁定 9 组夜王之一或约定之王拉塔恩）
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub ending_target: Option<ending::EndingRelic>,
     /// 已踏入的隐藏结局路线（进入第 4 幕终局整备小幕后非空）
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub ending_route: Option<ending::Ending>,
-    /// 本局已达成的终局结局（普通结算为 GoldenOrder，击败米塔恩/黑夜王后永久记录，深入无尽也不丢）
+    /// 本局已达成的终局结局（普通结算为 GoldenOrder，击败米塔恩/夜王后永久记录，深入无尽也不丢）
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub achieved_ending: Option<ending::Ending>,
+    /// 单局击杀商店商人计数（达 6 次全队获得「伪金天秤」）
+    #[serde(default)]
+    pub merchant_kills: u8,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub merchant_kill_receipts: Vec<(u8, usize)>,
+    /// 单局通关精英房计数（超过 8 个即 ≥ 9 个全队获得「黑夜王冠」）
+    #[serde(default)]
+    pub elite_clears: u16,
+    /// 单局通关问号房 4 选 1 挑战试炼计数（≥ 2 次全队获得「暗漂圣矛片」）
+    #[serde(default)]
+    pub trial_clears: u8,
     /// 职业传承选用的开局护符（0：旧存档，随身的祖灵角不计入）
     #[serde(default,skip_serializing_if="no_start_talisman")]
     pub start_talisman: u32,
@@ -861,8 +883,13 @@ impl Run {
             endless: false,
             summited: false,
             ending_relics: Vec::new(),
+            ending_target: None,
             ending_route: None,
             achieved_ending: None,
+            merchant_kills: 0,
+            merchant_kill_receipts: Vec::new(),
+            elite_clears: 0,
+            trial_clears: 0,
             start_talisman: 0,
             weapon_preference: None,
             weapon_preferences: Vec::new(),
@@ -958,11 +985,66 @@ impl Run {
     }
     /// 这一局算不算登顶（之后继续深入、倒在更深处也算）
     pub fn reached_summit(&self) -> bool {self.summited || self.phase == Phase::Won || self.act > 3}
-    /// 收集一枚结局信物（已持有则返回 false）
+    /// 收集一枚结局信物（已持有则返回 false）；同时立刻应用圣杯瓶上限削减等结构性诅咒
     pub fn grant_ending_relic(&mut self, relic: ending::EndingRelic) -> bool {
         if self.ending_relics.contains(&relic) { return false; }
         self.ending_relics.push(relic);
+        self.sync_relic_flask_limit();
         true
+    }
+    /// 联机全队同步信物集合：补入缺失信物并同步圣杯瓶上限，返回本次新增的信物列表
+    pub fn merge_ending_relics(&mut self, incoming: &[ending::EndingRelic]) -> Vec<ending::EndingRelic> {
+        let mut added = Vec::new();
+        for &r in incoming {
+            if !self.ending_relics.contains(&r) {
+                self.ending_relics.push(r);
+                added.push(r);
+            }
+        }
+        if !added.is_empty() {
+            self.sync_relic_flask_limit();
+        }
+        added
+    }
+    fn sync_relic_flask_limit(&mut self) {
+        let target = self.full_flask_limit();
+        if self.flask_limit != target {
+            self.flask_limit = target;
+            self.flasks = self.flasks.min(self.flask_limit);
+            self.clamp_flask_blue();
+            if let Some(cp) = self.checkpoint.as_mut() {
+                cp.flasks = cp.flasks.min(self.flask_limit);
+                if let Some(blue) = cp.blue.as_mut() {
+                    *blue = (*blue).min(cp.flasks);
+                }
+            }
+        }
+    }
+    /// 记录一次商人击杀（按 (幕, 节点) 去重）；累计击杀 6 个商人自动解锁「伪金天秤」
+    pub fn record_merchant_kill(&mut self, act: u8, node: usize) -> Option<ending::EndingRelic> {
+        if self.merchant_kill_receipts.contains(&(act, node)) {
+            return None;
+        }
+        self.merchant_kill_receipts.push((act, node));
+        self.merchant_kills = self.merchant_kills.saturating_add(1);
+        if self.merchant_kills >= ending::MERCHANT_KILL_GOAL
+            && self.grant_ending_relic(ending::EndingRelic::FalseGoldScale)
+        {
+            Some(ending::EndingRelic::FalseGoldScale)
+        } else {
+            None
+        }
+    }
+    /// 记录一次问号房 4 选 1 挑战试炼通关；累计 ≥ 2 次自动解锁「暗漂圣矛片」
+    pub fn record_trial_clear(&mut self) -> Option<ending::EndingRelic> {
+        self.trial_clears = self.trial_clears.saturating_add(1);
+        if self.trial_clears >= ending::TRIAL_CLEAR_GOAL
+            && self.grant_ending_relic(ending::EndingRelic::DarkdriftSpear)
+        {
+            Some(ending::EndingRelic::DarkdriftSpear)
+        } else {
+            None
+        }
     }
     /// 登顶时选「继续深入」：在结算这场 Boss 战（win_combat）之前调用，之后照常领 Boss 奖励并进入下一幕无尽
     pub fn descend(&mut self) -> RuleResult<()> {
@@ -970,11 +1052,30 @@ impl Run {
         self.endless = true;
         Ok(())
     }
-    /// 第 3 幕登顶时选择进入已解锁的隐藏结局（米塔恩 / 黑夜王）：先领第 3 幕 Boss 奖励，随后进入第 4 幕终局整备小幕
+    /// 第 3 幕登顶时选择进入某枚已持有信物对应的终局 Boss（单人选择或联机投票胜出）
+    pub fn enter_ending_relic(&mut self, relic: ending::EndingRelic) -> RuleResult<()> {
+        self.enter_ending_relic_inner(relic, false)
+    }
+    /// 联机客机跟随全队投票结果进入对应信物的终局 Boss
+    pub fn enter_ending_relic_synced(&mut self, relic: ending::EndingRelic) -> RuleResult<()> {
+        self.enter_ending_relic_inner(relic, true)
+    }
+    fn enter_ending_relic_inner(&mut self, relic: ending::EndingRelic, synced: bool) -> RuleResult<()> {
+        if !(self.act == 3 && self.ending_route.is_none() && self.summit_pending()) {
+            return Err("只有打赢第 3 幕 Boss 时才能选择隐藏结局".into());
+        }
+        if !synced && !self.ending_relics.contains(&relic) {
+            return Err(format!("尚未持有「{}」信物", relic.name()));
+        }
+        self.ending_route = Some(relic.ending());
+        self.ending_target = Some(relic);
+        Ok(())
+    }
+    /// 第 3 幕登顶时选择进入已解锁的隐藏结局（向后兼容旧接口）
     pub fn enter_ending(&mut self, ending: ending::Ending) -> RuleResult<()> {
         self.enter_ending_inner(ending, false)
     }
-    /// 联机客机跟随房主进入隐藏结局（由房主校验信物）
+    /// 联机客机跟随房主进入隐藏结局（向后兼容旧接口）
     pub fn enter_ending_synced(&mut self, ending: ending::Ending) -> RuleResult<()> {
         self.enter_ending_inner(ending, true)
     }
@@ -986,9 +1087,14 @@ impl Run {
             return Err("普通登顶请直接选择结算".into());
         }
         if !synced && !ending.unlocked(&self.ending_relics) {
-            return Err(format!("尚未集齐「{}」所需的结局信物", ending.name()));
+            return Err(format!("尚未持有「{}」所需的结局信物", ending.name()));
         }
         self.ending_route = Some(ending);
+        self.ending_target = self
+            .ending_relics
+            .iter()
+            .copied()
+            .find(|r| r.ending() == ending);
         Ok(())
     }
 
@@ -1037,7 +1143,14 @@ impl Run {
     pub fn has_class_passive(&self,class:Class)->bool {
         self.class==class && !self.extensions.disable_base_passive
     }
-    pub fn total_flask_cut(&self)->[u8;2] {let mut cut=self.law.flask_cut();cut[0]=cut[0].saturating_add(self.frenzy_flask_cut);cut}
+    pub fn total_flask_cut(&self)->[u8;2] {
+        let mut cut=self.law.flask_cut();
+        cut[0]=cut[0].saturating_add(self.frenzy_flask_cut);
+        if self.ending_relics.contains(&ending::EndingRelic::TriHeadChain) {
+            cut[0]=cut[0].saturating_add(2);
+        }
+        cut
+    }
     pub fn full_flask_limit(&self)->u8 {let cut=self.total_flask_cut();(10+self.flask_bonus*2).saturating_sub(cut[0]+cut[1]).max(1)}
 
     pub fn reward_seed(&self)->u64 {
@@ -1119,6 +1232,15 @@ impl Run {
     fn finish(&mut self, id: usize) {
         self.completed_nodes=self.completed_nodes.saturating_add(1);
         if matches!(self.nodes[id].kind,NodeKind::Monster|NodeKind::Elite|NodeKind::Boss){self.completed_battles=self.completed_battles.saturating_add(1);}
+        if self.nodes[id].kind==NodeKind::Elite && !self.training {
+            self.elite_clears=self.elite_clears.saturating_add(1);
+            if self.elite_clears>=ending::ELITE_CLEAR_GOAL {
+                self.grant_ending_relic(ending::EndingRelic::NightCrown);
+            }
+            if ending::corrupted_elite_node(self.seed,self.act,&self.nodes)==Some(id) {
+                self.grant_ending_relic(ending::EndingRelic::DregMark);
+            }
+        }
         self.regional_event=Default::default();
         self.visited.push(id);
         self.checkpoint = None;
@@ -1127,7 +1249,7 @@ impl Run {
         if self.nodes[id].kind==NodeKind::Boss&&self.in_finale() {
             self.achieved_ending=self.ending_route;
         }
-        // 第 3 幕登顶选了隐藏结局 → 进入第 4 幕终局整备小幕（篝火 → 商店 → 结局 Boss）
+        // 第 3 幕登顶选了隐藏结局 → 进入第 4 幕终局整备小幕（篝火 → 商店 → 结局 Boss，共 3 层）
         if self.nodes[id].kind==NodeKind::Boss && self.act==3 && self.ending_route.is_some() {
             self.act=4;
             self.reached_layer=0;
@@ -1135,13 +1257,8 @@ impl Run {
             self.flasks=self.flask_limit;
             self.seed=mix(self.seed^u64::from(self.act));
             if let Some(old)=&self.contract {self.contract=Some(old.next_act(self.reward_seed(),self.class,self.act));}
-            if self.ending_route==Some(ending::Ending::Nightlord) {
-                self.schema=10;
-                self.nodes=nightlord_finale_graph();
-            } else {
-                self.schema=9;
-                self.nodes=finale_graph();
-            }
+            self.schema=9;
+            self.nodes=finale_graph();
             self.visited.clear();
             self.phase=Phase::Map;
             return;
@@ -1280,6 +1397,11 @@ impl Run {
                 if let Reward::Gold(amount)=reward {*amount=self.law.runes(*amount);}
             }
             if self.law.stingy()&&self.nodes.get(id).is_some_and(|n|n.kind.combat()) {offers.truncate(2);}
+        }
+        if self.ending_relics.contains(&ending::EndingRelic::FalseGoldScale) {
+            for reward in &mut offers {
+                if let Reward::Gold(amount)=reward {*amount=(*amount/2).max(1);}
+            }
         }
         // 强化石：普通战与精英战有 STONE_CHANCE% 的概率把中间那个奖励换成强化石（余烬占最后一个）
         if self.stone_rewards&&self.nodes.get(id).is_some_and(|n|matches!(n.kind,NodeKind::Monster|NodeKind::Elite))
@@ -1815,10 +1937,9 @@ mod summit_tests {
         use crate::ending::{Ending,EndingRelic};
         let mut run=at_summit(77);
         assert!(run.enter_ending(Ending::PromisedConsort).is_err(),"locked without relics");
-        assert!(run.grant_ending_relic(EndingRelic::NeedleShard));
-        assert!(!run.grant_ending_relic(EndingRelic::NeedleShard));
         assert!(run.grant_ending_relic(EndingRelic::GateSeal));
-        run.enter_ending(Ending::PromisedConsort).unwrap();
+        assert!(!run.grant_ending_relic(EndingRelic::GateSeal));
+        run.enter_ending_relic(EndingRelic::GateSeal).unwrap();
         run.win_combat().unwrap();
         // 打赢第 3 幕 Boss 后先领奖励，再进第 4 幕终局小幕
         assert!(matches!(run.phase,Phase::Reward{..}));
@@ -1855,49 +1976,40 @@ mod summit_tests {
     }
 
     #[test]
-    fn nightlord_ending_enters_four_floor_finale_with_vanguard_and_records_codex() {
+    fn nightlord_ending_enters_three_floor_finale_and_records_codex() {
         use crate::ending::{Ending,EndingRelic};
         let mut run=at_summit(88);
-        run.grant_ending_relic(EndingRelic::MoonFragment);
+        run.grant_ending_relic(EndingRelic::DarkdriftSpear);
         run.grant_ending_relic(EndingRelic::NightCrown);
-        run.enter_ending(Ending::Nightlord).unwrap();
+        run.enter_ending_relic(EndingRelic::DarkdriftSpear).unwrap();
         run.win_combat().unwrap();
         run.decline_reward().unwrap();
         assert!(run.in_finale());
-        assert_eq!((run.act,run.schema,run.floors()),(4,10,4));
+        assert_eq!((run.act,run.schema,run.floors()),(4,9,3));
         assert_eq!(
             run.nodes.iter().map(|n|n.kind).collect::<Vec<_>>(),
-            vec![NodeKind::Camp,NodeKind::Shop,NodeKind::Elite,NodeKind::Boss]
+            vec![NodeKind::Camp,NodeKind::Shop,NodeKind::Boss]
         );
         run.validate().unwrap();
         let reloaded=Run::decode(&run.encode().unwrap()).unwrap();
         assert_eq!(reloaded,run);
         run.enter(0).unwrap();run.leave_camp().unwrap();
         run.enter(1).unwrap();run.leave_shop().unwrap();
-        // 先锋夜王（精英节点）：打赢领奖励，不提前结算
+        // 单场夜王终局 Boss（全 11 位夜王同级轮换）：直接进入登顶结局
         run.enter(2).unwrap();
-        assert!(!run.summit_pending());
-        run.win_combat().unwrap();
-        assert!(matches!(run.phase,Phase::Reward{..}));
-        run.decline_reward().unwrap();
-        assert_eq!(run.phase,Phase::Map);
-        // 终极夜王（Boss 节点）
-        run.enter(3).unwrap();
         assert!(run.summit_pending());
         run.win_combat().unwrap();
         assert_eq!(run.phase,Phase::Won);
         assert_eq!(run.achieved_ending,Some(Ending::Nightlord));
         let fights=vec![
-            journal::Fight{act:4,layer:3,kind:"精英".into(),won:true,enemies:vec!["暗漂骑士·弗尔戈".into()]},
-            journal::Fight{act:4,layer:4,kind:"Boss".into(),won:true,enemies:vec!["黑夜王·赫奥斯托".into()]},
+            journal::Fight{act:4,layer:3,kind:"Boss".into(),won:true,enemies:vec!["暗漂骑士·弗尔戈".into()]},
         ];
         let rec=journal::Record::new(&run,fights,vec![],200);
         assert_eq!(score::Score::of(&rec).ending_bonus,35);
-        assert_eq!(score::Score::of(&rec).floors,52);
+        assert_eq!(score::Score::of(&rec).floors,51);
         assert!(titles::unlocked(12,std::slice::from_ref(&rec)));
         let codex=journal::codex(std::slice::from_ref(&rec));
         assert_eq!(codex.boss("暗漂骑士·弗尔戈"),Some((1,1)));
-        assert_eq!(codex.boss("黑夜王·赫奥斯托"),Some((1,1)));
     }
 
     #[test]

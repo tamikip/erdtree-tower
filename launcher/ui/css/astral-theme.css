@@ -2582,19 +2582,21 @@ ol.lobby-steps li::before { content: counter(step); color: #d9bd7c; font: 600 16
   isolation: isolate;
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   width: 100%;
-  min-height: 64px;
-  margin: 0 0 9px;
-  padding: 8px 22px 8px 17px;
+  min-height: 68px;
+  margin: 0 0 10px;
+  padding: 10px 20px 10px 17px;
   border: 1px solid #bda27166;
   border-radius: 3px;
   background:
     radial-gradient(ellipse 210px 105px at 0 55%, rgb(var(--pack-hue, 201 174 120) / 0.18), transparent),
     linear-gradient(90deg, #080b12f2, #0d1019d9 60%, #080b12f2);
   color: #efe3cc;
-  font: 600 16px/24px var(--font-serif);
+  font: 600 16px/22px var(--font-serif);
   text-align: left;
+  cursor: pointer;
+  user-select: none;
   transition: color 160ms, border-color 160ms, box-shadow 160ms;
 }
 
@@ -2621,15 +2623,70 @@ ol.lobby-steps li::before { content: counter(step); color: #d9bd7c; font: 600 16
   transition: opacity 160ms;
 }
 
-#packList .pack-option span {
+#packList .pack-option .pack-info {
   flex: 1;
-  padding-left: 17px;
-  overflow-wrap: anywhere;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 16px;
   border-left: 1px solid;
   border-image: linear-gradient(transparent, #efd09a91, transparent) 1;
 }
 
-#app .sky-page #packList .pack-option:enabled:hover:not([aria-pressed="true"]) {
+#packList .pack-option .pack-title {
+  font: 600 16px/22px var(--font-serif);
+  color: inherit;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+
+#packList .pack-option .pack-sub {
+  font: 400 12px/17px var(--er-face);
+  color: rgba(226, 212, 186, 0.78);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.92);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#packList .pack-option .pack-link {
+  color: #f0d090;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+#packList .pack-option .pack-link:hover {
+  color: #fff3d2;
+}
+
+#app .sky-page #packList .pack-option .pack-import {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid rgba(214, 185, 132, 0.55);
+  border-radius: 3px;
+  background: rgba(8, 11, 18, 0.72);
+  backdrop-filter: blur(4px);
+  color: #f3dfb8;
+  font: 500 12.5px/26px var(--er-face);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms, background 140ms, color 140ms;
+}
+
+#app .sky-page #packList .pack-option .pack-import:enabled:hover {
+  border-color: #f0cf88;
+  background: rgba(34, 26, 12, 0.86);
+  color: #fff6dc;
+}
+
+#app .sky-page #packList .pack-option .pack-import:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+#app .sky-page #packList .pack-option:not([data-disabled="true"]):hover:not([aria-pressed="true"]) {
   --shine: 0.84;
   border-color: #d7bb86bb;
   color: #fff4d9;
@@ -2648,13 +2705,13 @@ ol.lobby-steps li::before { content: counter(step); color: #d9bd7c; font: 600 16
   outline-offset: 2px;
 }
 
-#app .sky-page #packList .pack-option:disabled {
-  --shine: 0.3;
+#app .sky-page #packList .pack-option[data-disabled="true"] {
+  --shine: 0.35;
   color: var(--er-dim);
-  cursor: not-allowed;
+  cursor: default;
 }
 
-#app .sky-page #packList .pack-option small { font: 400 13.5px/20px var(--er-face); color: #dccfb8; }
+#app .sky-page #packList .pack-option small { font: 400 13px/20px var(--er-face); color: #dccfb8; white-space: nowrap; }
 
 /* 右侧开关，和其他开关同一套 */
 #app .sky-page #packList .pack-option i {
@@ -2700,11 +2757,11 @@ ol.lobby-steps li::before { content: counter(step); color: #d9bd7c; font: 600 16
   transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1), background 220ms ease, box-shadow 220ms ease, transform 180ms ease;
 }
 
-#app .sky-page #packList .pack-option:enabled:hover i {
+#app .sky-page #packList .pack-option:not([data-disabled="true"]):hover i {
   border-color: rgba(226, 198, 142, 0.58);
 }
 
-#app .sky-page #packList .pack-option:enabled:hover i::after {
+#app .sky-page #packList .pack-option:not([data-disabled="true"]):hover i::after {
   box-shadow:
     inset 0 1px 1px rgba(255, 252, 244, 0.85),
     0 0 6px rgba(236, 206, 146, 0.32),

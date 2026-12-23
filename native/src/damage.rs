@@ -81,7 +81,8 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     let revival=super::spirits::revival::ACTIVE.load(Ordering::Acquire);
     let possess=super::possess::active();
     let phantom=super::fool::phantom_active();
-    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!deathflame&&!convergence&&!shield_parry&&!revival&&!possess&&!phantom&&!*TRACE&&!super::charms::filtering() {return;}
+    let ending_debuff=super::ending_relics::damage_active();
+    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!deathflame&&!convergence&&!shield_parry&&!revival&&!possess&&!phantom&&!ending_debuff&&!*TRACE&&!super::charms::filtering() {return;}
     let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
     let Some(chr)=(unsafe {target.as_ref()}) else{return;};
     let value=unsafe {((packet+0x228) as *const i32).read_unaligned()};
@@ -120,6 +121,7 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     damage=super::charms::damage(&hit,damage);
     if possess {damage=super::possess::scale_damage(&hit,damage);}
     if phantom {damage=super::fool::scale_phantom_damage(&hit,damage);}
+    if ending_debuff {damage=super::ending_relics::scale_damage(&hit,damage);}
     if damage!=value {unsafe {((packet+0x228) as *mut i32).write_unaligned(damage)};}
     if *TRACE&&LINES.fetch_add(1,Ordering::Relaxed)<256 {
         super::log(format!("DAMAGE_HIT target={} model={} hp={} power={:?} percent={:?} pure={:?} final={} applied={damage}",

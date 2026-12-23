@@ -1,4 +1,4 @@
-param($stage,$Main,[Parameter(Mandatory)][ValidateSet('base','shs','erte','convergence','erte-shs','convergence-shs','erte-convergence','erte-convergence-shs')][string]$Pack,[string]$Target,[switch]$Verify,[string]$CiRoot,[switch]$Fast)
+﻿param($stage,$Main,[Parameter(Mandatory)][ValidateSet('base','shs','erte','convergence','erte-shs','convergence-shs','erte-convergence','erte-convergence-shs')][string]$Pack,[string]$Target,[switch]$Verify,[string]$CiRoot,[switch]$Fast)
 $ErrorActionPreference="Stop"
 if($Pack -eq 'base' -and !$CiRoot){throw 'Base is CI only'}
 $stage=(Get-Item -LiteralPath $stage).FullName
@@ -15,6 +15,28 @@ if(!$Target){$Target=Join-Path $parent '.cargo-target'}
 if($Pack -ne 'base' -and !(Test-Path -LiteralPath "$stage/changes.tsv" -PathType Leaf)){throw 'Missing import manifest'}
 $hasPools=Test-Path -LiteralPath "$stage/scene-assets/expansion-encounters.tsv" -PathType Leaf
 if($hasPools -ne ($Pack -notin 'shs','base')){throw 'Unexpected encounter manifest'}
+# 单 DLL 通用架构：主线已内置运行时资源表加载（src/assets.rs）时，所有拓展包直接复用同一份主线通用 DLL，不再按 2^N 组合重复编译！
+if(!$CiRoot -and !$Verify -and (Test-Path -LiteralPath "$Main/src/assets.rs" -PathType Leaf)){
+ $prevSkipAtlas=$env:TOWER_SKIP_ATLAS_RESTORE
+ $env:TOWER_SKIP_ATLAS_RESTORE='1'
+ try {
+  $profile=if($Fast){'fast'}else{'release'}
+  if($Fast){
+   cargo build --locked --profile fast --manifest-path "$Main/native/Cargo.toml"
+  }else{
+   cargo build --locked --release --manifest-path "$Main/native/Cargo.toml"
+  }
+  if($LASTEXITCODE){throw 'Universal Tower DLL build failed'}
+  $srcDll="$Main/native/target/$profile/erdtree_tower_preview.dll"
+  $dstDir=Join-Path $Target $profile
+  if(!(Test-Path -LiteralPath $dstDir)){New-Item -ItemType Directory -Path $dstDir -Force | Out-Null}
+  Copy-Item -LiteralPath $srcDll -Destination (Join-Path $dstDir 'erdtree_tower_preview.dll') -Force
+  Write-Output "UNIVERSAL_DLL_SYNCED=$Pack ($profile)"
+  return
+ } finally {
+  if($null -eq $prevSkipAtlas){Remove-Item Env:TOWER_SKIP_ATLAS_RESTORE -ErrorAction SilentlyContinue}else{$env:TOWER_SKIP_ATLAS_RESTORE=$prevSkipAtlas}
+ }
+}
 $links=@('scene-builder','native/vendor')
 $built=$false
 $project=$build

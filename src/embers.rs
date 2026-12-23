@@ -231,9 +231,9 @@ impl Ember {
     pub fn index(self)->usize {match self {Self::Stride=>36,Self::FrostShackle=>37,Self::Tent=>38,Self::Capture=>39,Self::Glintblade=>40,Self::Mind=>41,Self::Phalanx=>42,Self::HeavyCast=>43,Self::HunterMark=>44,Self::VenomFletch=>45,Self::Unseen=>46,Self::Plague=>47,Self::FatalDance=>48,Self::Mikiri=>49,Self::Shatter=>50,
         Self::PhysicalArrow=>51,Self::CrossFletch=>52,Self::LightString=>53,Self::HawkLeap=>54,Self::DestinedEye=>55,Self::SilentEye=>56,Self::Seeker=>57,Self::Featherfall=>58,Self::Quiver=>59,Self::Convergence=>60,Self::ShieldParry=>61,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
     /// 每枚余烬都有自己的徽记（奖励卡 990000+序号）与原生物品图标（65000+序号，由 ember-pickup-patch 打进菜单图集）。
-    pub fn emblem_index(self)->usize {match self {Self::Convergence=>43,Self::ShieldParry=>29,_=>self.index()}}
+    pub fn emblem_index(self)->usize {self.index()}
     pub fn icon_index(self)->usize {match self {
-        // 万法交汇与灵盾弹反暂借用相近的已有原生拾取图标；死瞳 9 枚已各自入图集（65051–65059）
+        // 万法交汇与灵盾弹反的原生拾取弹窗图集（65000+）暂沿用相近图标，待下次跑 ember-pickup-patch 时再合入菜单图集；卡片/构筑徽记已各自独立（990060/990061）
         Self::Convergence=>23,
         Self::ShieldParry=>29,
         _=>self.index()}}
@@ -371,7 +371,7 @@ impl Ember {
             Self::Mercy=>Some(&[Prophet,Confessor]),
             Self::Stride=>Some(&[Astrologer,Prophet,Confessor]),
             Self::Frost|Self::Breaker=>Some(&[Samurai]),
-            Self::Bloodlord|Self::Footwork=>Some(&[Samurai,DeadEye]),
+            Self::Bloodlord|Self::Footwork=>Some(&[Samurai,DeadEye,Fool]),
             Self::HunterMark|Self::VenomFletch|Self::PhysicalArrow|Self::CrossFletch|Self::LightString|Self::HawkLeap|Self::DestinedEye|Self::SilentEye|Self::Seeker|Self::Featherfall|Self::Quiver=>Some(&[DeadEye]),
             Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::Battlemage|Self::HeavyCast|Self::Convergence=>Some(&[Astrologer,Prophet]),
             Self::Glintblade|Self::Phalanx=>Some(&[Astrologer]),

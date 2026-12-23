@@ -3,9 +3,9 @@ use hudhook::{RenderContext,imgui::{DrawListMut,ImColor32,TextureId}};
 static TEXTURES:[AtomicUsize;ASSETS.len()]=[const {AtomicUsize::new(usize::MAX)};ASSETS.len()];
 fn texture(index:usize)->Option<TextureId> {Some(TEXTURES[index].load(Ordering::Relaxed)).filter(|&id|id!=usize::MAX).map(TextureId::new)}
 /// scene-assets 下的贴图（不含扩展名）与尺寸；职业插画放在 class-art，其余在 oath-art
-/// HansFix 死瞳：第 7 个职业的插画单独一张（class-art/deadeye，512 × 512，和图集里每格一样大）
-pub const ASSETS:[(&str,u32,u32);7]=[("oath-art/cards",1254,1254),("oath-art/background",1672,941),("oath-art/button",2172,724),("class-art/classes",1536,1024),("class-art/deadeye",512,512),
-    ("inscription-art/reliquary",1672,941),("inscription-art/amber",380,363)];
+/// HansFix 死瞳（6）与愚者（7）的插画各自单独一张（512 × 512，和图集里每格一样大）
+pub const ASSETS:[(&str,u32,u32);8]=[("oath-art/cards",1254,1254),("oath-art/background",1672,941),("oath-art/button",2172,724),("class-art/classes",1536,1024),("class-art/deadeye",512,512),
+    ("inscription-art/reliquary",1672,941),("inscription-art/amber",380,363),("class-art/fool",512,512)];
 pub fn reliquary()->Option<(TextureId,TextureId)> { Some((texture(5)?,texture(6)?)) }
 pub fn initialize(renderer:&mut dyn RenderContext) {
     for (index,(name,w,h)) in ASSETS.into_iter().enumerate() {
@@ -21,8 +21,8 @@ pub fn initialize(renderer:&mut dyn RenderContext) {
     }
 }
 pub fn ready()->bool {(0..4).all(|i|texture(i).is_some())}
-/// 这个职业有没有插画：前六个在图集里，死瞳（6）要单独那张载入成功
-pub fn has_class_art(index:usize)->bool {ready()&&(index<6||index==6&&texture(4).is_some())}
+/// 这个职业有没有插画：前六个在图集里，死瞳（6）与愚者（7）要单独那张载入成功
+pub fn has_class_art(index:usize)->bool {ready()&&(index<6||index==6&&texture(4).is_some()||index==7&&texture(7).is_some())}
 fn image(draw:&DrawListMut<'_>,index:usize,min:[f32;2],max:[f32;2],uv:([f32;2],[f32;2]),light:u8) {image_alpha(draw,index,min,max,uv,light,255);}
 fn image_alpha(draw:&DrawListMut<'_>,index:usize,min:[f32;2],max:[f32;2],uv:([f32;2],[f32;2]),light:u8,alpha:u8) {
     let Some(id)=texture(index) else{return;};
@@ -47,6 +47,7 @@ pub fn class_art(draw:&DrawListMut<'_>,index:usize,min:[f32;2],max:[f32;2],light
     let (w,h)=(w/zoom.max(1.0),h/zoom.max(1.0));
     let (u,v)=((1.0-w)*0.5,(1.0-h)*0.3);
     if index==6 {image(draw,4,min,max,([u,v],[u+w,v+h]),light);return;}
+    if index==7 {image(draw,7,min,max,([u,v],[u+w,v+h]),light);return;}
     let (col,row)=((index%3) as f32,((index/3)%2) as f32);
     image(draw,3,min,max,([(col+u)/3.0,(row+v)/2.0],[(col+u+w)/3.0,(row+v+h)/2.0]),light);
 }
@@ -56,7 +57,7 @@ pub fn button_alpha(draw:&DrawListMut<'_>,min:[f32;2],max:[f32;2],light:u8,alpha
     image_alpha(draw,2,min,max,([0.0,0.20],[1.0,0.80]),light,alpha);
 }
 #[cfg(test)]
-pub fn preview(){for (i,t) in TEXTURES.iter().enumerate(){t.store(if i<5 {200000+i}else{200010+i},Ordering::Relaxed);}}
+pub fn preview(){for (i,t) in TEXTURES.iter().enumerate(){t.store(if i<5||i==7 {200000+i}else{200010+i},Ordering::Relaxed);}}
 #[test]
 fn generated_texture_dimensions_are_valid() {
     for (name,w,h) in ASSETS {

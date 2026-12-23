@@ -200,31 +200,6 @@ static POSSESS_UPGRADE_SAVE_REQUEST:std::sync::Mutex<Option<u8>>=std::sync::Mute
 pub fn take_possess_upgrade_save()->Option<u8> {
     POSSESS_UPGRADE_SAVE_REQUEST.lock().ok()?.take()
 }
-const ENDING_SHRINE_CHOICE:i32=6;
-const ENDING_SHRINE_STATE:u8=38;
-const ENDING_SHRINE_CONFIRM_STATE:u8=39;
-#[derive(Clone,Default)]
-struct EndingShrineSnapshot {
-    act:u8,
-    endless:bool,
-    in_finale:bool,
-    runes:u32,
-    relics:Vec<erdtree_tower::ending::EndingRelic>,
-    pending:Option<(erdtree_tower::ending::EndingRelic,u32)>,
-}
-static ENDING_SHRINE_SNAP:std::sync::LazyLock<std::sync::Mutex<EndingShrineSnapshot>>=std::sync::LazyLock::new(||std::sync::Mutex::new(EndingShrineSnapshot::default()));
-static ENDING_RELIC_REQUEST:std::sync::Mutex<Option<(erdtree_tower::ending::EndingRelic,u32)>>=std::sync::Mutex::new(None);
-pub fn set_ending_shrine_state(act:u8,endless:bool,in_finale:bool,runes:u32,relics:Vec<erdtree_tower::ending::EndingRelic>) {
-    if let Ok(mut s)=ENDING_SHRINE_SNAP.lock() {
-        s.act=act;s.endless=endless;s.in_finale=in_finale;s.runes=runes;s.relics=relics;
-    }
-}
-pub fn take_ending_relic_request()->Option<(erdtree_tower::ending::EndingRelic,u32)> {
-    ENDING_RELIC_REQUEST.lock().ok()?.take()
-}
-fn ending_shrine_visible()->bool {
-    ENDING_SHRINE_SNAP.lock().ok().is_some_and(|s|!s.endless&&!s.in_finale&&(1..=3).contains(&s.act))
-}
 fn clear_fool_loadout_menu() {
     if let Ok(mut m)=FOOL_LOADOUT_MENU.lock() {
         *m=FoolLoadoutMenu::default();
@@ -513,9 +488,6 @@ impl NativeTalk {
                     if super::possess::fool_loadout_active() {
                         self.event(19,&[POSSESS_UPGRADE_CHOICE,super::custom_event_ui::POSSESS_UPGRADE_OPTION,-1])?;
                     }
-                    if ending_shrine_visible() {
-                        self.event(19,&[ENDING_SHRINE_CHOICE,super::custom_event_ui::ENDING_SHRINE_OPTION,-1])?;
-                    }
                     if super::embers::BATTLEMAGE_HELD.load(Ordering::Relaxed) {self.event(19,&[4,BATTLEMAGE_OPTION,-1])?;}
                     self.event(19,&[99,9500003,-1])?;
                 } else if self.service==5 {
@@ -597,32 +569,6 @@ impl NativeTalk {
                         }
                         self.event(17,&confirmation_dialog(super::custom_event_ui::POSSESS_UPGRADE_CONFIRM))?;
                         self.state=POSSESS_UPGRADE_CONFIRM_STATE;
-                        return Ok(());
-                    }
-                    if choice==ENDING_SHRINE_CHOICE && ending_shrine_visible() {
-                        use erdtree_tower::ending::EndingRelic;
-                        let snap=ENDING_SHRINE_SNAP.lock().map(|s|s.clone()).unwrap_or_default();
-                        let mut opts:Vec<(i32,i32)>=Vec::new();
-                        if !snap.relics.contains(&EndingRelic::NeedleShard) {
-                            opts.push((1,super::custom_event_ui::ENDING_SHRINE_NEEDLE));
-                        }
-                        if !snap.relics.contains(&EndingRelic::MoonFragment) {
-                            opts.push((2,super::custom_event_ui::ENDING_SHRINE_MOON));
-                        }
-                        if snap.act>=3 && !snap.relics.contains(&EndingRelic::GateSeal) {
-                            opts.push((3,super::custom_event_ui::ENDING_SHRINE_FORGE_GATE));
-                        }
-                        if snap.act>=3 && !snap.relics.contains(&EndingRelic::NightCrown) {
-                            opts.push((4,super::custom_event_ui::ENDING_SHRINE_FORGE_CROWN));
-                        }
-                        if opts.is_empty() {
-                            return self.dialog(super::custom_event_ui::ENDING_SHRINE_ALL_DONE);
-                        }
-                        self.event(110,&[])?;self.event(20,&[])?;
-                        for (id,label) in opts {self.event(19,&[id,label,-1])?;}
-                        self.event(19,&[99,9500003,-1])?;
-                        self.event(10,&[1])?;
-                        self.state=ENDING_SHRINE_STATE;
                         return Ok(());
                     }
                     if let Some((event,args,menu))=smith_menu(choice) {
@@ -921,41 +867,6 @@ impl NativeTalk {
                 let next=super::possess::increment_upgrade_level();
                 if let Ok(mut req)=POSSESS_UPGRADE_SAVE_REQUEST.lock() {*req=Some(next);}
                 self.dialog(super::custom_event_ui::POSSESS_UPGRADE_DONE)?;
-            },
-            ENDING_SHRINE_STATE => if self.query(59,&[1,0])?==0 {
-                use erdtree_tower::ending::{CAMP_FORGE_PRICE,EndingRelic};
-                let pick=self.query(23,&[])?;
-                let selected=match pick {
-                    1=>Some((EndingRelic::NeedleShard,0u32,super::custom_event_ui::ENDING_SHRINE_CONFIRM_NEEDLE)),
-                    2=>Some((EndingRelic::MoonFragment,0u32,super::custom_event_ui::ENDING_SHRINE_CONFIRM_MOON)),
-                    3=>Some((EndingRelic::GateSeal,CAMP_FORGE_PRICE,super::custom_event_ui::ENDING_SHRINE_CONFIRM_GATE)),
-                    4=>Some((EndingRelic::NightCrown,CAMP_FORGE_PRICE,super::custom_event_ui::ENDING_SHRINE_CONFIRM_CROWN)),
-                    _=>None,
-                };
-                if let Some((relic,cost,confirm_msg))=selected {
-                    let runes=ENDING_SHRINE_SNAP.lock().map(|s|s.runes).unwrap_or(0);
-                    if cost>0 && runes<cost {
-                        self.state=0;
-                        return self.dialog(super::custom_event_ui::ENDING_SHRINE_NO_RUNES);
-                    }
-                    if let Ok(mut s)=ENDING_SHRINE_SNAP.lock() {s.pending=Some((relic,cost));}
-                    self.event(17,&confirmation_dialog(confirm_msg))?;
-                    self.state=ENDING_SHRINE_CONFIRM_STATE;
-                } else {
-                    self.state=0;
-                }
-            },
-            ENDING_SHRINE_CONFIRM_STATE => if self.query(58,&[0])?==0 {
-                self.state=0;
-                let pending=ENDING_SHRINE_SNAP.lock().ok().and_then(|mut s|s.pending.take());
-                if !dialog_confirmed(self.query(22,&[])?) {return Ok(());}
-                if let Some((relic,cost))=pending {
-                    if let Ok(mut s)=ENDING_SHRINE_SNAP.lock() {
-                        if !s.relics.contains(&relic) {s.relics.push(relic);}
-                    }
-                    if let Ok(mut req)=ENDING_RELIC_REQUEST.lock() {*req=Some((relic,cost));}
-                    self.dialog(super::custom_event_ui::ENDING_SHRINE_GRANTED)?;
-                }
             },
             5 => self.state=6,
             6 => if self.query(25,&[23])? == 0 {self.state=0;},

@@ -65,7 +65,9 @@ fn restore_atlases() {
     if std::env::var_os("TOWER_SKIP_ATLAS_RESTORE").is_some() { return; }
     for path in ["../distribution/atlas_parts.py", "../atlas-parts",
                  "../scene-assets/menu/hi/01_common.tpf.dcx",
-                 "../scene-assets/locales/en-US/menu/hi/01_common.tpf.dcx"] {
+                 "../scene-assets/locales/en-US/menu/hi/01_common.tpf.dcx",
+                 "../scene-assets/menu/low/01_common.tpf.dcx",
+                 "../scene-assets/locales/en-US/menu/low/01_common.tpf.dcx"] {
         println!("cargo:rerun-if-changed={path}");
     }
     println!("cargo:rerun-if-env-changed=PYTHON");

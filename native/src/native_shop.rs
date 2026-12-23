@@ -421,11 +421,28 @@ fn offered(item:&Stock)->bool {
     match item.kind {0=>erdtree_tower::dlc::item_allowed(id),1=>erdtree_tower::dlc::item_allowed(0x10000000|id),2=>erdtree_tower::dlc::item_allowed(0x20000000|id),
         3=>erdtree_tower::dlc::item_allowed(0x40000000|id),4=>!withdrawn(item)&&erdtree_tower::dlc::gem_allowed(id),_=>true}
 }
+fn shop_extras_text()->&'static str {
+    static TEXT:std::sync::LazyLock<&'static str>=std::sync::LazyLock::new(||
+        erdtree_tower::assets::scene_text("shop-extras.txt",include_str!("../../scene-assets/shop-extras.txt")));
+    *TEXT
+}
+fn shop_catalog_text()->&'static str {
+    static TEXT:std::sync::LazyLock<&'static str>=std::sync::LazyLock::new(||
+        erdtree_tower::assets::scene_text("shop-catalog.txt",include_str!("../../scene-assets/shop-catalog.txt")));
+    *TEXT
+}
 fn extras(group:&str)->Vec<Stock> {
-    include_str!("../../scene-assets/shop-extras.txt").lines().filter_map(|line| {
+    shop_extras_text().lines().filter(|l|!l.trim().is_empty()).filter_map(|line| {
         let p:Vec<_>=line.split('|').collect();
         (p[0]==group).then(||Stock{kind:p[1].parse().unwrap(),id:p[2].parse().unwrap(),price:p[3].parse().unwrap(),quantity:p[4].parse().unwrap()})
     }).filter(|item|(group!="food"||!withdrawn(item))&&offered(item)).collect()
+}
+fn ammo(group:&str,defaults:&[i32])->Vec<i32> {
+    defaults.iter().copied().chain(extras(group).into_iter().map(|s|s.id)).collect()
+}
+fn has_great_arrow(stock:&[Stock])->bool {
+    let ids=ammo("greatarrow",&[51000000]);
+    stock.iter().any(|s|s.kind==0&&ids.contains(&s.id))
 }
 const NO_SKILL_STOCK:Stock=Stock{kind:4,id:super::random_ashes::NO_SKILL,price:1000,quantity:1};
 fn is_no_skill(item:&Stock)->bool {(item.kind,item.id)==(NO_SKILL_STOCK.kind,NO_SKILL_STOCK.id)}
@@ -443,7 +460,7 @@ fn stock(run:&Run)->Vec<Stock> {stock_capped(run,erdtree_tower::rewards::spirit_
 fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     use erdtree_tower::{Class,rewards::{CATALOG,ItemKind}};
     let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
-    let catalog:Vec<_>=include_str!("../../scene-assets/shop-catalog.txt").lines().map(|line| {
+    let catalog:Vec<_>=shop_catalog_text().lines().filter(|l|!l.trim().is_empty()).map(|line| {
         let p:Vec<_>=line.split('|').collect();
         Stock{kind:p[0].parse().unwrap(),id:p[1].parse().unwrap(),price:p[2].parse().unwrap(),quantity:1}
     }).filter(offered).collect();
@@ -498,14 +515,14 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
         result.extend(select(pool,1,run.seed ^ 0x8000cafe,visit));
     }
     result.push(Stock{kind:0,id:50000000,price:20,quantity:-1});
-    let arrows=[50010000,50090000,50100000,50200000];
+    let arrows=ammo("arrow",&[50010000,50090000,50100000,50200000]);
     let arrow=arrows[hash(run.reward_seed() ^ visit as u64 ^ 0xa440) as usize%arrows.len()];
     result.push(Stock{kind:0,id:arrow,price:60,quantity:-1});
     // 苔药只保留中毒与腐败；原肝脏干栏位继续出售弩箭。
     result.extend(extras("resistance").into_iter().filter(|item|!withdrawn(item)));
     let pick=|pool:&[i32],salt:u64|pool[hash(run.reward_seed()^visit as u64^salt) as usize%pool.len()];
     result.push(Stock{kind:0,id:52000000,price:20,quantity:-1});
-    result.push(Stock{kind:0,id:pick(&SPECIAL_BOLTS,0xb017),price:60,quantity:-1});
+    result.push(Stock{kind:0,id:pick(&ammo("bolt",&SPECIAL_BOLTS),0xb017),price:60,quantity:-1});
     result.push(Stock{kind:0,id:53000000,price:100,quantity:-1});
     result.push(Stock{kind:0,id:pick(&SPECIAL_GREATBOLTS,0x6b17),price:200,quantity:-1});
     let pick_arrow=|pool:&[(u32,&str,&str)],salt:u64|{let pool:Vec<i32>=pool.iter().filter(|a|erdtree_tower::dlc::item_allowed(a.0)).map(|a|a.0 as i32).collect();pool[hash(run.reward_seed()^visit as u64^salt) as usize%pool.len()]};
@@ -553,7 +570,9 @@ fn additional_stock(run:&Run,visit:usize,existing:&[Stock])->Vec<Stock> {
     let seed=run.reward_seed()^(visit as u64).wrapping_mul(7919)^0x73686f70;
     let ember=run.ember_rewards.then(||embers::offer_by_quality(seed,&run.embers,embers::carries_spirit(run),embers::carries_catalyst(run),
         Some(run.class),embers::odds(erdtree_tower::affixes::quality_odds(run)))).flatten();
-    let mut rows=vec![Stock{kind:0,id:51000000,price:100,quantity:-1},
+    let arrows=ammo("greatarrow",&[51000000]);
+    let arrow=arrows[hash(seed^0x6a78) as usize%arrows.len()];
+    let mut rows=vec![Stock{kind:0,id:arrow,price:100,quantity:-1},
         Stock{kind:3,id:(super::ember_notice::GOODS_BASE+ember.map_or(0,|e|e.index()) as u32) as i32,price:ember.map_or(0,|e|weapon_price(e.quality())),quantity:i16::from(ember.is_some())}];
     let armor=CATALOG.iter().filter(|i|i.kind==ItemKind::Armor&&erdtree_tower::dlc::item_allowed(i.id)
         &&!existing.iter().any(|s|s.kind==1&&erdtree_tower::affixes::base(0x10000000|s.id as u32)==i.id))
@@ -741,7 +760,7 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
     };
     restore_no_skill_stock(&mut stock);
     if saved.is_some() {
-        if stock.len()+5<=MAX_STOCK as usize&&!stock.iter().any(|i|i.kind==0&&i.id==51000000) {
+        if stock.len()+5<=MAX_STOCK as usize&&!has_great_arrow(&stock) {
             let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
             let mut added=additional_stock(run,visit,&stock);
             affix_stock(run,visit,&mut added);

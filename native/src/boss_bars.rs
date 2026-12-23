@@ -9,7 +9,7 @@ fn sync_flags(active:Vec<u32>) {
     let Ok(mut previous)=FLAGS.lock() else{return;};
     if !INITIALIZED.load(Ordering::Relaxed) {
         if crate::native_talk::set_flag(ACTIVE_FLAG,false).is_err(){return;}
-        for index in 1..=include_str!("../../scene-assets/boss-pool.txt").lines().count() as u32 {
+        for index in 1..=crate::enemies::boss_name_count() as u32 {
             for slot in 0..3 {if crate::native_talk::set_flag(flag(index,slot).unwrap(),false).is_err(){return;}}
         }
         INITIALIZED.store(true,Ordering::Relaxed);
@@ -65,16 +65,19 @@ fn trim_overflow(max_hp:i32,hp:u32,uncapped:&mut u32,grey:&mut u32)->bool {
     true
 }
 
-// MenuMan 已填好本帧血条，Scaleform 尚未绘制。只修正 HUD 副本，不写角色血量。
-pub fn fix_capped_bars(world:&eldenring::cs::WorldChrMan) {
+// MenuMan 已填好本帧血条，Scaleform 尚未绘制。封顶时同步收敛角色 uncapped 与 HUD 副本，杜绝高倍率/联机撞 524,287 上限后出现半截灰血条。
+pub fn fix_capped_bars(world:&mut eldenring::cs::WorldChrMan) {
     use fromsoftware_shared::FromStatic;
     let Ok(fe)=(unsafe {eldenring::cs::CSFeManImp::instance_mut()}) else{return;};
     for (slot,entry) in fe.boss_health_displays.iter().enumerate() {
         let handle=entry.field_ins_handle;
         if handle.is_empty() || !ours(entry.fmg_id) {continue;}
-        let Some(chr)=world.chr_ins_by_handle(&handle) else{continue};
+        let Some(chr)=world.chr_ins_by_handle_mut(&handle) else{continue};
         let max=chr.modules.data.max_hp;
         if max!=HP_CAP as i32 {continue;}
+        if chr.modules.data.max_uncapped_hp>HP_CAP as i32 {
+            chr.modules.data.max_uncapped_hp=HP_CAP as i32;
+        }
         let values=unsafe {fe.front_end_view.front_end_view_values.as_mut()};
         let tag=&mut values.boss_list_tag_data[slot];
         let raw=tag.hp_max_uncapped;

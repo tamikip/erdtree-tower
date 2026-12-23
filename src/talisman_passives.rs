@@ -9,10 +9,23 @@ static INDEX:LazyLock<HashMap<u32,usize>>=LazyLock::new(||VARIANTS.iter().enumer
 static BASES:LazyLock<HashMap<u32,[u32;4]>>=LazyLock::new(||{
     let mut map=HashMap::new();for v in VARIANTS.iter(){map.entry(v.base).or_insert([0;4])[usize::from(v.tier)]=v.item.id;}map
 });
-pub fn variant(id:u32)->Option<&'static Variant>{INDEX.get(&id).map(|i|&VARIANTS[*i])}
+// 拓展包融合「秘宝」护符保持原有参数行（自身固有效果、限制与旧存档均绑定在原 ID 上），运行时检测到 IMPORTED 中的秘宝自动生效
+static JEWELS:LazyLock<HashMap<u32,Variant>>=LazyLock::new(||crate::rewards::CATALOG.iter()
+    .filter(|i|i.kind==ItemKind::Talisman&&i.name.ends_with("秘宝")&&crate::rewards::IMPORTED.contains(&i.id))
+    .map(|i|{
+        let item=Item{id:i.id,kind:i.kind,name:Box::leak(format!("传说·{}",i.name).into_boxed_str())};
+        let effects=draw_effects(i.id,3,3,0,0).collect();
+        (i.id,Variant{item,base:i.id,tier:3,effects})
+    }).collect());
+pub fn is_jewel(id:u32)->bool {id>>28==2&&JEWELS.contains_key(&id)}
+pub fn variant(id:u32)->Option<&'static Variant>{
+    if id>>28!=2 {return None;}
+    INDEX.get(&id).map(|i|&VARIANTS[*i]).or_else(||JEWELS.get(&id))
+}
 pub fn base(id:u32)->u32{variant(id).map_or(id,|v|v.base)}
 pub fn effects(id:u32)->&'static [i32]{variant(id).map_or(&[],|v|v.effects.as_slice())}
 pub fn roll(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32> {
+    if is_jewel(id){return Some(id);}
     let variants=BASES.get(&id)?;
     let mut value=(crate::mix(run.reward_seed()^entropy^u64::from(id)^0x7a115a)%100) as u32;let mut tier=3;
     for (i,odds) in crate::affixes::quality_odds(run).into_iter().enumerate(){if value<odds{tier=i as u8;break;}value-=odds;}
@@ -22,9 +35,12 @@ pub fn roll(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32> {
 }
 /// The game's acquisition-order identifier distinguishes copies sharing a param row.
 pub fn instance_effects(v: &Variant, character: u32, sort_id: u32) -> impl Iterator<Item = i32> {
-    let mut seed = crate::mix((u64::from(character) << 32) | u64::from(sort_id)) ^ u64::from(v.item.id);
-    let mut pool: [i32; 21] = std::array::from_fn(|kind| 9850000 + kind as i32 * 10 + i32::from(v.tier));
-    (0..v.effects.len()).map(move |picked| {
+    draw_effects(v.item.id,v.tier,v.effects.len(),character,sort_id)
+}
+fn draw_effects(id:u32,tier:u8,count:usize,character:u32,sort_id:u32)->impl Iterator<Item=i32> {
+    let mut seed = crate::mix((u64::from(character) << 32) | u64::from(sort_id)) ^ u64::from(id);
+    let mut pool: [i32; 21] = std::array::from_fn(|kind| 9850000 + kind as i32 * 10 + i32::from(tier));
+    (0..count).map(move |picked| {
         seed = crate::mix(seed);
         let next = picked + (seed % (pool.len() - picked) as u64) as usize;
         pool.swap(picked, next);

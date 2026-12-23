@@ -193,9 +193,9 @@ impl PossessFormReward {
     }
 }
 
-/// 全部 32 种变身形态（与 `native/src/possess_forms.rs` + `possess_forms_extra.rs` 逐一对齐）。
+/// 全部 42 种变身形态（与 `native/src/possess_forms.rs` + `possess_forms_extra.rs` 逐一对齐）。
 pub const CATALOG: &[PossessFormReward] = &[
-    // ── 首领形态（传说 · 21 种）────────────────────────────────────────────
+    // ── 首领形态（传说 · 24 种）────────────────────────────────────────────
     PossessFormReward { id: "crucible", name: "熔炉骑士", model: 2500, icon_item: 1074014824, quality: 3, dlc: false, tag: FormTag::Golden },
     PossessFormReward { id: "malenia", name: "玛莲妮亚", model: 2120, icon_item: 1074069824, quality: 3, dlc: false, tag: FormTag::Crimson },
     PossessFormReward { id: "rellana", name: "双月骑士·蕾拉娜", model: 5300, icon_item: 1074108824, quality: 3, dlc: true, tag: FormTag::Cosmic },
@@ -217,7 +217,10 @@ pub const CATALOG: &[PossessFormReward] = &[
     PossessFormReward { id: "grafted_scion", name: "接肢·贵族后裔", model: 4690, icon_item: 1074087824, quality: 3, dlc: false, tag: FormTag::Beast },
     PossessFormReward { id: "gaius", name: "老将·盖乌斯", model: 5000, icon_item: 1074117824, quality: 3, dlc: true, tag: FormTag::Cosmic },
     PossessFormReward { id: "metyr", name: "指头之母·梅蒂尔", model: 5200, icon_item: 1074118824, quality: 3, dlc: true, tag: FormTag::Cosmic },
-    // ── 精英形态（史诗 · 11 种）────────────────────────────────────────────
+    PossessFormReward { id: "heolstor", name: "黑夜王·赫奥斯托", model: 7580, icon_item: 1073746444, quality: 3, dlc: false, tag: FormTag::Cosmic },
+    PossessFormReward { id: "fulghor", name: "暗漂骑士·弗尔戈", model: 7600, icon_item: 1074131824, quality: 3, dlc: false, tag: FormTag::Golden },
+    PossessFormReward { id: "fire_prelate", name: "火焰主教", model: 3910, icon_item: 1074020824, quality: 3, dlc: false, tag: FormTag::Flame },
+    // ── 精英形态（史诗 · 18 种）────────────────────────────────────────────
     PossessFormReward { id: "red_wolf", name: "拉达冈的红狼", model: 3181, icon_item: 1074026824, quality: 2, dlc: false, tag: FormTag::Cosmic },
     PossessFormReward { id: "lion_guard", name: "剑狮", model: 4270, icon_item: 1074021824, quality: 2, dlc: false, tag: FormTag::Beast },
     PossessFormReward { id: "warrior_jar", name: "战士壶", model: 4490, icon_item: 1074065824, quality: 2, dlc: false, tag: FormTag::Flame },
@@ -229,6 +232,13 @@ pub const CATALOG: &[PossessFormReward] = &[
     PossessFormReward { id: "grave_duelist", name: "守墓斗士", model: 3400, icon_item: 1074019824, quality: 2, dlc: false, tag: FormTag::Beast },
     PossessFormReward { id: "runebear", name: "卢恩熊", model: 4630, icon_item: 1074082824, quality: 2, dlc: false, tag: FormTag::Beast },
     PossessFormReward { id: "finger_creeper", name: "巨型指虫", model: 4240, icon_item: 1074044824, quality: 2, dlc: false, tag: FormTag::Cosmic },
+    PossessFormReward { id: "fire_knight", name: "火焰骑士", model: 5160, icon_item: 1075944824, quality: 2, dlc: true, tag: FormTag::Flame },
+    PossessFormReward { id: "horned_warrior", name: "角战士", model: 5250, icon_item: 1075955824, quality: 2, dlc: true, tag: FormTag::Golden },
+    PossessFormReward { id: "black_knight", name: "黑骑士", model: 5840, icon_item: 1075949824, quality: 2, dlc: true, tag: FormTag::Golden },
+    PossessFormReward { id: "nox_swordstress", name: "诺克斯剑士", model: 3300, icon_item: 1073947824, quality: 2, dlc: false, tag: FormTag::Cosmic },
+    PossessFormReward { id: "fire_monk", name: "火焰习武修士", model: 3900, icon_item: 1073968824, quality: 2, dlc: false, tag: FormTag::Flame },
+    PossessFormReward { id: "beastman_azula", name: "法姆·亚兹拉兽人", model: 3970, icon_item: 1073971824, quality: 2, dlc: false, tag: FormTag::Beast },
+    PossessFormReward { id: "nights_cavalry", name: "黑夜骑兵", model: 3150, icon_item: 1074073824, quality: 2, dlc: false, tag: FormTag::Crimson },
 ];
 
 pub fn lookup(id: &str) -> Option<&'static PossessFormReward> {
@@ -343,7 +353,7 @@ pub fn run_loadout_tag_counts(run: &Run) -> [u8; 5] {
 }
 
 pub fn is_fool(run: &Run) -> bool {
-    run.extensions.custom_class.as_deref() == Some(FOOL_CLASS_ID)
+    run.class == crate::Class::Fool || run.extensions.custom_class.as_deref() == Some(FOOL_CLASS_ID)
 }
 
 /// 读取本局已通过奖励解锁的全部变身形态 ID（去重保序，忽略未知条目）。
@@ -399,9 +409,9 @@ pub fn grant(run: &mut Run, id: &str) -> RuleResult<()> {
     Ok(())
 }
 
-/// 为当前战斗节点抽取一张未拥有的变身形态奖励卡。
+/// 为当前战斗节点抽取一张未拥有的变身形态奖励卡（仅限「愚者」职业）。
 pub fn offer(run: &Run, node: usize) -> Option<&'static str> {
-    if !run.possess_rewards || !run.ember_rewards || !run.stone_rewards {
+    if !run.possess_rewards || !run.ember_rewards || !run.stone_rewards || !is_fool(run) {
         return None;
     }
     let kind = run.nodes.get(node)?.kind;
@@ -424,19 +434,10 @@ pub fn offer(run: &Run, node: usize) -> Option<&'static str> {
             ^ (node as u64).wrapping_mul(7919)
             ^ 0x504f_5353_4553,
     );
-    let chance = if is_fool(run) {
-        match kind {
-            NodeKind::Boss | NodeKind::Elite => 100,
-            NodeKind::Monster => if owned.is_empty() { 100 } else { 65 },
-            _ => 0,
-        }
-    } else {
-        match kind {
-            NodeKind::Boss => 45,
-            NodeKind::Elite => 30,
-            NodeKind::Monster => 18,
-            _ => 0,
-        }
+    let chance = match kind {
+        NodeKind::Boss | NodeKind::Elite => 100,
+        NodeKind::Monster => if owned.is_empty() { 100 } else { 30 },
+        _ => 0,
     };
     if roll % 100 >= chance {
         return None;
@@ -498,15 +499,15 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_covers_all_32_unique_forms_and_models() {
-        assert_eq!(CATALOG.len(), 32);
+    fn catalog_covers_all_42_unique_forms_and_models() {
+        assert_eq!(CATALOG.len(), 42);
         let ids: HashSet<_> = CATALOG.iter().map(|f| f.id).collect();
         let models: HashSet<_> = CATALOG.iter().map(|f| f.model).collect();
-        assert_eq!(ids.len(), 32);
-        assert_eq!(models.len(), 32);
-        assert_eq!(CATALOG.iter().filter(|f| f.quality == 2).count(), 11);
-        assert_eq!(CATALOG.iter().filter(|f| f.quality == 3).count(), 21);
-        assert_eq!(CATALOG.iter().filter(|f| f.dlc).count(), 6);
+        assert_eq!(ids.len(), 42);
+        assert_eq!(models.len(), 42);
+        assert_eq!(CATALOG.iter().filter(|f| f.quality == 2).count(), 18);
+        assert_eq!(CATALOG.iter().filter(|f| f.quality == 3).count(), 24);
+        assert_eq!(CATALOG.iter().filter(|f| f.dlc).count(), 9);
     }
 
     #[test]
@@ -533,16 +534,24 @@ mod tests {
     #[test]
     fn fool_gets_guaranteed_first_form_and_never_rolls_owned() {
         let mut run = Run::new_personal(42, Class::Confessor, 99);
-        run.extensions.custom_class = Some(FOOL_CLASS_ID.to_owned());
         let first_node = run.start_nodes()[0];
-        let offered = offer(&run, first_node).expect("Fool first battle must offer a form");
+        // 非愚者职业不再产出变身形态卡
+        assert_eq!(offer(&run, first_node), None);
+        // 兼容旧存档 custom_class = "tower:fool"
+        run.extensions.custom_class = Some(FOOL_CLASS_ID.to_owned());
+        let offered = offer(&run, first_node).expect("Legacy Fool first battle must offer a form");
         assert!(lookup(offered).is_some());
+
+        // 正式 Class::Fool 职业无需 custom_class 即可稳定产出变身形态卡
+        let mut fool_run = Run::new_personal(42, Class::Fool, 99);
+        let offered_native = offer(&fool_run, first_node).expect("Class::Fool first battle must offer a form");
+        assert!(lookup(offered_native).is_some());
 
         // 全部解锁后不再产出变身卡
         for f in CATALOG {
-            grant(&mut run, f.id).unwrap();
+            grant(&mut fool_run, f.id).unwrap();
         }
-        assert_eq!(offer(&run, first_node), None);
+        assert_eq!(offer(&fool_run, first_node), None);
     }
 
     #[test]

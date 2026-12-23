@@ -71,7 +71,7 @@ pub fn preview(run:&erdtree_tower::Run,node:usize,slot:usize,weapon:u32)->i32 {
     n=(n^(n>>30)).wrapping_mul(0xbf58476d1ce4e5b9);n=(n^(n>>27)).wrapping_mul(0x94d049bb133111eb);choose_with(weapon,n^(n>>31),deadeye)
 }
 pub fn description(gem:i32)->Option<(&'static str,&'static str)> {
-    static TEXT:LazyLock<std::collections::HashMap<i32,(&str,&str)>>=LazyLock::new(||include_str!("../../scene-assets/random-ash-details.tsv").lines().map(|line|{let mut p=line.splitn(3,'\t');(p.next().unwrap().parse().unwrap(),(p.next().unwrap(),p.next().unwrap()))}).collect());
+    static TEXT:LazyLock<std::collections::HashMap<i32,(&str,&str)>>=LazyLock::new(||erdtree_tower::assets::scene_text("random-ash-details.tsv",include_str!("../../scene-assets/random-ash-details.tsv")).lines().filter(|l|!l.trim().is_empty()).map(|line|{let mut p=line.splitn(3,'\t');(p.next().unwrap().parse().unwrap(),(p.next().unwrap(),p.next().unwrap()))}).collect());
     if gem==NO_SKILL {return Some(("无战技","没有战技。可在铁匠处安装战灰。"));}
     TEXT.get(&gem).copied()
 }

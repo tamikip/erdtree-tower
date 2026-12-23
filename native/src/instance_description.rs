@@ -528,6 +528,79 @@ fn legacy_defense(raw: *const u16, id: u32) -> *const u16 {
     }
 }
 
+// 融合拓展包导入的秘宝护符沿用原版配件编号，通过已知传说护符条目识别配件表与语言
+fn jewel_table(sample: &str) -> Option<(usize, bool)> {
+    ["传说·红琥珀链坠", "傳說·紅琥珀鍊墜", "Legendary · Crimson Amber Medallion"]
+        .iter()
+        .position(|s| sample == *s)
+        .map(|i| (i, true))
+        .or_else(|| {
+            ["随机附加词条 ×3", "隨機附加詞條 ×3", "Random affixes: 3"]
+                .iter()
+                .position(|s| sample.contains(s))
+                .map(|i| (i, false))
+        })
+}
+unsafe fn fmg_string(raw: *const u16) -> Option<String> {
+    if raw.is_null() {
+        return None;
+    }
+    let len = (0..8192).position(|i| unsafe { *raw.add(i) == 0 })?;
+    Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) }))
+}
+fn jewel_text(lang: usize, name: bool, text: &str, roll: Option<(u32, u32, u32)>) -> String {
+    if name {
+        let gold = include_str!("../../scene-assets/equipment-colors.txt")
+            .lines()
+            .find_map(|s| s.strip_prefix("3|"))
+            .unwrap_or("E1CC8F");
+        return format!("<font color=\"#{gold}\">{}{text}</font>", ["传说·", "傳說·", "Legendary · "][lang]);
+    }
+    let extra = roll
+        .and_then(|(a, item, b)| roll_lines(a, item, b, lang))
+        .map(|v| v.join("\n"))
+        .unwrap_or_else(|| ["随机附加词条 ×3", "隨機附加詞條 ×3", "Random affixes: 3"][lang].into());
+    format!("{extra}\n\n{text}")
+}
+
+fn equipment_color(tier: u8) -> &'static str {
+    let prefix = match tier.min(3) {
+        0 => "0|",
+        1 => "1|",
+        2 => "2|",
+        _ => "3|",
+    };
+    include_str!("../../scene-assets/equipment-colors.txt")
+        .lines()
+        .find_map(|s| s.strip_prefix(prefix))
+        .unwrap_or("E1CC8F")
+}
+
+fn spell_table(sample: &str) -> Option<(usize, bool)> {
+    match sample.trim() {
+        "辉石魔砾" => Some((0, true)),
+        "輝石魔礫" => Some((1, true)),
+        "Glintstone Pebble" => Some((2, true)),
+        s if s.contains("辉石") || s.contains("魔力") => Some((0, false)),
+        s if s.contains("輝石") => Some((1, false)),
+        s if s.contains("Glintstone") || s.contains("glintstone") => Some((2, false)),
+        _ => None,
+    }
+}
+
+fn imported_spell_text(lang: usize, name: bool, text: &str, tier: u8, kind: u8) -> String {
+    let (prefix, desc) = erdtree_tower::spell_affixes::imported_affix_text(kind, tier, lang);
+    if name {
+        let color = equipment_color(tier);
+        return format!("<font color=\"#{color}\">{prefix}{text}</font>");
+    }
+    if text.trim().is_empty() {
+        desc
+    } else {
+        format!("{desc}\n\n{text}")
+    }
+}
+
 unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if let Some(label) = super::training::text(query) {
         return label;
@@ -551,6 +624,9 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
         return text;
     }
     if let Some(text) = super::boss_phases::fmg_text(query) {
+        return text;
+    }
+    if let Some(text) = super::ending_relics::item_text_hook(table, query, &|t, q| unsafe { original(t, q) }) {
         return text;
     }
     // HansFix 惜别泪滴：新增祷告在原版文本表里没有条目
@@ -589,6 +665,47 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
             .entry(key)
             .or_insert_with(|| value.encode_utf16().chain([0]).collect())
             .as_ptr();
+    }
+    if let Some((tier, kind)) = super::spell_affixes::imported_affix(0x40000000 | id) {
+        let Some(sample) = (unsafe { fmg_string(original(table, 4000)) }) else { return raw; };
+        let Some((lang, is_name)) = spell_table(&sample) else { return raw; };
+        let key = (raw as usize, 0x5ae1_0000 | u32::from(tier), u32::from(kind), id);
+        let Ok(mut cache) = TEXT.lock() else { return raw; };
+        if let Some(s) = cache.get(&key) {
+            return s.as_ptr();
+        }
+        if cache.len() >= 8192 {
+            return raw;
+        }
+        let Some(text) = (unsafe { fmg_string(raw) }) else { return raw; };
+        let value = imported_spell_text(lang, is_name, &text, tier, kind);
+        return cache.entry(key).or_insert_with(|| value.encode_utf16().chain([0]).collect()).as_ptr();
+    }
+    if erdtree_tower::talisman_passives::is_jewel(0x20000000 | id) {
+        let Some(sample) = (unsafe { fmg_string(original(table, 1_100_003)) }) else { return raw; };
+        let Some((lang, name)) = jewel_table(&sample) else { return raw; };
+        let base = BASE.load(Ordering::Relaxed);
+        let roll = if name {
+            None
+        } else {
+            selection(base, id)
+                .or_else(|| shop_fallback(id))
+                .or_else(|| inventory_fallback(base, id))
+                .or_else(|| recent_grant_fallback(id))
+                .filter(|&(_, item, _)| item == (0x20000000 | id))
+        };
+        let (character, item, sort) = roll.unwrap_or((0, 0x20000000 | id, 0));
+        let key = (raw as usize, character, item, sort);
+        let Ok(mut cache) = TEXT.lock() else { return raw; };
+        if let Some(s) = cache.get(&key) {
+            return s.as_ptr();
+        }
+        if cache.len() >= 8192 {
+            return raw;
+        }
+        let Some(text) = (unsafe { fmg_string(raw) }) else { return raw; };
+        let value = jewel_text(lang, name, &text, roll);
+        return cache.entry(key).or_insert_with(|| value.encode_utf16().chain([0]).collect()).as_ptr();
     }
     let is_weapon = erdtree_tower::weapon_rolls::slot_count(id / 10000 * 10000).is_some();
     if !is_weapon && legacy_affix_text(id) {

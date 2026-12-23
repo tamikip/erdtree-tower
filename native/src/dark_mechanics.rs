@@ -17,7 +17,7 @@
 //! - `k=14..18` 血狂 / 渴血 / 瘟疫爆发 / 惊醒 / 积蓄：见 `weapon_mechanics.rs`。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,10 @@ use fromsoftware_shared::FromStatic;
 static VANILLA_DODGING: AtomicBool = AtomicBool::new(false);
 /// `ChrIns_PrePhysicsSafe` 是否需要赋予无敌帧（飞鸿或见切保护窗）
 static CUSTOM_IFRAME: AtomicBool = AtomicBool::new(false);
+static LEAP_IFRAME_MS: AtomicU64 = AtomicU64::new(0);
+static LEAP_WAS_JUMPING: AtomicBool = AtomicBool::new(false);
+static LEAP_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static LEAP_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 /// `ChrIns_PrePhysicsSafe` 是否剥夺原版翻滚无敌帧（防具主词条「碾压」）
 static STRIP_ROLL_IFRAME: AtomicBool = AtomicBool::new(false);
 
@@ -484,10 +488,25 @@ pub fn pre_physics(_: &FD4TaskData) {
         VANILLA_DODGING.store(false, Ordering::Relaxed);
         return;
     }
+    let now_ms = LEAP_EPOCH.elapsed().as_millis() as u64;
+    let leap_ms = LEAP_IFRAME_MS.load(Ordering::Relaxed);
+    if leap_ms > 0 && !player.chr_ins.modules.time_act.as_ptr().is_null() {
+        let ta = &player.chr_ins.modules.time_act;
+        let anim_id = ta.anim_queue.get(ta.read_idx as usize).map_or(-1, |a| a.anim_id);
+        let jumping_now = is_jump_start_anim(anim_id);
+        let prev = LEAP_WAS_JUMPING.swap(jumping_now, Ordering::Relaxed);
+        if jumping_now && !prev {
+            LEAP_UNTIL_MS.store(now_ms.saturating_add(leap_ms), Ordering::Relaxed);
+        }
+    } else {
+        LEAP_WAS_JUMPING.store(false, Ordering::Relaxed);
+        LEAP_UNTIL_MS.store(0, Ordering::Relaxed);
+    }
     let flags = &mut player.chr_ins.modules.action_flag.action_modifiers_flags;
     let vanilla = flags.dodging();
     VANILLA_DODGING.store(vanilla, Ordering::Relaxed);
-    if CUSTOM_IFRAME.load(Ordering::Relaxed)||super::charms::ward() {
+    let leap_active = leap_ms > 0 && now_ms < LEAP_UNTIL_MS.load(Ordering::Relaxed);
+    if leap_active || CUSTOM_IFRAME.load(Ordering::Relaxed) || super::charms::ward() {
         flags.set_dodging(true);
     } else if STRIP_ROLL_IFRAME.load(Ordering::Relaxed) {
         flags.set_dodging(false);
@@ -878,7 +897,8 @@ fn equip_load(pgd: &PlayerGameData) -> Option<(f32, f32)> {
 
 fn is_jump_start_anim(anim: i32) -> bool {
     let motion = anim % 1_000_000;
-    matches!(motion, 50000..=50199 | 50500..=50699)
+    // Elden Ring c0000 a00.tae: 202000 Jump_NN, 202010..202013 Jump_N_*, 202020..202023 Jump_F_*, 202030 Jump_D_*, 4080 FallJumpStart
+    matches!(motion, 202000..=202039 | 4080)
 }
 
 pub(crate) fn is_jump_start(anim: i32) -> bool {
@@ -908,21 +928,40 @@ pub(crate) fn grip_two_handed(player: &PlayerIns) -> Option<bool> {
 }
 
 fn is_player_attack_anim(anim: i32) -> bool {
+    if anim < 0 {
+        return false;
+    }
     let motion = anim % 1_000_000;
+    // 排除法术施法（a400..a599 / a00:45000..49999）与弹墙/弹盾硬直（31900/33900/35900）
     matches!(motion, 30000..=49999)
+        && !super::armor_mechanics::is_spell_anim(anim)
+        && !matches!(motion, 31900..=31929 | 33900..=33929 | 35900..=35929)
 }
 
 fn is_bow_or_crossbow_anim(anim: i32) -> bool {
+    if anim < 0 {
+        return false;
+    }
     let set = anim / 1_000_000;
     let motion = anim % 1_000_000;
-    // 弓拉弦/射击（44/45/51/230/232）与弩装填/射击（46/47/234）
-    matches!(set, 44 | 45 | 46 | 47 | 51 | 230 | 232 | 234)
-        && matches!(motion, 33000..=33120 | 36000..=36600 | 37000..=37150 | 39700..=39750)
+    // regulation.bin 全部弓（44/45/51/230/231/232/601）与弩/弩炮（46/52/233/234/235/236/237/261/935）动作组
+    matches!(
+        set,
+        44 | 45 | 46 | 51 | 52 | 230 | 231 | 232 | 233 | 234 | 235 | 236 | 237 | 261 | 601 | 935
+    ) && matches!(
+        motion,
+        31030..=31089 | 33030..=33089 | 36000..=36600 | 37000..=37699 | 39700..=39750
+    )
 }
 
 pub(crate) fn is_heavy_charge_anim(anim: i32) -> bool {
+    if anim < 0 {
+        return false;
+    }
+    let set = anim / 1_000_000;
     let motion = anim % 1_000_000;
-    !is_bow_or_crossbow_anim(anim) && matches!(motion, 33000..=33999 | 43000..=43999)
+    // c0000 weapon TAEs (not spells/skills): 1H Heavy (30500..=30699) and 2H Heavy (32500..=32699)
+    set < 400 && !is_bow_or_crossbow_anim(anim) && matches!(motion, 30500..=30699 | 32500..=32699)
 }
 
 fn is_enemy_attack_anim(anim: i32) -> bool {
@@ -1198,6 +1237,8 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
             eng.tracks.clear();
             eng.combat_key = None;
             reset_shield_parry();
+            LEAP_IFRAME_MS.store(0, Ordering::Relaxed);
+            LEAP_UNTIL_MS.store(0, Ordering::Relaxed);
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
             STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
         }
@@ -1221,6 +1262,8 @@ pub fn sync_player(
 
         let Some(player) = world.main_player.as_ref() else {
             reset_shield_parry();
+            LEAP_IFRAME_MS.store(0, Ordering::Relaxed);
+            LEAP_UNTIL_MS.store(0, Ordering::Relaxed);
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
             STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
             return;
@@ -1239,6 +1282,8 @@ pub fn sync_player(
             eng.mikiri_ward_until = None;
             eng.mikiri_held = false;
             reset_shield_parry();
+            LEAP_IFRAME_MS.store(0, Ordering::Relaxed);
+            LEAP_UNTIL_MS.store(0, Ordering::Relaxed);
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
             STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
             return;
@@ -1247,14 +1292,14 @@ pub fn sync_player(
         let time_act = &player.chr_ins.modules.time_act;
         let anim_id = time_act.anim_queue.get(time_act.read_idx as usize).map_or(-1, |a| a.anim_id);
 
-        // 1. 飞鸿（武器词条 k=10 / 防具主词条）：起跳瞬间开启无敌帧窗口，两者取较长
+        // 1. 飞鸿（武器词条 k=10 / 防具主词条）：发布当前词条无敌时长给 pre_physics 实现第 0 帧零延迟无敌，同时保留兜底计时器
+        let weapon_leap = active_weapon_trait_tier(player, LEAP_IFRAME_KIND).map(|t| u64::from(weapon_rolls::leap_iframe_ms(t)));
+        let armor_leap = super::armor_mechanics::tier(player, ArmorPrefix::Leap).map(|t| (ArmorPrefix::Leap.value(t) * 1000.0) as u64);
+        let leap_ms = weapon_leap.into_iter().chain(armor_leap).max().unwrap_or(0);
+        LEAP_IFRAME_MS.store(leap_ms, Ordering::Relaxed);
         let jumping_now = is_jump_start_anim(anim_id);
-        if jumping_now && !eng.was_jumping {
-            let weapon = active_weapon_trait_tier(player, LEAP_IFRAME_KIND).map(|t| u64::from(weapon_rolls::leap_iframe_ms(t)));
-            let armor = super::armor_mechanics::tier(player, ArmorPrefix::Leap).map(|t| (ArmorPrefix::Leap.value(t) * 1000.0) as u64);
-            if let Some(ms) = weapon.into_iter().chain(armor).max() {
-                eng.leap_until = Some(now + Duration::from_millis(ms));
-            }
+        if jumping_now && !eng.was_jumping && leap_ms > 0 {
+            eng.leap_until = Some(now + Duration::from_millis(leap_ms));
         }
         eng.was_jumping = jumping_now;
 
@@ -1583,13 +1628,30 @@ mod tests {
 
     #[test]
     fn animation_classifiers_match_expected_ranges() {
-        assert!(is_jump_start_anim(50000));
-        assert!(is_jump_start_anim(1_050010));
+        assert!(is_jump_start_anim(202000));
+        assert!(is_jump_start_anim(202010));
+        assert!(is_jump_start_anim(202020));
+        assert!(is_jump_start_anim(202030));
+        assert!(is_jump_start_anim(1_202000));
+        assert!(is_jump_start_anim(4080));
+        assert!(!is_jump_start_anim(50000)); // ItemRecover (喝药/用道具)
+        assert!(!is_jump_start_anim(50110)); // ItemDrinkStart
+        assert!(!is_jump_start_anim(202100)); // Jump_Land
         assert!(!is_jump_start_anim(30000));
         assert!(is_player_attack_anim(30032000));
         assert!(!is_player_attack_anim(10000));
+        assert!(!is_player_attack_anim(400_045000)); // 法术不算武器攻击
+        assert!(!is_player_attack_anim(23_031900));  // 弹墙不算攻击
+        assert!(is_heavy_charge_anim(23_030500));
+        assert!(is_heavy_charge_anim(25_032500));
+        assert!(!is_heavy_charge_anim(23_033030));   // 双手跳劈不是重击蓄力
+        assert!(!is_heavy_charge_anim(610_043084));  // 战技不是重击蓄力
         assert!(is_bow_or_crossbow_anim(44_036000));
         assert!(is_bow_or_crossbow_anim(46_037000));
+        assert!(is_bow_or_crossbow_anim(46_037300)); // 左手弩
+        assert!(is_bow_or_crossbow_anim(46_037500)); // 潜行弩
+        assert!(is_bow_or_crossbow_anim(52_037000)); // 弩炮
+        assert!(!is_bow_or_crossbow_anim(47_031030)); // a47 非弓弩
         assert!(is_enemy_attack_anim(3005));
         assert!(is_enemy_attack_anim(23_032000));
         assert!(!is_enemy_attack_anim(1000));

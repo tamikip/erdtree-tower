@@ -7,14 +7,15 @@ pub enum ClassAction {Pick(usize),Back}
 /// 一个职业的卡面：名字、定位、机制名与说明、起手、擅长
 pub struct Role {pub name:&'static str,pub role:&'static str,pub mechanic:(&'static str,&'static str),pub kit:&'static str,pub bias:&'static str,pub accent:(u8,u8,u8)}
 /// 顺序与 erdtree_tower::Class::PLAYABLE 一致
-pub const ROLES:[Role;7]=[
+pub const ROLES:[Role;8]=[
     Role{name:"守誓骑士",role:"坦克 · 举盾防守",mechanic:("誓守","举盾时受到的伤害降低 25%，格挡消耗的精力降低 30%。"),kit:"长剑、斧枪、鸢形盾",bias:"直剑、大剑、斧枪、中盾与大盾",accent:(196,160,96)},
     Role{name:"狂战士",role:"重武器 · 硬抗",mechanic:("狂血","受击削韧量 -30%。生命低于 50% 时，受到的伤害降低 15%。"),kit:"巨斧、战斧、大皮盾",bias:"斧、大斧、槌、大槌、特大武器",accent:(200,84,64)},
     Role{name:"影刃",role:"敏捷 · 致命一击",mechanic:("影步","精力恢复加快。致命一击后，伤害提高 20%。弓的射速翻倍，射击不再消耗箭。"),kit:"慈悲短剑、长弓、红棘木盾",bias:"刀、匕首、曲剑、弓",accent:(150,172,190)},
     Role{name:"星辉术士",role:"远程法术",mechanic:("星涌","每秒回复最大专注的 1%。魔法命中可叠层增伤。交替使用不同魔法叠满时，该次施法每次命中都会引发爆炸。"),kit:"辉石杖、短剑、辉石魔砾、辉石彗星",bias:"法杖与魔法",accent:(110,140,220)},
     Role{name:"祷誓者",role:"祷告 · 治疗 · 辅助",mechanic:("圣誓","祷告消耗的专注降低 15%。每秒回复最大专注的 1%，战斗胜利时回复最大生命的 10%。"),kit:"短矛、指头圣印记、治疗、燃火",bias:"圣印记、祷告",accent:(226,196,120)},
     Role{name:"召唤师",role:"召唤物为核心",mechanic:("群灵","召唤物阵亡后可再次召唤其余召唤物。胜利时，每组只要还有成员存活，返还该组骨灰。"),kit:"短剑、熨斗形盾、圣印记、离群野狼与骸骨民兵的骨灰",bias:"骨灰、轻武器",accent:(140,196,170)},
-    Role{name:"死瞳",role:"弓箭 · 标记引爆",mechanic:("死瞳","射箭更快，射击不消耗弹药。手里有瞳时拉满弓蓄力：2 秒强化这一箭，3 秒再强化（射出消耗 1 枚瞳）。大弓也能使用连续射击与宿灵射击。"),kit:"黑弓、死瞳匕首、箭与毒蛇箭、亡骨面具与黑夜骑兵铠甲",bias:"弓、长弓、大弓、匕首",accent:(196,52,60)},
+    Role{name:"死瞳",role:"弓箭 · 标记引爆",mechanic:("死瞳","射箭更快，射击不消耗弹药。手里有瞳时拉满弓蓄力：2 秒强化这一箭，3 秒再强化（射出消耗 1 枚瞳）。大弓也能使用连续射击与宿灵射击。"),kit:"黑弓、死瞳匕首、箭/毒蛇箭与弩箭、亡骨面具与黑夜骑兵铠甲",bias:"弓、长弓、大弓、匕首",accent:(196,52,60)},
+    Role{name:"愚者",role:"变身 · 窃影幻化",mechanic:("千面窃影","击败敌人收录影牌（V 切牌、B 唤出替身并潜行减伤 30%）。战斗奖励获强敌变身卡，按 N 变身、[ / ] 切换形态并触发流派羁绊。"),kit:"打刀、熨斗形盾、黑刀全套",bias:"匕首、法杖、曲剑、刀、怪物变身卡",accent:(174,138,224)},
 ];
 /// 选中一张卡后要再确认一次才开始；confirm 之后播一段离场（选中的卡闪一下、其余变暗）再交给下一页
 const VISIBLE:usize=6;
@@ -364,11 +365,19 @@ fn effects(draw:&DrawListMut<'_>,index:usize,min:[f32;2],max:[f32;2],focused:boo
                         draw.add_line([x-l,y],[x+l,y],color).thickness(s).build();draw.add_line([x,y-l],[x,y+l],color).thickness(s).build();
                     }
                 },
-                // 守誓骑士、祷誓者、召唤师：缓缓上升的光点
+                // 愚者：幽影紫雾与上升魂火微粒
+                7=>{
+                    let life=(time*(0.16+0.14*a)+b).fract();
+                    let x=min[0]+w*c+(time*2.2+i as f32*1.3).sin()*9.0*s;let y=max[1]-life*h*1.08;
+                    let col=if d>0.45 {(178,136,240)}else{(122,196,216)};
+                    mote(draw,[x,y],(1.2+1.4*d)*s,col,(std::f32::consts::PI*life).sin()*dim);
+                },
+                // 守誓骑士、祷誓者、召唤师、死瞳：缓缓上升的光点
                 _=>{
                     let (speed,color,size,sway,spread)=match index {
                         0=>(0.18,(255,208,120),1.0,3.0,1.0),
                         4=>(0.14,(255,232,168),1.4,4.0,0.45),
+                        6=>(0.22,(230,86,94),1.2,4.0,0.85),
                         _=>(0.12,(120,240,210),2.0,10.0,1.0),
                     };
                     let life=(time*speed*(0.6+0.8*a)+b).fract();

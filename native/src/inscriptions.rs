@@ -43,7 +43,7 @@ fn write_spirit_row(row:&mut eldenring::param::SP_EFFECT_PARAM_ST,bonus:SpiritBo
 pub fn prepare_spirit_rows()->bool {
     let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else {return false;};
     let Some(first)=params.get::<SpEffectParam>(SPIRIT_FIRST as u32) else {return false;};
-    if eq_f(first.physics_attack_power_rate(),1.02) {return true;}
+    if eq_f(first.physics_attack_power_rate(),1.03) {return true;}
     for i in (0..TRAITS_PER_CLASS).rev() {
         let Some(t)=erdtree_tower::inscription::trait_by_id(FIRST_SPIRIT_TRAIT+i as u8) else {return false;};
         let [Fx::Spirit(bonus)]=t.fx else {return false;};
@@ -184,6 +184,7 @@ struct Sample {
     sorcery: bool, prayer: bool, layers: u32, cap: u32,
     prayer_id: u32, cast_input: bool,
     groups: usize, bow: bool, eyes: u8, slide: bool, staged: bool,
+    fool_possess: bool, fool_boss: bool, fool_veil: bool, fool_phantom: bool, fool_swap: bool,
 }
 
 fn sample(world:&eldenring::cs::WorldChrMan,player:&eldenring::cs::PlayerIns,run:&Run)->Sample {
@@ -198,7 +199,7 @@ fn sample(world:&eldenring::cs::WorldChrMan,player:&eldenring::cs::PlayerIns,run
     match run.class {
         Class::Vagabond=>{
             s.guarding=input.guard();
-            s.blocked=armor::is_guard_hit_anim(anim);
+            s.blocked=armor::is_guard_hit_anim(anim)||chr.special_effect.entries().any(|e|e.param_id==174);
             s.counter=armor::is_guard_counter_anim(anim);
         }
         Class::Hero=>{
@@ -236,6 +237,14 @@ fn sample(world:&eldenring::cs::WorldChrMan,player:&eldenring::cs::PlayerIns,run
             s.eyes=super::deadeye::eyes(Some(run));
             s.slide=super::deadeye::sliding();
             s.staged=super::deadeye::stage_shot_within(Duration::from_secs(3));
+        }
+        Class::Fool=>{
+            s.fool_possess=super::possess::active();
+            s.fool_boss=super::possess::is_boss_form_active();
+            s.fool_veil=super::fool::veil_active();
+            s.fool_phantom=super::fool::phantom_active();
+            s.fool_swap=super::fool::recent_cycle(Duration::from_millis(600))
+                ||super::possess::recent_swap_or_parry(Duration::from_millis(600));
         }
     }
     s
@@ -284,7 +293,8 @@ impl Windows {
                 (recent(0,s.prayer,2),recent(1,paid,5),self.repeating)
             }
             Class::Confessor=>(recent(0,s.groups>prev.groups,6),recent(1,s.groups<prev.groups,6),false),
-            Class::DeadEye=>(recent(0,s.bow,2),recent(1,s.slide,3),recent(2,s.eyes<prev.eyes,5))
+            Class::DeadEye=>(recent(0,s.bow,2),recent(1,s.slide,3),recent(2,s.eyes<prev.eyes,5)),
+            Class::Fool=>(recent(0,s.fool_veil,3),recent(1,s.fool_swap,4),false),
         };
         ins.apply_traits(class,|trigger|match trigger{
             Guard=>s.guarding||s.blocked, Block=>a, Counter=>s.counter,
@@ -301,6 +311,11 @@ impl Windows {
             LowPrayer=>s.prayer&&s.fp as i64*10<s.max_fp as i64*3,
             SoloSpirit=>s.groups==1, Call=>s.groups>0&&a, Many=>s.groups>=2, Farewell=>s.groups>0&&b, Bond=>s.groups>0&&s.health_low,
             Bow=>a, EyeShot=>a&&s.eyes>=2, Slide=>b&&!s.slide, SpentEye=>c, Stage=>s.staged,
+            FoolActive=>s.fool_possess||s.fool_phantom,
+            FoolVeil=>a,
+            FoolSwap=>b,
+            FoolPhantom=>s.fool_phantom,
+            FoolBoss=>s.fool_boss,
         },m);
     }
 }
@@ -320,16 +335,14 @@ mod tests {
             row.set_magic_damage_cut_rate(0.80);
             row.set_slash_damage_cut_rate(0.80);
             write_spirit_row(&mut row,*bonus);
-            let attack=match t.id {61=>1.02,67=>1.04,70=>1.05,_=>1.0};
-            let physical=match t.id {62=>0.98,68=>0.96,72=>0.95,_=>1.0};
-            let elemental=match t.id {65=>0.97,68=>0.96,72=>0.95,_=>1.0};
+            let attack=match t.id {61=>1.03,64=>1.05,67=>1.06,70=>1.08,_=>1.0};
+            let physical=match t.id {62=>0.97,68=>0.94,69=>0.95,72=>0.92,_=>1.0};
+            let elemental=match t.id {65=>0.95,68=>0.94,69=>0.95,72=>0.92,_=>1.0};
             assert!(eq_f(row.physics_attack_power_rate(),attack)&&eq_f(row.dark_attack_power_rate(),attack));
             assert!(eq_f(row.slash_damage_cut_rate(),physical)&&eq_f(row.magic_damage_cut_rate(),elemental));
-            let regen=match t.id {63=>-0.3,66=>-0.5,71=>-0.8,_=>0.0};
+            let regen=match t.id {63=>-0.5,66=>-0.8,71=>-1.2,_=>0.0};
             assert!(eq_f(row.change_hp_rate(),regen));
             if regen!=0.0 {assert_eq!(row.motion_interval(),1.0);}
-            if t.id==64 {assert!(eq_f(row.stamina_attack_rate(),1.03));}
-            if t.id==69 {assert!(eq_f(row.toughness_damage_cut_rate(),0.97));}
         }
     }
     #[test]
@@ -349,14 +362,15 @@ mod tests {
         }
     }
     #[test]
-    fn all_84_traits_have_a_live_condition_and_an_idle_state() {
+    fn all_96_traits_have_a_live_condition_and_an_idle_state() {
         use erdtree_tower::inscription::TRAITS;
         let start=Instant::now();
         let idle=Sample{fp:100,max_fp:100,eyes:3,..Default::default()};
         let busy=Sample{health_low:true,stamina_low:true,fp:80,max_fp:100,guarding:true,
             blocked:true,counter:true,heavy:true,two_handed:true,charging:true,jumping:true,
             dodge:true,critical:true,skill:true,sorcery:true,prayer:true,prayer_id:6100,cast_input:false,layers:3,cap:6,
-            groups:2,bow:true,eyes:2,slide:true,staged:true};
+            groups:2,bow:true,eyes:2,slide:true,staged:true,
+            fool_possess:true,fool_boss:true,fool_veil:true,fool_phantom:true,fool_swap:true};
         for t in &TRAITS {
             let mut w=Windows::default();
             let ins=equipped(&[t.id]);
@@ -382,8 +396,8 @@ mod tests {
             let mut m=Modifiers::NEUTRAL;
             w.apply(&equipped(&[29,33]),Class::Samurai,Sample{critical,..Default::default()},
                 start+Duration::from_millis(ms),&mut m);
-            assert_eq!(m.stamina_recover,if active {2}else{0},"{ms}");
-            assert!(eq_f(m.elem_taken_rate,if active {0.97}else{1.}));
+            assert_eq!(m.stamina_recover,if active {3}else{0},"{ms}");
+            assert!(eq_f(m.elem_taken_rate,if active {0.95}else{1.}));
             assert!(eq_f(m.phys_taken_rate,m.elem_taken_rate));
         }
     }
@@ -396,7 +410,7 @@ mod tests {
             let mut m=Modifiers::NEUTRAL;
             let s=Sample{fp,prayer:spell!=0,prayer_id:spell,..Default::default()};
             w.apply(&equipped(&[54]),Class::Prophet,s,start+Duration::from_millis(ms),&mut m);
-            assert!(eq_f(m.prayer_cost_rate,if repeat{0.95}else{1.}),"{ms}");
+            assert!(eq_f(m.prayer_cost_rate,if repeat{0.92}else{1.}),"{ms}");
             assert!(eq_f(m.spell_cost_rate,1.));
         };
         check(0,0,100,false);
@@ -423,7 +437,7 @@ mod tests {
             let mut m=Modifiers::NEUTRAL;
             w.apply(&equipped(&[1]),Class::Vagabond,Sample{blocked:ms==0,..Default::default()},
                 start+Duration::from_millis(ms),&mut m);
-            assert_eq!(m.stamina_attack_rate,if ms<3000 {1.02}else{1.0});
+            assert_eq!(m.phys_attack_rate,if ms<3000 {1.03}else{1.0});
         }
     }
     #[test]

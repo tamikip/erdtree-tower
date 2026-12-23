@@ -451,7 +451,7 @@ mod tests {
         *STATE.lock().unwrap() = s;
         ACTIVE.store(true, Relaxed);
         traits(1);
-        assert_eq!(boost(2, 1000), 1591);
+        assert_eq!(boost(2, 1000), 1607);
         assert_eq!(boost(3, 1000), 1000);
         let mut data = [0u8; 0x110];
         data[8..12].copy_from_slice(&ID.to_le_bytes());
