@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -100,6 +101,7 @@ namespace Tower.Launcher
         public void Dispose()
         {
             running?.Cancel();
+            packDownloadCts?.Cancel();
             CloseLobby();
             http.Dispose();
         }
@@ -140,6 +142,8 @@ namespace Tower.Launcher
                 case "expansion.list": PushExpansion(); break;
                 case "expansion.select": _ = SelectExpansionAsync(Text(payload,"id")); break;
                 case "expansion.convert": _ = ConvertExpansionAsync(Text(payload,"id")); break;
+                case "expansion.download": _ = DownloadExpansionAsync(Text(payload,"id")); break;
+                case "expansion.cancel": CancelExpansionDownload(); break;
                 case "expansion.open": OpenFolder(Directory.CreateDirectory(Path.Combine(paths.InstallDir,"expansions")).FullName); break;
                 case "game.download": _ = UpdateAsync(false); break;
                 case "game.resume": _ = UpdateAsync(lastVerify, lastTargetTag, true); break;
@@ -1161,24 +1165,327 @@ namespace Tower.Launcher
 
         string combining = "";
         string packStep = "";
+        string packDetail = "";
+        bool packCanCancel;
+        CancellationTokenSource? packDownloadCts;
+
         void PushExpansion()
         {
             var singles = Expansion.DiscoverSingles(paths.InstallDir);
             var ready = Expansion.DiscoverReady(paths.InstallDir);
             var canCombineTools = Expansion.CanCombineTools(paths.InstallDir);
             var canConvertTools = Expansion.CanConvertTools(paths.InstallDir);
+            var downloadable = Expansion.DiscoverDownloadable(paths.InstallDir);
             form.Post("expansion", "state", new {
                 active = settings.ExpansionId,
                 combining,
                 packStep,
+                packDetail,
+                packCanCancel,
                 singles,
                 labels = Expansion.DiscoverLabels(paths.InstallDir, singles),
                 canCombineTools,
                 canConvertTools,
                 convertible = Expansion.ConvertibleSingles,
+                downloadable,
                 buildable = Expansion.Ids.Where(id => Expansion.CanCombine(paths.InstallDir, id)).ToArray(),
                 ready
             });
+        }
+
+        void CancelExpansionDownload()
+        {
+            var cts = packDownloadCts;
+            if (cts == null) return;
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            packCanCancel = false;
+            packDetail = "正在取消下载…";
+            PushExpansion();
+        }
+
+        static async Task<string> ComputeFileSha256Async(string filePath, CancellationToken ct)
+        {
+            return await Task.Run(() =>
+            {
+                using var sha = SHA256.Create();
+                using var fs = File.OpenRead(filePath);
+                var buf = new byte[1024 * 1024];
+                int n;
+                while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    sha.TransformBlock(buf, 0, n, null, 0);
+                }
+                sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                return BitConverter.ToString(sha.Hash!).Replace("-", "").ToLowerInvariant();
+            }, ct);
+        }
+
+        static HttpClient CreateDirectCdnClient(bool useProxy)
+        {
+            var client = new HttpClient(new HttpClientHandler { UseProxy = useProxy, AllowAutoRedirect = true })
+            {
+                Timeout = TimeSpan.FromMinutes(15)
+            };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd($"ErdtreeTowerLauncher/{typeof(TowerHost).Assembly.GetName().Version}");
+            return client;
+        }
+
+        async Task DownloadExpansionAsync(string id)
+        {
+            if (combining != "" || launching || lobbyConnecting || running != null) { Toast("请等待当前任务或游戏结束", "warn"); return; }
+            id = (id ?? "").Trim().ToLowerInvariant();
+            if (id != "erte")
+            {
+                Toast("当前仅黑暗之魂3（ERTE）支持启动器内一键下载", "warn");
+                return;
+            }
+            if (!Expansion.CanDownloadErte(paths.InstallDir))
+            {
+                Toast("缺少内置下载解压组件（7z / TowerConverter），请先校验修复启动器文件", "error", 7000);
+                return;
+            }
+            if (!CanPrepareLaunch()) return;
+            var gameDir = GameDir() ?? FindGameDir() ?? ChooseGameDir(false);
+            if (gameDir == null) return;
+
+            var label = "黑暗之魂3 (ERTE)";
+            var targetDir = Expansion.Folder(paths.InstallDir, id);
+            bool overwrite = false;
+            if (Directory.Exists(targetDir))
+            {
+                var confirm = MessageBox.Show(form,
+                    LauncherLanguage.Pick(
+                        $"「{label}」已存在。重新下载安装将先自动备份旧目录，再重新还原。\n确定继续吗？",
+                        $"「{label}」已存在。重新下載安裝將先自動備份舊目錄，再重新還原。\n確定繼續嗎？",
+                        $"{label} is already installed. Re-downloading will back up the old folder first. Continue?"),
+                    label, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                if (confirm != DialogResult.OK) return;
+                overwrite = true;
+            }
+
+            const string BaseUrl = "https://gitcode.com/tamikip/erdtree-tower/releases/download/erte-v146/";
+            const string PartsManifest = "ErdtreeTower-ERTE-Slim-v146.parts.sha256";
+            var dlRoot = Path.Combine(paths.InstallDir, "expansions", ".downloads", "erte-v146");
+            var extractDir = Path.Combine(dlRoot, "extracted");
+            var logs = Path.Combine(paths.LaunchLogs, "download-erte-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+
+            combining = id;
+            packStep = "download";
+            packDetail = "正在连接国内下载线路并获取分卷清单…";
+            packCanCancel = true;
+            var cts = new CancellationTokenSource();
+            packDownloadCts = cts;
+            PushExpansion();
+
+            bool useProxy = false;
+            try
+            {
+                Directory.CreateDirectory(dlRoot);
+                var ct = cts.Token;
+
+                // 1. 获取分卷校验清单（优先直连国内 GitCode CDN，避免代理慢/超时；直连不通自动回退系统代理）
+                string manifestText;
+                try
+                {
+                    using var direct = CreateDirectCdnClient(false);
+                    using var resp = await direct.GetAsync(BaseUrl + PartsManifest, ct);
+                    resp.EnsureSuccessStatusCode();
+                    manifestText = await resp.Content.ReadAsStringAsync();
+                }
+                catch (HttpRequestException)
+                {
+                    useProxy = true;
+                    using var proxied = CreateDirectCdnClient(true);
+                    using var resp = await proxied.GetAsync(BaseUrl + PartsManifest, ct);
+                    resp.EnsureSuccessStatusCode();
+                    manifestText = await resp.Content.ReadAsStringAsync();
+                }
+
+                var parts = new List<(string Sha256, string Name)>();
+                foreach (var rawLine in manifestText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var m = Regex.Match(rawLine.Trim(), @"^([0-9a-fA-F]{64})\s+\*?(.+)$");
+                    if (m.Success) parts.Add((m.Groups[1].Value.ToLowerInvariant(), m.Groups[2].Value.Trim()));
+                }
+                if (parts.Count == 0)
+                    throw new InvalidOperationException("分卷校验清单为空或格式异常");
+
+                // 2. 逐卷下载并校验 SHA-256（已存在且校验通过的分卷自动跳过，支持断点续传）
+                using var cdn = CreateDirectCdnClient(useProxy);
+                for (int i = 0; i < parts.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var (expectedSha, fileName) = parts[i];
+                    var destPath = Path.Combine(dlRoot, fileName);
+                    var partPath = destPath + ".part";
+                    if (File.Exists(destPath))
+                    {
+                        packDetail = $"校验已下载分卷 {i + 1}/{parts.Count}…";
+                        PushExpansion();
+                        var existingSha = await ComputeFileSha256Async(destPath, ct);
+                        if (string.Equals(existingSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        try { File.Delete(destPath); } catch { }
+                    }
+
+                    Exception? lastErr = null;
+                    bool ok = false;
+                    for (int attempt = 1; attempt <= 3 && !ok; attempt++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        try
+                        {
+                            if (File.Exists(partPath)) File.Delete(partPath);
+                            using var req = new HttpRequestMessage(HttpMethod.Get, BaseUrl + fileName);
+                            using var resp = await cdn.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                            resp.EnsureSuccessStatusCode();
+                            long totalBytes = resp.Content.Headers.ContentLength ?? -1;
+                            using (var netStream = await resp.Content.ReadAsStreamAsync())
+                            using (var fs = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 131072, useAsync: true))
+                            {
+                                var buf = new byte[131072];
+                                long received = 0;
+                                var sw = Stopwatch.StartNew();
+                                long lastTickMs = 0;
+                                long lastBytes = 0;
+                                double smoothBps = 0;
+                                int n;
+                                while ((n = await netStream.ReadAsync(buf, 0, buf.Length, ct)) > 0)
+                                {
+                                    await fs.WriteAsync(buf, 0, n, ct);
+                                    received += n;
+                                    var nowMs = sw.ElapsedMilliseconds;
+                                    if (nowMs - lastTickMs >= 400)
+                                    {
+                                        var dtSec = Math.Max(0.05, (nowMs - lastTickMs) / 1000.0);
+                                        var instBps = (received - lastBytes) / dtSec;
+                                        smoothBps = smoothBps <= 0 ? instBps : smoothBps * 0.65 + instBps * 0.35;
+                                        lastTickMs = nowMs;
+                                        lastBytes = received;
+                                        var speedText = smoothBps >= 1048576
+                                            ? $"{smoothBps / 1048576.0:0.1} MB/s"
+                                            : $"{smoothBps / 1024.0:0} KB/s";
+                                        var sizeText = totalBytes > 0
+                                            ? $"{Size(received)} / {Size(totalBytes)}"
+                                            : Size(received);
+                                        packDetail = $"下载中 {i + 1}/{parts.Count} · {sizeText} · {speedText}";
+                                        if (!form.IsDisposed) PushExpansion();
+                                    }
+                                }
+                            }
+                            packDetail = $"校验分卷 {i + 1}/{parts.Count} 完整性…";
+                            if (!form.IsDisposed) PushExpansion();
+                            var gotSha = await ComputeFileSha256Async(partPath, ct);
+                            if (!string.Equals(gotSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidOperationException($"分卷 {fileName} SHA-256 校验不匹配");
+                            if (File.Exists(destPath)) File.Delete(destPath);
+                            File.Move(partPath, destPath);
+                            ok = true;
+                        }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception ex)
+                        {
+                            lastErr = ex;
+                            Log.Write($"下载 {fileName} 第 {attempt} 次失败：{ex.Message}");
+                            if (attempt < 3)
+                            {
+                                packDetail = $"分卷 {i + 1}/{parts.Count} 重试中（{attempt}/3）…";
+                                if (!form.IsDisposed) PushExpansion();
+                                await Task.Delay(1500 * attempt, ct);
+                            }
+                        }
+                    }
+                    if (!ok) throw lastErr ?? new InvalidOperationException($"下载 {fileName} 失败");
+                }
+
+                // 3. 使用内置 7z.exe 解压 6 卷归档
+                packCanCancel = false;
+                packStep = "extract";
+                packDetail = "正在解压精简包（约 20~40 秒）…";
+                if (!form.IsDisposed) PushExpansion();
+
+                if (Directory.Exists(extractDir)) Directory.Delete(extractDir, true);
+                Directory.CreateDirectory(extractDir);
+                var firstPart = Path.Combine(dlRoot, parts[0].Name);
+                var sevenZip = Path.Combine(paths.InstallDir, "extensions", "runtime", "7z.exe");
+                var extractLogs = Path.Combine(logs, "extract");
+                var extProc = LoggedLaunch.Start(sevenZip, $"x -y -o{Quote(extractDir)} {Quote(firstPart)}", dlRoot, extractLogs);
+                await extProc.Completion;
+                if (form.IsDisposed) return;
+                if (extProc.ExitCode != 0)
+                    throw new InvalidOperationException($"解压失败（7z 退出码 {extProc.ExitCode}，日志：{extractLogs}）");
+
+                // 定位解压后含 erte-diff 的目录（兼容根层或单层子目录）
+                var sourceDir = extractDir;
+                if (!Directory.Exists(Path.Combine(sourceDir, "erte-diff")))
+                {
+                    var sub = Directory.GetDirectories(extractDir).FirstOrDefault(d => Directory.Exists(Path.Combine(d, "erte-diff")));
+                    if (sub != null) sourceDir = sub;
+                }
+
+                // 4. 运行内置 Install-ErteSlim.ps1 还原拓展包（自动兼容 v146 / v147 / 后续版本）
+                packStep = "copy";
+                packDetail = "";
+                PushExpansion();
+                var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+                var script = Path.Combine(paths.InstallDir, "extensions", "Install-ErteSlim.ps1");
+                var args = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Tower {Quote(paths.InstallDir)} -Game {Quote(gameDir)} -SourceDir {Quote(sourceDir)}";
+                if (overwrite) args += " -Overwrite";
+                var installLogs = Path.Combine(logs, "install");
+                var proc = LoggedLaunch.Start(exe, args, paths.InstallDir, installLogs);
+                var reader = new LaunchLogReader(Path.Combine(installLogs, "stdout.log"));
+                while (!proc.Completion.IsCompleted && !form.IsDisposed)
+                {
+                    await Task.WhenAny(proc.Completion, Task.Delay(800));
+                    foreach (var line in reader.Read())
+                    {
+                        if (!line.StartsWith("PACK_STEP ", StringComparison.Ordinal) || form.IsDisposed) continue;
+                        packStep = line.Substring(10).Trim();
+                        PushExpansion();
+                    }
+                }
+                await proc.Completion;
+                if (form.IsDisposed) return;
+                if (proc.ExitCode != 0 || !Expansion.Ready(paths.InstallDir, id))
+                {
+                    var errDetail = "";
+                    try
+                    {
+                        var errFile = Path.Combine(installLogs, "stderr.log");
+                        if (File.Exists(errFile))
+                        {
+                            var first = File.ReadLines(errFile).FirstOrDefault(l => !string.IsNullOrWhiteSpace(l));
+                            if (!string.IsNullOrWhiteSpace(first)) errDetail = "：" + first.Trim();
+                        }
+                    }
+                    catch { }
+                    throw new InvalidOperationException($"安装还原失败{errDetail}（日志：{installLogs}）");
+                }
+
+                // 5. 清理临时下载目录
+                try { Directory.Delete(dlRoot, true); } catch { }
+                Toast($"{label} 下载并安装完成！现在可以勾选并应用启用。", "success", 7000);
+            }
+            catch (OperationCanceledException)
+            {
+                if (!form.IsDisposed) Toast("已取消下载（已校验完成的分卷已保留，下次点击可续传）", "warn", 6000);
+            }
+            catch (Exception ex)
+            {
+                Log.Write($"下载安装 {id} 失败：{ex}");
+                if (!form.IsDisposed) Toast("下载安装失败：" + Describe(ex), "error", 9500);
+            }
+            finally
+            {
+                packDownloadCts = null;
+                try { cts.Dispose(); } catch { }
+                combining = "";
+                packStep = "";
+                packDetail = "";
+                packCanCancel = false;
+                if (!form.IsDisposed) PushExpansion();
+            }
         }
 
         async Task ConvertExpansionAsync(string id)

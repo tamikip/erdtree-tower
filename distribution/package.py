@@ -136,7 +136,7 @@ copy_file(merge_build / 'Tower.RegulationMerge.exe', 'tools/regulation-merge/Tow
 for name in ['合并其他MOD的regulation.cmd', '停用regulation合并.cmd']:
     copy_file(Path(__file__).parent / name, name)
 # 拓展包一键导入/组合转换工具（零依赖：法魂 v3.0.4.1 / 剑心修罗 v0.4.6 及多包组合）
-ext_scripts = ['Convert-User.ps1', 'Combine-User.ps1', 'Select-User.ps1', 'InstallGoals.ps1',
+ext_scripts = ['Convert-User.ps1', 'Combine-User.ps1', 'Select-User.ps1', 'Install-ErteSlim.ps1', 'InstallGoals.ps1',
                'WeaponArts.ps1', 'WeaponArts.lua', 'goals-combined.dcx', 'goals-erte.dcx', '导入拓展包.cmd']
 for name in ext_scripts:
     copy_file(project / 'extensions' / name, 'extensions/' + name)
