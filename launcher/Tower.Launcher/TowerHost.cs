@@ -1442,10 +1442,7 @@ namespace Tower.Launcher
 
         void OpenWiki()
         {
-            var path = Path.Combine(paths.InstallDir, "launcher", "ui", "wiki", "index.html");
-            if (!File.Exists(path)) { Toast("百科文件缺失，请校验并修复启动器文件", "warn"); return; }
-            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose(); }
-            catch (Exception e) { Toast("打开百科失败：" + e.Message, "error"); }
+            OpenUrl("https://wiki.paper2gal.com");
         }
 
         public static void OpenUrl(string url)

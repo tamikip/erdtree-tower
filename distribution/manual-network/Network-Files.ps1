@@ -1,4 +1,4 @@
-$script:TowerNetworkFiles = @('steam_api64.dll','winmm.dll','OnlineFix64.dll','OnlineFix.ini','dlllist.txt','steam_api64_o.dll','dlllist.txt.before-tower.bak')
+﻿$script:TowerNetworkFiles = @('steam_api64.dll','winmm.dll','OnlineFix64.dll','OnlineFix.ini','dlllist.txt','steam_api64_o.dll','dlllist.txt.before-tower.bak')
 
 function Write-TowerNetworkFile([string]$Path, [byte[]]$Bytes) {
     $temporary = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
@@ -48,7 +48,7 @@ function Restore-TowerNetworkSnapshot([string]$GameDir, [string]$Store, [string]
     }
 }
 
-function Set-TowerNetwork([string]$GameDir, [string]$Network, [string]$PatchDir) {
+function Set-TowerNetwork([string]$GameDir, [string]$Network, [string]$PatchDir, [switch]$Force) {
     if ($Network -notin @('Steam','OnlineFix')) { throw 'Unknown network mode.' }
     if (Get-Process eldenring,ersc_launcher -ErrorAction SilentlyContinue) { throw 'Exit the game before switching A/B.' }
     $GameDir = [IO.Path]::GetFullPath($GameDir)
@@ -67,6 +67,29 @@ function Set-TowerNetwork([string]$GameDir, [string]$Network, [string]$PatchDir)
         }
         $stateFile = Join-Path $store 'state.json'
         $pendingFile = Join-Path $store 'pending.json'
+        if ($Force -and $Network -eq 'OnlineFix') {
+            # 强行修复 / 学习版覆盖模式：校验补丁包完整后直接覆盖 B 文件并清理冲突项，不要求原版备份
+            Assert-TowerNetwork $PatchDir 'OnlineFix'
+            $existingOriginal = $null
+            if ([IO.File]::Exists($stateFile)) {
+                try {
+                    $prev = [IO.File]::ReadAllText($stateFile) | ConvertFrom-Json
+                    if ($prev.Original -and $prev.Original -match '^[a-f0-9]{32}$') { $existingOriginal = $prev.Original }
+                } catch {}
+            }
+            foreach ($name in @('steam_api64.dll','winmm.dll','OnlineFix64.dll','OnlineFix.ini')) {
+                Write-TowerNetworkFile (Join-Path $GameDir $name) ([IO.File]::ReadAllBytes((Join-Path $PatchDir $name)))
+            }
+            Write-TowerNetworkFile (Join-Path $GameDir 'dlllist.txt') ([Text.Encoding]::ASCII.GetBytes('OnlineFix64.dll'))
+            foreach ($name in @('steam_api64_o.dll','dlllist.txt.before-tower.bak')) {
+                $stale = Join-Path $GameDir $name
+                if ([IO.File]::Exists($stale)) { [IO.File]::Delete($stale) }
+            }
+            if ([IO.File]::Exists($pendingFile)) { [IO.File]::Delete($pendingFile) }
+            Assert-TowerLaunchNetwork $GameDir 'OnlineFix'
+            Write-TowerNetworkJson $stateFile @{Network='OnlineFix';Original=$existingOriginal}
+            return
+        }
         if ([IO.File]::Exists($pendingFile)) {
             $pending = [IO.File]::ReadAllText($pendingFile) | ConvertFrom-Json
             Restore-TowerNetworkSnapshot $GameDir $store $pending.Snapshot
@@ -75,19 +98,39 @@ function Set-TowerNetwork([string]$GameDir, [string]$Network, [string]$PatchDir)
         }
         $state = if ([IO.File]::Exists($stateFile)) { [IO.File]::ReadAllText($stateFile) | ConvertFrom-Json } else { [pscustomobject]@{Network='Steam';Original=$null} }
         if ($state.Network -notin @('Steam','OnlineFix')) { throw 'Invalid A/B state; preserve .tower-network for recovery.' }
-        if ($Network -ne 'Steam' -or $state.Network -eq 'Steam') { Assert-TowerNetwork $GameDir $state.Network }
         if ($state.Network -eq $Network) {
-            if ($Network -eq 'OnlineFix') { Set-TowerOnlineFixDllList $GameDir }
+            if ($Network -eq 'OnlineFix') {
+                # 已处于 B 状态再点 B：先尝试轻修 dlllist.txt；若已有文件缺损/被改乱，用干净补丁直接覆盖修复（保留原备份）
+                try {
+                    Set-TowerOnlineFixDllList $GameDir
+                } catch {
+                    Assert-TowerNetwork $PatchDir 'OnlineFix'
+                    foreach ($name in @('steam_api64.dll','winmm.dll','OnlineFix64.dll','OnlineFix.ini')) {
+                        Write-TowerNetworkFile (Join-Path $GameDir $name) ([IO.File]::ReadAllBytes((Join-Path $PatchDir $name)))
+                    }
+                    Write-TowerNetworkFile (Join-Path $GameDir 'dlllist.txt') ([Text.Encoding]::ASCII.GetBytes('OnlineFix64.dll'))
+                    foreach ($name in @('steam_api64_o.dll','dlllist.txt.before-tower.bak')) {
+                        $stale = Join-Path $GameDir $name
+                        if ([IO.File]::Exists($stale)) { [IO.File]::Delete($stale) }
+                    }
+                    Assert-TowerLaunchNetwork $GameDir 'OnlineFix'
+                }
+            }
             return
         }
+        if ($Network -ne 'Steam' -or $state.Network -eq 'Steam') { Assert-TowerNetwork $GameDir $state.Network }
         if ($Network -eq 'OnlineFix') { Assert-TowerNetwork $PatchDir 'OnlineFix' }
+        if ($Network -eq 'Steam' -and !$state.Original) { throw 'No original-file backup record found. Nothing was replaced.' }
         if ($Network -eq 'OnlineFix' -and ![IO.File]::Exists((Join-Path $GameDir 'steam_api64.dll'))) { throw 'Missing original steam_api64.dll; cannot back up A.' }
         $snapshot = Save-TowerNetworkSnapshot $GameDir $store
         $next = @{Network=$Network;Original=$state.Original}
         if ($Network -eq 'OnlineFix') { $next.Original = $snapshot }
         Write-TowerNetworkJson $pendingFile @{Before=$state;Snapshot=$snapshot}
         try {
-            if ($Network -eq 'Steam') { Restore-TowerNetworkSnapshot $GameDir $store $state.Original }
+            if ($Network -eq 'Steam') {
+                if (!$state.Original) { throw 'No original-file backup record found. Nothing was replaced.' }
+                Restore-TowerNetworkSnapshot $GameDir $store $state.Original
+            }
             else {
                 foreach ($name in @('steam_api64.dll','winmm.dll','OnlineFix64.dll','OnlineFix.ini')) {
                     Write-TowerNetworkFile (Join-Path $GameDir $name) ([IO.File]::ReadAllBytes((Join-Path $PatchDir $name)))

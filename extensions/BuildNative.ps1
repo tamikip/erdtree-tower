@@ -1,4 +1,4 @@
-param($stage,$Main,[Parameter(Mandatory)][ValidateSet('base','shs','erte','convergence','erte-shs','convergence-shs','erte-convergence','erte-convergence-shs')][string]$Pack,[string]$Target,[switch]$Verify,[string]$CiRoot)
+param($stage,$Main,[Parameter(Mandatory)][ValidateSet('base','shs','erte','convergence','erte-shs','convergence-shs','erte-convergence','erte-convergence-shs')][string]$Pack,[string]$Target,[switch]$Verify,[string]$CiRoot,[switch]$Fast)
 $ErrorActionPreference="Stop"
 if($Pack -eq 'base' -and !$CiRoot){throw 'Base is CI only'}
 $stage=(Get-Item -LiteralPath $stage).FullName
@@ -53,19 +53,63 @@ foreach($f in 'Cargo.toml','Cargo.lock','ProductInfo.props','native/Cargo.toml',
  Copy-Item -LiteralPath "$Main/$f" -Destination "$build/$f"
 }
 New-Item -ItemType Junction -Path "$build/scene-assets" -Target "$stage/scene-assets" | Out-Null
-# Snapshot the converted atlases before build.rs restores them.
-if(Test-Path -LiteralPath "$Main/distribution/atlas_parts.py" -PathType Leaf){
- New-Item -ItemType Directory "$build/distribution" | Out-Null
- Copy-Item -LiteralPath "$Main/distribution/atlas_parts.py" -Destination "$build/distribution/"
- python "$build/distribution/atlas_parts.py" split
- if($LASTEXITCODE){throw "Expansion atlas snapshot failed"}
-}
+# Skip redundant 220MB atlas split/restore during expansion native builds (atlases are already materialized in $stage/scene-assets).
+$prevSkipAtlas=$env:TOWER_SKIP_ATLAS_RESTORE
+$env:TOWER_SKIP_ATLAS_RESTORE='1'
 if($CiRoot){
  [IO.Directory]::Delete("$build/scene-assets")
  $sync=& "$PSScriptRoot/ci/Sync.ps1" -Prepared $build -Source $Main -Assets "$stage/scene-assets" -Cache $parent
  $project=$sync.Tree
  Write-Output "CI_INPUT_CHANGED=$($sync.Changed)"
  New-Item -ItemType Junction -Path "$project/scene-assets" -Target "$stage/scene-assets" | Out-Null
+}elseif($Fast){
+ [IO.Directory]::Delete("$build/scene-assets")
+ $devRoot=Join-Path $parent ".dev-src-$Pack"
+ if(!(Test-Path -LiteralPath $devRoot)){New-Item -ItemType Directory -Path $devRoot | Out-Null}
+ function _DevHash($p){
+  $sha=[Security.Cryptography.SHA256]::Create()
+  $fs=[IO.File]::OpenRead($p)
+  try { ([BitConverter]::ToString($sha.ComputeHash($fs))).Replace('-','') } finally { $fs.Dispose(); $sha.Dispose() }
+ }
+ $existing=@{}
+ foreach($sub in 'src','localization','native/src','distribution','atlas-parts'){
+  $sp=Join-Path $devRoot $sub
+  if(Test-Path -LiteralPath $sp){
+   foreach($f in Get-ChildItem -LiteralPath $sp -Recurse -File){
+    $existing[$f.FullName.Substring($devRoot.Length+1)]=$f.FullName
+   }
+  }
+ }
+ foreach($rf in 'Cargo.toml','Cargo.lock','ProductInfo.props','changes.tsv','native\Cargo.toml','native\Cargo.lock','native\build.rs'){
+  $rp=Join-Path $devRoot $rf
+  if(Test-Path -LiteralPath $rp -PathType Leaf){$existing[$rf]=$rp}
+ }
+ $changedCount=0
+ foreach($f in Get-ChildItem -LiteralPath $build -Recurse -File){
+  $rel=$f.FullName.Substring($build.Length+1)
+  $dst=Join-Path $devRoot $rel
+  if(!$existing.ContainsKey($rel) -or (_DevHash $dst) -ne (_DevHash $f.FullName)){
+   $dstDir=Split-Path -Parent $dst
+   if(!(Test-Path -LiteralPath $dstDir)){New-Item -ItemType Directory -Path $dstDir -Force | Out-Null}
+   [IO.File]::Copy($f.FullName,$dst,$true)
+   [IO.File]::SetLastWriteTimeUtc($dst,[DateTime]::UtcNow)
+   $changedCount++
+  }
+  $existing.Remove($rel) | Out-Null
+ }
+ foreach($stale in $existing.Values){Remove-Item -LiteralPath $stale -Force; $changedCount++}
+ foreach($d in $links){
+  $j=Join-Path $devRoot $d
+  if(!(Test-Path -LiteralPath $j)){New-Item -ItemType Junction -Path $j -Target "$Main/$d" | Out-Null}
+ }
+ $jAssets=Join-Path $devRoot 'scene-assets'
+ if(Test-Path -LiteralPath $jAssets){
+  $it=Get-Item -LiteralPath $jAssets -Force
+  if($it.LinkType -eq 'Junction'){[IO.Directory]::Delete($it.FullName)}
+ }
+ New-Item -ItemType Junction -Path $jAssets -Target "$stage/scene-assets" | Out-Null
+ $project=$devRoot
+ Write-Output "FAST_SYNC_CHANGED=$changedCount"
 }else{
  foreach($f in 'src/lib.rs','native/src/lib.rs'){[IO.File]::SetLastWriteTimeUtc("$build/$f",[DateTime]::UtcNow)}
  foreach($d in $links){
@@ -78,7 +122,11 @@ if($CiRoot){
   cargo test --quiet --locked --release --manifest-path "$project/native/Cargo.toml" --target-dir $Target --lib -- --test-threads=1
   if($LASTEXITCODE){throw "Native tests failed: $Pack"}
  }
- cargo build --locked --release --manifest-path "$project/native/Cargo.toml" --target-dir $target
+ if($Fast){
+  cargo build --locked --profile fast --manifest-path "$project/native/Cargo.toml" --target-dir $Target
+ }else{
+  cargo build --locked --release --manifest-path "$project/native/Cargo.toml" --target-dir $Target
+ }
  if($LASTEXITCODE){throw "Tower DLL build failed"}
  if($CiRoot){
   $dll="$target/release/erdtree_tower_preview.dll"
@@ -91,6 +139,7 @@ if($CiRoot){
  }
  $built=$true
 } finally {
+ if($null -eq $prevSkipAtlas){Remove-Item Env:TOWER_SKIP_ATLAS_RESTORE -ErrorAction SilentlyContinue}else{$env:TOWER_SKIP_ATLAS_RESTORE=$prevSkipAtlas}
  if($project -ne $build){
   $link=Get-Item -LiteralPath "$project/scene-assets" -Force -ErrorAction SilentlyContinue
   if($link -and $link.LinkType -eq 'Junction'){[IO.Directory]::Delete($link.FullName)}

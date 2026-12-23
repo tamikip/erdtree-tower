@@ -61,6 +61,8 @@ fn hash_tree(path:&Path,hash:&mut u64) {
     }
 }
 fn restore_atlases() {
+    println!("cargo:rerun-if-env-changed=TOWER_SKIP_ATLAS_RESTORE");
+    if std::env::var_os("TOWER_SKIP_ATLAS_RESTORE").is_some() { return; }
     for path in ["../distribution/atlas_parts.py", "../atlas-parts",
                  "../scene-assets/menu/hi/01_common.tpf.dcx",
                  "../scene-assets/locales/en-US/menu/hi/01_common.tpf.dcx"] {

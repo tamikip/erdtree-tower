@@ -98,7 +98,7 @@ index fa14f01..9d475fc 100644
          for &id in ids {
              let (request,ready)=map_controls(id).unwrap();
              assert!([request,ready].iter().all(|f|(45018000..45019000).contains(f)||(45027000..45027200).contains(f)));
-@@ -675,17 +702,17 @@ fn map_source_act(enemy:&Enemy)->u8 {
+@@ -675,23 +702,23 @@ fn map_source_act(enemy:&Enemy)->u8 {
      if enemy.kind==NodeKind::Elite&&(enemy.act==2&&SECOND_ACT_ELITES.contains(&(enemy.npc-1))||enemy.act==3&&enemy.npc==950000109) {1}else{enemy.act}
  }
  fn encounter_act(e:&Enemy)->u8 {
@@ -111,11 +111,18 @@ index fa14f01..9d475fc 100644
 +    let idx=boss_index(e);
      matches!(idx,51|103)||INDICES.contains(&idx)
  }
+ /// 10 位先锋夜王模型 ID（全部移出常规 1~3 幕 Boss 池，在「永夜降临」第 4 幕第 3 层轮抽登场，优先未击败）
+ pub const NIGHTLORD_VANGUARD_MODELS:[i32;10]=[4901,7500,7511,7520,7521,7530,7561,7600,7610,7620];
+ /// 多结局专属 Boss（不再出现在常规 1~3 幕随机 Boss 池中）：米塔恩（5220）+ 全部 11 位夜王
+ pub const ENDING_EXCLUSIVE_MODELS:[i32;12]=[5220,7580,4901,7500,7511,7520,7521,7530,7561,7600,7610,7620];
+ 
  fn boss_eligible(kind:NodeKind,e:&Enemy)->bool {
      !e.retired && match kind {
          NodeKind::Elite=>elite_only(e),
--        NodeKind::Boss=>matches!((e.npc-950000000)/2,16|34|39|47|55|56|94|96|98|100|111|114|140|141|143..=158|160|164..=168|171),
-+        NodeKind::Boss=>e.extended||matches!(boss_index(e),16|34|39|47|55|56|94|96|98|100|111|114|140|141|143..=158|160|164..=168|171),
+-        // 156（约定之王拉塔恩）与全部 11 位夜王移至隐藏结局第 4 幕终局，不再混入常规 1~3 幕 Boss 池
+-        NodeKind::Boss=>matches!((e.npc-950000000)/2,16|34|39|47|55|56|94|96|98|100|111|114|140|141|143..=155|157..=158|160|164..=168|171) && !ENDING_EXCLUSIVE_MODELS.contains(&e.model),
++        // 156（约定之王拉塔恩）与全部 11 位夜王移至隐藏结局第 4 幕终局，不再混入常规 1~3 幕 Boss 池
++        NodeKind::Boss=>!ENDING_EXCLUSIVE_MODELS.contains(&e.model)&&(e.extended||matches!(boss_index(e),16|34|39|47|55|56|94|96|98|100|111|114|140|141|143..=155|157..=158|160|164..=168|171)),
          _=>false
      }
  }
@@ -187,10 +194,10 @@ index fa14f01..9d475fc 100644
              for party in [false,true] {
 @@ -1680,10 +1708,10 @@ mod tests {
              &[96,100,111,114,143,153,154,158,164,165,167],
-             &[98,144,145,146,147,148,149,150,151,152,155,156,157,160,166,171]];
+             &[98,144,145,146,147,148,149,150,151,152,155,157,160,166,171]];
          for (i,list) in lists.iter().enumerate(){for dlc in [false,true]{for party in [false,true]{
 -            let expected:std::collections::BTreeSet<_>=list.iter().copied().filter(|&n|dlc||!BOSSES[n as usize].1.dlc).collect();
-+            let expected:std::collections::BTreeSet<_>=list.iter().copied().chain(BOSSES.iter().enumerate().filter(|(_,(_,e))|e.extended&&e.act==i as u8+1).map(|(n,_)|n as i32)).filter(|&n|dlc||!BOSSES[n as usize].1.dlc).collect();
++            let expected:std::collections::BTreeSet<_>=list.iter().copied().chain(BOSSES.iter().enumerate().filter(|(_,(_,e))|e.extended&&!ENDING_EXCLUSIVE_MODELS.contains(&e.model)&&e.act==i as u8+1).map(|(n,_)|n as i32)).filter(|&n|dlc||!BOSSES[n as usize].1.dlc).collect();
              let found=(0..expected.len()).map(|n|{
                  let group=boss_roster_with_dlc(NodeKind::Boss,19,n,(i+1) as u8,party,dlc);
 -                map_entities(&group).unwrap();if group.len()==2 {assert_eq!(group,godskin_duo());171}else{(group[0].npc-950000000)/2}

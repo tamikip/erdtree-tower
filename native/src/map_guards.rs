@@ -58,6 +58,71 @@ impl Guards {
         }
         self.retire();
     }
+    pub fn fighter_status(&self,world:&WorldChrMan,index:usize)->(i32,i32,bool) {
+        let Some(&(handle,address))=self.bound.get(index) else {return (1,1,true);};
+        let (id,spec)=(self.ids[index],&self.specs[index]);
+        match world.chr_ins_by_handle(&handle)
+            .filter(|c|std::ptr::from_ref(*c) as usize==address&&c.event_entity_id==id&&c.npc_id==spec.model&&c.npc_param_id==spec.npc)
+        {
+            Some(c)=>(c.modules.data.hp.max(0),c.modules.data.max_hp.max(1),c.modules.data.hp>0&&!c.chr_flags1c5.death_flag()),
+            None=>(0,1,false),
+        }
+    }
+    pub fn setup_arena_bout(&mut self,world:&mut WorldChrMan,act:u8,host:bool,balanced:&mut bool) {
+        if self.bound.len()<2 {return;}
+        let (h0,a0)=self.bound[0];
+        let (h1,a1)=self.bound[1];
+        if let Some(c0)=world.chr_ins_by_handle_mut(&h0).filter(|c|std::ptr::from_ref(&**c) as usize==a0) {
+            c0.team_type=47;
+            c0.chr_flags1c6.set_had_dropped_item(true);
+            c0.chr_flags1c6.set_has_dropped_runes(true);
+        }
+        if let Some(c1)=world.chr_ins_by_handle_mut(&h1).filter(|c|std::ptr::from_ref(&**c) as usize==a1) {
+            c1.team_type=6;
+            c1.chr_flags1c6.set_had_dropped_item(true);
+            c1.chr_flags1c6.set_has_dropped_runes(true);
+        }
+        if !host||*balanced {return;}
+        let p0=world.chr_ins_by_handle(&h0).filter(|c|std::ptr::from_ref(*c) as usize==a0).map(|c|(c.modules.data.max_hp,c.modules.physics.position));
+        let p1=world.chr_ins_by_handle(&h1).filter(|c|std::ptr::from_ref(*c) as usize==a1).map(|c|(c.modules.data.max_hp,c.modules.physics.position));
+        if let (Some((max0,pos0)),Some((max1,pos1)))=(p0,p1) {
+            let avg=((max0.max(1) as f32)+(max1.max(1) as f32))*0.5;
+            let target=(3600+i32::from(act.min(4))*1200) as f32;
+            let hp0=(target*((max0.max(1) as f32/avg).clamp(0.85,1.15))).round() as i32;
+            let hp1=(target*((max1.max(1) as f32/avg).clamp(0.85,1.15))).round() as i32;
+            let dx=pos1.0-pos0.0;
+            let dz=pos1.2-pos0.2;
+            let yaw0=dx.atan2(dz);
+            let yaw1=(-dx).atan2(-dz);
+            let q0=eldenring::rotation::Quaternion(0.0,(yaw0*0.5).sin(),0.0,(yaw0*0.5).cos());
+            let q1=eldenring::rotation::Quaternion(0.0,(yaw1*0.5).sin(),0.0,(yaw1*0.5).cos());
+            if let Some(c0)=world.chr_ins_by_handle_mut(&h0).filter(|c|std::ptr::from_ref(&**c) as usize==a0) {
+                c0.modules.data.max_hp=hp0.max(1000);
+                c0.modules.data.hp=hp0.max(1000);
+                c0.modules.physics.orientation=q0;
+                c0.modules.physics.interpolated_orientation=q0;
+            }
+            if let Some(c1)=world.chr_ins_by_handle_mut(&h1).filter(|c|std::ptr::from_ref(&**c) as usize==a1) {
+                c1.modules.data.max_hp=hp1.max(1000);
+                c1.modules.data.hp=hp1.max(1000);
+                c1.modules.physics.orientation=q1;
+                c1.modules.physics.interpolated_orientation=q1;
+            }
+            *balanced=true;
+            super::log(format!("ARENA_PARTY balanced act={act} red={}({hp0}) blue={}({hp1})",self.specs[0].name,self.specs[1].name));
+        }
+    }
+    /// 斗兽场加时赛（满 60 秒后）：每调用一次对所有存活斗士按最大生命百分比扣血（默认 5%/秒），避免拖平。
+    pub fn apply_arena_decay(&self,world:&mut WorldChrMan,percent:f32) {
+        for &(handle,address) in &self.bound {
+            if let Some(chr)=world.chr_ins_by_handle_mut(&handle).filter(|c|std::ptr::from_ref(&**c) as usize==address)
+                && chr.modules.data.hp>0 && !chr.chr_flags1c5.death_flag()
+            {
+                let drain=((chr.modules.data.max_hp.max(1) as f32)*percent).ceil().max(1.0) as i32;
+                chr.modules.data.hp=chr.modules.data.hp.saturating_sub(drain).max(0);
+            }
+        }
+    }
     pub fn scale_merchant(&mut self,world:&mut WorldChrMan,run:&erdtree_tower::Run,node:usize)->Result<(),String> {
         if self.scaled||!self.ready(){return Ok(());}
         if self.combat!=enemies::MAP_COMBAT_FLAG||self.bound.len()!=1{return Err("铃珠猎人实体配置无效".into());}

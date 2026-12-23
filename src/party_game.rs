@@ -71,6 +71,8 @@ pub struct Report {
     /// 成员算出的敌人侧余烬效果（最近 STRIKE_WINDOW 条，带序号），由房主执行没执行过的
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub star_bursts:Vec<StarBurst>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub plague_hits:Vec<PlagueHit>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")] pub fool_hits:Vec<FoolHit>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub fool_pose:Option<FoolPose>,
     #[serde(default)] pub strikes:Vec<crate::embers::StrikeRequest>,
     /// 成员最近丢下的动态词条装备（带序号与词条身份），房主汇总后用 Order::Drops 发给全队，捡到的人沿用原词条
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub drops:Vec<DroppedItem>,
@@ -94,6 +96,24 @@ impl PlagueHit {
         true
     }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub struct FoolHit {pub sequence:u32,pub entity_id:u32,pub damage:i32}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub struct FoolPose {
+    pub form_idx:u16,
+    pub block:i32,
+    pub yaw_mrad:i16,
+    pub anim_id:i32,
+    pub anim_seq:u32,
+    pub moving:u8,
+}
+impl FoolHit {
+    pub fn take_new(self,last:&mut u32)->bool {
+        if self.sequence<=*last || self.entity_id==0 || self.damage<=0 {return false;}
+        *last=self.sequence;
+        true
+    }
+}
 impl StarBurst {
     pub fn take_new(self,last:&mut u32)->bool {
         if self.sequence<=*last || self.amount<=0 {return false;}
@@ -108,10 +128,10 @@ impl ScarabClaim {
 }
 impl Report {
     pub fn new(run:&Run,epoch:u64,arrived:bool,bound:bool,alive:bool)->Self {
-        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:run.law,endless:run.endless,flask_uses:0,drawing:None,trial:run.regional_event.trial,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:true,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:run.regional_event.chariot,stormveil:run.regional_event.stormveil,storm_choice:None,storm_finish:false,embers:run.embers.clone(),star_bursts:vec![],plague_hits:vec![],strikes:vec![],drops:vec![],epoch,seed:run.seed,act:run.act,visited:run.visited.clone(),map_ready:run.phase==Phase::Map&&!run.contract_pending(),arrived,bound,alive}
+        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:run.law,endless:run.endless,flask_uses:0,drawing:None,trial:run.regional_event.trial,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:true,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:run.regional_event.chariot,stormveil:run.regional_event.stormveil,storm_choice:None,storm_finish:false,embers:run.embers.clone(),star_bursts:vec![],plague_hits:vec![],fool_hits:vec![],fool_pose:None,strikes:vec![],drops:vec![],epoch,seed:run.seed,act:run.act,visited:run.visited.clone(),map_ready:run.phase==Phase::Map&&!run.contract_pending(),arrived,bound,alive}
     }
     pub fn unavailable(epoch:u64)->Self {
-        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:Default::default(),endless:false,flask_uses:0,drawing:None,trial:false,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:false,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:false,stormveil:None,storm_choice:None,storm_finish:false,embers:vec![],star_bursts:vec![],plague_hits:vec![],strikes:vec![],drops:vec![],epoch,seed:0,act:1,visited:vec![],map_ready:false,arrived:false,bound:false,alive:false}
+        Self{dance:None,leech_hits:None,pause_saved:None,leaving:false,resume:None,merchant_bound:false,testing:false,event_testing:false,mausoleum_open:None,scarab_claim:None,law:Default::default(),endless:false,flask_uses:0,drawing:None,trial:false,trial_choice:None,has_stonesword_key:false,chariot_ready:false,rest_end:false,portal:false,title:0,present:false,at_hub:false,event_request:None,event_bound:None,event_applied:None,selected:None,chariot:false,stormveil:None,storm_choice:None,storm_finish:false,embers:vec![],star_bursts:vec![],plague_hits:vec![],fool_hits:vec![],fool_pose:None,strikes:vec![],drops:vec![],epoch,seed:0,act:1,visited:vec![],map_ready:false,arrived:false,bound:false,alive:false}
     }
     pub fn at_hub(epoch:u64)->Self {Self{present:true,at_hub:true,alive:true,..Self::unavailable(epoch)}}
 }
@@ -146,11 +166,13 @@ pub enum Order {
     EventDone{epoch:u64,wave:u8,killed:u8,owners:[u64;3]},
     Spawn{epoch:u64},Engage{epoch:u64},Victory{epoch:u64},
     /// 全员进传送门后开奖；descend：第 3 幕 Boss 战后房主选了继续深入（全队一起转为无尽模式）
-    Rewards{epoch:u64,#[serde(default)] descend:bool},Defeat{epoch:u64},Stop(String),
+    Rewards{epoch:u64,#[serde(default)] descend:bool,#[serde(default,skip_serializing_if="Option::is_none")] ending:Option<crate::ending::Ending>},Defeat{epoch:u64},Stop(String),
     /// 全队的称号：(Steam ID, 称号编号)；不分轮次，随时覆盖
     Titles(Vec<(u64,u8)>),
     /// 全队最近丢下的动态词条装备：(丢的人 Steam ID, 装备)；随时覆盖
     Drops(Vec<(u64,DroppedItem)>),
+    /// 全队当前正在变身的愚者外观姿态：(Steam ID, 姿态)；用于队友端渲染纯视觉镜像怪物
+    FoolPoses(Vec<(u64,FoolPose)>),
     FrostShackles{epoch:u64,remaining:Vec<(u8,u16)>},
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -317,6 +339,7 @@ impl Gate {
         let job=self.events.as_ref().and_then(|q|q.active()).ok_or("没有活动事件波次")?;
         if self.stage!=Stage::Service||wave!=job.wave||killed>7||!self.all(|r|r.event_bound==Some(wave))
             ||(matches!(job.kind,crate::party_events::Kind::Guards(_))&&(killed!=0||owners!=[0;3]))
+            ||(matches!(job.kind,crate::party_events::Kind::Arena(_))&&(killed>3||owners!=[0;3]))
             ||owners.iter().enumerate().any(|(slot,owner)|*owner!=0&&(killed&(1<<slot)==0||!self.peers.iter().any(|(id,_)|id==owner))){return Err("事件波次尚未同步或结算无效".into());}
         self.events.as_mut().unwrap().finish(self.epoch,wave)?;
         Ok(Order::EventDone{epoch:self.epoch,wave,killed,owners})
@@ -353,6 +376,7 @@ impl Gate {
         if report.event_request.is_some_and(|k|!k.valid()){return Err("队员事件请求无效".into());}
         if report.scarab_claim.is_some_and(|c|!c.valid()){return Err("粪金龟击杀汇报无效".into());}
         if report.star_bursts.len()>crate::embers::STRIKE_WINDOW || report.star_bursts.iter().any(|b|b.sequence==0||b.amount<=0) || report.star_bursts.windows(2).any(|b|b[0].sequence>=b[1].sequence){return Err("星涌同步记录无效".into());}
+        if report.fool_hits.len()>crate::embers::STRIKE_WINDOW || report.fool_hits.iter().any(|h|h.sequence==0||h.entity_id==0||h.damage<=0) || report.fool_hits.windows(2).any(|w|w[0].sequence>=w[1].sequence){return Err("愚者伤害同步记录无效".into());}
         if report.embers.len()>crate::embers::Ember::ALL.len()||report.strikes.len()>crate::embers::STRIKE_WINDOW{return Err("队员余烬汇报过长".into());}
         self.peers.iter_mut().find(|p|p.0==id).ok_or("未知队员")?.1=Some(report);Ok(())
     }
@@ -449,6 +473,12 @@ impl Gate {
                 .map(|r|(*id,r))
         }).flat_map(|(id,r)|r.star_bursts.iter().copied().map(move |burst|(id,burst)))
     }
+    pub fn fool_hits<'a>(&'a self,seed:u64,visited:&'a [usize])->impl Iterator<Item=(u64,FoolHit)>+'a {
+        self.peers.iter().filter_map(move |(id,r)| {
+            r.as_ref().filter(|r|r.present&&r.epoch==self.epoch&&r.seed==seed&&r.visited==visited)
+                .map(|r|(*id,r))
+        }).flat_map(|(id,r)|r.fool_hits.iter().copied().map(move |hit|(id,hit)))
+    }
     pub fn strikes(&self)->Vec<(u64,Vec<crate::embers::Ember>,Vec<crate::embers::StrikeRequest>)> {
         self.peers.iter().filter_map(|(id,r)|r.as_ref().filter(|r|r.present&&r.epoch==self.epoch&&!r.strikes.is_empty()).map(|r|(*id,r.embers.clone(),r.strikes.clone()))).collect()
     }
@@ -462,10 +492,16 @@ impl Gate {
     pub fn titles(&self)->Vec<(u64,u8)> {
         self.peers.iter().filter_map(|(id,r)|r.as_ref().filter(|r|r.present).map(|r|(*id,r.title))).collect()
     }
+    /// 全队当前处于变身状态的愚者姿态（按 Steam ID 排序，供房主广播给队友渲染纯视觉镜像）
+    pub fn fool_poses(&self)->Vec<(u64,FoolPose)> {
+        let mut list:Vec<_>=self.peers.iter().filter_map(|(id,r)|r.as_ref().filter(|r|r.present&&r.alive).and_then(|r|r.fool_pose.map(|p|(*id,p)))).collect();
+        list.sort_unstable_by_key(|(id,_)|*id);
+        list
+    }
     /// 奖励传送门：每个活着的队员都交互过才发奖励（倒下的队员不用等），至少一人进入
     pub fn rewards(&self)->Option<Order> {
         (self.stage==Stage::Reward&&self.all(|r|r.bound&&(!r.alive||r.portal))
-            &&self.peers.iter().any(|(_,r)|r.as_ref().is_some_and(|r|r.alive&&r.portal))).then_some(Order::Rewards{epoch:self.epoch,descend:false})
+            &&self.peers.iter().any(|(_,r)|r.as_ref().is_some_and(|r|r.alive&&r.portal))).then_some(Order::Rewards{epoch:self.epoch,descend:false,ending:None})
     }
     /// 仍有非房主队员未离开战斗/领奖阶段（尚未回到路线图或大赐福）：供房主低频重发 Rewards 自愈静默丢包
     pub fn rewards_pending(&self,host:u64)->bool {
@@ -789,7 +825,7 @@ mod tests {
             for id in 1..count {gate.report(id,touched.clone()).unwrap();assert!(gate.rewards().is_none());}
             let mut dead=Report::new(&run,0,true,true,false);
             gate.report(count,dead.clone()).unwrap();
-            assert!(matches!(gate.rewards(),Some(Order::Rewards{epoch:0,descend:false})));
+            assert!(matches!(gate.rewards(),Some(Order::Rewards{epoch:0,descend:false,ending:None})));
             gate.report(count,touched.clone()).unwrap();assert!(gate.rewards().is_some());
             gate.disconnect(count);assert!(gate.rewards().is_none());
             for id in 1..=count {gate.report(id,dead.clone()).unwrap();}

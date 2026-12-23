@@ -306,18 +306,30 @@ fn sidebar(ui:&Ui,run:&Run,view:&View,vitals:&str,origin:[f32;2],extent:[f32;2],
     }
     // ── 本幕与地区 ──
     let theme=crate::scenery::theme(run);let (_,_,accent)=crate::scenery::palette(run);
-    let accent=ImColor32::to_rgba_f32s(accent);
-    let act_label=if run.endless {format!("第 {} 幕 · 无尽",run.act.max(1))}else{format!("第 {} 幕",run.act.max(1))};
-    text(20.0,16.0,&act_label,if run.endless{GOLD}else{MUTED},14.0,0.0);
+    let accent=if let Some(ending)=run.ending_route.filter(|_|run.in_finale()) {
+        let (r,g,b)=ending.accent_rgb();[f32::from(r)/255.0,f32::from(g)/255.0,f32::from(b)/255.0,1.0]
+    }else{ImColor32::to_rgba_f32s(accent)};
+    let act_label=if run.in_finale() {
+        run.ending_route.map_or("终幕".to_owned(),|e|e.finale_act_title().to_owned())
+    }else if run.endless {format!("第 {} 幕 · 无尽",run.act.max(1))}else{format!("第 {} 幕",run.act.max(1))};
+    text(20.0,16.0,&act_label,if run.endless||run.in_finale(){accent}else{MUTED},14.0,0.0);
     {
         let font=crate::fancy_text::title_font().map(|f|ui.push_font(f));
         ui.set_window_font_scale(if font.is_some(){24.0/32.0}else{1.2}*scale);
+        let title_str=if let Some(ending)=run.ending_route.filter(|_|run.in_finale()) {ending.name()}else{theme.name};
         // 名字太长时缩小到放得下
-        let tw=ui.calc_text_size(crate::i18n::t(theme.name))[0];if tw>(inner-36.0)*scale {ui.set_window_font_scale(if font.is_some(){24.0/32.0}else{1.2}*scale*(inner-36.0)*scale/tw);}
-        ui.set_cursor_screen_pos(at(20.0,38.0));ui.text_colored(accent,crate::i18n::t(theme.name));
+        let tw=ui.calc_text_size(crate::i18n::t(title_str))[0];if tw>(inner-36.0)*scale {ui.set_window_font_scale(if font.is_some(){24.0/32.0}else{1.2}*scale*(inner-36.0)*scale/tw);}
+        ui.set_cursor_screen_pos(at(20.0,38.0));ui.text_colored(accent,crate::i18n::t(title_str));
         drop(font);
     }
-    text(20.0,74.0,theme.region,MUTED,14.0,0.0);
+    let region_str=if let Some(ending)=run.ending_route.filter(|_|run.in_finale()) {
+        if ending==erdtree_tower::ending::Ending::Nightlord {
+            format!("终局整备 · 先锋夜王 → {}",ending.boss_name())
+        } else {
+            format!("终局整备 · 终战 {}",ending.boss_name())
+        }
+    }else{theme.region.to_owned()};
+    text(20.0,74.0,&region_str,MUTED,14.0,0.0);
     crate::law_ui::ornament(&ui.get_window_draw_list(),at(inner*0.5,104.0),(inner*0.5-18.0)*scale,scale);
     // ── 旅程状态 ──
     let floors=run.floors().max(1);let floor=run.reached_layer.min(floors);
@@ -352,6 +364,20 @@ fn sidebar(ui:&Ui,run:&Run,view:&View,vitals:&str,origin:[f32;2],extent:[f32;2],
         }
         drop(draw);
         y+=30.0;
+    }
+    // 结局信物进度（1~3 幕普通旅程显示）
+    if !run.endless && !run.in_finale() && run.act<=3 {
+        use erdtree_tower::ending::Ending;
+        let (ch,ct)=Ending::PromisedConsort.progress(&run.ending_relics);
+        let (nh,nt)=Ending::Nightlord.progress(&run.ending_relics);
+        let c_done=ch>=ct;let n_done=nh>=nt;
+        let c_txt=if c_done{"米塔恩 ✓".to_owned()}else{format!("米塔恩 {ch}/{ct}")};
+        let n_txt=if n_done{"夜王 ✓".to_owned()}else{format!("夜王 {nh}/{nt}")};
+        text(20.0,y,"结局信物",MUTED,13.5,0.0);
+        let right_txt=format!("{c_txt}  ·  {n_txt}");
+        let right_col=if c_done&&n_done{[0.96,0.88,0.60,1.0]}else if n_done{[0.49,0.66,1.0,1.0]}else if c_done{[0.96,0.88,0.60,1.0]}else{WHITE};
+        text(inner-20.0,y,&right_txt,right_col,13.5,1.0);
+        y+=26.0;
     }
     crate::law_ui::ornament(&ui.get_window_draw_list(),at(inner*0.5,y),(inner*0.5-18.0)*scale,scale);
     // ── 图例：两列；鼠标移到某一项上，地图上同类型的节点放大高亮（LEGEND_HOVER，路线图同一帧读取）──
@@ -418,6 +444,10 @@ pub(crate) fn reward_description(run: &Run, reward: &Reward) -> String {
         Reward::SacredTear=>"圣杯滴露 ×1：交给服务 NPC 提升红、蓝瓶恢复量".into(),
         Reward::UpgradeStone=>"强化石 ×1：在营地铁匠或商店强化一次武器（也可升阶护符、调灵骨灰）；可保留".into(),
         Reward::Ammo(id)=>erdtree_tower::rewards::ammo(*id).map_or("未知弹药".into(),|(name,info)|format!("{name} ×{}：{info}",erdtree_tower::rewards::AMMO_QUANTITY)),
+        Reward::PossessForm(id)=>erdtree_tower::possess_rewards::lookup(id).map_or_else(
+            ||format!("变身形态「{id}」：按 N 变身，可在梅琳娜处编排 4 个上场槽位"),
+            |f|format!("变身形态「{}」（{} · 【{}】）：2件 {}；4件 {}",f.name,if f.is_boss(){"传说首领 25s爆发"}else{"史诗精英 常驻回蓝"},f.tag.name(),f.tag.desc_2(),f.tag.desc_4()),
+        ),
         Reward::Item(id)=>erdtree_tower::rewards::lookup(*id).map_or("未知奖励".into(),|item|
             format!("{}：{}（领取实物，按原版要求装备或记忆）",item.kind.label(),item.name)),
     }
@@ -647,7 +677,10 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
         if enabled || run.visited.last()==Some(&id) {
             draw.add_circle(pos, radius*zoom, color).thickness(2.0+focus).build();
         }
-        let boss_drawn = if node.kind == NodeKind::Boss {
+        let is_vanguard = run.in_finale()
+            && run.ending_route == Some(erdtree_tower::ending::Ending::Nightlord)
+            && node.kind == NodeKind::Elite;
+        let boss_drawn = if node.kind == NodeKind::Boss || is_vanguard {
             let roster = crate::enemies::node_roster(run, id);
             let boss_name = crate::enemies::debug_group_name(&roster);
             crate::map_art::boss_icon_scaled(&draw, pos, &boss_name, if enabled||visited{1.0}else{0.88}*fade, zoom)
@@ -655,7 +688,7 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
             false
         };
         if !boss_drawn && !crate::map_art::icon_scaled(&draw,pos,node.kind,if enabled||visited{1.0}else{0.8}*fade,zoom){glyph(&draw, pos, node.kind, color);}
-        // 节点下方的小牌子：当前位置（深绿底）、最终试炼（深墨底），不再把字直接压在纸和图标上
+        // 节点下方的小牌子：当前位置（深绿底）、最终试炼（深墨底）、先锋夜王（夜蓝底），不再把字直接压在纸和图标上
         let plate=|label:&str,dy:f32,fill:ImColor32| {
             let tw=ui.calc_text_size(crate::i18n::t(label))[0];let (w,h)=(tw+18.0,ui.text_line_height()+6.0);let y=pos[1]+dy;
             draw.add_rect([pos[0]-w*0.5,y],[pos[0]+w*0.5,y+h],fill).filled(true).rounding(h*0.5).build();
@@ -664,6 +697,7 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
         };
         if run.visited.last()==Some(&id) {plate("当前位置",radius+8.0,ImColor32::from_rgba(44,84,56,235));}
         if node.kind==NodeKind::Boss {plate("最终试炼",radius+22.0,ImColor32::from_rgba(52,38,22,235));}
+        else if is_vanguard {plate("先锋夜王",radius+22.0,ImColor32::from_rgba(26,38,66,235));}
         if visited {
             draw.add_circle([pos[0] + 18.0, pos[1] + 17.0], 4.0, color)
                 .filled(true)
@@ -681,6 +715,8 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
                 use crate::fancy_text::{self,Effect,Layer,Style};
                 let name=if node.kind==NodeKind::Boss {
                     crate::enemies::node_roster(run,id).first().map_or("首领",|enemy|enemy.name).to_owned()
+                } else if is_vanguard {
+                    format!("先锋夜王 · {}",crate::enemies::node_roster(run,id).first().map_or("夜王",|enemy|enemy.name))
                 } else {node.kind.label().to_owned()};
                 let affixes=erdtree_tower::boss_affixes::roll(run,id);
                 let size=ui.current_font_size();

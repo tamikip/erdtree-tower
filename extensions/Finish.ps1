@@ -6,7 +6,7 @@ if($Pack -ne 'shs'){
  Write-Output 'PACK_STEP pools'
  $out="$stage/.pools"
  & "$PSScriptRoot/pools/Build.ps1" $stage $Main $Pack $Defs $Source $out
- robocopy $out "$stage/scene-assets" /E /IS /IT /MOV /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+ robocopy $out "$stage/scene-assets" /E /IS /IT /MOV /XJ /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
  if($LASTEXITCODE -ge 8){throw 'Copying pools failed'}
  if($Pack.Split('-') -contains 'erte'){
   $donor=if($Pack -eq 'erte'){$Source}else{Join-Path $InputsRoot 'erte/scene-assets'}

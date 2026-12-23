@@ -267,6 +267,75 @@ fn survival_roster_in(seed:u64,ordinal:usize,_layer:usize,act:u8,party:bool)->Ve
     }
     group
 }
+/// 斗兽场开盘排除模型：虾/蟹、火焰战车、固定花/船、巨龙/飞鸟/卡墙巨兽及远程风筝/杂兵
+const ARENA_EXCLUDED_MODELS:[i32;29]=[
+    4420,5630,2270,2272,5640, // 巨型螯虾、大龙虾、巨蟹、黑蟹、大螃蟹
+    4460,4480,4481,4950,      // 火焰战车、米兰达之花、唤声船
+    4220,4240,4241,5061,5550, // 陆生章鱼、指虫/吸盘怪
+    4560,4561,5192,4164,4550, // 巨鸦、蜘蛛蝎、野狗/巨犬
+    4620,4511,5120,4910,4911, // 艾斯缇、死龙、狂龙贝勒、土龙
+    5200,4640,4670,4980,4660, // 梅蒂尔、腐烂树灵、祖灵之王、死之鸟、魔像守卫
+];
+const ARENA_EXCLUDED_EXTRA:[i32;4]=[3630,2031,4730,3170]; // 巨大神谕众使者、满月女王、碎星拉塔恩、白金弓箭手
+
+fn arena_candidate_allowed(e:&Enemy,party:bool)->bool {
+    if e.retired || e.extended || !selectable(e,party) {return false;}
+    if ARENA_EXCLUDED_MODELS.contains(&e.model) || ARENA_EXCLUDED_EXTRA.contains(&e.model) || e.model==4311 {return false;}
+    if e.name.contains('双') || e.name.contains('三') || e.name.contains('＋') || e.name.contains('虾') || e.name.contains('蟹') {return false;}
+    if party && map_entities(&[*e]).ok().is_none_or(|ids|super::map_guards::entity(ids[0]).is_err()) {return false;}
+    true
+}
+
+/// 「斗兽场开盘」跨幕大混搭对决名单：汇总全 1~3 幕精英、强怪与单人经典 Boss（不含虾/蟹等怪），确定性抽出 2 只不同模型的斗士。
+pub fn arena_bet_pair(seed:u64,ordinal:usize,act:u8)->[Enemy;2] {
+    arena_bet_pair_in(seed,ordinal,act,party())
+}
+fn arena_bet_pair_in(seed:u64,ordinal:usize,act:u8,party:bool)->[Enemy;2] {
+    let mut pool:Vec<Enemy>=Vec::new();
+    let mut seen=std::collections::HashSet::new();
+    // 1. 全幕精英与强怪骑士团（含 1/2/3 幕跨幕混搭）
+    for e in field_pool().filter(|e|e.kind==NodeKind::Elite) {
+        if arena_candidate_allowed(&e,party) && seen.insert((e.model,e.npc)) {
+            pool.push(Enemy{bar:0,..e});
+        }
+    }
+    // 2. 全幕单人经典 Boss / 小 Boss（清零 Boss 血条编号，支持精英 vs Boss、Boss vs Boss 混搭）
+    for &(_,e) in BOSSES.iter() {
+        let candidate=Enemy{bar:0,..e};
+        if arena_candidate_allowed(&candidate,party) && seen.insert((candidate.model,candidate.npc)) {
+            pool.push(candidate);
+        }
+    }
+    let mixed_seed=seed^(u64::from(act)<<32);
+    let red=select(pool.clone(),mixed_seed^0xa8e2_0001,ordinal*2,party);
+    let blue_pool:Vec<Enemy>=pool.into_iter().filter(|e|e.model!=red.model&&(!party||map_entities(&[red,*e]).is_ok())).collect();
+    let blue=select(blue_pool,mixed_seed^0xa8e2_0002,ordinal*2+1,party);
+    [red,blue]
+}
+#[test]
+fn arena_bet_pair_picks_two_distinct_elites_deterministically() {
+    for party in [false,true] {
+        let mut saw_boss=false;
+        let mut saw_elite=false;
+        for act in 1..=4u8 {
+            for seed in 0..48u64 {
+                let pair=arena_bet_pair_in(seed,7,act,party);
+                assert_eq!(pair,arena_bet_pair_in(seed,7,act,party));
+                assert_ne!(pair[0].model,pair[1].model,"act={act} seed={seed} party={party}");
+                for e in pair {
+                    assert!(!e.extended&&!e.retired&&selectable(&e,party));
+                    assert!(!ARENA_EXCLUDED_MODELS.contains(&e.model)&&!e.name.contains('虾')&&!e.name.contains('蟹'));
+                    if e.kind==NodeKind::Boss {saw_boss=true;}
+                    if e.kind==NodeKind::Elite {saw_elite=true;}
+                }
+                if party {
+                    assert!(super::map_guards::Guards::new(pair.to_vec()).is_ok(),"act={act} seed={seed} pair={:?}",pair.map(|e|e.name));
+                }
+            }
+        }
+        assert!(saw_boss&&saw_elite,"mixed pool should include both bosses and elites (party={party})");
+    }
+}
 #[test]
 fn three_chests_draw_different_guard_groups_and_disjoint_entities() {
     for act in 1..=3 {for layer in 0..12 {for seed in 0..32 {
@@ -682,10 +751,16 @@ fn elite_only(e:&Enemy)->bool {
     let idx=(e.npc-950000000)/2;
     matches!(idx,51|103)||INDICES.contains(&idx)
 }
+/// 10 位先锋夜王模型 ID（全部移出常规 1~3 幕 Boss 池，在「永夜降临」第 4 幕第 3 层轮抽登场，优先未击败）
+pub const NIGHTLORD_VANGUARD_MODELS:[i32;10]=[4901,7500,7511,7520,7521,7530,7561,7600,7610,7620];
+/// 多结局专属 Boss（不再出现在常规 1~3 幕随机 Boss 池中）：米塔恩（5220）+ 全部 11 位夜王
+pub const ENDING_EXCLUSIVE_MODELS:[i32;12]=[5220,7580,4901,7500,7511,7520,7521,7530,7561,7600,7610,7620];
+
 fn boss_eligible(kind:NodeKind,e:&Enemy)->bool {
     !e.retired && match kind {
         NodeKind::Elite=>elite_only(e),
-        NodeKind::Boss=>matches!((e.npc-950000000)/2,16|34|39|47|55|56|94|96|98|100|111|114|140|141|143..=158|160|164..=168|171),
+        // 156（约定之王拉塔恩）与全部 11 位夜王移至隐藏结局第 4 幕终局，不再混入常规 1~3 幕 Boss 池
+        NodeKind::Boss=>matches!((e.npc-950000000)/2,16|34|39|47|55|56|94|96|98|100|111|114|140|141|143..=155|157..=158|160|164..=168|171) && !ENDING_EXCLUSIVE_MODELS.contains(&e.model),
         _=>false
     }
 }
@@ -710,13 +785,6 @@ fn boss_options(kind:NodeKind,act:u8,party:bool,dlc:bool)->Vec<Vec<usize>> {
     }).collect()}else{Vec::new()};
     for &id in &encounters {if !pairs.iter().any(|p|p.contains(&id)) {options.push(vec![id]);}}
     for pair in &pairs {options.push(pair.to_vec());}
-    if kind==NodeKind::Boss&&(!party||extended_flags_ready())&&erte_extra_ready() {
-        for (idx,e) in ERTE.iter().enumerate() {
-            if e.act==act&&ERTE_EXTRA_BOSS_MODELS.contains(&e.model) {
-                options.push(vec![ERTE_OPTION_BASE+idx]);
-            }
-        }
-    }
     #[cfg(not(test))]
     if kind==NodeKind::Boss&&!party {
         for idx in crate::tarnished_foes::boss_indices_for(act,erdtree_tower::dlc::enemies_allowed()) {
@@ -727,7 +795,6 @@ fn boss_options(kind:NodeKind,act:u8,party:bool,dlc:bool)->Vec<Vec<usize>> {
 }
 const ERTE_OPTION_BASE:usize=100_000;
 const TARNISHED_OPTION_BASE:usize=150_000;
-const ERTE_EXTRA_BOSS_MODELS:[i32;7]=[4901,7500,7511,7520,7521,7530,7620];
 const ERTE_EXTRA_ELITE_MODELS:[i32;1]=[7660];
 fn erte_extra_ready()->bool {
     #[cfg(test)] {false}
@@ -770,6 +837,22 @@ pub fn codex_bosses(dlc:bool)->Vec<(u8,&'static str,String)> {
                     entries.push((act,first.name,debug_group_name(&group)));
                 }
             }
+        }
+    }
+    // 终幕隐藏结局专属 Boss（act = 4 标记为终幕）
+    if dlc {
+        let group=ending_boss_roster(erdtree_tower::ending::Ending::PromisedConsort,false);
+        if let Some(first)=group.first() && seen.insert(first.name) {
+            entries.push((4,first.name,debug_group_name(&group)));
+        }
+    }
+    let night=ending_boss_roster(erdtree_tower::ending::Ending::Nightlord,false);
+    if let Some(first)=night.first() && seen.insert(first.name) {
+        entries.push((4,first.name,debug_group_name(&night)));
+    }
+    for vanguard in nightlord_vanguard_candidates(false) {
+        if seen.insert(vanguard.name) {
+            entries.push((4,vanguard.name,debug_group_name(&[vanguard])));
         }
     }
     entries
@@ -842,11 +925,109 @@ pub fn debug_group_name(group:&[Enemy])->String {
     let mut names=Vec::new();for e in group {if !names.contains(&e.name){names.push(e.name);}}
     format!("{}{}",if party_only_group(group){"卡利亚双骑·双Boss·双王共命·联机独享｜"}else{""},names.join("＋"))
 }
+/// 隐藏结局第 4 幕终局 Boss 阵容：
+/// - 约定之世 → 约定之王拉塔恩（c5220，单人/联机均可用）
+/// - 永夜降临 → 黑夜王·赫奥斯托（c7580，基础包已内置；联机若当前包未配置 7580 联机槽则回退至带联机槽的黑夜野兽·格拉狄乌斯 c7500）
+pub fn ending_boss_roster(ending:erdtree_tower::ending::Ending,party:bool)->Vec<Enemy> {
+    match ending {
+        erdtree_tower::ending::Ending::PromisedConsort => {
+            if let Some((_,e))=BOSSES.iter().find(|(_,e)|e.model==5220) {
+                return vec![Enemy{act:3,kind:NodeKind::Boss,..*e}];
+            }
+            boss_roster(NodeKind::Boss,5220,0,3,party)
+        }
+        erdtree_tower::ending::Ending::Nightlord => {
+            if party {
+                if let Some((_,e))=BOSSES.iter().find(|(_,e)|e.model==7580&&!e.retired) {
+                    return vec![Enemy{act:3,kind:NodeKind::Boss,..*e}];
+                }
+                if let Some(&e)=ERTE.iter().find(|e|e.model==7500) {
+                    return vec![Enemy{act:3,kind:NodeKind::Boss,bar:1,solo:false,extended:true,..e}];
+                }
+            }
+            if let Some(&e)=ERTE.iter().find(|e|e.model==7580) {
+                return vec![Enemy{act:3,kind:NodeKind::Boss,bar:1,solo:false,extended:true,..e}];
+            }
+            boss_roster(NodeKind::Boss,7580,0,3,party)
+        }
+        erdtree_tower::ending::Ending::GoldenOrder => boss_roster(NodeKind::Boss,1,0,3,party),
+    }
+}
+
+/// 「永夜降临」第 4 幕先锋夜王候选池（其余 10 位夜王；单人全 10 位，联机自动过滤到当前包具备联机槽的夜王）
+pub fn nightlord_vanguard_candidates(party:bool)->Vec<Enemy> {
+    let mut out=Vec::new();
+    for &model in &NIGHTLORD_VANGUARD_MODELS {
+        if let Some((_,e))=BOSSES.iter().find(|(_,e)|e.model==model&&!e.retired) {
+            out.push(Enemy{act:3,kind:NodeKind::Boss,..*e});
+            continue;
+        }
+        if let Some(&e)=ERTE.iter().find(|e|e.model==model) {
+            let spec=Enemy{act:3,kind:NodeKind::Boss,bar:1,solo:false,extended:true,..e};
+            if !party||extra_party_entity(&spec,0).is_some() {
+                out.push(spec);
+            }
+        }
+    }
+    out
+}
+
+/// 按本局种子抽取 1 位先锋夜王；单人时优先从图鉴尚未击败过的夜王中抽取，全部击败后回到全池轮抽；联机按种子确定性抽取以防不同步
+pub fn nightlord_vanguard_roster_with_defeated(seed:u64,party:bool,defeated:&std::collections::HashSet<String>)->Vec<Enemy> {
+    let candidates=nightlord_vanguard_candidates(party);
+    if candidates.is_empty() {
+        return ending_boss_roster(erdtree_tower::ending::Ending::Nightlord,party);
+    }
+    let pool:Vec<Enemy>=if !party&&!defeated.is_empty() {
+        let undefeated:Vec<Enemy>=candidates.iter().copied().filter(|e|!defeated.contains(e.name)).collect();
+        if undefeated.is_empty() {candidates} else {undefeated}
+    } else {
+        candidates
+    };
+    let idx=(mix(seed^0x4E49_4748_5456_414E) as usize)%pool.len();
+    vec![pool[idx]]
+}
+
+pub fn nightlord_vanguard_roster(seed:u64,party:bool)->Vec<Enemy> {
+    #[cfg(test)]
+    {
+        return nightlord_vanguard_roster_with_defeated(seed,party,&std::collections::HashSet::new());
+    }
+    #[cfg(not(test))]
+    {
+        if party {
+            return nightlord_vanguard_roster_with_defeated(seed,true,&std::collections::HashSet::new());
+        }
+        static CACHE:std::sync::Mutex<Option<(u64,i32)>>=std::sync::Mutex::new(None);
+        if let Ok(guard)=CACHE.lock() && let Some((cached_seed,model))=*guard && cached_seed==seed {
+            if let Some(found)=nightlord_vanguard_candidates(false).into_iter().find(|e|e.model==model) {
+                return vec![found];
+            }
+        }
+        let records=crate::run_log::records();
+        let codex=erdtree_tower::journal::codex(&records);
+        let defeated:std::collections::HashSet<String>=codex.bosses.into_iter().filter(|(_,_,won)|*won>0).map(|(name,..)|name).collect();
+        let picked=nightlord_vanguard_roster_with_defeated(seed,false,&defeated);
+        if let Some(first)=picked.first() && let Ok(mut guard)=CACHE.lock() {
+            *guard=Some((seed,first.model));
+        }
+        picked
+    }
+}
+
 pub fn node_roster(run:&erdtree_tower::Run,id:usize)->Vec<Enemy> {
     let node=&run.nodes[id];
     if run.debug&&node.kind==NodeKind::Boss&&let Some(test)=run.boss_test.filter(|t|t.act==run.act) {
         let group=debug_encounters().get(usize::from(test.encounter)).cloned().unwrap_or_default();
         if party()||!party_only_group(&group){return group;}
+    }
+    if run.in_finale()&&let Some(ending)=run.ending_route {
+        if node.kind==NodeKind::Boss {
+            return ending_boss_roster(ending,party());
+        }
+        if node.kind==NodeKind::Elite&&ending==erdtree_tower::ending::Ending::Nightlord {
+            return nightlord_vanguard_roster(run.seed,party());
+        }
     }
     let ordinal=run.visited.iter().take_while(|&&visited|visited!=id)
         .filter(|&&visited|run.nodes[visited].kind==node.kind).count();
@@ -1054,7 +1235,29 @@ mod tests {
             }
         }}}
         assert!((0..180).flat_map(|i|boss_roster_with_dlc(NodeKind::Boss,42,i,2,true,false)).any(|e|e.model==4730));
-        assert!((0..180).flat_map(|i|boss_roster_with_dlc(NodeKind::Boss,42,i,3,true,true)).any(|e|e.model==5220));
+        // 约定之王拉塔恩（5220）与全部 11 位夜王专属隐藏结局终局，不再混入常规 1~3 幕 Boss 池
+        for act in 1..=3 {
+            assert!((0..180).flat_map(|i|boss_roster_with_dlc(NodeKind::Boss,42,i,act,true,true)).all(|e|!ENDING_EXCLUSIVE_MODELS.contains(&e.model)));
+        }
+        assert_eq!(ending_boss_roster(erdtree_tower::ending::Ending::PromisedConsort,false)[0].model,5220);
+        assert_eq!(ending_boss_roster(erdtree_tower::ending::Ending::PromisedConsort,true)[0].model,5220);
+        assert_eq!(ending_boss_roster(erdtree_tower::ending::Ending::Nightlord,false)[0].model,7580);
+        assert!(map_entities(&ending_boss_roster(erdtree_tower::ending::Ending::PromisedConsort,true)).is_ok());
+        assert!(map_entities(&ending_boss_roster(erdtree_tower::ending::Ending::Nightlord,true)).is_ok());
+        let vanguards_solo=nightlord_vanguard_candidates(false);
+        assert_eq!(vanguards_solo.len(),10);
+        let vanguards_party=nightlord_vanguard_candidates(true);
+        assert!(vanguards_party.len()>=7);
+        for v in &vanguards_party {assert!(map_entities(&[*v]).is_ok(),"vanguard {} needs party slot",v.name);}
+        // 优先抽取图鉴未击败的先锋夜王；全部击败后回到全池
+        let all_but_one:std::collections::HashSet<String>=vanguards_solo.iter().skip(1).map(|e|e.name.to_owned()).collect();
+        for seed in 0..30 {
+            let picked=nightlord_vanguard_roster_with_defeated(seed,false,&all_but_one);
+            assert_eq!(picked[0].model,vanguards_solo[0].model);
+        }
+        let all_done:std::collections::HashSet<String>=vanguards_solo.iter().map(|e|e.name.to_owned()).collect();
+        let fallback=nightlord_vanguard_roster_with_defeated(123,false,&all_done);
+        assert!(NIGHTLORD_VANGUARD_MODELS.contains(&fallback[0].model));
         for (index,group) in debug_encounters().iter().enumerate() {
             if group.iter().any(|e|e.dlc){assert!(boss_test_roster(index as u16,true,false).is_err());}
         }
@@ -1593,8 +1796,14 @@ mod tests {
         let late:Vec<_>=BOSSES.iter().filter(|(_,e)|(950000306..=950000316).contains(&e.npc)).map(|(_,e)|(e.act,e.name)).collect();
         assert_eq!(late,vec![(2,"融泥骑士"),(2,"黄金河马"),(3,"“狂龙”贝勒"),(3,"约定之王拉塔恩"),(3,"“穿刺者”梅瑟莫"),(2,"“碎星”拉塔恩")]);
         for (act,name) in late {
-            assert!((0..4000).any(|seed|roster_in(NodeKind::Boss,seed,0,11,act,false).iter().any(|e|e.name==name)),"{name} is drawn as a boss");
-            assert!((0..4000).any(|seed|roster_in(NodeKind::Boss,seed,0,11,act,true).iter().any(|e|e.name==name)),"{name} is drawn in multiplayer");
+            if name=="约定之王拉塔恩" {
+                assert!(ending_boss_roster(erdtree_tower::ending::Ending::PromisedConsort,false).iter().any(|e|e.name==name));
+                assert!(ending_boss_roster(erdtree_tower::ending::Ending::PromisedConsort,true).iter().any(|e|e.name==name));
+                assert!((0..400).all(|seed|roster_in(NodeKind::Boss,seed,0,11,act,false).iter().all(|e|e.name!=name)));
+            } else {
+                assert!((0..4000).any(|seed|roster_in(NodeKind::Boss,seed,0,11,act,false).iter().any(|e|e.name==name)),"{name} is drawn as a boss");
+                assert!((0..4000).any(|seed|roster_in(NodeKind::Boss,seed,0,11,act,true).iter().any(|e|e.name==name)),"{name} is drawn in multiplayer");
+            }
             let enemy=BOSSES.iter().find(|(_,e)|e.name==name).unwrap().1;
             assert!(!enemy.solo);
             let ids=map_entities(&[enemy]).unwrap();assert_eq!(ids.len(),1);
@@ -1678,7 +1887,7 @@ mod tests {
     fn curated_boss_indices_match_every_draw_with_and_without_dlc() {
         let lists:[&[i32];3]=[&[16,34,39,47,55,56,94,140,141,168],
             &[96,100,111,114,143,153,154,158,164,165,167],
-            &[98,144,145,146,147,148,149,150,151,152,155,156,157,160,166,171]];
+            &[98,144,145,146,147,148,149,150,151,152,155,157,160,166,171]];
         for (i,list) in lists.iter().enumerate(){for dlc in [false,true]{for party in [false,true]{
             let expected:std::collections::BTreeSet<_>=list.iter().copied().filter(|&n|dlc||!BOSSES[n as usize].1.dlc).collect();
             let found=(0..expected.len()).map(|n|{

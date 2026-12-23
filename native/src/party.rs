@@ -18,7 +18,7 @@ const VICTORY_RESEND_INTERVAL:Duration=Duration::from_millis(1500);
 static LAST_DROPS:std::sync::Mutex<Vec<(u64,erdtree_tower::party_game::DroppedItem)>>=std::sync::Mutex::new(Vec::new());
 
 fn is_critical_order(order:&Order)->bool {
-    !matches!(order,Order::ForceEnd|Order::Stop(_)|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_)|Order::FrostShackles{..}|Order::ChariotPose{..}|Order::Votes{..})
+    !matches!(order,Order::ForceEnd|Order::Stop(_)|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_)|Order::FoolPoses(_)|Order::FrostShackles{..}|Order::ChariotPose{..}|Order::Votes{..})
 }
 
 #[derive(Default)]
@@ -102,6 +102,9 @@ pub struct EventSync {
     pub star_seen:std::collections::HashMap<u64,u32>,
     pub plague_requests:std::collections::VecDeque<erdtree_tower::party_game::PlagueHit>,
     pub plague_seen:std::collections::HashMap<u64,u32>,
+    pub fool_requests:std::collections::VecDeque<erdtree_tower::party_game::FoolHit>,
+    pub fool_seen:std::collections::HashMap<u64,u32>,
+    pub arena_done:Option<u8>,
     pub shop_departure:Option<super::runtime::ShopDeparture>,
     pub dance:Option<erdtree_tower::dance_party::Report>,
     pub dance_prepare:Option<(u8,Vec<u64>)>,
@@ -135,8 +138,9 @@ pub struct EventSync {
     /// 房主：这一场是第 3 幕 Boss，全员进入传送门后要先选结算还是继续深入，再开奖
     at_summit:bool,
     pub summit:erdtree_tower::summit::Choice,
-    /// 开奖指令带来的结果：全队继续深入
+    /// 开奖指令带来的结果：全队继续深入或进入隐藏结局
     pub descend:bool,
+    pub ending:Option<erdtree_tower::ending::Ending>,
     /// 房主：最近一次广播 SkipNode 的时刻。跳过后 victory 为 false，上面的 Victory / Rewards 重发不会触发，
     /// 这一包丢了队员就永远停在战斗平台，所以单独低频重发（队员对同一目标幂等）
     skip_sent:Option<Instant>,
@@ -159,8 +163,11 @@ impl EventSync {
         self.descent_complete||self.storm_decision==Some(erdtree_tower::stormveil::Decision::Complete)
     }
     pub fn victory(&self)->bool {
-        self.job.is_some_and(|j|matches!(j.kind,erdtree_tower::party_events::Kind::Guards(_)))
-            &&self.hunting&&self.done==Some(0)&&!self.aborted
+        self.hunting && !self.aborted && self.job.is_some_and(|j| match j.kind {
+            erdtree_tower::party_events::Kind::Guards(_)=>self.done==Some(0),
+            erdtree_tower::party_events::Kind::Arena(_)=>self.done.is_some_and(|d|d<=3),
+            _=>false,
+        })
     }
     pub fn pending(&self)->bool {self.request.is_some()||self.job.is_some_and(|j|self.applied!=Some(j.wave))}
     pub fn scarab_base(&mut self,player:u64,attempt:u8)->Result<u32,String> {
@@ -173,7 +180,7 @@ impl EventSync {
         Ok(48040000+slot as u32*3)
     }
     pub fn combat_active(&self)->bool {
-        self.job.is_some_and(|j|matches!(j.kind,erdtree_tower::party_events::Kind::Guards(_))
+        self.job.is_some_and(|j|matches!(j.kind,erdtree_tower::party_events::Kind::Guards(_)|erdtree_tower::party_events::Kind::Arena(_))
             &&self.bound==Some(j.wave)&&self.applied!=Some(j.wave))&&self.hunting&&self.done.is_none()&&!self.aborted
     }
     pub fn scarabs_active(&self)->bool {
@@ -216,6 +223,9 @@ pub struct Link {
     pub portal:bool,
     /// 本机选用的称号（titles::TITLES 的编号，0 为不戴）与全队的称号（房主汇总广播，Steam ID → 编号）
     pub title:u8,pub titles:Vec<(u64,u8)>,
+    /// 全队当前处于变身状态的愚者外观姿态（供队友端渲染纯视觉怪物镜像）
+    pub fool_poses:Vec<(u64,erdtree_tower::party_game::FoolPose)>,
+    last_local_pose:Option<(u16,u32)>,
     tx:SyncSender<Send>,rx:Receiver<Receive>,running:Arc<AtomicBool>,
     last_report:Instant,last_seen:Vec<(u64,Instant)>,pub encounter:Option<Instant>,
     /// 成员：这一场（epoch）算出的敌人侧余烬效果，最近 STRIKE_WINDOW 条随汇报发给房主执行
@@ -296,7 +306,7 @@ impl Link {
             if let Err(e)=worker(c,commands,&events,flag){let _=events.try_send(Receive::Fault(e));}
         }).map_err(|_|"无法启动队伍同步线程")?;
         let ids=std::iter::once(config.player).chain(config.peers.iter().map(|p|p.player)).collect();
-        Ok(Some(Self{reconnect:Default::default(),config,gate:Gate::new(ids),epoch:0,arrived:false,bound:false,spawn:false,fighting:false,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
+        Ok(Some(Self{reconnect:Default::default(),config,gate:Gate::new(ids),epoch:0,arrived:false,bound:false,spawn:false,fighting:false,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],fool_poses:vec![],last_local_pose:None,
             law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running,last_report:Instant::now()-Duration::from_secs(1),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0}))
     }
     pub fn from_steam(pending:super::steam_messages::Pending,session:u64,seed:u64)->Result<Self,String> {
@@ -306,7 +316,7 @@ impl Link {
         let peers=if roster.local==roster.host {roster.members.iter().filter(|&&id|id!=roster.local).map(|&player|erdtree_tower::party_game::Peer{player,token:String::new()}).collect()}else{vec![]};
         let config=Config{session,seed,player:roster.local,host:roster.host,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers};
         let (tx,_commands)=mpsc::sync_channel(1);let (_events,rx)=mpsc::sync_channel(1);
-        let mut link=Self{reconnect:super::reconnect::Host{known:roster.members.clone(),..Default::default()},gate:Gate::new(roster.members.clone()),config,epoch:0,arrived:false,bound:false,spawn:false,fighting:false,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
+        let mut link=Self{reconnect:super::reconnect::Host{known:roster.members.clone(),..Default::default()},gate:Gate::new(roster.members.clone()),config,epoch:0,arrived:false,bound:false,spawn:false,fighting:false,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],fool_poses:vec![],last_local_pose:None,
             law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:Some(Steam{transport,handshake,roster,latency:Default::default()}),net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now()-Duration::from_secs(1),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
         for (peer,packet) in packets {match steam_event(&link.config,peer,packet){Ok(Some(event))=>link.queued.push_back(event),Ok(None)=>{},Err(e)=>ignored(peer,&e)}}
         Ok(link)
@@ -555,7 +565,7 @@ impl Link {
                 result
             }
             Send::Broadcast(order) if self.host()=>{
-                let best_effort=matches!(order,Order::ForceEnd|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_));
+                let best_effort=matches!(order,Order::ForceEnd|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_)|Order::FoolPoses(_));
                 let critical=is_critical_order(&order);
                 let bytes=Payload::Order{session,order}.encode()?;
                 let now=Instant::now();
@@ -687,12 +697,18 @@ impl Link {
         if !self.host(){return Err("只有房主可以跳过本关".into());}
         if self.victory&&!self.rewards {self.broadcast_rewards()?;}Ok(())
     }
-    /// 房主通知全队领奖。登顶那场要先等房主选好结算还是继续深入：没选时不发，返回 None
+    /// 房主通知全队领奖。登顶那场要先等房主选好去向（结算 / 隐藏结局 / 继续深入）：没选时不发，返回 None
     fn broadcast_rewards(&mut self)->Result<Option<Order>,String> {
-        let Some(descend)=self.event.summit.resolve(self.event.at_summit) else{return Ok(None);};
-        let order=Order::Rewards{epoch:self.epoch,descend};
+        use erdtree_tower::summit::Pick;
+        let Some(pick)=self.event.summit.resolve(self.event.at_summit) else{return Ok(None);};
+        let (descend,ending)=match pick {
+            Pick::Settle=>(false,None),
+            Pick::Descend=>(true,None),
+            Pick::Ending(e)=>(false,Some(e)),
+        };
+        let order=Order::Rewards{epoch:self.epoch,descend,ending};
         self.send(Send::Broadcast(order.clone()))?;
-        self.rewards=true;self.event.descend=descend;self.event.rewards_sent=Some(Instant::now());
+        self.rewards=true;self.event.descend=descend;self.event.ending=ending;self.event.rewards_sent=Some(Instant::now());
         Ok(Some(order))
     }
     pub fn open_rewards(&mut self)->Result<(),String>{
@@ -723,7 +739,7 @@ impl Link {
         } else if self.gate.rewards_pending(self.config.host)
             &&self.event.rewards_sent.is_none_or(|at|now.saturating_duration_since(at)>=VICTORY_RESEND_INTERVAL) {
             self.event.rewards_sent=Some(now);
-            if let Err(e)=self.send(Send::Broadcast(Order::Rewards{epoch:self.epoch,descend:self.event.descend})) {
+            if let Err(e)=self.send(Send::Broadcast(Order::Rewards{epoch:self.epoch,descend:self.event.descend,ending:self.event.ending})) {
                 ignored(0,&format!("领奖状态重发失败，稍后重试：{e}"));
             }
         }
@@ -768,8 +784,9 @@ impl Link {
         if let Order::MapDrawing(canvas)=order {return Ok(!self.host()&&self.drawing.receive(canvas.clone(),self.config.player));}
         if matches!(order,Order::ForceEnd){return Ok(!self.host());}
         if let Some(error)=&self.stopped {return Err(error.clone());}
-        if self.event.forced_skip.is_some()&&!matches!(order,Order::SkipNode{..}|Order::Enter{..}|Order::BossTest{..}|Order::EventTest{..}|Order::NewRun{..}|Order::Votes{..}|Order::Law{..}|Order::Stop(_)|Order::Titles(_)) {return Ok(false);}
+        if self.event.forced_skip.is_some()&&!matches!(order,Order::SkipNode{..}|Order::Enter{..}|Order::BossTest{..}|Order::EventTest{..}|Order::NewRun{..}|Order::Votes{..}|Order::Law{..}|Order::Stop(_)|Order::Titles(_)|Order::FoolPoses(_)) {return Ok(false);}
         if let Order::Titles(list)=order {if !self.host(){self.titles=list.iter().take(erdtree_tower::party_roster::MAX_PLAYERS).copied().collect();}return Ok(false);}
+        if let Order::FoolPoses(list)=order {if !self.host(){self.fool_poses=list.iter().take(erdtree_tower::party_roster::MAX_PLAYERS).copied().collect();}return Ok(false);}
         if let Order::FrostShackles{epoch,remaining}=order {
             if !self.host()&&*epoch==self.epoch&&remaining.len()<=64&&remaining.iter().all(|(_,ms)|u128::from(*ms)<=super::frost_shackle::DURATION.as_millis()) {
                 let now=Instant::now();self.event.frost_shackles=remaining.iter().map(|(slot,ms)|(*slot,now+Duration::from_millis(u64::from(*ms)))).collect();
@@ -873,10 +890,11 @@ impl Link {
             },
             Order::EventDone{epoch,wave,killed,owners} if *epoch==self.epoch&&*killed<=7&&!self.event.aborted&&self.event.job.is_some_and(|j|j.wave==*wave)=>{
                 if owners.iter().enumerate().any(|(slot,owner)|*owner!=0&&killed&(1<<slot)==0)
-                    ||self.event.job.is_some_and(|j|matches!(j.kind,erdtree_tower::party_events::Kind::Guards(_)))&&*owners!=[0;3]{return Err("事件奖励归属无效".into());}
+                    ||self.event.job.is_some_and(|j|matches!(j.kind,erdtree_tower::party_events::Kind::Guards(_)|erdtree_tower::party_events::Kind::Arena(_)))&&*owners!=[0;3]{return Err("事件奖励归属无效".into());}
                 if let Some(previous)=self.event.done {if previous==*killed&&self.event.scarab_owners==*owners{return Ok(false);}return Err("事件结算重复且结果不一致".into());}
                 self.event.done=Some(*killed);self.event.scarab_owners=*owners;
                 if let Some(erdtree_tower::party_events::Kind::Guards(slot))=self.event.job.map(|j|j.kind) {self.event.cleared_guard_slots|=1<<slot;}
+                if let Some(erdtree_tower::party_events::Kind::Arena(_))=self.event.job.map(|j|j.kind) {self.event.arena_done=Some(*killed);}
             },
             Order::Spawn{epoch} if *epoch==self.epoch=>{self.spawn=true;self.encounter=Some(Instant::now());},
             // 房主过了宽限也会先开战：本机敌人还在加载的队员同样接受，敌人加载出来就直接是开战状态
@@ -888,10 +906,10 @@ impl Link {
             },
             // 战斗中若因 Steam 会话闪断/重建漏收了胜利指令，房主随后发来的领奖只可能发生在同一场胜利之后；
             // 已绑定本场战斗的队员收到同 epoch 领奖时补置 victory=true，避免误报指令失效导致全队炸房。
-            Order::Rewards{epoch,descend} if *epoch==self.epoch&&(self.victory||self.bound&&!self.host())=>{
+            Order::Rewards{epoch,descend,ending} if *epoch==self.epoch&&(self.victory||self.bound&&!self.host())=>{
                 if self.victory&&self.rewards {return Ok(false);}
                 if !self.victory {super::log(format!("PARTY_VICTORY implied by rewards epoch={epoch} (victory order was missed)"));self.victory=true;}
-                self.rewards=true;self.event.descend=*descend;
+                self.rewards=true;self.event.descend=*descend;self.event.ending=*ending;
             },
             Order::Defeat{epoch} if *epoch==self.epoch=>{
                 self.defeated=true;self.gate.stop();self.event=Default::default();
@@ -1022,17 +1040,26 @@ impl Link {
         if !self.peer_faults.is_empty(){return orders;}
         // None also means the player is unloading during a warp; runtime::sync_map owns clearing the journey.
         if let Some(run)=run {self.drawing.set_scope(Some(erdtree_tower::map_drawing::Scope::of(run)));}
-        let report_due=self.last_report.elapsed()>=Duration::from_millis(200);
+        let cur_pose=super::possess::local_pose();
+        let cur_pose_sig=cur_pose.map(|p|(p.form_idx,p.anim_seq));
+        let pose_changed=cur_pose_sig!=self.last_local_pose;
+        let report_due=self.last_report.elapsed()>=Duration::from_millis(200)
+            ||(pose_changed&&self.last_report.elapsed()>=Duration::from_millis(50));
         if report_due {
             self.last_report=Instant::now();
+            self.last_local_pose=cur_pose_sig;
             if let Some(run)=run {
                 let mut report=Report::new(run,self.epoch,self.arrived,self.bound,alive);
+                report.fool_pose=cur_pose;
                 report.dance=self.event.dance;
                 if !self.host() && matches!(run.phase,erdtree_tower::Phase::Combat{..}) {
                     report.plague_hits=self.event.plague_requests.iter().copied().collect();
                 }
                 if !self.host() && matches!(run.class,erdtree_tower::Class::Astrologer|erdtree_tower::Class::DeadEye) && matches!(run.phase,erdtree_tower::Phase::Combat{..}) {
                     report.star_bursts=self.event.star_requests.iter().copied().collect();
+                }
+                if !self.host() && !self.event.fool_requests.is_empty() {
+                    report.fool_hits=self.event.fool_requests.iter().copied().collect();
                 }
                 report.pause_saved=self.event.pause.ticket.filter(|_|self.event.pause.saved);
                 if report.pause_saved.is_some(){report.resume=erdtree_tower::suspension::Point::of(run);}
@@ -1098,6 +1125,13 @@ impl Link {
             titles.sort_unstable();
             if titles!=self.titles {
                 match self.send(Send::Broadcast(Order::Titles(titles.clone()))) {Ok(())=>self.titles=titles,Err(e)=>ignored(0,&format!("称号同步发送失败，稍后重试：{e}"))}
+            }
+            let fool_poses=self.gate.fool_poses();
+            if fool_poses!=self.fool_poses {
+                match self.send(Send::Broadcast(Order::FoolPoses(fool_poses.clone()))) {
+                    Ok(())=>self.fool_poses=fool_poses,
+                    Err(e)=>ignored(0,&format!("愚者变身镜像同步发送失败，稍后重试：{e}")),
+                }
             }
             // 丢下的装备：汇总全队（含房主自己）最近丢下的动态词条装备，有变化就广播，捡到的人沿用原词条
             let drops=self.gate.drops();
@@ -1498,7 +1532,7 @@ mod tests {
         use super::*;
         let config=Config{session:17,seed:42,player,host:1,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers:vec![]};
         let (tx,commands)=mpsc::sync_channel(64);let (events,rx)=mpsc::sync_channel(64);
-        (Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
+        (Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],fool_poses:vec![],last_local_pose:None,
             law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(true)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0},events,commands)
     }
     #[test]
@@ -1666,7 +1700,7 @@ mod tests {
     fn defeat_clears_event_and_ignores_late_same_epoch_orders() {
         let config=Config{session:17,seed:42,player:2,host:1,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers:vec![]};
         let (tx,_commands)=mpsc::sync_channel(64);let (_events,rx)=mpsc::sync_channel(64);
-        let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
+        let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],fool_poses:vec![],last_local_pose:None,
             law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
         let job=erdtree_tower::party_events::Job{epoch:4,wave:1,player:2,kind:erdtree_tower::party_events::Kind::Guards(0)};
         link.accept(&Order::EventStart(job)).unwrap();link.event.bound=Some(1);
@@ -1684,19 +1718,19 @@ mod tests {
     fn member_that_missed_victory_still_accepts_rewards() {
         let config=Config{session:17,seed:42,player:2,host:1,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers:vec![]};
         let (tx,_commands)=mpsc::sync_channel(64);let (_events,rx)=mpsc::sync_channel(64);
-        let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
+        let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],fool_poses:vec![],last_local_pose:None,
             law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
-        assert!(link.accept(&Order::Rewards{epoch:3,descend:false}).is_err(),"rewards for another fight are still rejected");
-        assert!(link.accept(&Order::Rewards{epoch:4,descend:false}).unwrap());
+        assert!(link.accept(&Order::Rewards{epoch:3,descend:false,ending:None}).is_err(),"rewards for another fight are still rejected");
+        assert!(link.accept(&Order::Rewards{epoch:4,descend:false,ending:None}).unwrap());
         assert!(link.victory&&link.rewards&&link.needs_new_run());
         // Duplicate Rewards and late Victory on the same epoch are idempotent no-ops.
-        assert!(!link.accept(&Order::Rewards{epoch:4,descend:false}).unwrap());
+        assert!(!link.accept(&Order::Rewards{epoch:4,descend:false,ending:None}).unwrap());
         assert!(!link.accept(&Order::Victory{epoch:4}).unwrap());
         link.bound=false;link.victory=false;link.rewards=false;
-        assert!(link.accept(&Order::Rewards{epoch:4,descend:false}).is_err(),"a member that never joined this fight does not take its rewards");
+        assert!(link.accept(&Order::Rewards{epoch:4,descend:false,ending:None}).is_err(),"a member that never joined this fight does not take its rewards");
         // Host still requires victory=true before accepting Rewards.
         link.config.player=1;link.bound=true;
-        assert!(link.accept(&Order::Rewards{epoch:4,descend:false}).is_err(),"host must never imply victory from rewards");
+        assert!(link.accept(&Order::Rewards{epoch:4,descend:false,ending:None}).is_err(),"host must never imply victory from rewards");
     }
     #[test]
     fn host_resends_skip_until_the_next_room_so_members_are_not_left_on_the_platform() {
@@ -1782,7 +1816,9 @@ mod tests {
     }
     #[test]
     fn the_host_picks_at_the_summit_before_rewards_open_and_members_follow() {
-        for descend in [false,true] {
+        for pick in [erdtree_tower::summit::Pick::Settle,erdtree_tower::summit::Pick::Descend,erdtree_tower::summit::Pick::Ending(erdtree_tower::ending::Ending::Nightlord)] {
+            let descend=matches!(pick,erdtree_tower::summit::Pick::Descend);
+            let ending=match pick {erdtree_tower::summit::Pick::Ending(e)=>Some(e),_=>None};
             let (mut host,_events,commands)=test_link(1);
             host.config.peers.push(erdtree_tower::party_game::Peer{player:2,token:String::new()});
             let mut run=Run::new(42,erdtree_tower::Class::Samurai);
@@ -1801,19 +1837,19 @@ mod tests {
             for _ in 0..3 {host.poll(Some(&run),true,false,false);}
             while let Ok(cmd)=commands.try_recv() {assert!(!matches!(cmd,Send::Broadcast(Order::Rewards{..})),"rewards stay closed until the host picks");}
             assert!(host.event.summit.waiting()&&!host.rewards);
-            host.event.summit.pick(descend);
+            host.event.summit.pick(pick);
             let orders=host.poll(Some(&run),true,false,false);
             let order=orders.into_iter().find(|o|matches!(o,Order::Rewards{..})).expect("rewards open once the host picked");
-            assert!(host.rewards&&host.event.descend==descend);
+            assert!(host.rewards&&host.event.descend==descend&&host.event.ending==ending);
             let (mut guest,_events2,_commands2)=test_link(2);guest.epoch=host.epoch;guest.bound=true;guest.victory=true;
-            assert!(guest.accept(&order).unwrap()&&guest.rewards&&guest.event.descend==descend);
+            assert!(guest.accept(&order).unwrap()&&guest.rewards&&guest.event.descend==descend&&guest.event.ending==ending);
         }
     }
     #[test]
     fn new_run_clears_previous_vote_combat_and_event_state_once() {
         let config=Config{session:17,seed:42,player:2,host:1,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers:vec![]};
         let (tx,_commands)=mpsc::sync_channel(64);let (_events,rx)=mpsc::sync_channel(64);
-        let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:true,rewards:true,defeated:true,stopped:None,portal:true,title:0,titles:vec![],
+        let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:4,arrived:true,bound:true,spawn:true,fighting:true,victory:true,rewards:true,defeated:true,stopped:None,portal:true,title:0,titles:vec![],fool_poses:vec![],last_local_pose:None,
             law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:Some(3),ballots:vec![erdtree_tower::party_vote::Ballot{player:2,node:Some(3)}],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:Some(Instant::now()),strikes:Default::default(),strike_epoch:0,strike_seq:0};
         link.event.job=Some(erdtree_tower::party_events::Job{epoch:4,wave:2,player:2,kind:erdtree_tower::party_events::Kind::Guards(1)});
         let next=Order::NewRun{epoch:5,seed:99};assert!(link.accept(&next).unwrap());
@@ -1851,7 +1887,7 @@ mod tests {
         for signal in 0..3 {
         let config=Config{session:17,seed:42,player:2,host:1,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers:vec![]};
         let (tx,_commands)=mpsc::sync_channel(64);let (events,rx)=mpsc::sync_channel(64);
-        let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:0,arrived:false,bound:false,spawn:false,fighting:false,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],
+        let mut link=Link{reconnect:Default::default(),config,gate:Gate::new(vec![1,2]),epoch:0,arrived:false,bound:false,spawn:false,fighting:false,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],fool_poses:vec![],last_local_pose:None,
             law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:None,net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:Some(0),ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now(),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
         let job=erdtree_tower::party_events::Job{epoch:0,wave:1,player:2,kind:erdtree_tower::party_events::Kind::Scarabs(1)};
         use erdtree_tower::stormveil::Decision;

@@ -338,8 +338,6 @@
     'social-workshop': '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/>',
     'social-expansion': '<path d="m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5"/>',
     'social-history': '<path d="M3 4v5h5M3 9a9 9 0 1 1 0 6"/><path d="M12 7v5l3 2"/>',
-    /* 爱发电：心形里一道闪电 */
-    'social-afdian': '<path d="M12 20.5s-8-4.6-8-10.6A4.4 4.4 0 0 1 12 7.3a4.4 4.4 0 0 1 8 2.6c0 6-8 10.6-8 10.6Z"/><path d="m12.8 9.2-2.3 3.6h3l-2.3 3.6"/>',
   };
 
   function renderSocial() {
@@ -358,7 +356,7 @@
       if (item.action === 'expansion') b.id = 'expansionTrigger';
       b.setAttribute('aria-label', item.label || '');
       b.innerHTML =
-        (item.icon === 'social-qq' || item.icon === 'social-bilibili'
+        (item.icon === 'social-qq' || item.icon === 'social-bilibili' || item.icon === 'social-afdian'
           ? '<span class="social-brand-icon ' + item.icon + '" aria-hidden="true"></span>'
           : SOCIAL_ICONS[item.icon]
           ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + SOCIAL_ICONS[item.icon] + '</svg>'
@@ -432,7 +430,10 @@
       var scene = /tower-bg-(astral|erdtree)/.exec(art.src);
       var stars = document.getElementById('astralStars');
       stars.hidden = !scene;
-      if (scene) stars.setAttribute('data-scene', scene[1]);
+      if (scene) {
+        stars.setAttribute('data-scene', scene[1]);
+        document.documentElement.setAttribute('data-scene', scene[1]);
+      }
       /* 背景视频：官方 .hyp-background-player__video，有就盖在底图上 */
       setVideo(game && game.video);
       if (game && game.titleOverlay) {
@@ -1918,7 +1919,8 @@
         '<iframe class="wiki-frame" src="wiki/index.html" title="Wiki"></iframe>' +
       '</div>';
     ov.querySelector('.wiki-ext-btn').addEventListener('click', function () {
-      if (bridge.settings && bridge.settings.action) bridge.settings.action('openWiki');
+      if (bridge.openExternal) bridge.openExternal('https://wiki.paper2gal.com');
+      else if (bridge.settings && bridge.settings.action) bridge.settings.action('openWiki');
     });
     ov.querySelector('.wiki-close').addEventListener('click', closeWikiOverlay);
     var frame = ov.querySelector('.wiki-frame');
@@ -2118,9 +2120,10 @@
     if (key.indexOf('ersc.') !== 0) saveStore(patch);
     setState[key] = value;
     if (key === 'settingsBackdrop') { applySettingsBackdrop(); return; }
-    if (key === 'background') {   /* 只影响本页，不用告诉宿主 */
+    if (key === 'background') {   /* 主页与全屏页（设置/大厅/工坊）同步切换，不用告诉宿主 */
       var bgGame = gameOf(state.game);
       if (bgGame) applyBackground(chosenBackground(bgGame), 0, bgGame.scrim === true, bgGame.vignette);
+      applySettingsBackdrop();
       return;
     }
     loadRuntime();
@@ -2128,11 +2131,18 @@
     bridge.settings.change(key, value);
   }
 
-  /* 全屏页（设置、联机大厅、创意工坊）背景的明暗档位：样式按 data-backdrop 取（astral-theme.css），没选过是适中 */
+  /* 全屏页（设置、联机大厅、创意工坊）背景的明暗档位与主题场景：样式按 data-backdrop / data-scene 取（astral-theme.css） */
   var BACKDROPS = { '鲜明': 'vivid', '适中': 'normal', '压暗': 'dim', '纯色': 'plain' };
+  var SCENES = { '星夜': 'astral', '黄金树': 'erdtree' };
   function applySettingsBackdrop() {
-    var level = BACKDROPS[loadStore().settingsBackdrop] || 'normal';
-    document.querySelectorAll('.sky-page').forEach(function (dlg) { dlg.setAttribute('data-backdrop', level); });
+    var store = loadStore();
+    var level = BACKDROPS[store.settingsBackdrop] || 'normal';
+    var scene = SCENES[store.background] || 'astral';
+    document.documentElement.setAttribute('data-scene', scene);
+    document.querySelectorAll('.sky-page').forEach(function (dlg) {
+      dlg.setAttribute('data-backdrop', level);
+      dlg.setAttribute('data-scene', scene);
+    });
   }
 
   function initSetState() {

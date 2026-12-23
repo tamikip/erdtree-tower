@@ -80,29 +80,64 @@ sealed partial class Pools
     void SupplyIcons(string donor,HashSet<int> icons){
         static XElement Xml(BinderFile f)=>XElement.Parse(Encoding.UTF8.GetString(f.Bytes).Trim('\uFEFF','\0'));
         static string Name(int id)=>$"MENU_ItemIcon_{id:D5}.png";
-        const string anchor="MENU_ItemIcon_46004.png";
-        static bool HasAnchor(BinderFile f)=>f.Name.EndsWith(".layout")&&Xml(f).Elements().Any(e=>(string)e.Attribute("name")==anchor);
-        var src=Xml(BND4.Read(Path.Combine(donor,"menu/hi/01_common.sblytbnd.dcx")).Files.Single(HasAnchor));
-        foreach(string res in new[]{"hi","low"}){
+        string probe=Name(icons.OrderBy(i=>i).First());
+        static bool HasIcon(BinderFile f,string label)=>f.Name.EndsWith(".layout")&&Xml(f).Elements().Any(e=>(string)e.Attribute("name")==label);
+        var srcBnd=BND4.Read(Path.Combine(donor,"menu/hi/01_common.sblytbnd.dcx"));
+        var srcFile=srcBnd.Files.Single(f=>HasIcon(f,probe));
+        var src=Xml(srcFile);
+        string srcAtlas=Path.GetFileNameWithoutExtension((string)src.Attribute("imagePath"));
+        System.Threading.Tasks.Parallel.ForEach(new[]{"hi","low"}, res=>{
             string rel=$"menu/{res}/01_common.sblytbnd.dcx";
+            string tpfRel=$"menu/{res}/01_common.tpf.dcx";
             var binder=BND4.Read(Path.Combine(input,rel));
-            var entry=binder.Files.Single(HasAnchor);
-            var sheet=Xml(entry);
-            string atlas=Path.GetFileNameWithoutExtension((string)sheet.Attribute("imagePath"));
-            var texture=TPF.Read(Path.Combine(input,$"menu/{res}/01_common.tpf.dcx")).Textures.Single(t=>t.Name.Equals(atlas,StringComparison.OrdinalIgnoreCase));
-            Require(Convert.ToHexString(SHA256.HashData(texture.Bytes))=="AA27BDC853F261A6729E1FAFF5153AA646F8B7630B0F960E9F4974B3C4F19B36","Unsupported ERTE icon atlas");
+            var tpf=TPF.Read(Path.Combine(input,tpfRel));
+            string donorTpfPath=Path.Combine(donor,tpfRel);
+            if(!File.Exists(donorTpfPath))donorTpfPath=Path.Combine(donor,"menu/hi/01_common.tpf.dcx");
+            var donorTex=TPF.Read(donorTpfPath).Textures.Single(t=>t.Name.Equals(srcAtlas,StringComparison.OrdinalIgnoreCase));
+            string donorHash=Convert.ToHexString(SHA256.HashData(donorTex.Bytes));
             var taken=binder.Files.Where(f=>f.Name.EndsWith(".layout")).SelectMany(f=>Xml(f).Elements()).Select(e=>(string)e.Attribute("name")).ToHashSet();
-            foreach(int icon in icons){
-                var label=Name(icon);
-                var node=src.Elements().Single(e=>(string)e.Attribute("name")==label);
-                if(taken.Contains(label))Require(sheet.Elements().Any(e=>XNode.DeepEquals(e,node)),"Icon conflict "+label);
-                else sheet.Add(new XElement(node));
+            if(icons.All(i=>taken.Contains(Name(i)))){
+                binder.Write(Dest(rel));
+                return;
             }
-            entry.Bytes=Encoding.UTF8.GetBytes(sheet.ToString());
+            var matchedTex=tpf.Textures.FirstOrDefault(t=>Convert.ToHexString(SHA256.HashData(t.Bytes))==donorHash);
+            if(matchedTex!=null){
+                var entry=binder.Files.FirstOrDefault(f=>f.Name.EndsWith(".layout")&&Path.GetFileNameWithoutExtension((string)Xml(f).Attribute("imagePath")).Equals(matchedTex.Name,StringComparison.OrdinalIgnoreCase));
+                if(entry!=null){
+                    var sheet=Xml(entry);
+                    foreach(int icon in icons){
+                        var label=Name(icon);
+                        var node=src.Elements().Single(e=>(string)e.Attribute("name")==label);
+                        if(taken.Contains(label))Require(sheet.Elements().Any(e=>XNode.DeepEquals(e,node)),"Icon conflict "+label);
+                        else sheet.Add(new XElement(node));
+                    }
+                    entry.Bytes=Encoding.UTF8.GetBytes(sheet.ToString());
+                    binder.Write(Dest(rel));
+                    return;
+                }
+            }
+            // Main 5956bbf+ already owns icon 46004 in SB_Icon_TowerMagic_01, so ERTE's SB_Icon_00 isn't auto-imported;
+            // bundle ERTE's supply atlas under a dedicated sheet name with zero conflict.
+            const string customName="SB_Icon_ERTE_Supplies";
+            if(!tpf.Textures.Any(t=>t.Name.Equals(customName,StringComparison.OrdinalIgnoreCase))){
+                var cloned=new TPF.Texture(customName,donorTex.Format,donorTex.Flags1,(byte[])donorTex.Bytes.Clone(),tpf.Platform);
+                cloned.Header=donorTex.Header;
+                tpf.Textures.Add(cloned);
+                tpf.Compression=new DCX.DcxKrakCompressionInfo(1);
+                tpf.Write(Dest(tpfRel));
+            }
+            var newSheet=new XElement("TextureAtlas",new XAttribute("imagePath",$"{customName}.png"));
+            foreach(int icon in icons.OrderBy(i=>i)){
+                var label=Name(icon);
+                if(!taken.Contains(label))newSheet.Add(new XElement(src.Elements().Single(e=>(string)e.Attribute("name")==label)));
+            }
+            string dirTag=res=="hi"?"Hi":"Low";
+            int nextId=binder.Files.Max(f=>f.ID)+1;
+            binder.Files.Add(new BinderFile(SoulsFormats.Binder.FileFlags.Flag1,nextId,$@"N:\GR\data\Menu\ScaleForm\SBLayout\01_Common\{dirTag}\{customName}.layout",Encoding.UTF8.GetBytes(newSheet.ToString())));
             binder.Write(Dest(rel));
-            var result=Xml(BND4.Read(Dest(rel)).Files.Single(HasAnchor));
-            foreach(int id in icons)Require(result.Elements().Count(e=>(string)e.Attribute("name")==Name(id))==1,"Missing icon "+id);
-        }
+            var verify=BND4.Read(Dest(rel)).Files.Where(f=>f.Name.EndsWith(".layout")).SelectMany(f=>Xml(f).Elements()).Select(e=>(string)e.Attribute("name")).ToList();
+            foreach(int id in icons)Require(verify.Count(n=>n==Name(id))==1,"Missing icon "+id);
+        });
     }
 
     void SupplyText(Dictionary<int,string[]> list){

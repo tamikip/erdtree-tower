@@ -15,8 +15,8 @@ static CLASS_START:Mutex<Option<Class>>=Mutex::new(None);
 /// 训练场：选好的职业（hub 取走后重置职业）
 static TRAINING_CLASS:Mutex<Option<Class>>=Mutex::new(None);
 static ACTIVE:AtomicBool=AtomicBool::new(false);
-/// 登顶选择：最近一次询问的时刻、玩家选好的答案（true 为继续深入）
-static SUMMIT:Mutex<(Option<std::time::Instant>,Option<bool>)>=Mutex::new((None,None));
+/// 登顶选择：最近一次询问的时刻、最新上下文、玩家选好的答案
+static SUMMIT:Mutex<(Option<std::time::Instant>,Option<crate::summit_ui::SummitContext>,Option<erdtree_tower::summit::Pick>)>=Mutex::new((None,None,None));
 /// 这么久没人再问（战斗被别的流程收走、断线等）就关掉选择界面
 const SUMMIT_TIMEOUT:std::time::Duration=std::time::Duration::from_millis(1500);
 mod slots;
@@ -41,21 +41,26 @@ fn show(next:Screen) {
     if screens.iter().any(|s|match (s,&next) {(Screen::Notice{message:a,..},Screen::Notice{message:b,..})=>a==b,(Screen::Seed{..},Screen::Seed{..})|(Screen::Law{..},Screen::Law{..})|(Screen::Class{..},Screen::Class{..})|(Screen::Summit{..},Screen::Summit{..})|(Screen::Training,Screen::Training)=>true,_=>false}) {return;}
     screens.push_back(next);ACTIVE.store(true,Ordering::Relaxed);
 }
-/// 登顶后每帧问一次：没选时弹出选择界面并返回 None，选好后返回答案（true 为继续深入）
-pub fn ask_summit()->Option<bool> {
+/// 登顶后每帧问一次：没选时弹出选择界面并返回 None，选好后返回决定（结算 / 隐藏结局 / 继续深入）
+pub fn ask_summit(context:crate::summit_ui::SummitContext)->Option<erdtree_tower::summit::Pick> {
     let Ok(mut state)=SUMMIT.lock() else{return None;};
     let asking=state.0.is_some_and(|at|at.elapsed()<SUMMIT_TIMEOUT);
-    if asking&&let Some(pick)=state.1.take() {state.0=None;return Some(pick);}
+    if asking&&let Some(pick)=state.2.take() {state.0=None;return Some(pick);}
+    let default_focus=if context.in_finale.is_some() {0}
+        else if erdtree_tower::ending::Ending::PromisedConsort.unlocked(&context.relics)&&context.dlc_allowed {1}
+        else if erdtree_tower::ending::Ending::Nightlord.unlocked(&context.relics) {2}
+        else {3};
     // 上一次询问已经过期：旧答案作废，重新问
-    *state=(Some(std::time::Instant::now()),None);drop(state);
-    show(Screen::Summit{opened:None,focus:1});None
+    *state=(Some(std::time::Instant::now()),Some(context),None);drop(state);
+    show(Screen::Summit{opened:None,focus:default_focus});None
 }
 fn summit_page(ui:&Ui,opened:&mut Option<f64>,focus:&mut usize)->bool {
     let Ok(mut state)=SUMMIT.lock() else{return true;};
     if state.0.is_none_or(|at|at.elapsed()>=SUMMIT_TIMEOUT) {return true;}
+    let Some(ctx)=state.1.clone() else{return true;};
     let opened=*opened.get_or_insert_with(||{crate::sfx::play("open");ui.time()});
-    state.1=crate::summit_ui::draw(ui,opened,focus,!crate::runtime::solo());
-    state.1.is_some()
+    state.2=crate::summit_ui::draw(ui,opened,focus,&ctx);
+    state.2.is_some()
 }
 pub fn party_notice(message:String) {show(Screen::Notice{message,opened:None,restart:None});}
 pub fn trial_rewards(route:&str,before:&Run,after:&Run) {
@@ -536,8 +541,13 @@ fn summary_page(ui:&Ui,record:&Record,gain:Option<Gain>,focus:&mut usize,from_ar
         // ── 左：本局评分 ──
         let k=ease(elapsed,0.05,0.35);
         text(110.0-(1.0-k)*40.0,142.0,"本局评分",fade(gold,k),1.5,0.0);
-        // 登顶后每多打通一幕加分：写出两部分各是多少
-        if score.depth>0 {text(110.0+measure("本局评分",1.5)+24.0,150.0,&format!("律法 {} + 深入 {}",score.law,score.depth*erdtree_tower::score::DEPTH_POINTS),fade(muted,k),1.0,0.0);}
+        // 登顶后每多打通一幕或达成隐藏结局加分：写出各部分是多少
+        if score.depth>0 || score.ending_bonus>0 {
+            let mut parts=vec![format!("律法 {}",score.law)];
+            if score.ending_bonus>0 {parts.push(format!("结局 +{}",score.ending_bonus));}
+            if score.depth>0 {parts.push(format!("深入 +{}",score.depth*erdtree_tower::score::DEPTH_POINTS));}
+            text(110.0+measure("本局评分",1.5)+24.0,150.0,&parts.join("  "),fade(muted,k),1.0,0.0);
+        }
         {let draw=ui.get_window_draw_list();let w=96.0*ease(elapsed,0.12,0.4);
          draw.add_rect(p(110.0,184.0),p(110.0+w,187.0),rgba(gold,k)).filled(true).build();
          if w>0.0&&w<96.0 {draw.add_rect(p(110.0+w-10.0,183.0),p(110.0+w,188.0),rgba([1.0,0.95,0.8,1.0],1.0)).filled(true).build();}}
@@ -624,8 +634,16 @@ fn summary_page(ui:&Ui,record:&Record,gain:Option<Gain>,focus:&mut usize,from_ar
         let act_text=if record.act<=3 {format!("第{}幕",["一","二","三"][usize::from(record.act.max(1)-1)])}else{format!("第 {} 幕",record.act)};
         let mode_tag=if record.endless {"无尽模式 · "}else{""};
         let mut status=format!("{}{}  ·  {}  ·  {} 第{}层",mode_tag,if won{"登顶成功"}else if dead{"旅程终结"}else{"暂离结算"},crate::map_ui::class_name(record.class),act_text,record.layer);
-        if won {status=if record.act>3 {format!("登顶成功  ·  {}  ·  深入到第 {} 幕第 {} 层",crate::map_ui::class_name(record.class),record.act,record.layer)}
-            else{format!("登顶成功  ·  {}  ·  三幕全部通关",crate::map_ui::class_name(record.class))};}
+        if won {
+            let ending_label=record.effective_ending().map_or("登顶成功",|e|e.summary_title());
+            status=if record.endless && record.act>3 {
+                format!("{ending_label}  ·  {}  ·  深入到第 {} 幕第 {} 层",crate::map_ui::class_name(record.class),record.act,record.layer)
+            } else if let Some(e)=record.ending.filter(|e|e.is_hidden()) {
+                format!("{ending_label}  ·  {}  ·  击败 {}",crate::map_ui::class_name(record.class),e.boss_name())
+            } else {
+                format!("{ending_label}  ·  {}  ·  三幕全部通关",crate::map_ui::class_name(record.class))
+            };
+        }
         if let Some(seconds)=record.play_seconds {
             status.push_str(&format!("  ·  {} {}",crate::i18n::t("本局用时"),crate::run_clock::format_time(seconds)));
         }

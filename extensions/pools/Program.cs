@@ -47,6 +47,7 @@ sealed class Table(PARAM param,bool full)
     public bool Full=>full;
     public readonly Dictionary<int,PARAM.Row> Rows=param.Rows.ToDictionary(r=>r.ID);
     public bool Dirty{get;private set;}
+    public void Touch(){Dirty=true;}
     public PARAM.Row this[int id]=>Rows.TryGetValue(id,out var r)?r:throw new InvalidDataException("Missing "+param.ParamType+" "+id);
     public PARAM.Row Add(PARAM.Row from,int id,string name=null)
     {

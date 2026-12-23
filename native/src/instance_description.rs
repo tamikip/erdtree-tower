@@ -542,6 +542,10 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if let Some(text) = super::custom_event_ui::talk_text(table, query, &|t, q| unsafe { original(t, q) }) {
         return text;
     }
+    // 愚者原生「记忆」界面打开期间：将借用的法术 ID 文本替换为对应怪物名称、简介与出招表
+    if let Some(text) = super::fool_memory::text(table, query, &|t, q| unsafe { original(t, q) }) {
+        return text;
+    }
     // 第三方扩展插件通过 register_fmg_text 注册的自定义文本
     if let Some(text) = super::plugin_host::fmg_text(query) {
         return text;

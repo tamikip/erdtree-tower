@@ -39,7 +39,7 @@ fn simultaneous_requests_wait_for_every_replica_and_every_receipt() {
                 gate.report(i as u64+1,r.clone()).unwrap();gate.report(i as u64+1,r.clone()).unwrap();
             }
             let owners:Vec<u64>=match kind {
-                Kind::Guards(_)=>vec![1],
+                Kind::Guards(_)|Kind::Arena(_)=>vec![1],
                 Kind::Scarabs(_)=>(1..=count).collect(),
             };
             for owner in owners {

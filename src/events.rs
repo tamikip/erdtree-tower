@@ -46,7 +46,7 @@ pub const STORIES: [Story; 4] = [
 ];
 /// 问号房抽到的事件。event_rules 2 起每个事件按权重表单独抽取（3 起用 EVENT_WEIGHTS）；更早的旅程沿用 8 格分配，没有赌运事件
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,serde::Serialize,serde::Deserialize)]
-pub enum Draw {Trial,Chests,Altar,Locked,Scarabs,Spring,Dice,Mystery,Reforge,Mausoleum,Furnace,Dance,EmberFurnace,SpiritFurnace,FrenzyAltar,Survival,Naidan}
+pub enum Draw {Trial,Chests,Altar,Locked,Scarabs,Spring,Dice,Mystery,Reforge,Mausoleum,Furnace,Dance,EmberFurnace,SpiritFurnace,FrenzyAltar,Survival,Naidan,ArenaBet,MiquellaEcho,NightRift}
 /// 问号房事件权重（event_rules 3 起）：九个事件相同，各 1/9
 pub const EVENT_WEIGHTS:[(Draw,u32);9]=[
     (Draw::Trial,1),(Draw::Chests,1),(Draw::Altar,1),(Draw::Locked,1),(Draw::Scarabs,1),(Draw::Spring,1),
@@ -77,6 +77,16 @@ impl Run {
         if self.event_rules>=9 {
             for (_,w) in &mut weights {*w*=4;}
             weights.push((Draw::Naidan,1));
+        }
+        if self.event_rules>=10 {
+            weights.push((Draw::ArenaBet,4));
+        }
+        if self.event_rules>=11 {
+            // 隐藏结局信物事件：尚未持有对应信物时保持较高权重，便于 1~3 幕凑齐
+            let w_miq=if self.ending_relics.contains(&crate::ending::EndingRelic::GateSeal){2}else{8};
+            let w_night=if self.ending_relics.contains(&crate::ending::EndingRelic::NightCrown){2}else{8};
+            weights.push((Draw::MiquellaEcho,w_miq));
+            weights.push((Draw::NightRift,w_night));
         }
         let total:u32=weights.iter().map(|(_,w)|w).sum();
         let mut roll=(crate::mix(self.seed^(id as u64).wrapping_mul(0x9e37)^0xe7e27)%total as u64) as u32;
@@ -199,7 +209,7 @@ mod gamble_tests {
     }
     #[test]
     fn every_event_has_its_own_weight_and_gambles_happen_in_the_room() {
-        let total:u32=EVENT_WEIGHTS.iter().map(|(_,w)|w).sum();let total_v2:u32=EVENT_WEIGHTS_V2.iter().map(|(_,w)|w).sum();
+        let _total:u32=EVENT_WEIGHTS.iter().map(|(_,w)|w).sum();let total_v2:u32=EVENT_WEIGHTS_V2.iter().map(|(_,w)|w).sum();
         let mut counts=std::collections::HashMap::new();let mut counts_v2=std::collections::HashMap::new();let mut nodes=0u32;
         for seed in 0..3000 {
             let run=Run::new(seed,Class::Samurai);
@@ -243,7 +253,7 @@ mod gamble_tests {
         // 每个事件的实际出现率接近各自权重（误差在 ±15% 以内）；event_rules 2 的旧旅程仍按旧权重
         // 新旅程（event_rules 8）移除了上锁宝箱，并含灵庙、重练炉、舞会及 4 个新增随机事件各 1 份
         assert_eq!(*counts.get(&Draw::Locked).unwrap_or(&0),0,"new runs no longer draw Locked");
-        let current:Vec<_>=EVENT_WEIGHTS.iter().copied().filter(|(d,_)|*d!=Draw::Locked).chain([(Draw::Mausoleum,1),(Draw::Furnace,1),(Draw::Dance,1),(Draw::EmberFurnace,1),(Draw::SpiritFurnace,1),(Draw::FrenzyAltar,1),(Draw::Survival,1)]).map(|(d,w)|(d,w*4)).chain([(Draw::Naidan,1)]).collect();
+        let current:Vec<_>=EVENT_WEIGHTS.iter().copied().filter(|(d,_)|*d!=Draw::Locked).chain([(Draw::Mausoleum,1),(Draw::Furnace,1),(Draw::Dance,1),(Draw::EmberFurnace,1),(Draw::SpiritFurnace,1),(Draw::FrenzyAltar,1),(Draw::Survival,1)]).map(|(d,w)|(d,w*4)).chain([(Draw::Naidan,1),(Draw::ArenaBet,4),(Draw::MiquellaEcho,8),(Draw::NightRift,8)]).collect();
         let current_total:u32=current.iter().map(|(_,w)|*w).sum();
         for (weights,total,counts) in [(current,current_total,&counts),(EVENT_WEIGHTS_V2.to_vec(),total_v2,&counts_v2)] {for (draw,weight) in weights {
             let expected=nodes as f64*weight as f64/total as f64;let seen=*counts.get(&draw).unwrap_or(&0) as f64;

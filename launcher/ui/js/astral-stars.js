@@ -170,17 +170,18 @@
 
   function spawnShootingStar() {
     var leftToRight = Math.random() < 0.5;
-    var x = leftToRight ? rand(0.10, 0.46) : rand(0.54, 0.90);
-    var y = rand(0.04, 0.21);
-    var speed = rand(0.24, 0.36);
-    var angle = leftToRight ? rand(0.26, 0.44) : (Math.PI - rand(0.26, 0.44));
+    var x = leftToRight ? rand(0.06, 0.48) : rand(0.52, 0.94);
+    var y = rand(0.03, 0.28);
+    var speed = rand(0.28, 0.42);
+    var angle = leftToRight ? rand(0.24, 0.44) : (Math.PI - rand(0.24, 0.44));
     return {
       x: x,
       y: y,
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed,
       age: 0,
-      life: rand(0.75, 1.15)
+      life: rand(0.95, 1.45),
+      gold: Math.random() < 0.32
     };
   }
 
@@ -223,7 +224,7 @@
   for (var k = 0; k < 28; k++) leaves.push(spawnLeaf(true));
 
   var stars = [];
-  var nextStarIn = rand(1.2, 2.8);
+  var nextStarIn = rand(0.6, 1.4);
 
   // ── 3. Canvas sizing helpers (Home + optional Settings overlay canvas) ──
   var homeCtx = homeCanvas.getContext('2d');
@@ -347,30 +348,49 @@
       drawSprite(ctx, spr, m.x * w, m.y * h, half, half, alpha);
     }
 
-    // 4. Whisper-thin silver shooting stars in upper night sky
+    // 4. Luminous silver-cyan & pale-gold shooting stars across the night sky
+    ctx.lineCap = 'round';
     for (var sIdx = 0; sIdx < stars.length; sIdx++) {
       var s = stars[sIdx];
       var u = Math.max(0, Math.min(1, s.age / s.life));
-      var env = Math.min(1, u / 0.18) * Math.min(1, (1 - u) / 0.45);
-      var sa = master * env * 0.78;
+      var env = Math.min(1, u / 0.14) * Math.min(1, (1 - u) / 0.38);
+      var sa = Math.min(1, master * env * 1.05);
       if (sa <= 0.015) continue;
       var hx = s.x * w;
       var hy = s.y * h;
-      var tailTime = 0.19;
+      var tailTime = 0.34;
       var tx = hx - s.vx * w * tailTime;
       var ty = hy - s.vy * h * tailTime;
-      var grad = ctx.createLinearGradient(hx, hy, tx, ty);
-      grad.addColorStop(0, 'rgba(232,244,255,' + sa.toFixed(3) + ')');
-      grad.addColorStop(0.32, 'rgba(176,216,255,' + (sa * 0.48).toFixed(3) + ')');
-      grad.addColorStop(1, 'rgba(140,192,255,0)');
+      var midRgb = s.gold ? '250,220,156' : '176,220,255';
+      var endRgb = s.gold ? '236,190,110' : '132,192,255';
+
+      // Soft outer bloom trail
+      var haloGrad = ctx.createLinearGradient(hx, hy, tx, ty);
+      haloGrad.addColorStop(0, 'rgba(' + midRgb + ',' + (sa * 0.44).toFixed(3) + ')');
+      haloGrad.addColorStop(0.45, 'rgba(' + endRgb + ',' + (sa * 0.16).toFixed(3) + ')');
+      haloGrad.addColorStop(1, 'rgba(' + endRgb + ',0)');
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = Math.max(0.9, 1.5 * scale);
+      ctx.strokeStyle = haloGrad;
+      ctx.lineWidth = Math.max(3.6, 5.8 * scale);
       ctx.beginPath();
       ctx.moveTo(hx, hy);
       ctx.lineTo(tx, ty);
       ctx.stroke();
-      drawSprite(ctx, starHeadFlare, hx, hy, 11 * scale, 11 * scale, sa * 0.92);
+
+      // Bright razor core streak
+      var coreGrad = ctx.createLinearGradient(hx, hy, tx, ty);
+      coreGrad.addColorStop(0, 'rgba(255,253,246,' + sa.toFixed(3) + ')');
+      coreGrad.addColorStop(0.32, 'rgba(' + midRgb + ',' + (sa * 0.68).toFixed(3) + ')');
+      coreGrad.addColorStop(1, 'rgba(' + endRgb + ',0)');
+      ctx.strokeStyle = coreGrad;
+      ctx.lineWidth = Math.max(1.5, 2.3 * scale);
+      ctx.beginPath();
+      ctx.moveTo(hx, hy);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+
+      drawSprite(ctx, s.gold ? apexGlow : glowSprites[0], hx, hy, 22 * scale, 22 * scale, sa * 0.62);
+      drawSprite(ctx, s.gold ? apexFlare : starHeadFlare, hx, hy, 18 * scale, 18 * scale, sa);
     }
 
     ctx.restore();
@@ -432,15 +452,15 @@
     }
 
     nextStarIn -= dt;
-    if (nextStarIn <= 0 && stars.length < 2) {
+    if (nextStarIn <= 0 && stars.length < 3) {
       stars.push(spawnShootingStar());
-      nextStarIn = rand(3.0, 6.2);
+      nextStarIn = rand(1.6, 3.6);
     }
     for (var s = stars.length - 1; s >= 0; s--) {
       stars[s].age += dt;
       stars[s].x += stars[s].vx * dt;
       stars[s].y += stars[s].vy * dt;
-      if (stars[s].age >= stars[s].life || stars[s].y > 0.45) {
+      if (stars[s].age >= stars[s].life || stars[s].y > 0.58) {
         stars.splice(s, 1);
       }
     }
@@ -451,7 +471,8 @@
     if (page && page.getAttribute('data-backdrop') === 'plain') {
       /* 不画 */
     } else if (page && ensureSettingsCanvas(page) && setCtx) {
-      renderScene(setCtx, setW, setH, elapsed, true);
+      if (page.getAttribute('data-scene') === 'erdtree') renderTree(setCtx, setW, setH, elapsed);
+      else renderScene(setCtx, setW, setH, elapsed, true);
     } else if (!homeCanvas.hidden && !(wiki && !wiki.classList.contains('off'))) {
       if (homeW <= 1 || homeH <= 1) resizeHome();
       if (homeCanvas.getAttribute('data-scene') === 'erdtree') renderTree(homeCtx, homeW, homeH, elapsed);

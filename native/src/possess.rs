@@ -1,63 +1,83 @@
-//! 高响应度怪物附身系统（愚者多怪物形态引擎 · 统一操作规则）：
-//! 统一控制规范（全已适配怪物一致）：
-//! - **左键 / RB**：轻攻击三连段
-//! - **右键 / RT（或 Shift + 左键）**：重攻击二连段
-//! - **空格 / B**：星界瞬步闪避（0.35s 真无敌帧 + 8 向滑步 + 强断后摇/起手假动作取消）
-//! - **按住 F + 1 / 2 / 3 / 4**（手柄 LT = F+1，LB = F+2）：该怪物 4 个专属特色技能
-//! - **`[` / `]`**：切换已适配附身形态（未附身时预选，附身中直接无缝变身）
-//! - **`N`**：随时一键附身 / 解除附身（愚者牌库选中已适配影牌时自动联动对应形态）
-//!
-//! 五大专项手感优化（全形态共享）：
-//! 1. 精准后摇强制取消（Cancel Window）+ 250ms 输入预缓冲（Input Buffer），数据全部提取自原生 TAE 攻击帧表。
-//! 2. 通用无敌「星界瞬步闪避」，解决大型怪物无翻滚动作的痛点。
-//! 3. 动态变速曲线（前摇提速 / 命中保留顿挫感 / 收招疾速回正）。
-//! 4. 自动锁定朝向 + 轻度近身磁吸，告别挥空。
-//! 5. Havok `MoveSpeedLevel` / `MoveAngle` 实时驱动全怪物原生走路（2000）/ 跑步（2100）/ 待机动作。
+//! 高响应度怪物附身系统（愚者多怪物形态引擎）：
+//! - **统一操作规则**：左键轻三连 / 右键(或 Shift+左键)重二连 / 空格原生四向闪避(对齐中翻滚) / 按住 F+1..4 四个专属技能
+//! - **形态切换**：按 `[` 或 `]` 键随时切换已适配形态（附身中可直接无缝变身），按 `N` 键附身 / 解除
+//! - **角色共命与数值继承**：
+//!   - 血量（HP）与玩家本体实时双向同步，法力（FP）与精力（Stamina）直接共用玩家原生资源池
+//!   - 普攻 / 重击 / 翻滚消耗精力，专属技能（F+1..4）消耗精力并额外消耗蓝（FP）
+//!   - 完整继承玩家「适应之力」：角色主属性成长、幽影树庇佑（Scadutree Blessing）、护符/词条/誓约/余烬/律法全部增伤、减伤、耗精与耗蓝倍率
+//! - **大体型防挡视野**：动态调整原生 `LockCamParam`（拉远/抬高/扩 FOV）+ 轻度右过肩偏移 + 贴墙近镜自动幽影半透明
 
 #[path = "possess_forms.rs"]
 mod forms;
 
-pub use forms::{FORMS, MoveSpec, PossessForm};
+pub use forms::{CameraProfile, EvadeAnims, FORMS, MoveSpec, PossessForm};
 
 use std::{
+    collections::HashMap,
     ffi::c_void,
+    ptr::NonNull,
     sync::{
         LazyLock, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use eldenring::{
     cs::{
-        CSCamExt, CSCamera, ChrActions, ChrDebugSpawnRequest, ChrIns, ChrLoadStatus,
-        FieldInsHandle, OmissionMode, WorldChrMan,
+        CSCamExt, CSCamera, ChrActions, ChrDebugSpawnRequest, ChrIns, ChrInsExt, ChrLoadStatus,
+        FieldInsHandle, LockCamParam, OmissionMode, PlayerIns, SoloParamRepository, SpEffectParam,
+        WorldChrMan, WorldChrManDbg,
     },
     fd4::FD4TaskData,
+    param::SP_EFFECT_PARAM_ST,
     rotation::Quaternion,
 };
 use fromsoftware_shared::{F32Vector4, FromStatic};
-use hudhook::imgui::{Condition, ImColor32, Ui, WindowFlags};
+use hudhook::imgui::{Condition, Ui, WindowFlags};
 
 const INPUT_BUFFER_WINDOW: Duration = Duration::from_millis(250);
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
-const TOAST_DURATION: Duration = Duration::from_secs(3);
-const GRACE_INVINCIBLE_DURATION: Duration = Duration::from_millis(1500);
+const TOAST_DURATION: Duration = Duration::from_millis(2600);
+const GRACE_INVINCIBLE_DURATION: Duration = Duration::from_millis(1200);
+const STAMINA_REGEN_PAUSE: Duration = Duration::from_millis(680);
+const STAMINA_EXHAUST_PAUSE: Duration = Duration::from_millis(950);
 
-const TURN_RATE_MOVE: f32 = 14.0;
+const TURN_RATE_MOVE: f32 = 12.0;
 const TURN_RATE_ATTACK: f32 = 12.0;
 
-const DASH_DURATION: f32 = 0.28;
-const DASH_IFRAMES: f32 = 0.35;
-const DASH_COOLDOWN: f32 = 0.42;
-const DASH_INITIAL_SPEED: f32 = 22.0; // 缓出积分总位移约 ~4.1m
+// 对齐玩家中翻滚手感：0.40s 无敌帧、0.45s 总时长、0.34s 可接滚 A
+const DODGE_DURATION: f32 = 0.45;
+const DODGE_IFRAMES: f32 = 0.40;
+const DODGE_COOLDOWN: f32 = 0.48;
+const DODGE_FULL_PEAK_SPEED: f32 = 16.5;
+const DODGE_BOOST_PEAK_SPEED: f32 = 4.0;
+const SPRINT_HOLD_THRESHOLD: Duration = Duration::from_millis(180);
+const DODGE_TAP_MAX_HOLD: Duration = Duration::from_millis(260);
+const SPRINT_STAMINA_PER_SEC: f32 = 22.0;
 
-const MAGNET_SPEED: f32 = 4.0;
+/// 变身动作精力倍率（提高巨型怪物/首领挥砍、重击、闪避与战技的精力消耗分量）
+pub fn action_stamina_mult(action: Action) -> f32 {
+    match action {
+        Action::Light => 1.65,
+        Action::Right => 1.70,
+        Action::Heavy => 1.80,
+        Action::Dodge => 1.45,
+        Action::Skill1 | Action::Skill2 | Action::Skill3 | Action::Skill4 => 1.75,
+    }
+}
+
+const MAGNET_SPEED: f32 = 3.8;
 const AUTO_TARGET_RANGE: f32 = 9.5;
+const BULLET_TARGET_RANGE: f32 = 28.0;
+const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(180);
+/// 专属附身怪物实体标签：用于 100% 精准识别并清理因高频按 `[` / `]` / `N` 产生的孤儿/滞留附身怪，绝不误伤房内真 Boss。
+const POSSESS_ENTITY_TAG: i32 = 959_999_777;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Light,
+    Right,
     Heavy,
     Skill1,
     Skill2,
@@ -86,7 +106,6 @@ pub fn dynamic_anim_speed(m: &MoveSpec, t: f32) -> f32 {
 
 pub fn can_cancel_with(m: &MoveSpec, t: f32, action: Action) -> bool {
     match action {
-        // 闪避支持：命中结束后立刻强断，或前摇早期（< 42% 前摇）假动作急救取消
         Action::Dodge => t >= m.cancel_at - 0.04 || t < m.hit_start * 0.42,
         _ => t >= m.cancel_at,
     }
@@ -107,18 +126,1262 @@ fn yaw_to_quat(yaw: f32) -> Quaternion {
     Quaternion(0.0, s, 0.0, c)
 }
 
-// ── 跨线程状态（PreBehavior / PostPhysics / ImGui 渲染线程） ───────────────
+/// 根据角色当前朝向与输入方向选择原生四向闪避动作（6000 前 / 6001 后 / 6002 左 / 6003 右）。
+/// 返回 `(anim_id, needs_extra_forward_assist)`。
+pub fn pick_evade_anim(
+    evade: EvadeAnims,
+    facing_yaw: f32,
+    move_dir: Option<[f32; 2]>,
+    flip_side: bool,
+) -> (i32, bool) {
+    let Some(dir) = move_dir else {
+        // 原地按空格：有后撤步播 6001，否则播侧闪
+        return match evade.back {
+            Some(id) => (id, false),
+            None => (if flip_side { evade.right } else { evade.left }, false),
+        };
+    };
+    let fwd = [-facing_yaw.sin(), -facing_yaw.cos()];
+    let right = [facing_yaw.cos(), -facing_yaw.sin()];
+    let df = dir[0] * fwd[0] + dir[1] * fwd[1];
+    let dr = dir[0] * right[0] + dir[1] * right[1];
+    if df < -0.5 {
+        if let Some(back) = evade.back {
+            (back, false)
+        } else {
+            (if dr >= 0.0 { evade.right } else { evade.left }, true)
+        }
+    } else if dr < -0.45 {
+        (evade.left, false)
+    } else if dr > 0.45 {
+        (evade.right, false)
+    } else if let Some(front) = evade.front {
+        (front, false)
+    } else {
+        // 没有原生前闪的 Boss：用高速侧闪动作 + 前向位移补正
+        (if flip_side { evade.right } else { evade.left }, true)
+    }
+}
+
+// ── 跨线程状态与愚者 4 槽上场配置 ──────────────────────────────────────────
+pub const LOADOUT_SLOTS: usize = 4;
+pub const LOADOUT_STATE_KEY: &str = "tower:fool_forms";
+const DEFAULT_LOADOUT_MODELS: [i32; LOADOUT_SLOTS] = [2500, 2120, 2130, 3181];
+
 static ACTIVE_FLAG: AtomicBool = AtomicBool::new(false);
+static PENDING_FLAG: AtomicBool = AtomicBool::new(false);
 static TOGGLE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SELECTED_FORM: AtomicUsize = AtomicUsize::new(0);
 static SWITCH_FORM_REQUESTED: AtomicUsize = AtomicUsize::new(usize::MAX);
+static FOOL_LOADOUT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static FOOL_LOADOUT_GEN: AtomicU64 = AtomicU64::new(1);
+static UNLOCK_RESTRICTED: AtomicBool = AtomicBool::new(false);
+static ACTIVE_LOADOUT_LEN: AtomicUsize = AtomicUsize::new(LOADOUT_SLOTS);
+static UNLOCKED_FORMS: LazyLock<Mutex<Vec<usize>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static FOOL_LOADOUT: LazyLock<Mutex<[usize; LOADOUT_SLOTS]>> =
+    LazyLock::new(|| Mutex::new(default_loadout_indices()));
+
+/// 附身怪物弹幕自动锁敌快照：供 `star_stream.rs::spawn` 弹体生成挂钩实时改写 `target_handle` 与发射朝向。
+#[derive(Clone, Copy)]
+struct VesselBulletAim {
+    vessel_owner: u64,
+    vessel_pos: [f32; 3],
+    target_handle: u64,
+    target_pos: [f32; 3],
+    updated: Instant,
+}
+
+static VESSEL_BULLET_AIM: LazyLock<Mutex<Option<VesselBulletAim>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn clear_vessel_bullet_aim() {
+    if let Ok(mut g) = VESSEL_BULLET_AIM.lock() {
+        *g = None;
+    }
+}
+
+fn handle_bits(handle: &FieldInsHandle) -> u64 {
+    unsafe { std::ptr::read_unaligned((handle as *const FieldInsHandle).cast::<u64>()) }
+}
+
+/// 在 `star_stream.rs::spawn` 弹体生成挂钩里调用：
+/// 将附身怪物放出的所有弹幕（月光、彗星、辉剑、圣光飞环、熔岩、血焰、癫火射线等）锁定到玩家锁定或最近的敌对目标。
+pub fn aim_bullet(data: &mut [u8; 0x110]) -> bool {
+    if !active() {
+        return false;
+    }
+    let Some(aim) = VESSEL_BULLET_AIM
+        .try_lock()
+        .ok()
+        .and_then(|g| *g)
+        .filter(|a| a.updated.elapsed() < Duration::from_millis(300))
+    else {
+        return false;
+    };
+    let owner = u64::from_le_bytes(data[0..8].try_into().unwrap());
+    if owner != aim.vessel_owner {
+        return false;
+    }
+    let read_f = |off: usize| f32::from_le_bytes(data[off..off + 4].try_into().unwrap());
+    let spawn_pos = [read_f(0x80), read_f(0x84), read_f(0x88)];
+    let has_spawn_pos = spawn_pos.iter().all(|v| v.is_finite())
+        && (spawn_pos[0].abs() + spawn_pos[1].abs() + spawn_pos[2].abs()) > 0.01;
+    let start = if has_spawn_pos {
+        spawn_pos
+    } else {
+        [aim.vessel_pos[0], aim.vessel_pos[1] + 1.5, aim.vessel_pos[2]]
+    };
+    let end = [aim.target_pos[0], aim.target_pos[1] + 1.0, aim.target_pos[2]];
+    let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+    let dist = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+
+    // 写入原生追踪目标 Handle（0x20..0x28），让所有带追踪参数的法术/弹幕自动拐弯锁敌
+    data[0x20..0x28].copy_from_slice(&aim.target_handle.to_le_bytes());
+
+    // 若目标不在原点重合，同步重算发射正交基（right/up/dir），让直线弹幕/射线也精准命中目标胸口
+    if dist.is_finite() && dist >= 0.4 {
+        let dir = [delta[0] / dist, delta[1] / dist, delta[2] / dist];
+        let flat = dir[0].hypot(dir[2]);
+        let right = if flat > 0.001 {
+            [dir[2] / flat, 0.0, -dir[0] / flat]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let up = [
+            dir[1] * right[2] - dir[2] * right[1],
+            dir[2] * right[0] - dir[0] * right[2],
+            dir[0] * right[1] - dir[1] * right[0],
+        ];
+        for (off, row) in [(0x50usize, right), (0x60usize, up), (0x70usize, dir)] {
+            for (i, v) in row.into_iter().chain([0.0f32]).enumerate() {
+                data[off + i * 4..off + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
+    true
+}
+
+/// 跨任务管线（ChrIns_PreBehaviorSafe）驱动原生闪避/攻击取消与 AI 屏蔽的指令快照。
+#[derive(Clone, Copy)]
+struct VesselDrive {
+    active: bool,
+    debug_linked: bool,
+    handle: Option<FieldInsHandle>,
+    address: usize,
+    suppress_move: bool,
+    allow_sprint: bool,
+    npc_action_id: i32,
+    cancel_step: bool,
+    cancel_move: bool,
+    disabled_movement: bool,
+    steer_yaw: Option<f32>,
+}
+
+impl Default for VesselDrive {
+    fn default() -> Self {
+        Self {
+            active: false,
+            debug_linked: false,
+            handle: None,
+            address: 0,
+            suppress_move: true,
+            allow_sprint: true,
+            npc_action_id: -1,
+            cancel_step: false,
+            cancel_move: false,
+            disabled_movement: true,
+            steer_yaw: None,
+        }
+    }
+}
+
+static VESSEL_DRIVE: LazyLock<Mutex<VesselDrive>> =
+    LazyLock::new(|| Mutex::new(VesselDrive::default()));
+
+fn clear_vessel_drive() {
+    if let Ok(mut d) = VESSEL_DRIVE.lock() {
+        *d = VesselDrive::default();
+    }
+}
+
+/// 引擎原生控制器绑定偏移（对照 `WorldChrManDbg` / `ChrManipulator` / `ChrCtrl`）：
+/// - `WorldChrManDbg::debug_manipulator` (`+0xA8`) -> `ChrManipulator::owning_chr` (`+0xA8`) = `vessel`
+/// - `vessel.chr_ctrl` (`+0x3B0`) = `debug_manipulator`
+/// - `WorldChrManDbg::cam_override_chr_ins` (`+0xB8`) = `vessel`
+/// 绑定后由游戏原生 PadManipulator 直接接管附身怪物的 360° 转向、原生走路（2000/2300）与原生冲刺（2100/2310）。
+const CHR_MANIPULATOR_OWNER_OFFSET: usize = 0xA8;
+const CHR_CTRL_DEBUG_MANIP_OFFSET: usize = 0x3B0;
+
+fn link_debug_manipulator(vessel: &mut ChrIns) -> bool {
+    let Ok(dbg) = (unsafe { WorldChrManDbg::instance_mut() }) else {
+        return false;
+    };
+    let manip = dbg.debug_manipulator;
+    if manip < 0x10000 || !manip.is_multiple_of(8) {
+        return false;
+    }
+    let vessel_ptr = std::ptr::from_mut(vessel) as usize;
+    let ctrl_ptr = std::ptr::from_mut(&mut *vessel.chr_ctrl) as usize;
+    if ctrl_ptr < 0x10000 || !ctrl_ptr.is_multiple_of(8) {
+        return false;
+    }
+    unsafe {
+        (manip as *mut u8)
+            .add(CHR_MANIPULATOR_OWNER_OFFSET)
+            .cast::<usize>()
+            .write(vessel_ptr);
+        (ctrl_ptr as *mut u8)
+            .add(CHR_CTRL_DEBUG_MANIP_OFFSET)
+            .cast::<usize>()
+            .write(manip);
+    }
+    dbg.cam_override_chr_ins = NonNull::new(vessel);
+    crate::log(format!(
+        "POSSESS_LINK linked debug_manip={manip:#x} vessel={vessel_ptr:#x} ctrl={ctrl_ptr:#x}"
+    ));
+    true
+}
+
+fn unlink_debug_manipulator(world: &mut WorldChrMan, expected: Option<(FieldInsHandle, usize)>) {
+    if let Some((handle, address)) = expected
+        && let Some(vessel) = world
+            .chr_ins_by_handle_mut(&handle)
+            .filter(|c| std::ptr::from_ref(&**c) as usize == address)
+    {
+        let ctrl_ptr = std::ptr::from_mut(&mut *vessel.chr_ctrl) as usize;
+        if ctrl_ptr >= 0x10000 && ctrl_ptr.is_multiple_of(8) {
+            unsafe {
+                (ctrl_ptr as *mut u8)
+                    .add(CHR_CTRL_DEBUG_MANIP_OFFSET)
+                    .cast::<usize>()
+                    .write(0);
+            }
+        }
+    }
+    if let Ok(dbg) = unsafe { WorldChrManDbg::instance_mut() } {
+        dbg.cam_override_chr_ins = None;
+        let manip = dbg.debug_manipulator;
+        if manip >= 0x10000 && manip.is_multiple_of(8) {
+            unsafe {
+                (manip as *mut u8)
+                    .add(CHR_MANIPULATOR_OWNER_OFFSET)
+                    .cast::<usize>()
+                    .write(0);
+            }
+        }
+    }
+}
+
+// ── 形态时长 / 切怪连携 / 4 槽羁绊 / 绝区零式招架支援（弹刀） ────────────────
+const BOSS_FORM_DURATION: f32 = 25.0;
+const BOSS_FORM_COOLDOWN: f32 = 15.0;
+const BOSS_EARLY_CD_MIN: f32 = 2.0;
+const BOSS_TIMEOUT_LOCKOUT_SECS: f32 = 10.0;
+const TRANSFORM_VFX_FLASH: i32 = super::embers::FIRST + 40;
+const SWITCH_FLASH_DURATION: f32 = 0.32;
+const MATERIALIZE_DURATION: f32 = 0.24;
+fn effective_boss_duration() -> f32 {
+    BOSS_FORM_DURATION + erdtree_tower::possess_rewards::upgrade_bonuses(upgrade_level()).boss_duration_bonus_secs
+}
+
+fn effective_boss_cooldown() -> f32 {
+    (BOSS_FORM_COOLDOWN - erdtree_tower::possess_rewards::upgrade_bonuses(upgrade_level()).boss_cooldown_cut_secs)
+        .max(6.0)
+}
+const TAG_BURST_DURATION: Duration = Duration::from_secs(5);
+const TAG_BURST_ARMOR_DURATION: Duration = Duration::from_millis(1500);
+const TAG_BURST_ICD: Duration = Duration::from_secs(3);
+const TAG_BURST_SAME_TIER_ATK: f32 = 1.25;
+const TAG_BURST_CROSS_TIER_ATK: f32 = 1.30;
+const ASSIST_PARRY_WINDOW: Duration = Duration::from_millis(450);
+const ASSIST_PARRY_RANGE: f32 = 9.5;
+const ASSIST_PARRY_RECENT_PARRYABLE: Duration = Duration::from_millis(320);
+const ASSIST_PARRY_ICD: Duration = Duration::from_millis(2000);
+const ASSIST_PARRY_BUFF_DURATION: Duration = Duration::from_secs(6);
+const ASSIST_PARRY_ARMOR_DURATION: Duration = Duration::from_millis(2500);
+const ASSIST_PARRY_IFRAMES: Duration = Duration::from_millis(750);
+const ASSIST_PARRY_ATK: f32 = 1.45;
+const ASSIST_PARRY_ELITE_CD_REDUCE: f32 = 6.0;
+const ASSIST_PARRY_FLASH: i32 = super::embers::FIRST + 40;
+const ELITE_HIT_FP_GAIN: i32 = 4;
+const ELITE_HIT_FP_ICD: Duration = Duration::from_millis(800);
+const CRIMSON_LIFESTEAL_ICD: Duration = Duration::from_millis(1000);
+
+fn is_boss_form_idx(idx: usize) -> bool {
+    FORMS
+        .get(idx)
+        .and_then(|f| erdtree_tower::possess_rewards::lookup(f.id))
+        .is_none_or(|d| d.is_boss())
+}
+
+pub fn active_synergy() -> erdtree_tower::possess_rewards::SynergyBonuses {
+    let models: Vec<i32> = active_loadout_slots()
+        .into_iter()
+        .filter_map(|idx| FORMS.get(idx).map(|f| f.model))
+        .collect();
+    erdtree_tower::possess_rewards::compute_synergy_from_models(&models)
+}
+
+#[derive(Default)]
+struct CombatBalanceState {
+    boss_remaining: HashMap<usize, f32>,
+    boss_warned: HashMap<usize, bool>,
+    cooldown_until: HashMap<usize, Instant>,
+    global_lockout_until: Option<Instant>,
+    tag_burst_until: Option<Instant>,
+    tag_burst_atk: f32,
+    tag_burst_armor_until: Option<Instant>,
+    last_tag_burst_at: Option<Instant>,
+    // 绝区零式招架支援（切换弹刀）
+    vessel_addr: usize,
+    player_addr: usize,
+    assist_parry_until: Option<Instant>,
+    last_assist_parry_at: Option<Instant>,
+    recent_parryable: HashMap<FieldInsHandle, Instant>,
+    pending_assist_parry: Option<FieldInsHandle>,
+    // 命中回蓝 / 猩红吸血 ICD
+    last_elite_fp_at: Option<Instant>,
+    last_lifesteal_at: Option<Instant>,
+}
+
+impl CombatBalanceState {
+    fn reset_combat(&mut self) {
+        self.boss_remaining.clear();
+        self.boss_warned.clear();
+        self.cooldown_until.clear();
+        self.global_lockout_until = None;
+        self.tag_burst_until = None;
+        self.tag_burst_atk = 1.0;
+        self.tag_burst_armor_until = None;
+        self.last_tag_burst_at = None;
+        self.assist_parry_until = None;
+        self.last_assist_parry_at = None;
+        self.recent_parryable.clear();
+        self.pending_assist_parry = None;
+        self.last_elite_fp_at = None;
+        self.last_lifesteal_at = None;
+    }
+
+    fn start_global_lockout(&mut self, secs: f32, now: Instant) {
+        let until = now + Duration::from_secs_f32(secs.max(0.0));
+        self.global_lockout_until = Some(match self.global_lockout_until {
+            Some(prev) if prev > until => prev,
+            _ => until,
+        });
+    }
+
+    fn global_lockout_left(&self, now: Instant) -> Option<f32> {
+        let until = self.global_lockout_until?;
+        (until > now).then(|| until.saturating_duration_since(now).as_secs_f32())
+    }
+
+    fn cooldown_left(&self, form_idx: usize, now: Instant) -> Option<f32> {
+        let until = self.cooldown_until.get(&form_idx).copied()?;
+        (until > now).then(|| until.saturating_duration_since(now).as_secs_f32())
+    }
+
+    fn start_boss_cooldown(&mut self, form_idx: usize, depleted: bool, now: Instant) {
+        if !is_boss_form_idx(form_idx) {
+            return;
+        }
+        let max_dur = effective_boss_duration();
+        let max_cd = effective_boss_cooldown();
+        let rem = self.boss_remaining.remove(&form_idx).unwrap_or(max_dur);
+        self.boss_warned.remove(&form_idx);
+        let cd_secs = if depleted {
+            max_cd
+        } else {
+            let used_ratio = (1.0 - (rem / max_dur).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let early_max = (max_cd * 0.80).max(BOSS_EARLY_CD_MIN);
+            (used_ratio * early_max).clamp(BOSS_EARLY_CD_MIN, early_max)
+        };
+        self.cooldown_until
+            .insert(form_idx, now + Duration::from_secs_f32(cd_secs));
+    }
+
+    fn reduce_all_cooldowns(&mut self, secs: f32, now: Instant) {
+        let delta = Duration::from_secs_f32(secs.max(0.0));
+        self.cooldown_until.retain(|_, until| {
+            let next = until.checked_sub(delta).unwrap_or(now);
+            *until = next;
+            next > now
+        });
+    }
+
+    fn tick_boss_duration(&mut self, form_idx: usize, dt: f32) -> (bool, bool) {
+        if !is_boss_form_idx(form_idx) {
+            return (false, false);
+        }
+        let rem = self
+            .boss_remaining
+            .entry(form_idx)
+            .or_insert_with(effective_boss_duration);
+        *rem = (*rem - dt.max(0.0)).max(0.0);
+        let depleted = *rem <= 0.001;
+        let warned = self.boss_warned.entry(form_idx).or_insert(false);
+        let show_warn = !depleted && !*warned && *rem <= 5.0;
+        if show_warn {
+            *warned = true;
+        }
+        (show_warn, depleted)
+    }
+
+    fn current_burst_atk(&self, now: Instant) -> f32 {
+        if self.tag_burst_until.is_some_and(|u| now < u) {
+            self.tag_burst_atk.max(1.0)
+        } else {
+            1.0
+        }
+    }
+
+    fn super_armor_active(&self, now: Instant) -> bool {
+        self.tag_burst_armor_until.is_some_and(|u| now < u)
+    }
+
+    fn trigger_tag_burst(&mut self, prev_idx: usize, next_idx: usize, now: Instant) -> Option<f32> {
+        if prev_idx == next_idx {
+            return None;
+        }
+        if self
+            .last_tag_burst_at
+            .is_some_and(|at| now.duration_since(at) < TAG_BURST_ICD)
+        {
+            return None;
+        }
+        let cross_tier = is_boss_form_idx(prev_idx) != is_boss_form_idx(next_idx);
+        let mult = if cross_tier {
+            TAG_BURST_CROSS_TIER_ATK
+        } else {
+            TAG_BURST_SAME_TIER_ATK
+        };
+        self.last_tag_burst_at = Some(now);
+        if !(self.tag_burst_until.is_some_and(|u| now < u) && self.tag_burst_atk > mult) {
+            self.tag_burst_atk = mult;
+            self.tag_burst_until = Some(now + TAG_BURST_DURATION);
+        }
+        let next_armor = now + TAG_BURST_ARMOR_DURATION;
+        if self.tag_burst_armor_until.is_none_or(|u| u < next_armor) {
+            self.tag_burst_armor_until = Some(next_armor);
+        }
+        Some(mult)
+    }
+
+    fn arm_assist_parry(&mut self, vessel_addr: usize, player_addr: usize, now: Instant) {
+        self.vessel_addr = vessel_addr;
+        self.player_addr = player_addr;
+        self.assist_parry_until = Some(now + ASSIST_PARRY_WINDOW);
+    }
+
+    fn try_intercept_hit(
+        &mut self,
+        target_addr: usize,
+        attacker: FieldInsHandle,
+        damage: i32,
+        now: Instant,
+    ) -> bool {
+        if damage <= 0 {
+            return false;
+        }
+        if target_addr == 0 || (target_addr != self.vessel_addr && target_addr != self.player_addr) {
+            return false;
+        }
+        if !self.assist_parry_until.is_some_and(|u| now <= u) {
+            return false;
+        }
+        if self
+            .last_assist_parry_at
+            .is_some_and(|at| now.duration_since(at) < ASSIST_PARRY_ICD)
+        {
+            return false;
+        }
+        let parryable = self
+            .recent_parryable
+            .get(&attacker)
+            .is_some_and(|t| now.duration_since(*t) <= ASSIST_PARRY_RECENT_PARRYABLE);
+        if !parryable {
+            return false;
+        }
+        self.last_assist_parry_at = Some(now);
+        self.assist_parry_until = None;
+        self.pending_assist_parry = Some(attacker);
+        true
+    }
+}
+
+static COMBAT_BALANCE: LazyLock<Mutex<CombatBalanceState>> =
+    LazyLock::new(|| Mutex::new(CombatBalanceState::default()));
+static VESSEL_HIT_EVENTS: AtomicU32 = AtomicU32::new(0);
+static IN_COMBAT_FLAG: AtomicBool = AtomicBool::new(false);
+
+/// 供 `damage.rs::before_hp_filters` 调用：
+/// 切怪后 0.45 秒招架支援窗口内被敌方「可弹反攻击」命中时，零伤弹刀并排队执行破防反击。
+pub(crate) fn intercept_assist_parry(
+    target_addr: usize,
+    attacker: FieldInsHandle,
+    damage: i32,
+) -> bool {
+    let Ok(mut bal) = COMBAT_BALANCE.try_lock() else {
+        return false;
+    };
+    bal.try_intercept_hit(target_addr, attacker, damage, Instant::now())
+}
+
+fn form_cooldown_left(form_idx: usize) -> Option<f32> {
+    if !IN_COMBAT_FLAG.load(Ordering::Acquire) {
+        return None;
+    }
+    COMBAT_BALANCE
+        .lock()
+        .ok()
+        .and_then(|bal| bal.cooldown_left(form_idx, Instant::now()))
+}
+
+pub fn global_lockout_left() -> Option<f32> {
+    if !IN_COMBAT_FLAG.load(Ordering::Acquire) {
+        return None;
+    }
+    COMBAT_BALANCE
+        .lock()
+        .ok()
+        .and_then(|bal| bal.global_lockout_left(Instant::now()))
+}
+
+// ── 玩家「适应之力」与攻防倍率快照（供 damage.rs 实时缩放附身伤害与减伤） ──
+#[derive(Clone, Copy, Debug)]
+struct PlayerPower {
+    vessel_handle: Option<FieldInsHandle>,
+    /// 物理/魔力/火/雷/圣 5 系攻击倍率（SpEffect 乘积 × 属性适应 × 幽影树庇佑 × 羁绊 × 连携/弹刀爆发）
+    atk_mult: [f32; 5],
+    /// 物理/魔力/火/雷/圣 5 系承伤倍率（SpEffect 减伤 × 幽影树庇佑减伤 × 羁绊减伤）
+    cut_mult: [f32; 5],
+    /// 精力消耗倍率（默认 1.0）
+    stamina_rate: f32,
+    /// 闪避精力消耗倍率（默认 1.0）
+    dodge_stamina_rate: f32,
+    /// 战技蓝耗倍率（默认 1.0）
+    fp_rate: f32,
+    /// 精力恢复速率倍率（羁绊加成，默认 1.0）
+    stamina_regen_mult: f32,
+    /// 猩红羁绊命中回血比例
+    lifesteal_ratio: f32,
+}
+
+impl Default for PlayerPower {
+    fn default() -> Self {
+        Self {
+            vessel_handle: None,
+            atk_mult: [1.0; 5],
+            cut_mult: [1.0; 5],
+            stamina_rate: 1.0,
+            dodge_stamina_rate: 1.0,
+            fp_rate: 1.0,
+            stamina_regen_mult: 1.0,
+            lifesteal_ratio: 0.0,
+        }
+    }
+}
+
+static LIVE_POWER: LazyLock<Mutex<PlayerPower>> =
+    LazyLock::new(|| Mutex::new(PlayerPower::default()));
+
+fn sane_rate(v: f32) -> f32 {
+    if v.is_finite() && v > 0.0 { v } else { 1.0 }
+}
+
+fn speffect_atk_cut(p: &SP_EFFECT_PARAM_ST) -> ([f32; 5], [f32; 5], f32, f32) {
+    let atk = [
+        sane_rate(p.physics_attack_rate() * p.physics_attack_power_rate()),
+        sane_rate(p.magic_attack_rate() * p.magic_attack_power_rate()),
+        sane_rate(p.fire_attack_rate() * p.fire_attack_power_rate()),
+        sane_rate(p.thunder_attack_rate() * p.thunder_attack_power_rate()),
+        sane_rate(p.dark_attack_rate() * p.dark_attack_power_rate()),
+    ];
+    let phys_cut = (sane_rate(p.neutral_damage_cut_rate())
+        + sane_rate(p.slash_damage_cut_rate())
+        + sane_rate(p.blow_damage_cut_rate())
+        + sane_rate(p.thrust_damage_cut_rate()))
+        * 0.25;
+    let cut = [
+        phys_cut,
+        sane_rate(p.magic_damage_cut_rate()),
+        sane_rate(p.fire_damage_cut_rate()),
+        sane_rate(p.thunder_damage_cut_rate()),
+        sane_rate(p.dark_damage_cut_rate()),
+    ];
+    (
+        atk,
+        cut,
+        sane_rate(p.consume_stamina_rate()),
+        sane_rate(p.arts_consumption_rate()),
+    )
+}
+
+/// 根据玩家角色主属性与幽影树庇佑计算基础适应系数（不含 SpEffect 护符/余烬倍率）。
+pub fn adaptive_attribute_scales(
+    stats: [u32; 5],
+    scadutree_blessing: u8,
+) -> (f32, f32) {
+    let mut s = stats;
+    s.sort_unstable();
+    let top2_avg = (s[4] as f32 + s[3] as f32) * 0.5;
+    // 25 级主属性约 1.0×，60 级约 1.38×，99 级约 1.81×
+    let attr_atk = (0.72 + top2_avg * 0.011).clamp(0.80, 1.90);
+    let scadu = f32::from(scadutree_blessing.min(20));
+    let scadu_atk = 1.0 + scadu * 0.05;
+    let scadu_cut = 1.0 / (1.0 + scadu * 0.05);
+    (attr_atk * scadu_atk, scadu_cut)
+}
+
+/// 归一化原生怪物 `AtkParam_Npc` 基础伤害（按形态品级与当前幕数压回与玩家武器同量级，再吃玩家属性适应/护符/余烬倍率）。
+pub fn possess_base_damage_scale(form_id: &str, act: u8) -> f32 {
+    let elite = erdtree_tower::possess_rewards::lookup(form_id).is_some_and(|f| !f.is_boss());
+    match (elite, act) {
+        (true, 0 | 1) => 0.36,
+        (true, 2) => 0.48,
+        (true, 3) => 0.62,
+        (true, _) => 0.72,
+        (false, 0 | 1) => 0.24,
+        (false, 2) => 0.34,
+        (false, 3) => 0.46,
+        (false, _) => 0.56,
+    }
+}
+
+fn sample_player_power(
+    player: &PlayerIns,
+    vessel_handle: FieldInsHandle,
+    form_id: &str,
+    act: u8,
+) -> PlayerPower {
+    let mut atk = [1.0f32; 5];
+    let mut cut = [1.0f32; 5];
+    let mut stamina_rate = 1.0f32;
+    let mut fp_rate = 1.0f32;
+
+    if let Ok(params) = unsafe { SoloParamRepository::instance() } {
+        let mut seen = Vec::with_capacity(32);
+        for id in player.chr_ins.special_effect.entries().map(|e| e.param_id) {
+            if id <= 0 || seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            let Some(p) = params.get::<SpEffectParam>(id as u32) else {
+                continue;
+            };
+            if p.condition_hp() >= 0.0 || p.condition_hp_rate() >= 0.0 || p.state_info() != 0 {
+                continue;
+            }
+            let (a, c, sr, fr) = speffect_atk_cut(p);
+            for i in 0..5 {
+                atk[i] *= a[i];
+                cut[i] *= c[i];
+            }
+            stamina_rate *= sr;
+            fp_rate *= fr;
+        }
+    }
+
+    let g = unsafe { player.player_game_data.as_ref() };
+    let (adapt_atk, adapt_cut) = adaptive_attribute_scales(
+        [g.strength, g.dexterity, g.intelligence, g.faith, g.arcane],
+        g.scadutree_blessing,
+    );
+    let base_scale = possess_base_damage_scale(form_id, act);
+    let syn = active_synergy();
+    let upg = erdtree_tower::possess_rewards::upgrade_bonuses(upgrade_level());
+    let burst_atk = COMBAT_BALANCE
+        .lock()
+        .map(|bal| bal.current_burst_atk(Instant::now()))
+        .unwrap_or(1.0);
+    for i in 0..5 {
+        atk[i] = (atk[i] * adapt_atk * base_scale * syn.atk_mult * upg.atk_mult * burst_atk)
+            .clamp(0.12, 6.5);
+        cut[i] = (cut[i] * adapt_cut * syn.cut_mult * upg.cut_mult).clamp(0.12, 2.5);
+    }
+
+    PlayerPower {
+        vessel_handle: Some(vessel_handle),
+        atk_mult: atk,
+        cut_mult: cut,
+        stamina_rate: (stamina_rate * syn.stamina_cost_mult * upg.stamina_cost_mult).clamp(0.30, 2.2),
+        dodge_stamina_rate: (stamina_rate * syn.stamina_cost_mult * syn.dodge_stamina_mult * upg.stamina_cost_mult)
+            .clamp(0.25, 2.2),
+        fp_rate: (fp_rate * syn.fp_cost_mult).clamp(0.25, 2.0),
+        stamina_regen_mult: syn.stamina_regen_mult.clamp(1.0, 2.0),
+        lifesteal_ratio: syn.lifesteal_ratio.clamp(0.0, 0.08),
+    }
+}
+
+fn weighted_mult(power: [f32; 5], mult: [f32; 5]) -> f32 {
+    let mut sum_w = 0.0f32;
+    let mut sum_wm = 0.0f32;
+    for i in 0..5 {
+        let w = if power[i].is_finite() && power[i] > 0.0 {
+            power[i]
+        } else {
+            0.0
+        };
+        sum_w += w;
+        sum_wm += w * mult[i];
+    }
+    if sum_w > 0.001 {
+        sum_wm / sum_w
+    } else {
+        mult[0]
+    }
+}
+
+/// 供 `damage.rs::after_hp` 调用：记录客机附身怪物或愚者唤影替身打中联机目标（`event_entity_id != 0`）的伤害，
+/// 由 `runtime.rs` 通过联机通道转发给房主权威扣血并同步全队。
+static COOP_HITS: Mutex<Vec<(u32, i32)>> = Mutex::new(Vec::new());
+static LOCAL_POSE: Mutex<Option<erdtree_tower::party_game::FoolPose>> = Mutex::new(None);
+static POSE_ANIM_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static SPAWNING_BUSY: AtomicBool = AtomicBool::new(false);
+
+pub fn local_pose() -> Option<erdtree_tower::party_game::FoolPose> {
+    if !active() {
+        return None;
+    }
+    LOCAL_POSE.lock().ok().and_then(|g| *g)
+}
+
+pub fn spawning_busy() -> bool {
+    SPAWNING_BUSY.load(Ordering::Acquire)
+}
+
+fn set_local_pose(pose: Option<erdtree_tower::party_game::FoolPose>) {
+    if let Ok(mut g) = LOCAL_POSE.lock() {
+        *g = pose;
+    }
+}
+
+/// 供 `fool_puppet.rs` 调用：在远程视觉镜像怪物上触发与本体相同的攻击/翻滚/移动动画。
+pub fn play_puppet_anim(chr: &mut ChrIns, anim_id: i32) {
+    if (6000..=6003).contains(&anim_id) {
+        chr.modules.action_request.npc_action_id = anim_id;
+    } else if anim_id >= 0 {
+        chr.modules.event.request_animation_id = anim_id;
+    }
+}
+
+pub fn record_coop_hit(attacker: Option<FieldInsHandle>, entity_id: u32, damage: i32) {
+    if damage <= 0 {
+        return;
+    }
+    let Some(by) = attacker else {
+        return;
+    };
+    let from_vessel = active()
+        && LIVE_POWER
+            .try_lock()
+            .ok()
+            .and_then(|p| p.vessel_handle)
+            .is_some_and(|h| h == by);
+    if from_vessel {
+        VESSEL_HIT_EVENTS.fetch_add(1, Ordering::Relaxed);
+    }
+    if entity_id == 0 {
+        return;
+    }
+    let from_phantom = crate::fool::active_phantom_handle().is_some_and(|h| h == by);
+    if !from_vessel && !from_phantom {
+        return;
+    }
+    if let Ok(mut q) = COOP_HITS.try_lock() {
+        if q.len() >= 64 {
+            q.remove(0);
+        }
+        q.push((entity_id, damage));
+    }
+}
+
+pub fn take_coop_hits() -> Vec<(u32, i32)> {
+    COOP_HITS
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
+}
+
+/// 供 `damage.rs::before_hp_filters` 调用：
+/// 附身期间让怪物攻击吃满玩家「适应之力」与常驻增伤，受击吃满玩家常驻减伤与庇佑。
+pub fn scale_damage(hit: &crate::damage::Hit, damage: i32) -> i32 {
+    if !active() || damage <= 0 {
+        return damage;
+    }
+    let Ok(p) = LIVE_POWER.try_lock() else {
+        return damage;
+    };
+    let Some(handle) = p.vessel_handle else {
+        return damage;
+    };
+    if hit.attacker == Some(handle) && hit.target != handle {
+        let mult = weighted_mult(hit.power, p.atk_mult);
+        if (mult - 1.0).abs() > 0.005 {
+            return ((damage as f32) * mult)
+                .round()
+                .clamp(1.0, (damage.saturating_mul(6)) as f32) as i32;
+        }
+    } else if hit.target == handle && hit.attacker != Some(handle) {
+        let mult = weighted_mult(hit.power, p.cut_mult);
+        if (mult - 1.0).abs() > 0.005 {
+            return ((damage as f32) * mult)
+                .round()
+                .clamp(1.0, (damage.saturating_mul(4)) as f32) as i32;
+        }
+    }
+    damage
+}
+
+// ── 大体型防挡视野：原生 LockCamParam 镜头拉远/抬高/扩 FOV + 退出自动还原 ──
+static SAVED_LOCK_CAMS: LazyLock<Mutex<Option<Vec<(u32, f32, f32, f32)>>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn apply_camera_profile(cam: &CameraProfile) {
+    let Ok(params) = (unsafe { SoloParamRepository::instance_mut() }) else {
+        return;
+    };
+    let Ok(mut saved_guard) = SAVED_LOCK_CAMS.lock() else {
+        return;
+    };
+    let snapshot = saved_guard.get_or_insert_with(|| {
+        params
+            .rows_mut::<LockCamParam>()
+            .filter_map(|(id, row)| {
+                let d = row.cam_dist_target();
+                let y = row.chr_org_offset_y();
+                let fov = row.cam_fov_y();
+                (d > 0.1 && fov > 1.0 && d.is_finite() && y.is_finite() && fov.is_finite())
+                    .then_some((id, d, y, fov))
+            })
+            .collect()
+    });
+    for &(id, orig_d, orig_y, orig_fov) in snapshot.iter() {
+        if let Some(row) = params.get_mut::<LockCamParam>(id) {
+            row.set_cam_dist_target(orig_d.max(cam.min_dist));
+            row.set_chr_org_offset_y(orig_y.max(cam.min_org_y));
+            row.set_cam_fov_y(orig_fov.max(cam.min_fov));
+        }
+    }
+    crate::log(format!(
+        "POSSESS_CAM applied rows={} min_dist={:.1} min_y={:.2} min_fov={:.1}",
+        snapshot.len(),
+        cam.min_dist,
+        cam.min_org_y,
+        cam.min_fov
+    ));
+}
+
+fn restore_camera_profile() {
+    let Ok(saved_guard) = SAVED_LOCK_CAMS.lock() else {
+        return;
+    };
+    let Some(snapshot) = saved_guard.as_ref() else {
+        return;
+    };
+    let Ok(params) = (unsafe { SoloParamRepository::instance_mut() }) else {
+        return;
+    };
+    for &(id, orig_d, orig_y, orig_fov) in snapshot.iter() {
+        if let Some(row) = params.get_mut::<LockCamParam>(id) {
+            row.set_cam_dist_target(orig_d);
+            row.set_chr_org_offset_y(orig_y);
+            row.set_cam_fov_y(orig_fov);
+        }
+    }
+}
+
+/// 根据相机到怪物躯干的实际距离，计算近镜防糊脸透明度（贴墙自动幽影半透明，拉开自动恢复 1.0）。
+pub fn near_camera_alpha(cam_pos: [f32; 3], torso_pos: [f32; 3], cam: &CameraProfile) -> f32 {
+    let dx = cam_pos[0] - torso_pos[0];
+    let dy = cam_pos[1] - torso_pos[1];
+    let dz = cam_pos[2] - torso_pos[2];
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    if !dist.is_finite() || dist >= cam.fade_start_dist {
+        return 1.0;
+    }
+    let min_dist = (cam.fade_start_dist * 0.42).max(1.2);
+    let t = ((dist - min_dist) / (cam.fade_start_dist - min_dist).max(0.1)).clamp(0.0, 1.0);
+    cam.fade_min_alpha + (1.0 - cam.fade_min_alpha) * t
+}
+
+fn camera_right_xz() -> [f32; 2] {
+    let Ok(camera) = (unsafe { CSCamera::instance() }) else {
+        return [0.0, 0.0];
+    };
+    let cr = camera.pers_cam_1.right();
+    let len = cr.0.hypot(cr.2);
+    if len > 0.001 && cr.0.is_finite() && cr.2.is_finite() {
+        [cr.0 / len, cr.2 / len]
+    } else {
+        [0.0, 0.0]
+    }
+}
+
+fn camera_world_pos() -> Option<[f32; 3]> {
+    let camera = unsafe { CSCamera::instance() }.ok()?;
+    let p = camera.pers_cam_1.position();
+    ([p.0, p.1, p.2].iter().all(|v| v.is_finite())).then_some([p.0, p.1, p.2])
+}
 
 pub fn forms() -> &'static [PossessForm] {
     FORMS
 }
 
+pub fn available_form_indices() -> Vec<usize> {
+    let allow_dlc = erdtree_tower::dlc::enemies_allowed();
+    FORMS
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, f)| (!f.dlc || allow_dlc).then_some(idx))
+        .collect()
+}
+
+pub fn unlock_restricted() -> bool {
+    UNLOCK_RESTRICTED.load(Ordering::Acquire)
+}
+
+/// 当前可用于变身与梅琳娜记忆界面的形态列表：
+/// 新旅程（非调试模式）仅包含本局通过奖励解锁的形态；调试模式/旧档/无旅程时开放全部 DLC 允许的形态。
+pub fn unlocked_form_indices() -> Vec<usize> {
+    if !unlock_restricted() {
+        return available_form_indices();
+    }
+    let allow_dlc = erdtree_tower::dlc::enemies_allowed();
+    UNLOCKED_FORMS
+        .lock()
+        .map(|g| {
+            g.iter()
+                .copied()
+                .filter(|&idx| idx < FORMS.len() && (!FORMS[idx].dlc || allow_dlc))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 当前生效的上场变身槽位（去重、1..=4 格；若尚未解锁任何形态则为空）。
+pub fn active_loadout_slots() -> Vec<usize> {
+    let len = ACTIVE_LOADOUT_LEN.load(Ordering::Acquire).min(LOADOUT_SLOTS);
+    let slots = fool_loadout();
+    let restricted = unlock_restricted();
+    let unlocked = if restricted {
+        unlocked_form_indices()
+    } else {
+        Vec::new()
+    };
+    let mut out = Vec::with_capacity(len);
+    for &idx in &slots[..len] {
+        if idx < FORMS.len()
+            && (!restricted || unlocked.contains(&idx))
+            && !out.contains(&idx)
+        {
+            out.push(idx);
+        }
+    }
+    if restricted && out.is_empty() && !unlocked.is_empty() {
+        for idx in unlocked.into_iter().take(LOADOUT_SLOTS) {
+            if !out.contains(&idx) {
+                out.push(idx);
+            }
+        }
+    }
+    out
+}
+
+pub fn encode_active_loadout(slots: &[usize]) -> String {
+    slots
+        .iter()
+        .take(LOADOUT_SLOTS)
+        .filter(|&&idx| idx < FORMS.len())
+        .map(|&idx| FORMS[idx].model.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+static UPGRADE_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn upgrade_level() -> u8 {
+    UPGRADE_LEVEL
+        .load(Ordering::Acquire)
+        .min(erdtree_tower::possess_rewards::MAX_UPGRADE_LEVEL)
+}
+
+pub fn increment_upgrade_level() -> u8 {
+    let cur = upgrade_level();
+    let next = (cur + 1).min(erdtree_tower::possess_rewards::MAX_UPGRADE_LEVEL);
+    UPGRADE_LEVEL.store(next, Ordering::Release);
+    FOOL_LOADOUT_GEN.fetch_add(1, Ordering::AcqRel);
+    next
+}
+
+/// 根据当前旅程同步已解锁变身形态与上场槽位（所有职业通用；新旅程需通过奖励池解锁）。
+pub fn sync_run_forms(run: Option<&erdtree_tower::Run>) {
+    let Some(run) = run.filter(|r| !matches!(r.phase, erdtree_tower::Phase::Dead | erdtree_tower::Phase::Won)) else {
+        UPGRADE_LEVEL.store(0, Ordering::Release);
+        UNLOCK_RESTRICTED.store(false, Ordering::Release);
+        ACTIVE_LOADOUT_LEN.store(LOADOUT_SLOTS, Ordering::Release);
+        if let Ok(mut g) = UNLOCKED_FORMS.lock() {
+            g.clear();
+        }
+        sync_fool_loadout(false, None);
+        return;
+    };
+    let next_upg = erdtree_tower::possess_rewards::upgrade_level(run);
+    if UPGRADE_LEVEL.swap(next_upg, Ordering::AcqRel) != next_upg {
+        FOOL_LOADOUT_GEN.fetch_add(1, Ordering::AcqRel);
+    }
+    if run.possess_rewards && !run.debug {
+        let allow_dlc = erdtree_tower::dlc::enemies_allowed();
+        let unlocked: Vec<usize> = erdtree_tower::possess_rewards::unlocked_ids(run)
+            .into_iter()
+            .filter_map(form_index_by_id)
+            .filter(|&idx| !FORMS[idx].dlc || allow_dlc)
+            .collect();
+        let mut active_slots = Vec::with_capacity(LOADOUT_SLOTS);
+        if let Some(raw) = run.extensions.custom_state.get(LOADOUT_STATE_KEY) {
+            for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if active_slots.len() >= LOADOUT_SLOTS {
+                    break;
+                }
+                if let Ok(model) = token.parse::<i32>()
+                    && let Some(idx) = form_index_by_model(model)
+                    && unlocked.contains(&idx)
+                    && !active_slots.contains(&idx)
+                {
+                    active_slots.push(idx);
+                }
+            }
+        }
+        for &idx in &unlocked {
+            if active_slots.len() >= LOADOUT_SLOTS {
+                break;
+            }
+            if !active_slots.contains(&idx) {
+                active_slots.push(idx);
+            }
+        }
+        let prev_restricted = UNLOCK_RESTRICTED.swap(true, Ordering::AcqRel);
+        let prev_len = ACTIVE_LOADOUT_LEN.swap(active_slots.len(), Ordering::AcqRel);
+        let mut unlocked_changed = !prev_restricted || prev_len != active_slots.len();
+        if let Ok(mut g) = UNLOCKED_FORMS.lock()
+            && *g != unlocked
+        {
+            *g = unlocked;
+            unlocked_changed = true;
+        }
+        let mut padded = [0usize; LOADOUT_SLOTS];
+        for (i, &idx) in active_slots.iter().enumerate() {
+            padded[i] = idx;
+        }
+        let has_any = !active_slots.is_empty();
+        sync_fool_loadout(has_any, has_any.then_some(padded));
+        if unlocked_changed {
+            FOOL_LOADOUT_GEN.fetch_add(1, Ordering::AcqRel);
+        }
+        return;
+    }
+
+    // 调试模式或旧档：保持愚者 4 槽编队与全形态开放行为
+    UNLOCK_RESTRICTED.store(false, Ordering::Release);
+    ACTIVE_LOADOUT_LEN.store(LOADOUT_SLOTS, Ordering::Release);
+    let is_fool = super::fool::is_fool(run);
+    let slots = is_fool.then(|| {
+        run.extensions
+            .custom_state
+            .get(LOADOUT_STATE_KEY)
+            .map(|raw| decode_loadout(raw))
+            .unwrap_or_else(default_loadout_indices)
+    });
+    sync_fool_loadout(is_fool, slots);
+}
+
+/// 将梅琳娜界面返回的 4 槽结果清洗为当前旅程合法的上场形态列表（1..=4 个不重复已解锁形态）。
+pub fn sanitize_loadout_for_run(run: &erdtree_tower::Run, slots: &[usize; LOADOUT_SLOTS]) -> Vec<usize> {
+    let allow_dlc = erdtree_tower::dlc::enemies_allowed();
+    if run.possess_rewards && !run.debug {
+        let unlocked: Vec<usize> = erdtree_tower::possess_rewards::unlocked_ids(run)
+            .into_iter()
+            .filter_map(form_index_by_id)
+            .filter(|&idx| !FORMS[idx].dlc || allow_dlc)
+            .collect();
+        let mut out = Vec::with_capacity(LOADOUT_SLOTS);
+        for &idx in slots {
+            if out.len() >= LOADOUT_SLOTS {
+                break;
+            }
+            if unlocked.contains(&idx) && !out.contains(&idx) {
+                out.push(idx);
+            }
+        }
+        for idx in unlocked {
+            if out.len() >= LOADOUT_SLOTS {
+                break;
+            }
+            if !out.contains(&idx) {
+                out.push(idx);
+            }
+        }
+        return out;
+    }
+    let mut out = Vec::with_capacity(LOADOUT_SLOTS);
+    for &idx in slots {
+        if idx < FORMS.len() && (!FORMS[idx].dlc || allow_dlc) && !out.contains(&idx) {
+            out.push(idx);
+        }
+    }
+    out
+}
+
+pub fn default_loadout_indices() -> [usize; LOADOUT_SLOTS] {
+    let mut out = [0usize; LOADOUT_SLOTS];
+    let mut count = 0usize;
+    for model in DEFAULT_LOADOUT_MODELS {
+        if let Some(idx) = form_index_by_model(model)
+            && !out[..count].contains(&idx)
+        {
+            out[count] = idx;
+            count += 1;
+        }
+    }
+    for idx in 0..FORMS.len() {
+        if count >= LOADOUT_SLOTS {
+            break;
+        }
+        if !FORMS[idx].dlc && !out[..count].contains(&idx) {
+            out[count] = idx;
+            count += 1;
+        }
+    }
+    out
+}
+
+pub fn encode_loadout(slots: &[usize; LOADOUT_SLOTS]) -> String {
+    slots
+        .iter()
+        .map(|&idx| FORMS[idx.min(FORMS.len().saturating_sub(1))].model.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub fn decode_loadout(raw: &str) -> [usize; LOADOUT_SLOTS] {
+    let allow_dlc = erdtree_tower::dlc::enemies_allowed();
+    let mut out = [0usize; LOADOUT_SLOTS];
+    let mut count = 0usize;
+    for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if count >= LOADOUT_SLOTS {
+            break;
+        }
+        if let Ok(model) = token.parse::<i32>()
+            && let Some(idx) = form_index_by_model(model)
+            && (!FORMS[idx].dlc || allow_dlc)
+            && !out[..count].contains(&idx)
+        {
+            out[count] = idx;
+            count += 1;
+        }
+    }
+    for fallback in default_loadout_indices() {
+        if count >= LOADOUT_SLOTS {
+            break;
+        }
+        if (!FORMS[fallback].dlc || allow_dlc) && !out[..count].contains(&fallback) {
+            out[count] = fallback;
+            count += 1;
+        }
+    }
+    for idx in 0..FORMS.len() {
+        if count >= LOADOUT_SLOTS {
+            break;
+        }
+        if (!FORMS[idx].dlc || allow_dlc) && !out[..count].contains(&idx) {
+            out[count] = idx;
+            count += 1;
+        }
+    }
+    out
+}
+
+pub fn loadout_generation() -> u64 {
+    FOOL_LOADOUT_GEN.load(Ordering::Acquire)
+}
+
+pub fn fool_loadout_active() -> bool {
+    FOOL_LOADOUT_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn fool_loadout() -> [usize; LOADOUT_SLOTS] {
+    FOOL_LOADOUT
+        .lock()
+        .map(|g| *g)
+        .unwrap_or_else(|_| default_loadout_indices())
+}
+
+pub fn sync_fool_loadout(is_fool: bool, slots: Option<[usize; LOADOUT_SLOTS]>) {
+    let prev_active = FOOL_LOADOUT_ACTIVE.swap(is_fool, Ordering::AcqRel);
+    let mut changed = prev_active != is_fool;
+    if let Some(next_slots) = slots
+        && let Ok(mut guard) = FOOL_LOADOUT.lock()
+        && *guard != next_slots
+    {
+        *guard = next_slots;
+        changed = true;
+    }
+    if changed {
+        FOOL_LOADOUT_GEN.fetch_add(1, Ordering::AcqRel);
+    }
+    if is_fool {
+        let active_slots = active_loadout_slots();
+        let cur = selected_form_index();
+        if let Some(&first) = active_slots.first()
+            && !active_slots.contains(&cur)
+        {
+            SELECTED_FORM.store(first, Ordering::Release);
+            if active() {
+                SWITCH_FORM_REQUESTED.store(first, Ordering::Release);
+            }
+        }
+    }
+}
+
+/// 在梅琳娜「记忆变身形态」中将某槽位替换为指定形态；若该形态已在另一槽位上场，则自动互换槽位。
+pub fn set_fool_slot(slot: usize, form_idx: usize) -> [usize; LOADOUT_SLOTS] {
+    let mut next = fool_loadout();
+    if slot < LOADOUT_SLOTS && form_idx < FORMS.len() {
+        if let Some(existing) = next.iter().position(|&idx| idx == form_idx) {
+            if existing != slot {
+                next.swap(existing, slot);
+            }
+        } else {
+            next[slot] = form_idx;
+        }
+        return set_fool_loadout(next);
+    }
+    next
+}
+
+/// 整体更新愚者 4 个上场变身槽位（供原生「记忆」界面关闭后一键回写）。
+pub fn set_fool_loadout(slots: [usize; LOADOUT_SLOTS]) -> [usize; LOADOUT_SLOTS] {
+    let mut next = slots;
+    let max_idx = FORMS.len().saturating_sub(1);
+    for idx in &mut next {
+        *idx = (*idx).min(max_idx);
+    }
+    if let Ok(mut guard) = FOOL_LOADOUT.lock() {
+        *guard = next;
+    }
+    FOOL_LOADOUT_GEN.fetch_add(1, Ordering::AcqRel);
+    if fool_loadout_active() && !next.contains(&selected_form_index()) {
+        SELECTED_FORM.store(next[0], Ordering::Release);
+        if active() {
+            SWITCH_FORM_REQUESTED.store(next[0], Ordering::Release);
+        }
+    }
+    next
+}
+
 pub fn selected_form_index() -> usize {
-    SELECTED_FORM.load(Ordering::Acquire).min(FORMS.len().saturating_sub(1))
+    SELECTED_FORM
+        .load(Ordering::Acquire)
+        .min(FORMS.len().saturating_sub(1))
 }
 
 pub fn selected_form() -> &'static PossessForm {
@@ -127,6 +1390,10 @@ pub fn selected_form() -> &'static PossessForm {
 
 pub fn form_index_by_model(model: i32) -> Option<usize> {
     FORMS.iter().position(|f| f.model == model)
+}
+
+pub fn form_index_by_id(id: &str) -> Option<usize> {
+    FORMS.iter().position(|f| f.id == id)
 }
 
 pub fn select_form_silent(idx: usize) {
@@ -141,12 +1408,24 @@ pub fn select_form(idx: usize, switch_if_active: bool) {
     }
     SELECTED_FORM.store(idx, Ordering::Release);
     let form = &FORMS[idx];
-    if active() && switch_if_active {
+    if (active() || PENDING_FLAG.load(Ordering::Acquire)) && switch_if_active {
         SWITCH_FORM_REQUESTED.store(idx, Ordering::Release);
         crate::log(format!("POSSESS switch requested -> {} (c{})", form.name, form.model));
+    } else if fool_loadout_active() {
+        let slots = active_loadout_slots();
+        let slot_pos = slots.iter().position(|&s| s == idx).map(|p| p + 1);
+        if let Some(pos) = slot_pos {
+            set_toast(format!(
+                "✦ 上场形态 [{pos}/{}]：「{}」，按 N 附身",
+                slots.len().max(1),
+                form.name
+            ));
+        } else {
+            set_toast(format!("✦ 附身形态：「{}」，按 N 附身", form.name));
+        }
     } else {
         set_toast(format!(
-            "✦ 附身形态已切换：「{}」({}/{})，按 N 附身",
+            "✦ 附身形态：「{}」({}/{})，按 N 附身",
             form.name,
             idx + 1,
             FORMS.len()
@@ -158,283 +1437,121 @@ pub fn cycle_form(delta: isize) {
     if FORMS.is_empty() {
         return;
     }
-    let len = FORMS.len() as isize;
-    let cur = selected_form_index() as isize;
-    let next = (cur + delta).rem_euclid(len) as usize;
-    select_form(next, true);
-}
-
-// ── Havok Behavior 实时变量写入（MoveSpeedLevel / MoveAngle） ─────────────
-// c9997.hks 通过 GetVariable("MoveSpeedLevel") / GetVariable("MoveAngle")
-// 驱动全怪物通用的原生跑步 W_RunBattle(2100) / 走路 W_WalkFrontBattle(2000) / 停步 W_Idle(0/20)。
-#[repr(C)]
-#[derive(Default)]
-struct MemoryBasicInformation {
-    base_address: usize,
-    allocation_base: usize,
-    allocation_protect: u32,
-    partition_id: u16,
-    _pad: u16,
-    region_size: usize,
-    state: u32,
-    protect: u32,
-    mem_type: u32,
-}
-
-#[allow(clashing_extern_declarations)]
-unsafe extern "system" {
-    fn VirtualQuery(
-        lp_address: *const c_void,
-        lp_buffer: *mut MemoryBasicInformation,
-        dw_length: usize,
-    ) -> usize;
-}
-
-fn mem_ok(addr: usize, size: usize, need_write: bool) -> bool {
-    if addr < 0x10000 || addr > 0x7FFF_FFFF_FFFF || size == 0 {
-        return false;
-    }
-    let Some(end) = addr.checked_add(size) else {
-        return false;
+    let pick_ready = |slots: &[usize]| -> Result<usize, (usize, f32)> {
+        let cur = selected_form_index();
+        let cur_slot = slots.iter().position(|&idx| idx == cur).unwrap_or(0) as isize;
+        let len = slots.len() as isize;
+        let mut first_cd: Option<(usize, f32)> = None;
+        for step in 1..=len {
+            let next_slot = (cur_slot + delta * step).rem_euclid(len) as usize;
+            let cand = slots[next_slot];
+            if let Some(cd) = form_cooldown_left(cand) {
+                if first_cd.is_none() {
+                    first_cd = Some((cand, cd));
+                }
+            } else {
+                return Ok(cand);
+            }
+        }
+        Err(first_cd.unwrap_or((slots[0], 0.0)))
     };
-    let mut mbi = MemoryBasicInformation::default();
-    let got = unsafe {
-        VirtualQuery(
-            addr as *const c_void,
-            &mut mbi,
-            std::mem::size_of::<MemoryBasicInformation>(),
-        )
-    };
-    if got == 0 || mbi.state != 0x1000 {
-        return false;
-    }
-    // 排除 PAGE_NOACCESS (0x01) 与 PAGE_GUARD (0x100)
-    if (mbi.protect & 0x101) != 0 {
-        return false;
-    }
-    if need_write && (mbi.protect & 0xCC) == 0 {
-        return false;
-    }
-    mbi.base_address
-        .checked_add(mbi.region_size)
-        .is_some_and(|reg_end| end <= reg_end)
-}
-
-unsafe fn read_u64_safe(addr: usize) -> Option<usize> {
-    if (addr & 7) != 0 || !mem_ok(addr, 8, false) {
-        return None;
-    }
-    Some(unsafe { *(addr as *const usize) })
-}
-
-unsafe fn read_cstr_eq(ptr: usize, target: &[u8]) -> bool {
-    if !mem_ok(ptr, target.len() + 1, false) {
-        return false;
-    }
-    let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, target.len() + 1) };
-    &slice[..target.len()] == target && slice[target.len()] == 0
-}
-
-#[derive(Clone, Copy, Debug)]
-struct HkbVarBinding {
-    handle: FieldInsHandle,
-    chr_addr: usize,
-    values_ptr: usize,
-    count: usize,
-    idx_speed: usize,
-    idx_angle: usize,
-    desired_speed: f32,
-    desired_angle: f32,
-}
-
-static HKB_LOCO: LazyLock<Mutex<Option<HkbVarBinding>>> = LazyLock::new(|| Mutex::new(None));
-
-fn find_var_names_in_obj(obj: usize) -> Option<(usize, usize, usize)> {
-    for off in (0..0x140usize).step_by(8) {
-        if !mem_ok(obj + off, 16, false) {
-            break;
+    if unlock_restricted() {
+        let slots = active_loadout_slots();
+        if slots.is_empty() {
+            set_toast("尚未获得变身形态，请在战斗奖励中选择变身卡");
+            return;
         }
-        let arr_ptr = unsafe { *(obj.wrapping_add(off) as *const usize) };
-        let size = unsafe { *(obj.wrapping_add(off + 8) as *const i32) };
-        let cap = unsafe { *(obj.wrapping_add(off + 12) as *const i32) } & 0x3FFF_FFFF;
-        if !(16..=2048).contains(&size) || cap < size || (arr_ptr & 7) != 0 {
-            continue;
+        match pick_ready(&slots) {
+            Ok(idx) => select_form(idx, true),
+            Err((idx, cd)) => set_toast(format!(
+                "「{}」冷却中（剩余 {:.0}s），暂无其他就绪形态",
+                FORMS[idx].name,
+                cd.ceil()
+            )),
         }
-        let n = size as usize;
-        if !mem_ok(arr_ptr, n * 8, false) {
-            continue;
-        }
-        let mut idx_speed = None;
-        let mut idx_angle = None;
-        for i in 0..n {
-            let s_ptr = unsafe { *((arr_ptr + i * 8) as *const usize) };
-            if s_ptr < 0x10000 {
-                continue;
-            }
-            if idx_speed.is_none() && unsafe { read_cstr_eq(s_ptr, b"MoveSpeedLevel") } {
-                idx_speed = Some(i);
-            } else if idx_angle.is_none() && unsafe { read_cstr_eq(s_ptr, b"MoveAngle") } {
-                idx_angle = Some(i);
-            }
-            if let (Some(is), Some(ia)) = (idx_speed, idx_angle) {
-                return Some((n, is, ia));
-            }
-        }
-    }
-    None
-}
-
-fn find_word_values_in_vs(vs_obj: usize, expected_n: usize, idx_speed: usize) -> Option<usize> {
-    for off in (0..0x80usize).step_by(8) {
-        if !mem_ok(vs_obj + off, 16, false) {
-            break;
-        }
-        let data_ptr = unsafe { *(vs_obj.wrapping_add(off) as *const usize) };
-        let size = unsafe { *(vs_obj.wrapping_add(off + 8) as *const i32) };
-        let cap = unsafe { *(vs_obj.wrapping_add(off + 12) as *const i32) } & 0x3FFF_FFFF;
-        if size as usize != expected_n || cap < size || (data_ptr & 3) != 0 {
-            continue;
-        }
-        if !mem_ok(data_ptr, expected_n * 4, true) {
-            continue;
-        }
-        let cur = f32::from_bits(unsafe { *((data_ptr + idx_speed * 4) as *const u32) });
-        if cur.is_finite() && cur.abs() <= 20.0 {
-            return Some(data_ptr);
-        }
-    }
-    None
-}
-
-fn discover_hkb_locomotion(vessel: &ChrIns) -> Option<HkbVarBinding> {
-    let beh_addr = std::ptr::from_ref(&*vessel.modules.behavior) as usize;
-    let mut visited = std::collections::HashSet::with_capacity(256);
-    let mut queue = std::collections::VecDeque::new();
-
-    for off in (0x10..0x60usize).step_by(8) {
-        if let Some(p) = unsafe { read_u64_safe(beh_addr + off) }
-            && mem_ok(p, 0x40, false)
-            && visited.insert(p)
-        {
-            queue.push_back((p, 0u8));
-        }
-    }
-
-    while let Some((node, depth)) = queue.pop_front() {
-        if visited.len() > 384 {
-            break;
-        }
-        let mut found_meta: Option<(usize, usize, usize)> = None;
-        for off in (0x10..0x180usize).step_by(8) {
-            let Some(data_ptr) = (unsafe { read_u64_safe(node + off) }) else {
-                break;
-            };
-            if !mem_ok(data_ptr, 0x80, false) {
-                continue;
-            }
-            for s_off in (0x10..0xA0usize).step_by(8) {
-                let Some(str_ptr) = (unsafe { read_u64_safe(data_ptr + s_off) }) else {
-                    break;
-                };
-                if !mem_ok(str_ptr, 0x60, false) {
-                    continue;
-                }
-                if let Some(meta) = find_var_names_in_obj(str_ptr) {
-                    found_meta = Some(meta);
-                    break;
-                }
-            }
-            if found_meta.is_some() {
-                break;
-            }
-        }
-        if let Some((count, idx_speed, idx_angle)) = found_meta {
-            for off in (0x10..0x240usize).step_by(8) {
-                let Some(vs_ptr) = (unsafe { read_u64_safe(node + off) }) else {
-                    break;
-                };
-                if !mem_ok(vs_ptr, 0x40, false) {
-                    continue;
-                }
-                if let Some(values_ptr) = find_word_values_in_vs(vs_ptr, count, idx_speed) {
-                    crate::log(format!(
-                        "POSSESS_HKB bound graph={node:#x} values={values_ptr:#x} count={count} speed_idx={idx_speed} angle_idx={idx_angle}"
-                    ));
-                    return Some(HkbVarBinding {
-                        handle: vessel.field_ins_handle,
-                        chr_addr: std::ptr::from_ref(vessel) as usize,
-                        values_ptr,
-                        count,
-                        idx_speed,
-                        idx_angle,
-                        desired_speed: 0.0,
-                        desired_angle: 0.0,
-                    });
-                }
-            }
-            crate::log(format!(
-                "POSSESS_HKB found graph={node:#x} count={count} speed_idx={idx_speed} but valueSet not matched"
-            ));
-        }
-
-        if depth < 3 {
-            let scan_limit = if depth == 0 { 0x100 } else { 0x180 };
-            for off in (0x08..scan_limit).step_by(8) {
-                let Some(child) = (unsafe { read_u64_safe(node + off) }) else {
-                    break;
-                };
-                if mem_ok(child, 0x40, false) && visited.insert(child) {
-                    queue.push_back((child, depth + 1));
-                }
-            }
-        }
-    }
-    None
-}
-
-fn write_hkb_loco_values(b: &HkbVarBinding) {
-    if !mem_ok(b.values_ptr, b.count * 4, true) {
         return;
     }
-    unsafe {
-        let base = b.values_ptr as *mut u32;
-        base.add(b.idx_speed).write(b.desired_speed.to_bits());
-        base.add(b.idx_angle).write(b.desired_angle.to_bits());
+    if fool_loadout_active() {
+        let slots = active_loadout_slots();
+        if slots.is_empty() {
+            return;
+        }
+        match pick_ready(&slots) {
+            Ok(idx) => select_form(idx, true),
+            Err((idx, cd)) => set_toast(format!(
+                "「{}」冷却中（剩余 {:.0}s），暂无其他就绪形态",
+                FORMS[idx].name,
+                cd.ceil()
+            )),
+        }
+        return;
+    }
+    let len = FORMS.len() as isize;
+    let cur = selected_form_index() as isize;
+    for step in 1..=len {
+        let next = (cur + delta * step).rem_euclid(len) as usize;
+        if form_cooldown_left(next).is_none() {
+            select_form(next, true);
+            return;
+        }
     }
 }
 
-fn set_desired_hkb_loco(speed: f32, angle: f32) {
-    if let Ok(mut guard) = HKB_LOCO.try_lock()
-        && let Some(b) = guard.as_mut()
-    {
-        b.desired_speed = speed;
-        b.desired_angle = angle;
-        write_hkb_loco_values(b);
-    }
-}
+/// 保留 `AI_SimulationStep` 任务槽（移动已改由引擎原生 `WorldChrManDbg::debug_manipulator` 接管）。
+pub fn ai_override(_: &FD4TaskData) {}
 
-/// 在 `CSTaskGroupIndex::ChrIns_PreBehaviorSafe` 中运行（紧贴 HKS 执行前）：
-/// 将期望的 `MoveSpeedLevel` / `MoveAngle` 写入附身怪物的 Havok 变量表，
-/// 让 `c9997.hks` 原生切入跑步（2100）/ 走路（2000）/ 待机动作。
+/// 在 `CSTaskGroupIndex::ChrIns_PreBehaviorSafe` 中运行（位于 `ChrIns_PreBehavior` 之后、`HavokBehavior` 之前）：
+/// 在 `c9997.hks` 执行前注入 `npc_action_id`（6000..=6003 原生闪步 / -1 禁 AI 自动出招）与 `tae_cancels`，
+/// 同时保留原生 `debug_manipulator` 写入的走路/转向/冲刺输入不被清除。
 pub fn pre_behavior_safe(_: &FD4TaskData) {
     if !active() {
         return;
     }
-    let Ok(guard) = HKB_LOCO.try_lock() else {
+    let Ok(drive) = VESSEL_DRIVE.try_lock().map(|g| *g) else {
         return;
     };
-    let Some(b) = *guard else {
+    if !drive.active {
+        return;
+    }
+    let Some(handle) = drive.handle else {
         return;
     };
-    let Ok(world) = (unsafe { WorldChrMan::instance() }) else {
+    let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else {
         return;
     };
-    let alive = world
-        .chr_ins_by_handle(&b.handle)
-        .filter(|c| std::ptr::from_ref(*c) as usize == b.chr_addr)
-        .is_some_and(|c| c.modules.data.hp > 0 && !c.chr_flags1c5.death_flag());
-    if alive {
-        write_hkb_loco_values(&b);
+    let Some(vessel) = world
+        .chr_ins_by_handle_mut(&handle)
+        .filter(|c| std::ptr::from_ref(&**c) as usize == drive.address)
+    else {
+        return;
+    };
+    vessel.debug_flags.set_disabled_movement(drive.disabled_movement);
+    vessel.chr_ctrl.disable_move = false;
+    let req = &mut *vessel.modules.action_request;
+    req.npc_action_id = drive.npc_action_id;
+    if drive.suppress_move {
+        req.movement_request_flags.set_raw_input(false);
+        req.movement_request_flags.set_dash(false);
+        req.movement_request_flags.set_cancel_eligible(false);
+        req.movement_request_duration = 0.0;
+    } else if !drive.allow_sprint {
+        req.movement_request_flags.set_dash(false);
+    }
+    if drive.cancel_step {
+        req.tae_cancels.set_ai_cancel_step(true);
+        req.tae_cancels.set_cancel_disable(false);
+    }
+    if drive.cancel_move {
+        req.tae_cancels.set_movement_cancel(true);
+        req.tae_cancels.set_movement_cancel_prev(true);
+        req.tae_cancels.set_cancel_disable(false);
+    }
+    if let Some(yaw) = drive.steer_yaw
+        && yaw.is_finite()
+    {
+        let q = yaw_to_quat(yaw);
+        vessel.modules.physics.orientation = q;
+        vessel.modules.physics.interpolated_orientation = q;
     }
 }
 
@@ -443,6 +1560,42 @@ pub fn active() -> bool {
 }
 
 pub fn request_toggle() {
+    if !active() {
+        if let Some(lock_rem) = global_lockout_left() {
+            set_toast(format!(
+                "⚠ 首领超时惩罚中，还剩 {:.0} 秒不可变身",
+                lock_rem.ceil()
+            ));
+            return;
+        }
+        let slots = if unlock_restricted() || fool_loadout_active() {
+            let s = active_loadout_slots();
+            if unlock_restricted() && s.is_empty() {
+                set_toast("尚未获得变身形态，请在战斗奖励中选择变身卡");
+                return;
+            }
+            s
+        } else {
+            Vec::new()
+        };
+        let mut cur = selected_form_index();
+        if !slots.is_empty() && !slots.contains(&cur) {
+            cur = slots[0];
+            SELECTED_FORM.store(cur, Ordering::Release);
+        }
+        if let Some(cd) = form_cooldown_left(cur) {
+            if let Some(&ready_idx) = slots.iter().find(|&&i| form_cooldown_left(i).is_none()) {
+                SELECTED_FORM.store(ready_idx, Ordering::Release);
+            } else {
+                set_toast(format!(
+                    "「{}」冷却中（剩余 {:.0}s）",
+                    FORMS[cur].name,
+                    cd.ceil()
+                ));
+                return;
+            }
+        }
+    }
     crate::log("POSSESS toggle requested");
     TOGGLE_REQUESTED.store(true, Ordering::Release);
 }
@@ -452,11 +1605,18 @@ struct SharedInput {
     move_fwd: f32,
     move_right: f32,
     walk_held: bool,
-    skill_mod_held: bool,
+    sprint_held: bool,
+    dodge_btn_down: bool,
+    dodge_hold_since: Option<Instant>,
     buffered: Option<(Action, Instant)>,
     last_push_at: Option<(Action, Instant)>,
-    prev_keys: [bool; 7],
+    prev_keys: [bool; 9],
+    prev_native_r2: bool,
     prev_pad_buttons: u16,
+    prev_pad_rt: bool,
+    pad_lt_down: bool,
+    pad_lt_since: Option<Instant>,
+    pad_lt_used_combo: bool,
 }
 
 impl SharedInput {
@@ -467,7 +1627,6 @@ impl SharedInput {
         {
             return;
         }
-        // 闪避优先级高于普通攻击缓冲
         if action == Action::Dodge
             || self
                 .buffered
@@ -496,73 +1655,73 @@ impl SharedInput {
         self.move_fwd = 0.0;
         self.move_right = 0.0;
         self.walk_held = false;
-        self.skill_mod_held = false;
+        self.sprint_held = false;
+        self.dodge_btn_down = false;
+        self.dodge_hold_since = None;
         self.buffered = None;
         self.last_push_at = None;
-        self.prev_keys = [false; 7];
+        self.prev_keys = [false; 9];
+        self.prev_native_r2 = false;
         self.prev_pad_buttons = 0;
+        self.prev_pad_rt = false;
+        self.pad_lt_down = false;
+        self.pad_lt_since = None;
+        self.pad_lt_used_combo = false;
     }
 }
 
 static SHARED_INPUT: LazyLock<Mutex<SharedInput>> =
     LazyLock::new(|| Mutex::new(SharedInput::default()));
 
-#[derive(Clone)]
-struct HudSnapshot {
-    active: bool,
-    spawning: bool,
-    form_idx: usize,
-    form_name: &'static str,
-    skill_names: [&'static str; 4],
-    hp: i32,
-    max_hp: i32,
-    move_name: &'static str,
-    in_cancel_window: bool,
-    dashing: bool,
-    iframes_left: f32,
-    buffered_label: Option<&'static str>,
-    anim_progress: f32,
-    skill_mod_held: bool,
-    toast: Option<(String, Instant)>,
-}
+static TOAST: LazyLock<Mutex<Option<(String, Instant)>>> = LazyLock::new(|| Mutex::new(None));
+static SWITCH_FLASH: LazyLock<Mutex<Option<(Instant, [f32; 3], bool)>>> =
+    LazyLock::new(|| Mutex::new(None));
 
-impl Default for HudSnapshot {
-    fn default() -> Self {
-        let f = &FORMS[0];
-        Self {
-            active: false,
-            spawning: false,
-            form_idx: 0,
-            form_name: f.name,
-            skill_names: [
-                f.skills[0].short_name,
-                f.skills[1].short_name,
-                f.skills[2].short_name,
-                f.skills[3].short_name,
-            ],
-            hp: 0,
-            max_hp: 1,
-            move_name: "待机",
-            in_cancel_window: false,
-            dashing: false,
-            iframes_left: 0.0,
-            buffered_label: None,
-            anim_progress: 0.0,
-            skill_mod_held: false,
-            toast: None,
-        }
+fn form_vfx_color(form_idx: usize) -> [f32; 3] {
+    use erdtree_tower::possess_rewards::{FormTag, lookup};
+    match FORMS.get(form_idx).and_then(|f| lookup(f.id)).map(|d| d.tag) {
+        Some(FormTag::Golden) => [0.98, 0.82, 0.36],
+        Some(FormTag::Flame) => [0.99, 0.48, 0.18],
+        Some(FormTag::Cosmic) => [0.48, 0.72, 1.0],
+        Some(FormTag::Crimson) => [0.94, 0.24, 0.32],
+        Some(FormTag::Beast) => [0.80, 0.88, 0.96],
+        None => [0.95, 0.82, 0.46],
     }
 }
 
-static HUD: LazyLock<Mutex<HudSnapshot>> = LazyLock::new(|| Mutex::new(HudSnapshot::default()));
-
-fn set_toast(msg: impl Into<String>) {
-    if let Ok(mut h) = HUD.lock() {
-        h.toast = Some((msg.into(), Instant::now() + TOAST_DURATION));
+fn trigger_switch_flash(rgb: [f32; 3], penalty: bool) {
+    if let Ok(mut g) = SWITCH_FLASH.lock() {
+        *g = Some((Instant::now(), rgb, penalty));
     }
 }
 
-// ── 可选 XInput 手柄左摇杆读取（免新增 Cargo 依赖） ────────────────────────
+pub fn set_toast(msg: impl Into<String>) {
+    if let Ok(mut t) = TOAST.lock() {
+        *t = Some((msg.into(), Instant::now() + TOAST_DURATION));
+    }
+}
+
+// ── XInput 手柄全按键读取（支持 0..4 号控制器槽位） ───────────────────────
+const XINPUT_DPAD_UP: u16 = 0x0001;
+const XINPUT_DPAD_DOWN: u16 = 0x0002;
+const XINPUT_DPAD_LEFT: u16 = 0x0004;
+const XINPUT_DPAD_RIGHT: u16 = 0x0008;
+const XINPUT_LEFT_THUMB: u16 = 0x0040;
+const XINPUT_RIGHT_THUMB: u16 = 0x0080;
+const XINPUT_LEFT_SHOULDER: u16 = 0x0100;
+const XINPUT_RIGHT_SHOULDER: u16 = 0x0200;
+const XINPUT_A: u16 = 0x1000;
+const XINPUT_B: u16 = 0x2000;
+const XINPUT_TRIGGER_THRESHOLD: u8 = 120;
+
+#[derive(Clone, Copy, Default)]
+struct PadSnapshot {
+    ly: f32,
+    lx: f32,
+    buttons: u16,
+    lt: u8,
+    rt: u8,
+}
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct XInputGamepad {
@@ -602,21 +1761,30 @@ fn load_xinput_fn() -> Option<XInputGetStateFn> {
 
 static XINPUT_FN: LazyLock<Option<XInputGetStateFn>> = LazyLock::new(load_xinput_fn);
 
-fn read_xinput() -> Option<(f32, f32, u16)> {
+fn read_xinput() -> Option<PadSnapshot> {
     let f = (*XINPUT_FN)?;
-    let mut state = XInputState::default();
-    if unsafe { f(0, &mut state) } != 0 {
-        return None;
-    }
     let norm = |v: i16| -> f32 {
         let f = (v as f32) / 32767.0;
         if f.abs() < 0.22 { 0.0 } else { f.clamp(-1.0, 1.0) }
     };
-    Some((
-        norm(state.gamepad.thumb_ly),
-        norm(state.gamepad.thumb_lx),
-        state.gamepad.buttons,
-    ))
+    for slot in 0..4u32 {
+        let mut state = XInputState::default();
+        if unsafe { f(slot, &mut state) } == 0 {
+            return Some(PadSnapshot {
+                ly: norm(state.gamepad.thumb_ly),
+                lx: norm(state.gamepad.thumb_lx),
+                buttons: state.gamepad.buttons,
+                lt: state.gamepad.left_trigger,
+                rt: state.gamepad.right_trigger,
+            });
+        }
+    }
+    None
+}
+
+/// 供 `fool.rs` 复用的手柄按键读取：返回 `(buttons, left_trigger, right_trigger)`。
+pub(crate) fn read_xinput_buttons() -> Option<(u16, u8, u8)> {
+    read_xinput().map(|p| (p.buttons, p.lt, p.rt))
 }
 
 fn menu_blocking_combat_input() -> bool {
@@ -629,7 +1797,7 @@ fn menu_blocking_combat_input() -> bool {
 }
 
 /// 在 `CSTaskGroupIndex::ChrIns_PreBehavior` 中运行：
-/// 先捕获玩家原生按键（键鼠 + 手柄），再拦截掉玩家本体的出招/翻滚/移动，保留镜头与锁定。
+/// 捕获键鼠/手柄输入，并拦截玩家本体的挥砍/翻滚/移动（保留原生镜头、锁定与喝药/道具）。
 pub fn pre_behavior(_: &FD4TaskData) {
     if !active() {
         return;
@@ -649,27 +1817,24 @@ pub fn pre_behavior(_: &FD4TaskData) {
         && let Ok(mut inp) = SHARED_INPUT.try_lock()
     {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
-            GetAsyncKeyState, VK_1, VK_2, VK_3, VK_4, VK_A, VK_D, VK_F, VK_LBUTTON, VK_LMENU,
-            VK_RBUTTON, VK_S, VK_SHIFT, VK_SPACE, VK_W,
+            GetAsyncKeyState, VK_1, VK_2, VK_3, VK_4, VK_A, VK_CONTROL, VK_D, VK_F, VK_LBUTTON,
+            VK_LMENU, VK_RBUTTON, VK_S, VK_SHIFT, VK_SPACE, VK_W,
         };
         let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
         let f_held = down(VK_F.0);
-        inp.skill_mod_held = f_held;
 
         let pressed = req.new_action_presses;
-        if pressed.sp_move() || pressed.rolling() || pressed.backstep() {
-            inp.queue(Action::Dodge, now);
-        } else if pressed.l2() {
-            inp.queue(Action::Skill1, now);
-        } else if pressed.l1() {
-            inp.queue(Action::Skill2, now);
-        } else if pressed.r2() {
-            inp.queue(Action::Heavy, now);
-        } else if pressed.r1() {
-            inp.queue(Action::Light, now);
-        }
+        let native_sp_move_held = req.action_requests.sp_move();
+        let native_roll_release = req.released_actions.rolling()
+            || req.released_actions.backstep()
+            || pressed.rolling()
+            || pressed.backstep();
+        let native_dash = req.movement_request_flags.dash();
 
-        // 统一规则：WASD 移动 / 左键轻攻击 / 右键(或 Shift+左键)重攻击 / 空格瞬步 / F+1..4 四个专属技能
+        let native_r2_held = req.action_requests.r2();
+        let native_r2_edge = (native_r2_held && !inp.prev_native_r2) || pressed.r2();
+        inp.prev_native_r2 = native_r2_held;
+
         let mut fwd = 0.0f32;
         let mut right = 0.0f32;
         if down(VK_W.0) {
@@ -685,18 +1850,98 @@ pub fn pre_behavior(_: &FD4TaskData) {
             right -= 1.0;
         }
 
-        if let Some((sy, sx, btns)) = read_xinput() {
+        let mut pad_b_down = false;
+        let mut pad_lt_down = false;
+        let mut pad_lb_combo = false;
+        let mut pad_queued_action = false;
+        if let Some(pad) = read_xinput() {
             if fwd == 0.0 && right == 0.0 {
-                fwd = sy;
-                right = sx;
+                fwd = pad.ly;
+                right = pad.lx;
             }
-            let prev_b = inp.prev_pad_buttons;
-            inp.prev_pad_buttons = btns;
-            if (btns & 0x2000) != 0 && (prev_b & 0x2000) == 0 {
+            let prev_btns = inp.prev_pad_buttons;
+            let btn_down = |mask: u16| (pad.buttons & mask) != 0;
+            let btn_edge = |mask: u16| (pad.buttons & mask) != 0 && (prev_btns & mask) == 0;
+            pad_lt_down = pad.lt >= XINPUT_TRIGGER_THRESHOLD;
+            let pad_rt_down = pad.rt >= XINPUT_TRIGGER_THRESHOLD;
+            let pad_rt_edge = pad_rt_down && !inp.prev_pad_rt;
+            let lb_down = btn_down(XINPUT_LEFT_SHOULDER);
+            let dpad_any = btn_down(XINPUT_DPAD_LEFT | XINPUT_DPAD_RIGHT | XINPUT_DPAD_UP | XINPUT_DPAD_DOWN);
+            pad_lb_combo = lb_down && (dpad_any || btn_down(XINPUT_LEFT_THUMB));
+
+            // 手柄技能修饰键：按住 LT + RB/RT/LB/A 释放 4 个专属技能；短按 LT 快捷释放技能 1
+            if pad_lt_down && !inp.pad_lt_down {
+                inp.pad_lt_since = Some(now);
+                inp.pad_lt_used_combo = false;
+            }
+            if pad_lt_down {
+                if dpad_any {
+                    inp.pad_lt_used_combo = true;
+                }
+                if btn_edge(XINPUT_RIGHT_SHOULDER) {
+                    inp.queue(Action::Skill1, now);
+                    inp.pad_lt_used_combo = true;
+                    pad_queued_action = true;
+                } else if pad_rt_edge {
+                    inp.queue(Action::Skill2, now);
+                    inp.pad_lt_used_combo = true;
+                    pad_queued_action = true;
+                } else if btn_edge(XINPUT_LEFT_SHOULDER) {
+                    inp.queue(Action::Skill3, now);
+                    inp.pad_lt_used_combo = true;
+                    pad_queued_action = true;
+                } else if btn_edge(XINPUT_A) {
+                    inp.queue(Action::Skill4, now);
+                    inp.pad_lt_used_combo = true;
+                    pad_queued_action = true;
+                }
+            } else {
+                if inp.pad_lt_down
+                    && !inp.pad_lt_used_combo
+                    && inp
+                        .pad_lt_since
+                        .is_some_and(|t| now.duration_since(t) <= Duration::from_millis(240))
+                {
+                    inp.queue(Action::Skill1, now);
+                    pad_queued_action = true;
+                }
+                inp.pad_lt_since = None;
+                inp.pad_lt_used_combo = false;
+                if btn_edge(XINPUT_RIGHT_SHOULDER) {
+                    inp.queue(Action::Light, now);
+                    pad_queued_action = true;
+                } else if pad_rt_edge {
+                    inp.queue(Action::Heavy, now);
+                    pad_queued_action = true;
+                } else if btn_edge(XINPUT_LEFT_SHOULDER) && !pad_lb_combo {
+                    inp.queue(Action::Right, now);
+                    pad_queued_action = true;
+                }
+            }
+            pad_b_down = btn_down(XINPUT_B);
+            inp.prev_pad_buttons = pad.buttons;
+            inp.prev_pad_rt = pad_rt_down;
+            inp.pad_lt_down = pad_lt_down;
+        } else {
+            inp.prev_pad_buttons = 0;
+            inp.prev_pad_rt = false;
+            inp.pad_lt_down = false;
+            if fwd == 0.0 && right == 0.0 && req.movement_request_flags.raw_input() {
+                fwd = 1.0;
+            }
+        }
+
+        // 原生行动请求作为键盘/无 XInput 手柄的兜底通道（LT 组合期间避免误触发）
+        if !pad_queued_action && !pad_lt_down {
+            if native_roll_release {
                 inp.queue(Action::Dodge, now);
+            } else if pressed.l1() && !pad_lb_combo {
+                inp.queue(Action::Right, now);
+            } else if native_r2_edge {
+                inp.queue(Action::Heavy, now);
+            } else if pressed.r1() {
+                inp.queue(Action::Light, now);
             }
-        } else if fwd == 0.0 && right == 0.0 && req.movement_request_flags.raw_input() {
-            fwd = 1.0;
         }
 
         let len = fwd.hypot(right);
@@ -708,7 +1953,6 @@ pub fn pre_behavior(_: &FD4TaskData) {
         inp.move_right = right;
         inp.walk_held = down(VK_LMENU.0);
 
-        let shift = down(VK_SHIFT.0);
         let cur_keys = [
             down(VK_LBUTTON.0),
             down(VK_RBUTTON.0),
@@ -717,12 +1961,38 @@ pub fn pre_behavior(_: &FD4TaskData) {
             down(VK_2.0),
             down(VK_3.0),
             down(VK_4.0),
+            down(VK_SHIFT.0),
+            down(VK_CONTROL.0),
         ];
-        let edge = |idx: usize| cur_keys[idx] && !inp.prev_keys[idx];
+        let prev_keys = inp.prev_keys;
+        let edge = |idx: usize| cur_keys[idx] && !prev_keys[idx];
 
-        if edge(2) {
-            inp.queue(Action::Dodge, now);
-        } else if f_held && edge(3) {
+        // 对齐艾尔登法环原生 Shift / 空格 / 手柄 B 逻辑：
+        // 短按（松开 < 260ms）= 原生四向闪避/翻滚；长按（>= 180ms 且移动中）= 原生冲刺跑动
+        let dodge_btn_down = cur_keys[7] || cur_keys[2] || native_sp_move_held || pad_b_down;
+        if dodge_btn_down && !inp.dodge_btn_down {
+            inp.dodge_hold_since = Some(now);
+        }
+        let mut sprinting = native_dash && len > 0.05;
+        if dodge_btn_down {
+            if let Some(since) = inp.dodge_hold_since
+                && now.duration_since(since) >= SPRINT_HOLD_THRESHOLD
+                && len > 0.05
+            {
+                sprinting = true;
+            }
+        } else if inp.dodge_btn_down {
+            if let Some(since) = inp.dodge_hold_since
+                && now.duration_since(since) <= DODGE_TAP_MAX_HOLD
+            {
+                inp.queue(Action::Dodge, now);
+            }
+            inp.dodge_hold_since = None;
+        }
+        inp.dodge_btn_down = dodge_btn_down;
+        inp.sprint_held = sprinting;
+
+        if f_held && edge(3) {
             inp.queue(Action::Skill1, now);
         } else if f_held && edge(4) {
             inp.queue(Action::Skill2, now);
@@ -730,15 +2000,17 @@ pub fn pre_behavior(_: &FD4TaskData) {
             inp.queue(Action::Skill3, now);
         } else if f_held && edge(6) {
             inp.queue(Action::Skill4, now);
-        } else if edge(1) || (shift && edge(0)) {
+        } else if edge(8) {
             inp.queue(Action::Heavy, now);
+        } else if edge(1) {
+            inp.queue(Action::Right, now);
         } else if edge(0) {
             inp.queue(Action::Light, now);
         }
         inp.prev_keys = cur_keys;
     }
 
-    // 拦截玩家本体操作，保留原生镜头与 R3 锁定
+    // 拦截玩家本体挥砍/翻滚/移动，保留镜头、R3 锁定与圣杯瓶喝药（use_item）
     for bits in [
         &mut req.action_requests,
         &mut req.previous_action_requests,
@@ -756,11 +2028,9 @@ pub fn pre_behavior(_: &FD4TaskData) {
         bits.set_backstep(false);
         bits.set_jump(false);
         bits.set_guard(false);
-        bits.set_use_item(false);
         bits.set_switch_form(false);
         bits.set_change_weapon_r(false);
         bits.set_change_weapon_l(false);
-        bits.set_change_item(false);
         bits.set_magic_r(false);
         bits.set_magic_r2(false);
         bits.set_magic_l(false);
@@ -793,38 +2063,36 @@ struct SavedPlayer {
     no_gravity: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Locomotion {
-    Idle,
-    Walk,
-    Run,
-}
-
 struct AttackState {
     spec: &'static MoveSpec,
     started: Instant,
     sim_time: f32,
     confirmed: bool,
-    last_anim_id: i32,
-    last_play_time: f32,
 }
 
-struct DashState {
+struct DodgeState {
+    evade_anim: i32,
     dir: [f32; 2],
+    extra_assist: bool,
+    from_attack: bool,
+    idle_kick_sent: bool,
     elapsed: f32,
+    confirmed: bool,
+    logged: bool,
 }
 
 enum CombatPhase {
-    Neutral(Locomotion),
+    Neutral,
     Attack(AttackState),
-    Dash(DashState),
+    Dodge(DodgeState),
 }
 
 struct ActivePossession {
-    form: &'static PossessForm,
     form_idx: usize,
+    form: &'static PossessForm,
     handle: FieldInsHandle,
     address: usize,
+    debug_linked: bool,
     block: i32,
     in_combat_started: bool,
     saved_player: SavedPlayer,
@@ -832,31 +2100,78 @@ struct ActivePossession {
     last_pos: [f32; 3],
     phase: CombatPhase,
     last_tick: Instant,
-    last_loco_request: Instant,
-    last_loco_log: Instant,
-    loco_log_count: u8,
+    entered_at: Instant,
+    last_power_sync: Instant,
+    last_vessel_hp: i32,
+    last_player_hp: i32,
+    stamina_pause: Option<(i32, Instant)>,
     iframes_until: Option<Instant>,
-    dash_cooldown_until: Option<Instant>,
+    dodge_cooldown_until: Option<Instant>,
+    dodge_flip: bool,
+    move_elapsed: f32,
+    sprint_stamina_accum: f32,
+    last_loco_log: Option<Instant>,
 }
 
 struct PendingSpawn {
-    form: &'static PossessForm,
     form_idx: usize,
+    form: &'static PossessForm,
     requested_at: Instant,
-    act: u8,
     block: i32,
     in_combat: bool,
     yaw: f32,
+}
+
+/// 同房驻留缓存：切形态 / 解除附身时将已加载的 Boss 实体隐藏休眠而非销毁卸载，
+/// 下次切回该 Boss 时 1 帧原地唤出（0ms 零卡顿），离开房间/战斗结束/死亡时统一清理。
+struct ParkedVessel {
+    form_idx: usize,
+    block: i32,
+    handle: FieldInsHandle,
+    address: usize,
 }
 
 #[derive(Default)]
 pub struct Controller {
     pending: Option<PendingSpawn>,
     active: Option<ActivePossession>,
+    parked: Vec<ParkedVessel>,
+    queued_switch: Option<(usize, bool)>,
+    pending_tag_switch: Option<(usize, usize)>,
+    current_act: u8,
     grace_invincible_until: Option<(usize, Instant)>,
+    last_toggle_at: Option<Instant>,
     prev_n_down: bool,
     prev_prev_form_down: bool,
     prev_next_form_down: bool,
+}
+
+fn park_vessel(world: &mut WorldChrMan, handle: &FieldInsHandle, address: usize) -> bool {
+    let Some(chr) = world
+        .chr_ins_by_handle_mut(handle)
+        .filter(|c| std::ptr::from_ref(&**c) as usize == address)
+    else {
+        return false;
+    };
+    if chr.modules.data.hp <= 0 || chr.chr_flags1c5.death_flag() {
+        return false;
+    }
+    let ph = &mut chr.modules.physics;
+    ph.position.1 -= 60.0;
+    ph.last_update_position = ph.position;
+    ph.chr_proxy_pos_update_requested = true;
+    chr.chr_flags1c4.set_no_gravity(true);
+    chr.debug_flags.set_character_disabled(true);
+    chr.debug_flags.set_disabled_movement(true);
+    chr.debug_flags.set_disabled_secondary_actions(true);
+    chr.chr_flags1c5.set_is_invincible(true);
+    chr.debug_flags.set_disabled_hit(true);
+    chr.base_transparency = 0.0;
+    chr.chr_ctrl.flags.set_disable_player_collision(true);
+    chr.chr_ctrl
+        .flags
+        .set_disable_character_capsule_collision(true);
+    true
 }
 
 fn dismiss_vessel(world: &mut WorldChrMan, handle: &FieldInsHandle, address: usize) {
@@ -864,10 +2179,17 @@ fn dismiss_vessel(world: &mut WorldChrMan, handle: &FieldInsHandle, address: usi
         .chr_ins_by_handle_mut(handle)
         .filter(|c| std::ptr::from_ref(&**c) as usize == address)
     {
+        chr.event_entity_id = 0;
+        let ph = &mut chr.modules.physics;
+        ph.position.1 -= 60.0;
+        ph.last_update_position = ph.position;
+        ph.chr_proxy_pos_update_requested = true;
+        chr.chr_flags1c4.set_no_gravity(true);
         chr.modules.data.hp = 0;
         chr.chr_flags1c5.set_death_flag(true);
         chr.debug_flags.set_character_disabled(true);
-        chr.debug_flags.set_force_unloaded(true);
+        chr.base_transparency = 0.0;
+        // 不设 force_unloaded(true)，避免强制驱逐 .chrbnd/.anibnd/.texbnd 导致下次切回重读磁盘卡顿
     }
 }
 
@@ -876,6 +2198,7 @@ fn restore_player(
     saved: SavedPlayer,
     drop_pos: Option<[f32; 3]>,
     grace: bool,
+    lethal: bool,
 ) -> Option<(usize, Instant)> {
     let player = world.main_player.as_mut()?;
     let chr = &mut player.chr_ins;
@@ -904,6 +2227,12 @@ fn restore_player(
         ph.position.2 = pos[2];
         ph.last_update_position = ph.position;
         ph.chr_proxy_pos_update_requested = true;
+    }
+    if lethal {
+        chr.chr_flags1c5.set_is_invincible(false);
+        chr.debug_flags.set_disabled_hit(false);
+        chr.modules.data.hp = 0;
+        return None;
     }
     if grace {
         chr.chr_flags1c5.set_is_invincible(true);
@@ -950,18 +2279,24 @@ fn camera_move_dir(fwd: f32, right: f32) -> Option<[f32; 2]> {
     (vl > 0.001).then_some([vx / vl, vz / vl])
 }
 
-/// 寻找自动转向/磁吸目标：优先玩家原生锁定目标，其次 9.5m 内最近活体敌对单位。
-fn find_target(
+/// 寻找自动转向/磁吸与弹幕锁敌目标：
+/// - 优先玩家原生 R3 锁定目标（任意距离，远程弹幕同样精准锁敌）
+/// - 其次 `max_range` 内最近活体敌对单位
+fn find_target_info(
     world: &WorldChrMan,
     vessel_handle: FieldInsHandle,
     vessel_pos: [f32; 3],
-) -> Option<[f32; 3]> {
+    max_range: f32,
+) -> Option<(FieldInsHandle, [f32; 3])> {
     let player_handle = world
         .main_player
         .as_ref()
         .map(|p| p.chr_ins.field_ins_handle);
     let is_valid_foe = |c: &ChrIns| -> bool {
         if c.field_ins_handle == vessel_handle || Some(c.field_ins_handle) == player_handle {
+            return false;
+        }
+        if c.event_entity_id == POSSESS_ENTITY_TAG as u32 {
             return false;
         }
         if c.modules.data.hp <= 0
@@ -974,19 +2309,21 @@ fn find_target(
         !matches!(c.team_type, 0 | 1 | 2 | 3 | 26 | 47)
     };
 
-    if let Some(player) = world.main_player.as_ref() {
+    if let Some(player) = world.main_player.as_ref()
+        && player.chr_ins.is_locked_on
+    {
         let locked = player.locked_on_enemy;
         if let Some(target) = world.chr_ins_by_handle(&locked)
             && is_valid_foe(target)
         {
             let p = &target.modules.physics.position;
             if [p.0, p.1, p.2].iter().all(|v| v.is_finite()) {
-                return Some([p.0, p.1, p.2]);
+                return Some((target.field_ins_handle, [p.0, p.1, p.2]));
             }
         }
     }
 
-    let mut best: Option<(f32, [f32; 3])> = None;
+    let mut best: Option<(f32, FieldInsHandle, [f32; 3])> = None;
     for chr in world
         .chr_sets
         .iter()
@@ -1001,36 +2338,621 @@ fn find_target(
             continue;
         }
         let dist = (p.0 - vessel_pos[0]).hypot(p.2 - vessel_pos[2]);
-        if dist <= AUTO_TARGET_RANGE && best.is_none_or(|(bd, _)| dist < bd) {
-            best = Some((dist, [p.0, p.1, p.2]));
+        if dist <= max_range && best.is_none_or(|(bd, _, _)| dist < bd) {
+            best = Some((dist, chr.field_ins_handle, [p.0, p.1, p.2]));
         }
     }
-    best.map(|(_, pos)| pos)
+    best.map(|(_, h, pos)| (h, pos))
 }
 
 impl Controller {
-    pub fn clear(&mut self, world: &mut WorldChrMan, grace: bool) {
-        self.pending = None;
+    /// 扫描附近敌人可弹反攻击帧并刷新招架追踪表；返回最近一名当前正处于可弹反帧的敌方句柄。
+    fn scan_parryable_foes(
+        world: &WorldChrMan,
+        vessel_handle: FieldInsHandle,
+        vessel_pos: [f32; 3],
+        now: Instant,
+    ) -> Option<FieldInsHandle> {
+        let player_handle = world
+            .main_player
+            .as_ref()
+            .map(|p| p.chr_ins.field_ins_handle);
+        let mut best: Option<(f32, FieldInsHandle)> = None;
+        let mut live_parryable: Vec<FieldInsHandle> = Vec::new();
+        for chr in world
+            .chr_sets
+            .iter()
+            .flatten()
+            .flat_map(|set| set.characters())
+        {
+            if chr.field_ins_handle == vessel_handle
+                || Some(chr.field_ins_handle) == player_handle
+                || chr.event_entity_id == POSSESS_ENTITY_TAG as u32
+                || chr.modules.data.hp <= 0
+                || chr.chr_flags1c5.death_flag()
+                || chr.debug_flags.character_disabled()
+                || matches!(chr.team_type, 0 | 1 | 2 | 3 | 26 | 47)
+            {
+                continue;
+            }
+            if !chr.modules.action_flag.action_modifiers_flags.parryable() {
+                continue;
+            }
+            let p = &chr.modules.physics.position;
+            if ![p.0, p.1, p.2].iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let dist = (p.0 - vessel_pos[0]).hypot(p.2 - vessel_pos[2]);
+            if dist <= ASSIST_PARRY_RANGE + 1.5 {
+                live_parryable.push(chr.field_ins_handle);
+                if dist <= ASSIST_PARRY_RANGE && best.is_none_or(|(bd, _)| dist < bd) {
+                    best = Some((dist, chr.field_ins_handle));
+                }
+            }
+        }
+        if let Ok(mut bal) = COMBAT_BALANCE.lock() {
+            bal.recent_parryable
+                .retain(|_, t| now.duration_since(*t) <= ASSIST_PARRY_RECENT_PARRYABLE);
+            for h in live_parryable {
+                bal.recent_parryable.insert(h, now);
+            }
+        }
+        best.map(|(_, h)| h)
+    }
+
+    /// 触发绝区零式「招架支援 · 弹刀」结算：免伤无敌、金光特效、直接破防失衡、资源回复、6s +45% 增伤；
+    /// 若换上场的是史诗精英，所有冷却中的首领形态立减 6 秒冷却。
+    fn execute_assist_parry(
+        &mut self,
+        world: &mut WorldChrMan,
+        attacker_h: FieldInsHandle,
+        now: Instant,
+    ) {
+        let Some(act_state) = self.active.as_mut() else {
+            return;
+        };
+        let form = act_state.form;
+        let form_idx = act_state.form_idx;
+        let is_elite = !is_boss_form_idx(form_idx);
+
+        // 1. 攻击者直接破防失衡 + 原生金光弹刀特效
+        if let Some(foe) = world.chr_ins_by_handle_mut(&attacker_h) {
+            let _ = super::embers::prime_stance_break(foe);
+            foe.modules.super_armor.sa_durability = 0.0;
+            foe.modules
+                .action_flag
+                .action_modifiers_flags
+                .set_poise_forced_break(true);
+            foe.apply_speffect(ASSIST_PARRY_FLASH, false);
+        }
+
+        // 2. 新换上场的怪物获得金光特效 + 0.75s 无敌帧 + 2.5s 霸体
+        act_state.iframes_until = Some(
+            act_state
+                .iframes_until
+                .map_or(now + ASSIST_PARRY_IFRAMES, |u| u.max(now + ASSIST_PARRY_IFRAMES)),
+        );
+        if let Some(vessel) = world
+            .chr_ins_by_handle_mut(&act_state.handle)
+            .filter(|c| std::ptr::from_ref(&**c) as usize == act_state.address)
+        {
+            vessel.apply_speffect(ASSIST_PARRY_FLASH, false);
+        }
+
+        // 3. 玩家立刻回复 35% 最大精力与 25% 最大蓝量，并播放金光音效
+        if let Some(player) = world.main_player.as_mut() {
+            player.chr_ins.apply_speffect(ASSIST_PARRY_FLASH, false);
+            let d = &mut player.chr_ins.modules.data;
+            let st_gain = ((d.max_stamina.max(1) as f32) * 0.35).round().max(15.0) as i32;
+            let fp_gain = ((d.max_fp.max(1) as f32) * 0.25).round().max(12.0) as i32;
+            d.stamina = (d.stamina + st_gain).min(d.max_stamina);
+            d.fp = (d.fp + fp_gain).min(d.max_fp);
+        }
+
+        // 4. 写入 6s +45% 招架反击爆发 & 精英减首领 CD 6 秒
+        if let Ok(mut bal) = COMBAT_BALANCE.lock() {
+            bal.last_assist_parry_at = Some(now);
+            bal.assist_parry_until = None;
+            bal.tag_burst_atk = ASSIST_PARRY_ATK;
+            bal.tag_burst_until = Some(now + ASSIST_PARRY_BUFF_DURATION);
+            bal.tag_burst_armor_until = Some(now + ASSIST_PARRY_ARMOR_DURATION);
+            if is_elite {
+                bal.reduce_all_cooldowns(ASSIST_PARRY_ELITE_CD_REDUCE, now);
+            }
+        }
+        if let Some(player) = world.main_player.as_ref() {
+            let sampled = sample_player_power(player, act_state.handle, form.id, self.current_act);
+            if let Ok(mut lp) = LIVE_POWER.lock() {
+                *lp = sampled;
+            }
+            act_state.last_power_sync = now;
+        }
+        let cd_note = if is_elite { " / 首领CD -6s" } else { "" };
+        set_toast(format!(
+            "✦ 招架支援 · 弹刀成功！「{}」破防反击（伤害+45% / 回精35% / 回蓝25%{cd_note}）",
+            form.name
+        ));
+        crate::log(format!(
+            "POSSESS assist_parry triggered form={} elite={is_elite} attacker={attacker_h}",
+            form.id
+        ));
+    }
+
+    /// 每次形态成功切入（1 帧唤醒或首次生成）时调用：武装 0.45s 招架支援窗口并触发幻化连携 / 瞬时弹刀。
+    fn on_form_entered(&mut self, world: &mut WorldChrMan, in_combat: bool, now: Instant) {
+        let Some((form_idx, form_name, vessel_handle, vessel_addr, vessel_pos)) = self
+            .active
+            .as_ref()
+            .map(|a| (a.form_idx, a.form.name, a.handle, a.address, a.last_pos))
+        else {
+            return;
+        };
+        let player_addr = world
+            .main_player
+            .as_ref()
+            .map_or(0, |p| std::ptr::from_ref(&p.chr_ins) as usize);
+        let tag_pair = self.pending_tag_switch.take();
+
+        // 切入/切换变身时的双层视觉特效：3D 闪光爆发 + 流派边缘流光冲击 + 实体凝聚渐显
+        if let Some(vessel) = world
+            .chr_ins_by_handle_mut(&vessel_handle)
+            .filter(|c| std::ptr::from_ref(&**c) as usize == vessel_addr)
+        {
+            vessel.base_transparency = 0.20;
+            vessel.base_transparency_modifier = 0.20;
+            vessel.apply_speffect(TRANSFORM_VFX_FLASH, false);
+        }
+        if let Some(player) = world.main_player.as_mut() {
+            player.chr_ins.apply_speffect(TRANSFORM_VFX_FLASH, false);
+        }
+        trigger_switch_flash(form_vfx_color(form_idx), false);
+
+        if !in_combat {
+            let syn = active_synergy().summary_text();
+            if syn.is_empty() {
+                set_toast(format!(
+                    "⚔ 已附身「{form_name}」（[ / ] 或 LB+方向键切形态 · F+1~4 / LT+键技能 · N / L3+R3 解除）"
+                ));
+            } else {
+                set_toast(format!(
+                    "⚔ 已附身「{form_name}」· 羁绊【{syn}】"
+                ));
+            }
+            return;
+        }
+
+        if let Some((prev_idx, next_idx)) = tag_pair
+            && prev_idx != next_idx
+            && next_idx == form_idx
+        {
+            if let Ok(mut bal) = COMBAT_BALANCE.lock() {
+                bal.arm_assist_parry(vessel_addr, player_addr, now);
+            }
+            // Path 1：切怪瞬间敌方正处于原生可弹反攻击帧 → 立即弹刀！
+            let parry_target = Self::scan_parryable_foes(world, vessel_handle, vessel_pos, now);
+            let can_instant_parry = parry_target.is_some()
+                && COMBAT_BALANCE
+                    .lock()
+                    .ok()
+                    .is_some_and(|bal| {
+                        bal.last_assist_parry_at
+                            .is_none_or(|at| now.duration_since(at) >= ASSIST_PARRY_ICD)
+                    });
+            if can_instant_parry && let Some(foe_h) = parry_target {
+                self.execute_assist_parry(world, foe_h, now);
+                return;
+            }
+
+            // 常规幻化连携（回复 22% 精力 + 15% 蓝量 + 5s 伤害 +25%/30% + 1.5s 霸体）
+            let burst_mult = COMBAT_BALANCE
+                .lock()
+                .ok()
+                .and_then(|mut bal| bal.trigger_tag_burst(prev_idx, next_idx, now));
+            if let Some(mult) = burst_mult {
+                if let Some(player) = world.main_player.as_mut() {
+                    let d = &mut player.chr_ins.modules.data;
+                    let st_gain = ((d.max_stamina.max(1) as f32) * 0.22).round().max(10.0) as i32;
+                    let fp_gain = ((d.max_fp.max(1) as f32) * 0.15).round().max(8.0) as i32;
+                    d.stamina = (d.stamina + st_gain).min(d.max_stamina);
+                    d.fp = (d.fp + fp_gain).min(d.max_fp);
+                }
+                if let Some(act_state) = self.active.as_mut()
+                    && let Some(player) = world.main_player.as_ref()
+                {
+                    let sampled = sample_player_power(
+                        player,
+                        act_state.handle,
+                        act_state.form.id,
+                        self.current_act,
+                    );
+                    if let Ok(mut lp) = LIVE_POWER.lock() {
+                        *lp = sampled;
+                    }
+                    act_state.last_power_sync = now;
+                }
+                let pct = ((mult - 1.0) * 100.0).round() as i32;
+                let syn = active_synergy().summary_text();
+                let syn_suffix = if syn.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · 羁绊【{syn}】")
+                };
+                set_toast(format!(
+                    "✦ 幻化连携 →「{form_name}」（伤害+{pct}% / 回精22% / 回蓝15%{syn_suffix}）"
+                ));
+                return;
+            }
+        } else if let Ok(mut bal) = COMBAT_BALANCE.lock() {
+            bal.vessel_addr = vessel_addr;
+            bal.player_addr = player_addr;
+        }
+
+        let syn = active_synergy().summary_text();
+        let role_tip = if is_boss_form_idx(form_idx) {
+            "25s爆发"
+        } else {
+            "常驻回蓝"
+        };
+        if syn.is_empty() {
+            set_toast(format!("⚔ 已附身「{form_name}」（{role_tip} · [ / ] 切怪连携）"));
+        } else {
+            set_toast(format!(
+                "⚔ 已附身「{form_name}」（{role_tip} · 羁绊【{syn}】）"
+            ));
+        }
+    }
+
+    fn cancel_pending(&mut self, world: &mut WorldChrMan) {
+        if let Some(pending) = self.pending.take() {
+            PENDING_FLAG.store(false, Ordering::Release);
+            if world.debug_chr_creator.spawn
+                && world.debug_chr_creator.init_data.npc_param_id == pending.form.npc
+                && world.debug_chr_creator.init_data.event_entity_id == POSSESS_ENTITY_TAG
+            {
+                world.debug_chr_creator.spawn = false;
+            }
+            if let Some(created) = world.debug_chr_creator.last_created_chr {
+                let (h, addr, tagged) = {
+                    let c = unsafe { created.as_ref() };
+                    (
+                        c.field_ins_handle,
+                        std::ptr::from_ref(c) as usize,
+                        c.event_entity_id == POSSESS_ENTITY_TAG as u32,
+                    )
+                };
+                if tagged && !self.is_tracked_vessel(h, addr) {
+                    dismiss_vessel(world, &h, addr);
+                    world.debug_chr_creator.last_created_chr = None;
+                }
+            }
+        } else {
+            PENDING_FLAG.store(false, Ordering::Release);
+        }
+    }
+
+    fn is_tracked_vessel(&self, handle: FieldInsHandle, address: usize) -> bool {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.handle == handle && a.address == address)
+        {
+            return true;
+        }
+        self.parked
+            .iter()
+            .any(|p| p.handle == handle && p.address == address)
+    }
+
+    /// 每帧清扫任何带 `POSSESS_ENTITY_TAG` 但不在 `active` 或 `parked` 中的孤儿附身怪（彻底杜绝连按切形态/N 刷出野生怪）。
+    fn sweep_orphan_vessels(&self, world: &mut WorldChrMan) {
+        let mut orphans: Vec<(FieldInsHandle, usize)> = Vec::new();
+        for chr in world
+            .chr_sets
+            .iter()
+            .flatten()
+            .flat_map(|set| set.characters())
+        {
+            if chr.event_entity_id != POSSESS_ENTITY_TAG as u32 {
+                continue;
+            }
+            if chr.modules.data.hp <= 0
+                && chr.chr_flags1c5.death_flag()
+                && chr.debug_flags.character_disabled()
+            {
+                continue;
+            }
+            let h = chr.field_ins_handle;
+            let addr = std::ptr::from_ref(chr) as usize;
+            if self.is_tracked_vessel(h, addr) {
+                continue;
+            }
+            // 若正好是当前 pending 等待绑定的那个且刚生成，留给下方 pending 绑定分支处理
+            if let Some(p) = &self.pending
+                && chr.npc_id == p.form.model
+                && chr.npc_param_id == p.form.npc
+                && world
+                    .debug_chr_creator
+                    .last_created_chr
+                    .is_some_and(|ptr| ptr.as_ptr() as usize == addr)
+            {
+                continue;
+            }
+            orphans.push((h, addr));
+        }
+        for (h, addr) in orphans {
+            crate::log(format!("POSSESS_SWEEP dismissed orphan vessel handle={h}"));
+            dismiss_vessel(world, &h, addr);
+        }
+    }
+
+    fn dismiss_all_parked(&mut self, world: &mut WorldChrMan) {
+        for p in self.parked.drain(..) {
+            dismiss_vessel(world, &p.handle, p.address);
+        }
+    }
+
+    fn park_active_entry(&mut self, world: &mut WorldChrMan, act: &ActivePossession) {
+        self.parked.retain(|p| {
+            let dup = p.form_idx == act.form_idx && p.block == act.block;
+            if dup {
+                dismiss_vessel(world, &p.handle, p.address);
+            }
+            !dup
+        });
+        if park_vessel(world, &act.handle, act.address) {
+            self.parked.push(ParkedVessel {
+                form_idx: act.form_idx,
+                block: act.block,
+                handle: act.handle,
+                address: act.address,
+            });
+        } else {
+            dismiss_vessel(world, &act.handle, act.address);
+        }
+    }
+
+    fn take_parked(
+        &mut self,
+        world: &WorldChrMan,
+        form_idx: usize,
+        block: i32,
+    ) -> Option<ParkedVessel> {
+        let pos = self
+            .parked
+            .iter()
+            .position(|p| p.form_idx == form_idx && p.block == block)?;
+        let candidate = self.parked.remove(pos);
+        let valid = world
+            .chr_ins_by_handle(&candidate.handle)
+            .filter(|c| std::ptr::from_ref(*c) as usize == candidate.address)
+            .is_some_and(|c| {
+                let load_ok = matches!(
+                    unsafe { c.chr_set_entry.as_ref() }.chr_load_status,
+                    ChrLoadStatus::Active | ChrLoadStatus::ReadyForActivation
+                );
+                load_ok && c.modules.data.hp > 0 && !c.chr_flags1c5.death_flag()
+            });
+        valid.then_some(candidate)
+    }
+
+    fn try_activate_parked(
+        &mut self,
+        world: &mut WorldChrMan,
+        in_combat: bool,
+        form_idx: usize,
+        reused: Option<(SavedPlayer, [f32; 3], f32, i32)>,
+    ) -> bool {
+        if reused.is_none() && in_combat && let Some(lock_rem) = global_lockout_left() {
+            set_toast(format!(
+                "⚠ 首领超时惩罚中，还剩 {:.0} 秒不可变身",
+                lock_rem.ceil()
+            ));
+            return false;
+        }
+        let form_idx = form_idx.min(FORMS.len().saturating_sub(1));
+        let form = &FORMS[form_idx];
+        let (saved_player, pos, yaw, block, p_hp, p_max_hp) = match reused {
+            Some((saved, pos, yaw, block)) => {
+                let Some((hp, max_hp)) = world.main_player.as_ref().map(|p| {
+                    let hp = p.chr_ins.modules.data.hp.max(1);
+                    let max_hp = p.chr_ins.modules.data.max_hp.max(hp);
+                    (hp, max_hp)
+                }) else {
+                    return false;
+                };
+                (saved, pos, yaw, block, hp, max_hp)
+            }
+            None => {
+                let Some((saved, pos, yaw, block, hp, max_hp)) = world.main_player.as_ref().map(|p| {
+                    let c = &p.chr_ins;
+                    let ph = &c.modules.physics;
+                    let yaw = ph.orientation.to_euler_angles().1;
+                    let saved = SavedPlayer {
+                        owner: std::ptr::from_ref(c) as usize,
+                        base_transparency: c.base_transparency,
+                        base_transparency_modifier: c.base_transparency_modifier,
+                        is_invincible: c.chr_flags1c5.is_invincible(),
+                        disabled_hit: c.debug_flags.disabled_hit(),
+                        disabled_movement: c.debug_flags.disabled_movement(),
+                        disabled_secondary_actions: c.debug_flags.disabled_secondary_actions(),
+                        disable_player_collision: c.chr_ctrl.flags.disable_player_collision(),
+                        disable_capsule_collision: c
+                            .chr_ctrl
+                            .flags
+                            .disable_character_capsule_collision(),
+                        no_gravity: c.chr_flags1c4.no_gravity(),
+                    };
+                    let hp = c.modules.data.hp.max(1);
+                    let max_hp = c.modules.data.max_hp.max(hp);
+                    (
+                        saved,
+                        [ph.position.0, ph.position.1 + 0.08, ph.position.2],
+                        if yaw.is_finite() { yaw } else { 0.0 },
+                        i32::from(p.current_block_id),
+                        hp,
+                        max_hp,
+                    )
+                }) else {
+                    return false;
+                };
+                (saved, pos, yaw, block, hp, max_hp)
+            }
+        };
+
+        let Some(parked) = self.take_parked(world, form_idx, block) else {
+            return false;
+        };
+        let Some(power) = world
+            .main_player
+            .as_ref()
+            .map(|p| sample_player_power(p, parked.handle, form.id, self.current_act))
+        else {
+            return false;
+        };
+
+        let debug_linked = if let Some(vessel) = world
+            .chr_ins_by_handle_mut(&parked.handle)
+            .filter(|c| std::ptr::from_ref(&**c) as usize == parked.address)
+        {
+            let ph = &mut vessel.modules.physics;
+            ph.position.0 = pos[0];
+            ph.position.1 = pos[1];
+            ph.position.2 = pos[2];
+            ph.last_update_position = ph.position;
+            ph.orientation = yaw_to_quat(yaw);
+            ph.interpolated_orientation = ph.orientation;
+            ph.motion_multiplier = 1.0;
+            ph.chr_proxy_pos_update_requested = true;
+            vessel.chr_flags1c4.set_no_gravity(false);
+            vessel.debug_flags.set_character_disabled(false);
+            vessel.debug_flags.set_disabled_movement(false);
+            vessel.chr_ctrl.disable_move = false;
+            vessel.debug_flags.set_disabled_secondary_actions(true);
+            vessel.chr_flags1c5.set_is_invincible(false);
+            vessel.debug_flags.set_disabled_hit(false);
+            vessel.base_transparency = 1.0;
+            vessel.chr_ctrl.flags.set_disable_player_collision(false);
+            vessel
+                .chr_ctrl
+                .flags
+                .set_disable_character_capsule_collision(false);
+            vessel.team_type = 47;
+            vessel.modules.data.base_hp = p_max_hp;
+            vessel.modules.data.max_uncapped_hp = p_max_hp;
+            vessel.modules.data.max_hp = p_max_hp;
+            vessel.modules.data.hp = p_hp;
+            vessel.omission_mode_override = OmissionMode::Normal;
+            vessel.modules.behavior.animation_speed = 1.0;
+            vessel.modules.event.idle_anim_id = form.anim_idle;
+            vessel.modules.event.request_animation_id = form.anim_idle;
+            link_debug_manipulator(vessel)
+        } else {
+            return false;
+        };
+
+        let now = Instant::now();
+        if let Ok(mut lp) = LIVE_POWER.lock() {
+            *lp = power;
+        }
+        self.active = Some(ActivePossession {
+            form_idx,
+            form,
+            handle: parked.handle,
+            address: parked.address,
+            debug_linked,
+            block,
+            in_combat_started: in_combat,
+            saved_player,
+            yaw,
+            last_pos: pos,
+            phase: CombatPhase::Neutral,
+            last_tick: now,
+            entered_at: now,
+            last_power_sync: now,
+            last_vessel_hp: p_hp,
+            last_player_hp: p_hp,
+            stamina_pause: None,
+            iframes_until: None,
+            dodge_cooldown_until: None,
+            dodge_flip: false,
+            move_elapsed: 0.0,
+            sprint_stamina_accum: 0.0,
+            last_loco_log: None,
+        });
+        ACTIVE_FLAG.store(true, Ordering::Release);
+        apply_camera_profile(&form.camera);
+        if let Ok(mut inp) = SHARED_INPUT.lock() {
+            inp.clear();
+        }
+        self.on_form_entered(world, in_combat, now);
+        crate::log(format!(
+            "POSSESS instant-swap (cached) {} handle={} hp={p_hp}/{p_max_hp}",
+            form.name, parked.handle
+        ));
+        true
+    }
+
+    fn clear_internal(
+        &mut self,
+        world: &mut WorldChrMan,
+        grace: bool,
+        lethal: bool,
+        keep_parked: bool,
+    ) {
+        self.cancel_pending(world);
         if let Some(act) = self.active.take() {
             let name = act.form.name;
-            dismiss_vessel(world, &act.handle, act.address);
-            if let Some(g) = restore_player(world, act.saved_player, Some(act.last_pos), grace) {
+            unlink_debug_manipulator(world, Some((act.handle, act.address)));
+            if keep_parked && !lethal {
+                self.park_active_entry(world, &act);
+            } else {
+                dismiss_vessel(world, &act.handle, act.address);
+            }
+            if let Some(g) =
+                restore_player(world, act.saved_player, Some(act.last_pos), grace, lethal)
+            {
                 self.grace_invincible_until = Some(g);
             }
-            crate::log(format!("POSSESS exited {name}"));
+            if grace && !lethal && let Some(player) = world.main_player.as_mut() {
+                player.chr_ins.apply_speffect(TRANSFORM_VFX_FLASH, false);
+            }
+            crate::log(format!(
+                "POSSESS exited {name} lethal={lethal} parked={}",
+                keep_parked && !lethal
+            ));
+        } else {
+            unlink_debug_manipulator(world, None);
+        }
+        if !keep_parked {
+            self.queued_switch = None;
+            self.dismiss_all_parked(world);
         }
         ACTIVE_FLAG.store(false, Ordering::Release);
-        if let Ok(mut hkb) = HKB_LOCO.lock() {
-            *hkb = None;
+        PENDING_FLAG.store(false, Ordering::Release);
+        clear_vessel_drive();
+        clear_vessel_bullet_aim();
+        restore_camera_profile();
+        if let Ok(mut p) = LIVE_POWER.lock() {
+            *p = PlayerPower::default();
         }
         if let Ok(mut inp) = SHARED_INPUT.lock() {
             inp.clear();
         }
-        self.publish_hud(None);
     }
 
-    fn start_spawn(&mut self, world: &mut WorldChrMan, act: u8, in_combat: bool, form_idx: usize) {
+    pub fn clear(&mut self, world: &mut WorldChrMan, grace: bool) {
+        self.clear_internal(world, grace, false, false);
+    }
+
+    fn start_spawn(&mut self, world: &mut WorldChrMan, in_combat: bool, form_idx: usize) {
         if self.pending.is_some() {
+            return;
+        }
+        if in_combat && let Some(lock_rem) = global_lockout_left() {
+            set_toast(format!(
+                "⚠ 首领超时惩罚中，还剩 {:.0} 秒不可变身",
+                lock_rem.ceil()
+            ));
             return;
         }
         let form_idx = form_idx.min(FORMS.len().saturating_sub(1));
@@ -1039,8 +2961,13 @@ impl Controller {
             set_toast(format!("「{}」需要黄金树幽影 DLC 资产，已跳过", form.name));
             return;
         }
+        // 同房已缓存该 Boss：1 帧原地唤出，零加载卡顿
+        if self.try_activate_parked(world, in_combat, form_idx, None) {
+            return;
+        }
         if world.debug_chr_creator.spawn {
-            set_toast("生成队列忙，请稍候再按 N");
+            self.queued_switch = Some((form_idx, in_combat));
+            set_toast(format!("正在准备切换「{}」……", form.name));
             return;
         }
         let Some((pos, yaw, block)) = world.main_player.as_ref().map(|p| {
@@ -1072,7 +2999,7 @@ impl Controller {
                 npc_param_id: form.npc,
                 npc_think_param_id: form.think,
                 chara_init_param_id: 0,
-                event_entity_id: 0,
+                event_entity_id: POSSESS_ENTITY_TAG,
                 talk_id: -1,
                 pos_x: pos[0],
                 pos_y: pos[1],
@@ -1080,17 +3007,17 @@ impl Controller {
             },
         );
         self.pending = Some(PendingSpawn {
-            form,
             form_idx,
+            form,
             requested_at: Instant::now(),
-            act,
             block,
             in_combat,
             yaw,
         });
+        PENDING_FLAG.store(true, Ordering::Release);
         set_toast(format!("⚔ 正在附身「{}」……", form.name));
         crate::log(format!(
-            "POSSESS spawning {} (c{}, npc={}) act={act} block={block:#x}",
+            "POSSESS spawning {} (c{}, npc={}) block={block:#x}",
             form.name, form.model, form.npc
         ));
     }
@@ -1103,7 +3030,16 @@ impl Controller {
         travelling: bool,
         player_dead: bool,
     ) {
+        self.current_act = act.max(1);
+        IN_COMBAT_FLAG.store(in_combat, Ordering::Release);
         let now = Instant::now();
+        if !in_combat || travelling || player_dead {
+            if let Ok(mut bal) = COMBAT_BALANCE.lock() {
+                bal.reset_combat();
+            }
+            VESSEL_HIT_EVENTS.store(0, Ordering::Relaxed);
+            self.pending_tag_switch = None;
+        }
 
         // 0. 解除附身后的短暂保底无敌结束还原
         if let Some((owner, until)) = self.grace_invincible_until
@@ -1118,28 +3054,82 @@ impl Controller {
             self.grace_invincible_until = None;
         }
 
-        // 1. 真正切图加载 / 死亡时自动安全退出
+        // 0.5 每帧清扫任何孤儿附身怪（防止频繁连按 [ / ] / N 导致异步刷出野生怪）
+        self.sweep_orphan_vessels(world);
+        for p in &self.parked {
+            if let Some(chr) = world
+                .chr_ins_by_handle_mut(&p.handle)
+                .filter(|c| std::ptr::from_ref(&**c) as usize == p.address)
+            {
+                chr.team_type = 47;
+                chr.debug_flags.set_character_disabled(true);
+                chr.debug_flags.set_disabled_movement(true);
+                chr.chr_flags1c5.set_is_invincible(true);
+                chr.base_transparency = 0.0;
+                chr.modules.action_request.npc_action_id = -1;
+            }
+        }
+
+        // 1. 切图加载 / 死亡时自动退出并彻底清理同房缓存
         if travelling || player_dead {
             self.prev_n_down = false;
             self.prev_prev_form_down = false;
             self.prev_next_form_down = false;
-            if self.active.is_some() || self.pending.is_some() {
-                self.clear(world, false);
+            if self.active.is_some() || self.pending.is_some() || !self.parked.is_empty() {
+                self.clear_internal(world, false, false, false);
             }
             TOGGLE_REQUESTED.store(false, Ordering::Relaxed);
             SWITCH_FORM_REQUESTED.store(usize::MAX, Ordering::Relaxed);
             return;
         }
+        // 离开缓存所在区块时自动清理旧房缓存
+        if !self.parked.is_empty()
+            && let Some(cur_block) = world
+                .main_player
+                .as_ref()
+                .map(|p| i32::from(p.current_block_id))
+        {
+            let mut stale = Vec::new();
+            self.parked.retain(|p| {
+                if p.block != cur_block {
+                    stale.push((p.handle, p.address));
+                    false
+                } else {
+                    true
+                }
+            });
+            for (h, a) in stale {
+                dismiss_vessel(world, &h, a);
+            }
+        }
 
-        // 2. 监听 Win32 热键：N 附身/解除，[ / ] 切换附身形态
+        // 2. 监听热键（键鼠 + 手柄同步支持）：
+        // 键盘：N 附身/解除，[ / ] 切换附身形态
+        // 手柄：L3+R3 或 LB+L3 附身/解除，LB/LT + 十字键左/右 切换形态（战斗中同样触发弹刀招架）
         {
             use windows::Win32::UI::Input::KeyboardAndMouse::{
                 GetAsyncKeyState, VK_N, VK_OEM_4, VK_OEM_6,
             };
             let ok = !menu_blocking_combat_input();
-            let n_down = ok && unsafe { GetAsyncKeyState(i32::from(VK_N.0)) } < 0;
-            let prev_down = ok && unsafe { GetAsyncKeyState(i32::from(VK_OEM_4.0)) } < 0;
-            let next_down = ok && unsafe { GetAsyncKeyState(i32::from(VK_OEM_6.0)) } < 0;
+            let pad = if ok { read_xinput() } else { None };
+            let pad_toggle = pad.is_some_and(|p| {
+                let both_sticks = (p.buttons & (XINPUT_LEFT_THUMB | XINPUT_RIGHT_THUMB))
+                    == (XINPUT_LEFT_THUMB | XINPUT_RIGHT_THUMB);
+                let lb_l3 = (p.buttons & (XINPUT_LEFT_SHOULDER | XINPUT_LEFT_THUMB))
+                    == (XINPUT_LEFT_SHOULDER | XINPUT_LEFT_THUMB);
+                both_sticks || lb_l3
+            });
+            let pad_mod = pad.is_some_and(|p| {
+                (p.buttons & XINPUT_LEFT_SHOULDER) != 0 || p.lt >= XINPUT_TRIGGER_THRESHOLD
+            });
+            let pad_prev = pad_mod && pad.is_some_and(|p| (p.buttons & XINPUT_DPAD_LEFT) != 0);
+            let pad_next = pad_mod && pad.is_some_and(|p| (p.buttons & XINPUT_DPAD_RIGHT) != 0);
+
+            let n_down = (ok && unsafe { GetAsyncKeyState(i32::from(VK_N.0)) } < 0) || pad_toggle;
+            let prev_down =
+                (ok && unsafe { GetAsyncKeyState(i32::from(VK_OEM_4.0)) } < 0) || pad_prev;
+            let next_down =
+                (ok && unsafe { GetAsyncKeyState(i32::from(VK_OEM_6.0)) } < 0) || pad_next;
             if n_down && !self.prev_n_down {
                 request_toggle();
             }
@@ -1154,40 +3144,126 @@ impl Controller {
             self.prev_next_form_down = next_down;
         }
 
-        // 处理运行中无缝切换形态请求
-        let switch_req = SWITCH_FORM_REQUESTED.swap(usize::MAX, Ordering::AcqRel);
-        if switch_req < FORMS.len() {
-            let need_respawn = self.active.is_some() || self.pending.is_some();
-            if need_respawn {
-                let keep_combat = self
-                    .active
-                    .as_ref()
-                    .map_or(in_combat, |a| a.in_combat_started);
-                self.clear(world, true);
-                self.start_spawn(world, act, keep_combat, switch_req);
-                self.publish_hud(None);
+        // 运行中无缝切形态（优先走同房缓存池 1 帧原地切换，避免重生成卡顿与玩家闪现）
+        let mut switch_req = SWITCH_FORM_REQUESTED.swap(usize::MAX, Ordering::AcqRel);
+        if switch_req >= FORMS.len()
+            && self.pending.is_none()
+            && !world.debug_chr_creator.spawn
+            && let Some((idx, keep_combat)) = self.queued_switch.take()
+        {
+            if self.active.is_some() {
+                switch_req = idx;
+            } else {
+                self.start_spawn(world, keep_combat, idx);
                 return;
+            }
+        }
+        if switch_req < FORMS.len()
+            && (self.active.is_some() || self.pending.is_some() || self.queued_switch.is_some())
+        {
+            if let Some(act) = self.active.take() {
+                if act.form_idx == switch_req {
+                    self.active = Some(act);
+                } else if in_combat && let Some(cd) = form_cooldown_left(switch_req) {
+                    set_toast(format!(
+                        "「{}」冷却中（剩余 {:.0}s）",
+                        FORMS[switch_req].name,
+                        cd.ceil()
+                    ));
+                    self.active = Some(act);
+                } else {
+                    let prev_idx = act.form_idx;
+                    let keep_combat = act.in_combat_started;
+                    let saved = act.saved_player;
+                    let pos = act.last_pos;
+                    let yaw = act.yaw;
+                    let block = act.block;
+                    if in_combat && is_boss_form_idx(prev_idx)
+                        && let Ok(mut bal) = COMBAT_BALANCE.lock()
+                        && bal.cooldown_left(prev_idx, now).is_none()
+                    {
+                        bal.start_boss_cooldown(prev_idx, false, now);
+                    }
+                    self.pending_tag_switch = Some((prev_idx, switch_req));
+                    unlink_debug_manipulator(world, Some((act.handle, act.address)));
+                    self.park_active_entry(world, &act);
+                    self.queued_switch = None;
+                    if self.try_activate_parked(
+                        world,
+                        keep_combat,
+                        switch_req,
+                        Some((saved, pos, yaw, block)),
+                    ) {
+                        return;
+                    }
+                    // 目标 Boss 首次召唤：先安全恢复本体并挂无敌保护，再生成新形态
+                    if let Some(g) = restore_player(world, saved, Some(pos), true, false) {
+                        self.grace_invincible_until = Some(g);
+                    }
+                    ACTIVE_FLAG.store(false, Ordering::Release);
+                    clear_vessel_drive();
+                    clear_vessel_bullet_aim();
+                    restore_camera_profile();
+                    self.start_spawn(world, keep_combat, switch_req);
+                    return;
+                }
+            } else {
+                let keep_combat = self
+                    .pending
+                    .as_ref()
+                    .map(|p| p.in_combat)
+                    .or_else(|| self.queued_switch.map(|(_, c)| c))
+                    .unwrap_or(in_combat);
+                self.queued_switch = Some((switch_req, keep_combat));
+                // 若目标形态已在同房缓存池中，立刻取消当前异步刷怪并 1 帧唤出缓存形态
+                if let Some(cur_block) = world
+                    .main_player
+                    .as_ref()
+                    .map(|p| i32::from(p.current_block_id))
+                    && self
+                        .parked
+                        .iter()
+                        .any(|p| p.form_idx == switch_req && p.block == cur_block)
+                {
+                    self.cancel_pending(world);
+                    self.queued_switch = None;
+                    if self.try_activate_parked(world, keep_combat, switch_req, None) {
+                        return;
+                    }
+                }
             }
         }
 
         if TOGGLE_REQUESTED.swap(false, Ordering::AcqRel) {
-            if self.active.is_some() || self.pending.is_some() {
+            if self
+                .last_toggle_at
+                .is_some_and(|at| now.duration_since(at) < TOGGLE_DEBOUNCE)
+            {
+                return;
+            }
+            self.last_toggle_at = Some(now);
+            if self.active.is_some() || self.pending.is_some() || self.queued_switch.is_some() {
                 let old_name = self
                     .active
                     .as_ref()
                     .map(|a| a.form.name)
                     .or_else(|| self.pending.as_ref().map(|p| p.form.name))
                     .unwrap_or("怪物");
-                self.clear(world, true);
+                self.queued_switch = None;
+                self.clear_internal(world, true, false, true);
                 set_toast(format!("已解除「{old_name}」附身"));
                 return;
             } else {
                 let idx = selected_form_index();
-                self.start_spawn(world, act, in_combat, idx);
+                self.start_spawn(world, in_combat, idx);
             }
         }
 
-        // 3. 绑定待生成的附身怪物
+        SPAWNING_BUSY.store(self.pending.is_some(), Ordering::Release);
+        if self.active.is_none() {
+            set_local_pose(None);
+        }
+        // 3. 绑定待生成的附身怪物（血量直接继承角色当前 HP / MaxHP，同时采样适应之力）
         if let Some(pending) = &self.pending {
             let mut bound = None;
             if let Some(created) = world.debug_chr_creator.last_created_chr {
@@ -1204,118 +3280,221 @@ impl Controller {
                 {
                     let p = &chr.modules.physics.position;
                     bound = Some((
-                        pending.form,
                         pending.form_idx,
+                        pending.form,
                         chr.field_ins_handle,
                         std::ptr::from_ref(chr) as usize,
                         [p.0, p.1, p.2],
-                        pending.act,
                         pending.block,
                         pending.in_combat,
                         pending.yaw,
                     ));
                 }
             }
-            if let Some((form, form_idx, handle, address, init_pos, act_n, block, started_combat, yaw)) =
+            if let Some((form_idx, form, handle, address, init_pos, block, started_combat, yaw)) =
                 bound
             {
-                let Some(saved_player) = world.main_player.as_ref().map(|p| {
-                    let c = &p.chr_ins;
-                    SavedPlayer {
-                        owner: std::ptr::from_ref(c) as usize,
-                        base_transparency: c.base_transparency,
-                        base_transparency_modifier: c.base_transparency_modifier,
-                        is_invincible: c.chr_flags1c5.is_invincible(),
-                        disabled_hit: c.debug_flags.disabled_hit(),
-                        disabled_movement: c.debug_flags.disabled_movement(),
-                        disabled_secondary_actions: c.debug_flags.disabled_secondary_actions(),
-                        disable_player_collision: c.chr_ctrl.flags.disable_player_collision(),
-                        disable_capsule_collision: c
-                            .chr_ctrl
-                            .flags
-                            .disable_character_capsule_collision(),
-                        no_gravity: c.chr_flags1c4.no_gravity(),
-                    }
-                }) else {
+                let Some((saved_player, p_hp, p_max_hp, power)) =
+                    world.main_player.as_ref().map(|p| {
+                        let c = &p.chr_ins;
+                        let saved = SavedPlayer {
+                            owner: std::ptr::from_ref(c) as usize,
+                            base_transparency: c.base_transparency,
+                            base_transparency_modifier: c.base_transparency_modifier,
+                            is_invincible: c.chr_flags1c5.is_invincible(),
+                            disabled_hit: c.debug_flags.disabled_hit(),
+                            disabled_movement: c.debug_flags.disabled_movement(),
+                            disabled_secondary_actions: c.debug_flags.disabled_secondary_actions(),
+                            disable_player_collision: c.chr_ctrl.flags.disable_player_collision(),
+                            disable_capsule_collision: c
+                                .chr_ctrl
+                                .flags
+                                .disable_character_capsule_collision(),
+                            no_gravity: c.chr_flags1c4.no_gravity(),
+                        };
+                        let hp = c.modules.data.hp.max(1);
+                        let max_hp = c.modules.data.max_hp.max(hp);
+                        (
+                            saved,
+                            hp,
+                            max_hp,
+                            sample_player_power(p, handle, form.id, self.current_act),
+                        )
+                    })
+                else {
                     self.pending = None;
+                    PENDING_FLAG.store(false, Ordering::Release);
+                    dismiss_vessel(world, &handle, address);
                     return;
                 };
 
-                if let Some(vessel) = world.chr_ins_by_handle_mut(&handle) {
-                    let hp = form.scaled_hp(act_n);
+                // 若在等待加载期间用户又切了别的形态：立刻把刚刷出的怪静音休眠进缓存池，直接切去最新目标
+                if let Some((want_idx, want_combat)) = self.queued_switch.take()
+                    && want_idx != form_idx
+                {
+                    world.debug_chr_creator.last_created_chr = None;
+                    self.pending = None;
+                    PENDING_FLAG.store(false, Ordering::Release);
+                    if let Some(vessel) = world.chr_ins_by_handle_mut(&handle) {
+                        vessel.team_type = 47;
+                        vessel.chr_flags1c6.set_had_dropped_item(true);
+                        vessel.chr_flags1c6.set_has_dropped_runes(true);
+                    }
+                    if park_vessel(world, &handle, address) {
+                        self.parked.push(ParkedVessel {
+                            form_idx,
+                            block,
+                            handle,
+                            address,
+                        });
+                    } else {
+                        dismiss_vessel(world, &handle, address);
+                    }
+                    self.start_spawn(world, want_combat, want_idx);
+                    return;
+                }
+
+                let debug_linked = if let Some(vessel) = world.chr_ins_by_handle_mut(&handle) {
                     vessel.team_type = 47;
                     vessel.chr_flags1c6.set_had_dropped_item(true);
                     vessel.chr_flags1c6.set_has_dropped_runes(true);
-                    vessel.modules.data.base_hp = hp;
-                    vessel.modules.data.max_uncapped_hp = hp;
-                    vessel.modules.data.max_hp = hp;
-                    vessel.modules.data.hp = hp;
-                    vessel.debug_flags.set_disabled_movement(true);
+                    vessel.modules.data.base_hp = p_max_hp;
+                    vessel.modules.data.max_uncapped_hp = p_max_hp;
+                    vessel.modules.data.max_hp = p_max_hp;
+                    vessel.modules.data.hp = p_hp;
+                    vessel.debug_flags.set_disabled_movement(false);
+                    vessel.chr_ctrl.disable_move = false;
                     vessel.debug_flags.set_disabled_secondary_actions(true);
                     vessel.omission_mode_override = OmissionMode::Normal;
+                    vessel.modules.physics.motion_multiplier = 1.0;
                     vessel.modules.event.idle_anim_id = form.anim_idle;
                     vessel.modules.event.request_animation_id = form.anim_idle;
-                    let hkb_binding = discover_hkb_locomotion(vessel);
-                    if hkb_binding.is_none() {
-                        crate::log("POSSESS_HKB discovery deferred (will retry on first move)");
-                    }
-                    if let Ok(mut hkb) = HKB_LOCO.lock() {
-                        *hkb = hkb_binding;
-                    }
-                }
+                    link_debug_manipulator(vessel)
+                } else {
+                    false
+                };
                 world.debug_chr_creator.last_created_chr = None;
                 self.pending = None;
+                PENDING_FLAG.store(false, Ordering::Release);
+                if let Ok(mut lp) = LIVE_POWER.lock() {
+                    *lp = power;
+                }
                 self.active = Some(ActivePossession {
-                    form,
                     form_idx,
+                    form,
                     handle,
                     address,
+                    debug_linked,
                     block,
                     in_combat_started: started_combat,
                     saved_player,
                     yaw,
                     last_pos: init_pos,
-                    phase: CombatPhase::Neutral(Locomotion::Idle),
+                    phase: CombatPhase::Neutral,
                     last_tick: now,
-                    last_loco_request: now,
-                    last_loco_log: now,
-                    loco_log_count: 0,
+                    entered_at: now,
+                    last_power_sync: now,
+                    last_vessel_hp: p_hp,
+                    last_player_hp: p_hp,
+                    stamina_pause: None,
                     iframes_until: None,
-                    dash_cooldown_until: None,
+                    dodge_cooldown_until: None,
+                    dodge_flip: false,
+                    move_elapsed: 0.0,
+                    sprint_stamina_accum: 0.0,
+                    last_loco_log: None,
                 });
                 ACTIVE_FLAG.store(true, Ordering::Release);
+                apply_camera_profile(&form.camera);
                 if let Ok(mut inp) = SHARED_INPUT.lock() {
                     inp.clear();
                 }
-                set_toast(format!(
-                    "⚔ 已附身「{}」！([ / ] 切形态 · N 解除)",
-                    form.name
+                self.on_form_entered(world, started_combat || in_combat, now);
+                crate::log(format!(
+                    "POSSESS bound {} handle={handle} hp={p_hp}/{p_max_hp} atk_x={:.2} cut_x={:.2}",
+                    form.name, power.atk_mult[0], power.cut_mult[0]
                 ));
-                crate::log(format!("POSSESS bound {} handle={handle}", form.name));
             } else if now.duration_since(pending.requested_at) >= SPAWN_TIMEOUT {
                 let fail_name = pending.form.name;
                 if world.debug_chr_creator.init_data.npc_param_id == pending.form.npc {
                     world.debug_chr_creator.spawn = false;
                 }
                 self.pending = None;
+                PENDING_FLAG.store(false, Ordering::Release);
                 set_toast(format!("「{fail_name}」附身加载超时，请重试"));
                 crate::log(format!("POSSESS spawn timed out: {fail_name}"));
             }
-            self.publish_hud(None);
             return;
+        }
+
+        // 4.0 战斗中：刷新附近可弹反敌人帧、结算延迟触发的招架弹刀、以及首领形态 25s 倒计时
+        if in_combat {
+            if let Some((v_handle, v_addr, v_pos)) = self
+                .active
+                .as_ref()
+                .map(|a| (a.handle, a.address, a.last_pos))
+            {
+                let p_addr = world
+                    .main_player
+                    .as_ref()
+                    .map_or(0, |p| std::ptr::from_ref(&p.chr_ins) as usize);
+                if let Ok(mut bal) = COMBAT_BALANCE.lock() {
+                    bal.vessel_addr = v_addr;
+                    bal.player_addr = p_addr;
+                }
+                let _ = Self::scan_parryable_foes(world, v_handle, v_pos, now);
+            }
+            let pending_parry = COMBAT_BALANCE
+                .lock()
+                .ok()
+                .and_then(|mut bal| bal.pending_assist_parry.take());
+            if let Some(attacker_h) = pending_parry {
+                self.execute_assist_parry(world, attacker_h, now);
+            }
+            if let Some((f_idx, f_name, step_dt)) = self.active.as_ref().map(|a| {
+                (
+                    a.form_idx,
+                    a.form.name,
+                    now.duration_since(a.last_tick).as_secs_f32().clamp(0.0, 0.05),
+                )
+            }) && is_boss_form_idx(f_idx)
+            {
+                let (warn, depleted) = COMBAT_BALANCE
+                    .lock()
+                    .map(|mut bal| bal.tick_boss_duration(f_idx, step_dt))
+                    .unwrap_or((false, false));
+                if warn {
+                    set_toast(format!(
+                        "⏳ 「{f_name}」仅剩 5 秒！及时切怪以免超时退回人形并禁变 10 秒"
+                    ));
+                }
+                if depleted {
+                    if let Ok(mut bal) = COMBAT_BALANCE.lock() {
+                        bal.start_boss_cooldown(f_idx, true, now);
+                        bal.start_global_lockout(BOSS_TIMEOUT_LOCKOUT_SECS, now);
+                    }
+                    self.queued_switch = None;
+                    SWITCH_FORM_REQUESTED.store(usize::MAX, Ordering::Release);
+                    TOGGLE_REQUESTED.store(false, Ordering::Release);
+                    self.clear_internal(world, true, false, true);
+                    trigger_switch_flash([0.94, 0.22, 0.22], true);
+                    set_toast(format!(
+                        "⚠ 「{f_name}」超时消散！强制退回人形，惩罚 10 秒内不可变身"
+                    ));
+                    return;
+                }
+            }
         }
 
         // 4. 驱动活跃附身状态机
         let Some(act_state) = self.active.as_mut() else {
-            self.publish_hud(None);
             return;
         };
         let form = act_state.form;
-        let form_idx = act_state.form_idx;
 
         if act_state.in_combat_started && !in_combat {
             let name = form.name;
-            self.clear(world, true);
+            self.clear_internal(world, true, false, false);
             set_toast(format!("战斗结束，已解除「{name}」附身"));
             return;
         }
@@ -1325,45 +3504,134 @@ impl Controller {
             .as_ref()
             .map(|p| i32::from(p.current_block_id));
         if cur_block != Some(act_state.block) {
-            self.clear(world, false);
+            self.clear_internal(world, false, false, false);
             return;
         }
 
-        let (vessel_alive, vessel_hp, vessel_max_hp, vessel_pos) = match world
+        // 定期刷新玩家「适应之力」与常驻 SpEffect 倍率（护符/余烬/庇佑实时生效）
+        let power = if now.duration_since(act_state.last_power_sync) >= Duration::from_millis(300) {
+            act_state.last_power_sync = now;
+            if let Some(player) = world.main_player.as_ref() {
+                let sampled =
+                    sample_player_power(player, act_state.handle, form.id, self.current_act);
+                if let Ok(mut lp) = LIVE_POWER.lock() {
+                    *lp = sampled;
+                }
+                sampled
+            } else {
+                LIVE_POWER.lock().map(|g| *g).unwrap_or_default()
+            }
+        } else {
+            LIVE_POWER.lock().map(|g| *g).unwrap_or_default()
+        };
+
+        // 读取怪物当前血量与位置
+        let (vessel_valid, vessel_hp, vessel_pos) = match world
             .chr_ins_by_handle(&act_state.handle)
             .filter(|c| std::ptr::from_ref(*c) as usize == act_state.address)
         {
             Some(c) => {
                 let p = &c.modules.physics.position;
-                (
-                    c.modules.data.hp > 0
-                        && !c.chr_flags1c5.death_flag()
-                        && !c.debug_flags.character_disabled(),
-                    c.modules.data.hp,
-                    c.modules.data.max_hp,
-                    [p.0, p.1, p.2],
-                )
+                let dead = c.modules.data.hp <= 0
+                    || c.chr_flags1c5.death_flag()
+                    || c.debug_flags.character_disabled();
+                (!dead, c.modules.data.hp.max(0), [p.0, p.1, p.2])
             }
-            None => (false, 0, 1, act_state.last_pos),
+            None => (false, 0, act_state.last_pos),
         };
 
-        if !vessel_alive {
+        // 双向同步角色原生血量、读取角色原生蓝量与精力
+        let (p_max_hp, p_max_fp, p_max_stamina, mut p_hp, mut p_fp, mut p_stamina) =
+            match world.main_player.as_mut() {
+                Some(p) => {
+                    let d = &mut p.chr_ins.modules.data;
+                    // 若处于精力回涨停顿窗内，防止同帧引擎把刚扣的绿条瞬间顶回
+                    if let Some((cap, until)) = act_state.stamina_pause {
+                        if now < until {
+                            if d.stamina > cap {
+                                d.stamina = cap;
+                            }
+                        } else {
+                            act_state.stamina_pause = None;
+                        }
+                    }
+                    (
+                        d.max_hp.max(1),
+                        d.max_fp.max(1),
+                        d.max_stamina.max(1),
+                        d.hp.max(0),
+                        d.fp.max(0),
+                        d.stamina,
+                    )
+                }
+                None => {
+                    self.clear_internal(world, false, false, false);
+                    return;
+                }
+            };
+
+        let dv = vessel_hp - act_state.last_vessel_hp;
+        let dp = p_hp - act_state.last_player_hp;
+        let synced_hp = (act_state.last_player_hp + dv + dp).clamp(0, p_max_hp);
+        p_hp = synced_hp;
+        act_state.last_vessel_hp = synced_hp;
+        act_state.last_player_hp = synced_hp;
+
+        if !vessel_valid || synced_hp <= 0 {
             let name = form.name;
-            self.clear(world, true);
-            set_toast(format!("「{name}」躯壳崩解！已回归本体（1.5s 护盾）"));
+            self.clear_internal(world, false, true, false);
+            set_toast(format!("「{name}」力竭阵亡"));
             return;
         }
 
-        let target_pos = find_target(world, act_state.handle, vessel_pos);
+        let bullet_target =
+            find_target_info(world, act_state.handle, vessel_pos, BULLET_TARGET_RANGE);
+        let player_locked_info = world.main_player.as_ref().and_then(|p| {
+            if !p.chr_ins.is_locked_on {
+                return None;
+            }
+            let th = p.locked_on_enemy;
+            let target = world.chr_ins_by_handle(&th)?;
+            if target.field_ins_handle == act_state.handle
+                || target.event_entity_id == POSSESS_ENTITY_TAG as u32
+                || target.modules.data.hp <= 0
+                || target.chr_flags1c5.death_flag()
+                || target.debug_flags.character_disabled()
+                || target.chr_flags1c5.is_invincible()
+                || matches!(target.team_type, 0 | 1 | 2 | 3 | 26 | 47)
+            {
+                return None;
+            }
+            let tp = &target.modules.physics.position;
+            [tp.0, tp.1, tp.2]
+                .iter()
+                .all(|v| v.is_finite())
+                .then_some((th, [tp.0, tp.1, tp.2]))
+        });
+        // 近战自动转向/磁吸保持 9.5m 范围（或原生 R3 锁定目标），远程弹幕支持 28m+ 自动锁敌
+        let target_pos = bullet_target.and_then(|(th, tp)| {
+            let is_locked = player_locked_info.is_some_and(|(lh, _)| lh == th);
+            let dist = (tp[0] - vessel_pos[0]).hypot(tp[2] - vessel_pos[2]);
+            (is_locked || dist <= AUTO_TARGET_RANGE).then_some(tp)
+        });
+        if let Ok(mut slot) = VESSEL_BULLET_AIM.lock() {
+            *slot = bullet_target.map(|(th, tp)| VesselBulletAim {
+                vessel_owner: handle_bits(&act_state.handle),
+                vessel_pos,
+                target_handle: handle_bits(&th),
+                target_pos: tp,
+                updated: now,
+            });
+        }
 
-        let (move_fwd, move_right, walk_held, skill_mod_held, buffered_action) = SHARED_INPUT
+        let (move_fwd, move_right, walk_held, sprint_held, buffered_action) = SHARED_INPUT
             .lock()
             .map(|mut inp| {
                 (
                     inp.move_fwd,
                     inp.move_right,
                     inp.walk_held,
-                    inp.skill_mod_held,
+                    inp.sprint_held,
                     inp.peek(now),
                 )
             })
@@ -1376,50 +3644,190 @@ impl Controller {
             .clamp(0.0, 0.05);
         act_state.last_tick = now;
 
+        // 命中回蓝（史诗精英专属）+ 猩红羁绊命中回血 + 黄金/狂兽羁绊精力回复增益
+        let landed_hits = VESSEL_HIT_EVENTS.swap(0, Ordering::Relaxed);
+        if landed_hits > 0 && let Ok(mut bal) = COMBAT_BALANCE.lock() {
+            if !is_boss_form_idx(act_state.form_idx)
+                && bal
+                    .last_elite_fp_at
+                    .is_none_or(|at| now.duration_since(at) >= ELITE_HIT_FP_ICD)
+            {
+                bal.last_elite_fp_at = Some(now);
+                p_fp = (p_fp + ELITE_HIT_FP_GAIN).min(p_max_fp);
+            }
+            if power.lifesteal_ratio > 0.0
+                && bal
+                    .last_lifesteal_at
+                    .is_none_or(|at| now.duration_since(at) >= CRIMSON_LIFESTEAL_ICD)
+            {
+                bal.last_lifesteal_at = Some(now);
+                let heal = ((p_max_hp as f32) * power.lifesteal_ratio).round().max(1.0) as i32;
+                p_hp = (p_hp + heal).min(p_max_hp);
+                act_state.last_vessel_hp = p_hp;
+                act_state.last_player_hp = p_hp;
+            }
+        }
+        if power.stamina_regen_mult > 1.0
+            && matches!(act_state.phase, CombatPhase::Neutral)
+            && act_state.stamina_pause.is_none()
+            && p_stamina < p_max_stamina
+        {
+            let bonus = ((power.stamina_regen_mult - 1.0) * 35.0 * dt).round() as i32;
+            if bonus > 0 {
+                p_stamina = (p_stamina + bonus).min(p_max_stamina);
+            }
+        }
+
+        // 精力与蓝量资源校验与扣费闭包
+        let try_spend_resources = |action: Action,
+                                   cur_stamina: &mut i32,
+                                   cur_fp: &mut i32,
+                                   pause: &mut Option<(i32, Instant)>|
+         -> bool {
+            let (base_st, base_fp) = form.action_costs(action);
+            let st_mult = if action == Action::Dodge {
+                power.dodge_stamina_rate
+            } else {
+                power.stamina_rate
+            };
+            let st_cost = ((base_st as f32) * action_stamina_mult(action) * st_mult)
+                .round()
+                .max(1.0) as i32;
+            let fp_cost = if base_fp > 0 {
+                ((base_fp as f32) * power.fp_rate).round().max(1.0) as i32
+            } else {
+                0
+            };
+            if fp_cost > 0 && *cur_fp < fp_cost {
+                set_toast(format!("专注值不足（需 {fp_cost} FP）"));
+                return false;
+            }
+            if *cur_stamina <= 0 {
+                set_toast("精力不足");
+                return false;
+            }
+            *cur_fp = (*cur_fp - fp_cost).max(0);
+            *cur_stamina = (*cur_stamina - st_cost).max(0);
+            let pause_dur = if *cur_stamina == 0 {
+                STAMINA_EXHAUST_PAUSE
+            } else {
+                STAMINA_REGEN_PAUSE
+            };
+            *pause = Some((*cur_stamina, now + pause_dur));
+            true
+        };
+
         let mut consumed_buffer = false;
         let mut new_vessel_pos = vessel_pos;
-        let mut move_name: &'static str = "待机";
-        let mut in_cancel_window = false;
-        let mut anim_progress = 0.0f32;
-        let mut dashing = false;
 
         if let Some(vessel) = world
             .chr_ins_by_handle_mut(&act_state.handle)
             .filter(|c| std::ptr::from_ref(&**c) as usize == act_state.address)
         {
+            // 同步双向血量到怪物 + 切入时 0.24s 实体凝聚渐显
+            let mat_t = (now.duration_since(act_state.entered_at).as_secs_f32() / MATERIALIZE_DURATION)
+                .clamp(0.0, 1.0);
+            if mat_t < 1.0 {
+                let alpha = 0.20 + 0.80 * mat_t;
+                vessel.base_transparency = alpha;
+                vessel.base_transparency_modifier = alpha;
+            }
+            vessel.modules.data.base_hp = p_max_hp;
+            vessel.modules.data.max_uncapped_hp = p_max_hp;
+            vessel.modules.data.max_hp = p_max_hp;
+            vessel.modules.data.hp = p_hp;
+
             vessel.team_type = 47;
+            if COMBAT_BALANCE
+                .lock()
+                .ok()
+                .is_some_and(|bal| bal.super_armor_active(now))
+            {
+                vessel
+                    .modules
+                    .action_flag
+                    .action_modifiers_flags
+                    .set_super_armor(true);
+            }
+            // 仅当玩家本人真正按 R3/Q 锁敌且未处于自由冲刺时才同步 vessel.is_locked_on，
+            // 防止未锁敌时附近敌人把怪物强制拉进锁敌横移模式、无法朝镜头/按键方向正常转身行走。
+            let vessel_lock_mode =
+                player_locked_info.is_some() && !(sprint_held && !walk_held && move_dir.is_some());
+            if vessel_lock_mode
+                && let Some((_, tp)) = player_locked_info
+            {
+                vessel.is_locked_on = true;
+                vessel.lock_on_target_position = F32Vector4(tp[0], tp[1] + 1.0, tp[2], 1.0);
+            } else {
+                vessel.is_locked_on = false;
+            }
             vessel.debug_flags.set_disabled_secondary_actions(true);
             vessel.chr_flags1c4.set_force_update(true);
             vessel.chr_flags1c4.set_skip_omission_mode_updates(true);
             vessel.omission_mode_override = OmissionMode::Normal;
             vessel.modules.action_request.npc_action_id = -1;
-            vessel.modules.action_request.action_requests = ChrActions(0);
-            vessel.modules.action_request.new_action_presses = ChrActions(0);
-            vessel.modules.action_request.queued_action_inputs = ChrActions(0);
+            if !act_state.debug_linked {
+                vessel.modules.action_request.action_requests = ChrActions(0);
+                vessel.modules.action_request.new_action_presses = ChrActions(0);
+                vessel.modules.action_request.queued_action_inputs = ChrActions(0);
+            }
 
             let ta = &vessel.modules.time_act;
             let cur_anim = ta.anim_queue.get(ta.read_idx as usize);
             let actual_anim = cur_anim.map_or(-1, |a| a.anim_id);
             let actual_time = cur_anim.map_or(0.0, |a| a.play_time);
-            let actual_len = cur_anim.map_or(0.0, |a| a.anim_length);
 
-            let can_dash = act_state.dash_cooldown_until.is_none_or(|cd| now >= cd);
+            let can_dodge = act_state.dodge_cooldown_until.is_none_or(|cd| now >= cd);
+            let staggered = (8_000..=8_799).contains(&actual_anim)
+                || vessel.modules.super_armor.poise_broken_state;
 
-            let trigger_dash = |state: &mut ActivePossession, k: &mut ChrIns| {
-                let dir = move_dir.unwrap_or([-state.yaw.sin(), -state.yaw.cos()]);
-                state.yaw = body_yaw_for_dir(dir[0], dir[1]);
-                state.phase = CombatPhase::Dash(DashState { dir, elapsed: 0.0 });
-                state.iframes_until = Some(now + Duration::from_secs_f32(DASH_IFRAMES));
-                state.dash_cooldown_until = Some(now + Duration::from_secs_f32(DASH_COOLDOWN));
+            // 触发原生四向动作闪避（由 AI_SimulationStep + ChrIns_PreBehaviorSafe 写入 npc_action_id 6000..=6003 驱动 HKS W_Step）
+            let trigger_dodge = |state: &mut ActivePossession, k: &mut ChrIns| {
+                let from_attack = matches!(state.phase, CombatPhase::Attack(_));
+                // 若已锁定敌人则保持面朝敌人做真实四向闪步；未锁定时朝移动方向翻滚
+                if let Some(tp) = target_pos {
+                    let dx = tp[0] - vessel_pos[0];
+                    let dz = tp[2] - vessel_pos[2];
+                    if dx.hypot(dz) > 0.2 {
+                        state.yaw = body_yaw_for_dir(dx, dz);
+                    }
+                } else if let Some(d) = move_dir {
+                    state.yaw = body_yaw_for_dir(d[0], d[1]);
+                }
+                state.dodge_flip = !state.dodge_flip;
+                let (evade_anim, extra_assist) =
+                    pick_evade_anim(form.evade, state.yaw, move_dir, state.dodge_flip);
+                let dir = move_dir.unwrap_or([state.yaw.sin(), state.yaw.cos()]); // 原地后撤步向后
+                state.phase = CombatPhase::Dodge(DodgeState {
+                    evade_anim,
+                    dir,
+                    extra_assist,
+                    from_attack,
+                    idle_kick_sent: false,
+                    elapsed: 0.0,
+                    confirmed: false,
+                    logged: false,
+                });
+                POSE_ANIM_SEQ.fetch_add(1, Ordering::AcqRel);
+                state.move_elapsed = 0.0;
+                state.iframes_until = Some(now + Duration::from_secs_f32(DODGE_IFRAMES));
+                state.dodge_cooldown_until = Some(now + Duration::from_secs_f32(DODGE_COOLDOWN));
+                // 不再往 event.request_animation_id 写 6000..6003（c9997.hks 仅由 npc_action_id 触发 W_Step600x）
+                k.debug_flags.set_disabled_movement(false);
+                k.chr_ctrl.disable_move = false;
                 k.modules.event.idle_anim_id = form.anim_idle;
-                k.modules.event.request_animation_id = form.anim_idle;
-                k.modules.behavior.animation_speed = 1.45;
-                k.modules.physics.motion_multiplier = 0.0;
-                set_desired_hkb_loco(1.0, 0.0);
+                k.modules.action_request.npc_action_id = evade_anim;
+                if from_attack {
+                    k.modules.action_request.tae_cancels.set_ai_cancel_step(true);
+                    k.modules.action_request.tae_cancels.set_cancel_disable(false);
+                }
+                k.modules.behavior.animation_speed = 1.35;
+                k.modules.physics.motion_multiplier = 1.25;
                 k.modules.physics.orientation = yaw_to_quat(state.yaw);
                 k.modules.physics.interpolated_orientation = k.modules.physics.orientation;
             };
 
+            // 触发招式（普攻 / 重击 / F+1..4 技能）
             let trigger_attack = |state: &mut ActivePossession,
                                   k: &mut ChrIns,
                                   spec: &'static MoveSpec| {
@@ -1432,6 +3840,7 @@ impl Controller {
                 } else if let Some(d) = move_dir {
                     state.yaw = body_yaw_for_dir(d[0], d[1]);
                 }
+                state.move_elapsed = 0.0;
                 k.modules.physics.orientation = yaw_to_quat(state.yaw);
                 k.modules.physics.interpolated_orientation = k.modules.physics.orientation;
                 k.modules.physics.motion_multiplier = 1.0;
@@ -1439,52 +3848,120 @@ impl Controller {
                 k.debug_flags.set_disabled_movement(true);
                 k.modules.event.idle_anim_id = form.anim_idle;
                 k.modules.event.request_animation_id = spec.id;
-                set_desired_hkb_loco(0.0, 0.0);
+                POSE_ANIM_SEQ.fetch_add(1, Ordering::AcqRel);
                 state.phase = CombatPhase::Attack(AttackState {
                     spec,
                     started: now,
                     sim_time: 0.0,
                     confirmed: false,
-                    last_anim_id: actual_anim,
-                    last_play_time: actual_time,
                 });
             };
 
-            let mut next_transition: Option<Result<&'static MoveSpec, bool>> = None;
+            let mut next_transition: Option<Result<(Action, &'static MoveSpec), bool>> = None;
+            let mut allow_sprint = true;
+            let mut steer_yaw: Option<f32> = None;
+            let mut next_drive = VesselDrive {
+                active: true,
+                debug_linked: act_state.debug_linked,
+                handle: Some(act_state.handle),
+                address: act_state.address,
+                suppress_move: false,
+                allow_sprint: true,
+                npc_action_id: -1,
+                cancel_step: false,
+                cancel_move: false,
+                disabled_movement: false,
+                steer_yaw: None,
+            };
 
+            if staggered {
+                // 受击硬直 / 失衡 / 击飞期间：保留原生受击动作与击退位移，不强行切回待机、不让移动/攻击提前打断
+                act_state.phase = CombatPhase::Neutral;
+                act_state.move_elapsed = 0.0;
+                vessel.debug_flags.set_disabled_movement(true);
+                vessel.modules.behavior.animation_speed = 1.0;
+                vessel.modules.physics.motion_multiplier = 1.0;
+                vessel
+                    .modules
+                    .action_request
+                    .movement_request_flags
+                    .set_raw_input(false);
+                vessel
+                    .modules
+                    .action_request
+                    .movement_request_flags
+                    .set_dash(false);
+                vessel.modules.action_request.movement_request_duration = 0.0;
+                let ph = &vessel.modules.physics.position;
+                new_vessel_pos = [ph.0, ph.1, ph.2];
+            } else {
             match &mut act_state.phase {
-                CombatPhase::Dash(dash) => {
-                    dashing = true;
-                    move_name = "星界瞬步（无敌）";
-                    dash.elapsed += dt;
-                    let p = (dash.elapsed / DASH_DURATION).clamp(0.0, 1.0);
-                    anim_progress = p;
-                    let speed = DASH_INITIAL_SPEED * (1.0 - p).powf(1.55);
+                CombatPhase::Dodge(dodge) => {
+                    dodge.elapsed += dt;
+                    if actual_anim == dodge.evade_anim {
+                        dodge.confirmed = true;
+                    }
+                    // 若从攻击态闪避取消 45ms 后仍停在旧攻击 Event 动画，则脉冲一次 idle_anim 脱离旧 Event，下一帧立即进 W_Step600x
+                    if !dodge.confirmed
+                        && dodge.from_attack
+                        && !dodge.idle_kick_sent
+                        && dodge.elapsed >= 0.045
+                    {
+                        dodge.idle_kick_sent = true;
+                        vessel.modules.event.request_animation_id = form.anim_idle;
+                    }
+                    if !dodge.logged && (dodge.confirmed || dodge.elapsed >= 0.14) {
+                        dodge.logged = true;
+                        crate::log(format!(
+                            "POSSESS_DODGE form={} want={} actual={} confirmed={} from_atk={} extra={}",
+                            form.id,
+                            dodge.evade_anim,
+                            actual_anim,
+                            dodge.confirmed,
+                            dodge.from_attack,
+                            dodge.extra_assist
+                        ));
+                    }
+                    let p = (dodge.elapsed / DODGE_DURATION).clamp(0.0, 1.0);
+                    let rm = vessel.modules.behavior.root_motion;
+                    let rm_xz = rm.0.hypot(rm.2);
                     let ph = &mut vessel.modules.physics;
-                    ph.motion_multiplier = 0.0;
-                    ph.position.0 += dash.dir[0] * speed * dt;
-                    ph.position.2 += dash.dir[1] * speed * dt;
-                    ph.chr_proxy_pos_update_requested = true;
+                    ph.motion_multiplier = if dodge.confirmed && !dodge.extra_assist {
+                        1.25
+                    } else {
+                        1.0
+                    };
+                    // 原生闪步生效且方向一致时以原生 root_motion 为主（仅在 root_motion 极小时补一点轻推力）；
+                    // 未命中原生闪步或无前闪需方向补正时，提供完整中翻滚距离位移
+                    let peak = if dodge.confirmed && !dodge.extra_assist {
+                        if rm_xz < 0.02 { DODGE_BOOST_PEAK_SPEED } else { 0.0 }
+                    } else {
+                        DODGE_FULL_PEAK_SPEED
+                    };
+                    if peak > 0.0 {
+                        let speed = peak * (1.0 - p).powf(0.8);
+                        ph.position.0 += dodge.dir[0] * speed * dt;
+                        ph.position.2 += dodge.dir[1] * speed * dt;
+                        ph.chr_proxy_pos_update_requested = true;
+                    }
                     ph.orientation = yaw_to_quat(act_state.yaw);
                     ph.interpolated_orientation = ph.orientation;
                     new_vessel_pos = [ph.position.0, ph.position.1, ph.position.2];
 
-                    if p >= 0.72 {
-                        in_cancel_window = true;
-                        if let Some(act) = buffered_action
-                            && act != Action::Dodge
-                            && let Some(spec) = pick_next_move(form, None, act)
-                        {
-                            consumed_buffer = true;
-                            next_transition = Some(Ok(spec));
-                        }
+                    // 75% 后无缝衔接滚 A / 技能
+                    if p >= 0.75
+                        && let Some(act) = buffered_action
+                        && act != Action::Dodge
+                        && let Some(spec) = pick_next_move(form, None, act)
+                    {
+                        consumed_buffer = true;
+                        next_transition = Some(Ok((act, spec)));
                     }
-                    if next_transition.is_none() && dash.elapsed >= DASH_DURATION {
+                    if next_transition.is_none() && dodge.elapsed >= DODGE_DURATION {
                         next_transition = Some(Err(false));
                     }
                 }
                 CombatPhase::Attack(atk) => {
-                    move_name = atk.spec.name;
                     if actual_anim == atk.spec.id {
                         atk.confirmed = true;
                         if actual_time > 0.0 && actual_time < 30.0 {
@@ -1495,13 +3972,9 @@ impl Controller {
                     } else {
                         atk.sim_time += dt * dynamic_anim_speed(atk.spec, atk.sim_time);
                     }
-                    atk.last_anim_id = actual_anim;
-                    atk.last_play_time = actual_time;
 
                     let t = atk.sim_time;
-                    anim_progress = (t / atk.spec.cancel_at.max(0.1)).clamp(0.0, 1.0);
-                    let speed = dynamic_anim_speed(atk.spec, t);
-                    vessel.modules.behavior.animation_speed = speed;
+                    vessel.modules.behavior.animation_speed = dynamic_anim_speed(atk.spec, t);
                     vessel.modules.physics.motion_multiplier = 1.0;
 
                     if atk.spec.super_armor && t <= atk.spec.hit_end + 0.08 {
@@ -1553,10 +4026,9 @@ impl Controller {
                     {
                         next_transition = Some(Err(false));
                     } else {
-                        in_cancel_window = t >= atk.spec.cancel_at;
                         if let Some(act) = buffered_action {
                             if act == Action::Dodge
-                                && can_dash
+                                && can_dodge
                                 && can_cancel_with(atk.spec, t, Action::Dodge)
                             {
                                 consumed_buffer = true;
@@ -1566,7 +4038,7 @@ impl Controller {
                                 && let Some(next_spec) = pick_next_move(form, Some(atk.spec), act)
                             {
                                 consumed_buffer = true;
-                                next_transition = Some(Ok(next_spec));
+                                next_transition = Some(Ok((act, next_spec)));
                             }
                         }
                         if next_transition.is_none()
@@ -1580,148 +4052,219 @@ impl Controller {
                         }
                     }
                 }
-                CombatPhase::Neutral(loco) => {
-                    in_cancel_window = true;
+                CombatPhase::Neutral => {
                     if let Some(act) = buffered_action {
-                        if act == Action::Dodge && can_dash {
+                        if act == Action::Dodge && can_dodge {
                             consumed_buffer = true;
                             next_transition = Some(Err(true));
                         } else if act != Action::Dodge
                             && let Some(spec) = pick_next_move(form, None, act)
                         {
                             consumed_buffer = true;
-                            next_transition = Some(Ok(spec));
+                            next_transition = Some(Ok((act, spec)));
                         }
                     }
 
                     if next_transition.is_none() {
-                        vessel.modules.physics.motion_multiplier = 0.0;
-                        if let Some(d) = move_dir {
+                        if act_state.debug_linked {
+                            // 引擎原生 debug_manipulator 已绑定：原生处理走路/冲刺动作与碰撞；
+                            // 同时在自由移动（未锁敌或冲刺中）时主动平滑引导怪物朝向到镜头/WASD 移动方向，
+                            // 解决 c9997.hks 怪物默认转身极慢或侧走/倒走不朝前走的问题。
+                            let is_native_loco = (2000..=2399).contains(&(actual_anim % 10000));
+                            let rm = vessel.modules.behavior.root_motion;
+                            let rm_xz = rm.0.hypot(rm.2);
+                            let ph = &vessel.modules.physics.position;
+                            new_vessel_pos = [ph.0, ph.1, ph.2];
+
+                            vessel.modules.physics.motion_multiplier = 1.0;
+                            vessel.debug_flags.set_disabled_movement(false);
+                            vessel.chr_ctrl.disable_move = false;
+                            vessel.modules.behavior.animation_speed = 1.0;
+                            vessel.modules.event.idle_anim_id = form.anim_idle;
+
+                            if let Some(d) = move_dir {
+                                act_state.move_elapsed += dt;
+                                let mut effective_sprint =
+                                    sprint_held && !walk_held && p_stamina > 0;
+                                if effective_sprint {
+                                    act_state.sprint_stamina_accum +=
+                                        SPRINT_STAMINA_PER_SEC * power.stamina_rate * dt;
+                                    let drain = act_state.sprint_stamina_accum.floor() as i32;
+                                    if drain > 0 {
+                                        act_state.sprint_stamina_accum -= drain as f32;
+                                        p_stamina = (p_stamina - drain).max(0);
+                                        act_state.stamina_pause =
+                                            Some((p_stamina, now + Duration::from_millis(260)));
+                                    }
+                                    if p_stamina <= 0 {
+                                        effective_sprint = false;
+                                    }
+                                } else {
+                                    act_state.sprint_stamina_accum = 0.0;
+                                }
+                                allow_sprint = effective_sprint || !sprint_held;
+
+                                let want_yaw = if let Some((_, tp)) = player_locked_info
+                                    && !effective_sprint
+                                {
+                                    let dx = tp[0] - new_vessel_pos[0];
+                                    let dz = tp[2] - new_vessel_pos[2];
+                                    if dx.hypot(dz) > 0.2 {
+                                        body_yaw_for_dir(dx, dz)
+                                    } else {
+                                        body_yaw_for_dir(d[0], d[1])
+                                    }
+                                } else {
+                                    body_yaw_for_dir(d[0], d[1])
+                                };
+                                act_state.yaw =
+                                    step_yaw(act_state.yaw, want_yaw, TURN_RATE_MOVE * dt);
+                                let q = yaw_to_quat(act_state.yaw);
+                                vessel.modules.physics.orientation = q;
+                                vessel.modules.physics.interpolated_orientation = q;
+                                steer_yaw = Some(act_state.yaw);
+
+                                if act_state
+                                    .last_loco_log
+                                    .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(2))
+                                {
+                                    act_state.last_loco_log = Some(now);
+                                    crate::log(format!(
+                                        "POSSESS_LOCO linked=true form={} sprint={} locked={} actual={} native={} rm={:.4} yaw={:.2} want={:.2}",
+                                        form.id,
+                                        effective_sprint,
+                                        vessel.is_locked_on,
+                                        actual_anim,
+                                        is_native_loco,
+                                        rm_xz,
+                                        act_state.yaw,
+                                        want_yaw
+                                    ));
+                                }
+                            } else {
+                                let native_yaw =
+                                    vessel.modules.physics.orientation.to_euler_angles().1;
+                                if native_yaw.is_finite() {
+                                    act_state.yaw = native_yaw;
+                                }
+                                act_state.move_elapsed = 0.0;
+                                act_state.sprint_stamina_accum = 0.0;
+                            }
+                        } else if let Some(d) = move_dir {
+                            // 极少数未获取到 WorldChrManDbg 时的降级保底（锁 AI 移动防止覆盖朝向）
+                            act_state.move_elapsed += dt;
                             let speed = if walk_held {
                                 form.walk_speed
                             } else {
                                 form.run_speed
                             };
-                            let want_loco = if walk_held {
-                                Locomotion::Walk
-                            } else {
-                                Locomotion::Run
-                            };
-                            let want_anim = if walk_held {
-                                form.anim_walk
-                            } else {
-                                form.anim_run
-                            };
-                            move_name = if walk_held { "缓步" } else { "疾跑" };
-
                             let want_yaw = body_yaw_for_dir(d[0], d[1]);
                             act_state.yaw = step_yaw(act_state.yaw, want_yaw, TURN_RATE_MOVE * dt);
                             let ph = &mut vessel.modules.physics;
+                            ph.motion_multiplier = 0.0;
                             ph.position.0 += d[0] * speed * dt;
                             ph.position.2 += d[1] * speed * dt;
                             ph.chr_proxy_pos_update_requested = true;
                             ph.orientation = yaw_to_quat(act_state.yaw);
                             ph.interpolated_orientation = ph.orientation;
                             new_vessel_pos = [ph.position.0, ph.position.1, ph.position.2];
-
-                            if HKB_LOCO.try_lock().is_ok_and(|g| g.is_none())
-                                && let Some(found) = discover_hkb_locomotion(vessel)
-                                && let Ok(mut g) = HKB_LOCO.lock()
-                            {
-                                *g = Some(found);
-                            }
-
-                            vessel.debug_flags.set_disabled_movement(false);
-                            vessel
-                                .modules
-                                .action_request
-                                .movement_request_flags
-                                .set_raw_input(true);
-                            vessel
-                                .modules
-                                .action_request
-                                .movement_request_flags
-                                .set_dash(!walk_held);
-                            vessel.modules.action_request.movement_request_duration += dt;
-                            vessel.modules.behavior.animation_speed =
-                                if walk_held { 1.05 } else { 1.18 };
-                            vessel.modules.event.idle_anim_id = form.anim_idle;
-                            set_desired_hkb_loco(if walk_held { 0.5 } else { 1.0 }, 0.0);
-                            *loco = want_loco;
-
-                            if act_state.loco_log_count < 4
-                                && now.duration_since(act_state.last_loco_log)
-                                    >= Duration::from_millis(700)
-                            {
-                                act_state.last_loco_log = now;
-                                act_state.loco_log_count += 1;
-                                let hkb_ok = HKB_LOCO.try_lock().is_ok_and(|g| g.is_some());
-                                crate::log(format!(
-                                    "POSSESS_LOCO form={} want={want_anim} actual={actual_anim} t={actual_time:.2}/{actual_len:.2} hkb_bound={hkb_ok}",
-                                    form.id
-                                ));
-                            }
-                        } else {
-                            move_name = "待机";
                             vessel.debug_flags.set_disabled_movement(true);
-                            vessel
-                                .modules
-                                .action_request
-                                .movement_request_flags
-                                .set_raw_input(false);
-                            vessel
-                                .modules
-                                .action_request
-                                .movement_request_flags
-                                .set_dash(false);
-                            vessel.modules.action_request.movement_request_duration = 0.0;
                             vessel.modules.behavior.animation_speed = 1.0;
                             vessel.modules.event.idle_anim_id = form.anim_idle;
-                            set_desired_hkb_loco(0.0, 0.0);
-                            *loco = Locomotion::Idle;
+                        } else {
+                            act_state.move_elapsed = 0.0;
+                            act_state.sprint_stamina_accum = 0.0;
+                            vessel.modules.physics.motion_multiplier = 0.0;
+                            vessel.debug_flags.set_disabled_movement(true);
+                            vessel.modules.behavior.animation_speed = 1.0;
+                            vessel.modules.event.idle_anim_id = form.anim_idle;
                         }
                     }
                 }
             }
+            }
 
             if let Some(tr) = next_transition {
                 match tr {
-                    Ok(spec) => {
-                        trigger_attack(act_state, vessel, spec);
-                        move_name = spec.name;
+                    Ok((act, spec)) => {
+                        if try_spend_resources(
+                            act,
+                            &mut p_stamina,
+                            &mut p_fp,
+                            &mut act_state.stamina_pause,
+                        ) {
+                            trigger_attack(act_state, vessel, spec);
+                        }
                     }
                     Err(true) => {
-                        trigger_dash(act_state, vessel);
-                        dashing = true;
-                        move_name = "星界瞬步（无敌）";
+                        if try_spend_resources(
+                            Action::Dodge,
+                            &mut p_stamina,
+                            &mut p_fp,
+                            &mut act_state.stamina_pause,
+                        ) {
+                            trigger_dodge(act_state, vessel);
+                        }
                     }
                     Err(false) => {
-                        let next_loco = if move_dir.is_some() {
-                            if walk_held {
-                                Locomotion::Walk
-                            } else {
-                                Locomotion::Run
-                            }
-                        } else {
-                            Locomotion::Idle
-                        };
                         vessel.modules.event.idle_anim_id = form.anim_idle;
-                        vessel.modules.event.request_animation_id = form.anim_idle;
-                        vessel.modules.behavior.animation_speed = 1.15;
-                        vessel.modules.physics.motion_multiplier = 0.0;
-                        let speed_lvl = match next_loco {
-                            Locomotion::Idle => 0.0,
-                            Locomotion::Walk => 0.5,
-                            Locomotion::Run => 1.0,
-                        };
-                        set_desired_hkb_loco(speed_lvl, 0.0);
-                        act_state.last_loco_request = now;
-                        act_state.phase = CombatPhase::Neutral(next_loco);
+                        if !act_state.debug_linked && move_dir.is_none() {
+                            vessel.modules.event.request_animation_id = form.anim_idle;
+                            vessel.modules.physics.motion_multiplier = 0.0;
+                        } else {
+                            vessel.modules.physics.motion_multiplier = 1.0;
+                        }
+                        vessel.modules.behavior.animation_speed = 1.0;
+                        act_state.phase = CombatPhase::Neutral;
                     }
                 }
             }
 
-            // 维护星界瞬步真无敌帧 + 残影淡闪
+            // 根据最终相位发布本帧跨任务驱动指令（给 ChrIns_PreBehaviorSafe）
+            match &act_state.phase {
+                CombatPhase::Dodge(dodge) => {
+                    next_drive.suppress_move = true;
+                    next_drive.allow_sprint = false;
+                    next_drive.npc_action_id = if dodge.confirmed { -1 } else { dodge.evade_anim };
+                    next_drive.cancel_step = !dodge.confirmed;
+                    next_drive.cancel_move = false;
+                    next_drive.disabled_movement = false;
+                }
+                CombatPhase::Attack(atk) => {
+                    let can_move_cancel = atk.sim_time >= atk.spec.move_cancel_at;
+                    next_drive.suppress_move = !can_move_cancel;
+                    next_drive.allow_sprint = false;
+                    next_drive.npc_action_id = -1;
+                    next_drive.cancel_step = false;
+                    next_drive.cancel_move = can_move_cancel;
+                    next_drive.disabled_movement = !can_move_cancel;
+                }
+                CombatPhase::Neutral => {
+                    next_drive.suppress_move = staggered;
+                    next_drive.allow_sprint = allow_sprint;
+                    next_drive.npc_action_id = -1;
+                    next_drive.cancel_step = false;
+                    next_drive.cancel_move = !staggered && move_dir.is_some();
+                    next_drive.disabled_movement = staggered || !act_state.debug_linked;
+                    next_drive.steer_yaw = if staggered { None } else { steer_yaw };
+                }
+            }
+            if let Ok(mut slot) = VESSEL_DRIVE.lock() {
+                *slot = next_drive;
+            }
+
+            // 维护翻滚无敌帧 + 贴墙近镜防挡视野半透明（不再强行闪白/闪透明）
+            let cam_alpha = camera_world_pos().map_or(1.0, |cp| {
+                near_camera_alpha(
+                    cp,
+                    [
+                        new_vessel_pos[0],
+                        new_vessel_pos[1] + form.camera.torso_height,
+                        new_vessel_pos[2],
+                    ],
+                    &form.camera,
+                )
+            });
             let iframe_left = act_state
                 .iframes_until
                 .map_or(0.0, |u| u.saturating_duration_since(now).as_secs_f32());
@@ -1737,9 +4280,6 @@ impl Controller {
                     .action_flag
                     .action_modifiers_flags
                     .set_dodging(true);
-                let alpha = 1.0 - 0.58 * (iframe_left / DASH_IFRAMES).clamp(0.0, 1.0);
-                vessel.base_transparency = alpha;
-                vessel.base_transparency_modifier = alpha;
             } else {
                 vessel.chr_flags1c5.set_is_invincible(false);
                 vessel
@@ -1752,10 +4292,10 @@ impl Controller {
                     .action_flag
                     .action_modifiers_flags
                     .set_dodging(false);
-                vessel.base_transparency = 1.0;
-                vessel.base_transparency_modifier = 1.0;
                 act_state.iframes_until = None;
             }
+            vessel.base_transparency = cam_alpha;
+            vessel.base_transparency_modifier = cam_alpha;
         }
 
         if consumed_buffer
@@ -1766,9 +4306,37 @@ impl Controller {
 
         act_state.last_pos = new_vessel_pos;
 
-        // 5. 将隐身无敌的玩家本体锚定到附身怪物身位（提供原生丝滑相机与原生锁定）
+        // 发布本帧联机变身姿态（供房主广播给队友渲染纯视觉怪物镜像）
+        {
+            let anim_id = match &act_state.phase {
+                CombatPhase::Attack(atk) => atk.spec.id,
+                CombatPhase::Dodge(dodge) => dodge.evade_anim,
+                CombatPhase::Neutral => 0,
+            };
+            let moving = if move_dir.is_none() {
+                0
+            } else if sprint_held && !walk_held {
+                2
+            } else {
+                1
+            };
+            set_local_pose(Some(erdtree_tower::party_game::FoolPose {
+                form_idx: act_state.form_idx as u16,
+                block: act_state.block,
+                yaw_mrad: (act_state.yaw * 1000.0).round().clamp(-3200.0, 3200.0) as i16,
+                anim_id,
+                anim_seq: POSE_ANIM_SEQ.load(Ordering::Acquire),
+                moving,
+            }));
+        }
+
+        // 5. 写回玩家原生 HP / FP / Stamina，并把隐身玩家本体作为相机锚点（含右过肩偏移）
         if let Some(player) = world.main_player.as_mut() {
             let chr = &mut player.chr_ins;
+            chr.modules.data.hp = p_hp;
+            chr.modules.data.fp = p_fp;
+            chr.modules.data.stamina = p_stamina;
+
             chr.base_transparency = 0.0;
             chr.base_transparency_modifier = 0.0;
             chr.chr_flags1c5.set_is_invincible(true);
@@ -1782,121 +4350,87 @@ impl Controller {
             chr.chr_flags1c4.set_no_gravity(true);
 
             let ph = &mut chr.modules.physics;
-            ph.position.0 = new_vessel_pos[0];
-            ph.position.1 = new_vessel_pos[1] + form.camera_offset_y;
-            ph.position.2 = new_vessel_pos[2];
+            if act_state.debug_linked {
+                ph.position.0 = new_vessel_pos[0];
+                ph.position.1 = new_vessel_pos[1] - 0.85;
+                ph.position.2 = new_vessel_pos[2];
+            } else {
+                let right_xz = camera_right_xz();
+                ph.position.0 = new_vessel_pos[0] + right_xz[0] * form.camera.shoulder_right;
+                ph.position.1 = new_vessel_pos[1] + form.camera_offset_y;
+                ph.position.2 = new_vessel_pos[2] + right_xz[1] * form.camera.shoulder_right;
+            }
             ph.last_update_position = ph.position;
             ph.chr_proxy_pos_update_requested = true;
             ph.orientation = yaw_to_quat(act_state.yaw);
             ph.interpolated_orientation = ph.orientation;
         }
-
-        let iframes_left = act_state
-            .iframes_until
-            .map_or(0.0, |u| u.saturating_duration_since(now).as_secs_f32());
-        let buffered_label = if consumed_buffer {
-            None
-        } else {
-            buffered_action.map(|a| form.action_label(a))
-        };
-        self.publish_hud(Some(LiveHud {
-            form,
-            form_idx,
-            hp: vessel_hp,
-            max_hp: vessel_max_hp,
-            move_name,
-            in_cancel_window,
-            dashing,
-            iframes_left,
-            buffered_label,
-            anim_progress,
-            skill_mod_held,
-        }));
-    }
-
-    fn publish_hud(&self, live: Option<LiveHud>) {
-        let now = Instant::now();
-        if let Ok(mut h) = HUD.lock() {
-            if h.toast.as_ref().is_some_and(|(_, exp)| now >= *exp) {
-                h.toast = None;
-            }
-            h.spawning = self.pending.is_some();
-            if let Some(l) = live {
-                h.active = true;
-                h.form_idx = l.form_idx;
-                h.form_name = l.form.name;
-                h.skill_names = [
-                    l.form.skills[0].short_name,
-                    l.form.skills[1].short_name,
-                    l.form.skills[2].short_name,
-                    l.form.skills[3].short_name,
-                ];
-                h.hp = l.hp;
-                h.max_hp = l.max_hp.max(1);
-                h.move_name = l.move_name;
-                h.in_cancel_window = l.in_cancel_window;
-                h.dashing = l.dashing;
-                h.iframes_left = l.iframes_left;
-                h.buffered_label = l.buffered_label;
-                h.anim_progress = l.anim_progress;
-                h.skill_mod_held = l.skill_mod_held;
-            } else {
-                h.active = false;
-            }
-        }
     }
 }
 
-struct LiveHud {
-    form: &'static PossessForm,
-    form_idx: usize,
-    hp: i32,
-    max_hp: i32,
-    move_name: &'static str,
-    in_cancel_window: bool,
-    dashing: bool,
-    iframes_left: f32,
-    buffered_label: Option<&'static str>,
-    anim_progress: f32,
-    skill_mod_held: bool,
-}
-
-// ── ImGui 渲染 ────────────────────────────────────────────────────────────
+// ── 轻量顶部自动淡出提示条 + 切怪流光冲击特效 + 首领超时惩罚倒计时 ──
 pub fn draw_hud(ui: &Ui, allowed: bool, _ready: bool) {
-    let snap = match HUD.lock() {
-        Ok(g) => g.clone(),
-        Err(_) => return,
-    };
-
-    let now = Instant::now();
-    let has_toast = snap.toast.as_ref().is_some_and(|(_, exp)| now < *exp);
-    if !allowed || (!snap.active && !snap.spawning && !has_toast) {
+    if !allowed {
         return;
     }
-
+    let now = Instant::now();
     let ds = ui.io().display_size;
     let s = (ds[1] / 1080.0).clamp(0.7, 1.6);
 
-    // 顶部居中提示条
-    if let Some((msg, exp)) = &snap.toast
-        && now < *exp
-    {
-        let left = exp.saturating_duration_since(now).as_secs_f32();
-        let alpha = (left * 2.5).min(1.0);
-        let tw = ui.calc_text_size(msg)[0] + 34.0 * s;
-        let x = (ds[0] - tw) * 0.5;
-        let y = ds[1] * 0.14;
+    // 1. 切换变身 / 首领超时反噬的全屏边缘流光特效（0.32s）
+    let flash = SWITCH_FLASH.lock().ok().and_then(|mut g| {
+        if let Some((at, rgb, penalty)) = *g {
+            let elapsed = now.saturating_duration_since(at).as_secs_f32();
+            if elapsed >= SWITCH_FLASH_DURATION {
+                *g = None;
+                None
+            } else {
+                Some((elapsed / SWITCH_FLASH_DURATION, rgb, penalty))
+            }
+        } else {
+            None
+        }
+    });
+    if let Some((p, rgb, penalty)) = flash {
+        let ease = (1.0 - p) * (1.0 - p);
+        let peak = if penalty { 0.34 } else { 0.24 };
+        let a = (ease * peak * 255.0).clamp(0.0, 255.0) as u8;
+        let r = (rgb[0] * 255.0) as u8;
+        let g = (rgb[1] * 255.0) as u8;
+        let b = (rgb[2] * 255.0) as u8;
+        let edge = hudhook::imgui::ImColor32::from_rgba(r, g, b, a);
+        let zero = hudhook::imgui::ImColor32::from_rgba(r, g, b, 0);
+        let depth = (84.0 + 48.0 * p) * s;
+        let bg = ui.get_background_draw_list();
+        bg.add_rect_filled_multicolor([0.0, 0.0], [ds[0], depth], edge, edge, zero, zero);
+        bg.add_rect_filled_multicolor([0.0, ds[1] - depth], [ds[0], ds[1]], zero, zero, edge, edge);
+        bg.add_rect_filled_multicolor([0.0, 0.0], [depth, ds[1]], edge, zero, zero, edge);
+        bg.add_rect_filled_multicolor([ds[0] - depth, 0.0], [ds[0], ds[1]], zero, edge, edge, zero);
+        let ring_r = (36.0 + 185.0 * p) * s;
+        let ring_col = hudhook::imgui::ImColor32::from_rgba(r, g, b, (ease * 185.0) as u8);
+        bg.add_circle([ds[0] * 0.5, ds[1] * 0.56], ring_r, ring_col)
+            .num_segments(48)
+            .thickness((3.2 - 2.0 * p) * s)
+            .build();
+    }
+
+    // 2. 首领超时 10 秒禁变惩罚醒目倒计时胶囊
+    if let Some(lock_rem) = global_lockout_left() {
+        let lock_msg = format!("⚠ 首领超时反噬：禁止变身 {:.1}s", lock_rem);
+        let lw = ui.calc_text_size(&lock_msg)[0] + 30.0 * s;
+        let lx = (ds[0] - lw) * 0.5;
+        let ly = ds[1] * 0.19;
         let _bg = ui.push_style_color(
             hudhook::imgui::StyleColor::WindowBg,
-            [0.07, 0.05, 0.04, 0.88 * alpha],
+            [0.20, 0.04, 0.05, 0.90],
         );
         let _bd = ui.push_style_color(
             hudhook::imgui::StyleColor::Border,
-            [0.88, 0.68, 0.30, 0.85 * alpha],
+            [0.94, 0.30, 0.30, 0.92],
         );
-        ui.window("##possess_toast")
-            .position([x, y], Condition::Always)
-            .size([tw, 36.0 * s], Condition::Always)
+        ui.window("##possess_lockout")
+            .position([lx, ly], Condition::Always)
+            .size([lw, 34.0 * s], Condition::Always)
             .flags(
                 WindowFlags::NO_DECORATION
                     | WindowFlags::NO_INPUTS
@@ -1904,36 +4438,43 @@ pub fn draw_hud(ui: &Ui, allowed: bool, _ready: bool) {
                     | WindowFlags::NO_FOCUS_ON_APPEARING,
             )
             .build(|| {
-                ui.set_cursor_pos([17.0 * s, 8.0 * s]);
-                ui.text_colored([0.97, 0.86, 0.56, alpha], msg);
+                ui.set_cursor_pos([15.0 * s, 7.0 * s]);
+                ui.text_colored([1.0, 0.72, 0.72, 1.0], &lock_msg);
             });
     }
 
-    if !snap.active {
+    let toast = match TOAST.lock() {
+        Ok(mut g) => {
+            if g.as_ref().is_some_and(|(_, exp)| now >= *exp) {
+                *g = None;
+            }
+            g.clone()
+        }
+        Err(_) => return,
+    };
+    let Some((msg, exp)) = toast else {
+        return;
+    };
+    if now >= exp {
         return;
     }
 
-    // 底部居中：附身战斗面板（动态显示当前怪物与 4 个 F+数字 技能）
-    let w = 630.0 * s;
-    let h = 114.0 * s;
-    let x = (ds[0] - w) * 0.5;
-    let y = ds[1] - h - 26.0 * s;
-
-    let _bg = ui.push_style_color(hudhook::imgui::StyleColor::WindowBg, [0.06, 0.05, 0.05, 0.86]);
+    let left = exp.saturating_duration_since(now).as_secs_f32();
+    let alpha = (left * 2.5).min(1.0);
+    let tw = ui.calc_text_size(&msg)[0] + 34.0 * s;
+    let x = (ds[0] - tw) * 0.5;
+    let y = ds[1] * 0.14;
+    let _bg = ui.push_style_color(
+        hudhook::imgui::StyleColor::WindowBg,
+        [0.07, 0.05, 0.04, 0.88 * alpha],
+    );
     let _bd = ui.push_style_color(
         hudhook::imgui::StyleColor::Border,
-        if snap.iframes_left > 0.0 {
-            [0.52, 0.88, 1.0, 0.95]
-        } else if snap.in_cancel_window {
-            [0.95, 0.78, 0.36, 0.90]
-        } else {
-            [0.62, 0.44, 0.22, 0.70]
-        },
+        [0.88, 0.68, 0.30, 0.85 * alpha],
     );
-
-    ui.window("##possess_hud")
+    ui.window("##possess_toast")
         .position([x, y], Condition::Always)
-        .size([w, h], Condition::Always)
+        .size([tw, 36.0 * s], Condition::Always)
         .flags(
             WindowFlags::NO_DECORATION
                 | WindowFlags::NO_INPUTS
@@ -1941,121 +4482,8 @@ pub fn draw_hud(ui: &Ui, allowed: bool, _ready: bool) {
                 | WindowFlags::NO_FOCUS_ON_APPEARING,
         )
         .build(|| {
-            let draw = ui.get_window_draw_list();
-            let p = ui.window_pos();
-
-            // 第一行：形态名 (索引) + 当前招式 + 取消窗/无敌/预输入徽章
-            ui.set_cursor_pos([14.0 * s, 8.0 * s]);
-            ui.text_colored(
-                [0.96, 0.78, 0.42, 1.0],
-                format!("⚔ 附身 · {} ({}/{})", snap.form_name, snap.form_idx + 1, FORMS.len()),
-            );
-            ui.same_line_with_spacing(0.0, 14.0 * s);
-            ui.text_colored([0.92, 0.92, 0.94, 0.95], snap.move_name);
-
-            if snap.iframes_left > 0.0 {
-                ui.same_line_with_spacing(0.0, 12.0 * s);
-                ui.text_colored(
-                    [0.48, 0.92, 1.0, 1.0],
-                    format!("✦ 无敌 {:.2}s", snap.iframes_left),
-                );
-            } else if snap.in_cancel_window
-                && snap.move_name != "待机"
-                && snap.move_name != "疾跑"
-                && snap.move_name != "缓步"
-            {
-                ui.same_line_with_spacing(0.0, 12.0 * s);
-                ui.text_colored([0.55, 0.95, 0.62, 1.0], "● 可强断连招");
-            }
-            if let Some(buf) = snap.buffered_label {
-                ui.same_line_with_spacing(0.0, 10.0 * s);
-                ui.text_colored([1.0, 0.84, 0.42, 1.0], format!("[预输入: {buf}]"));
-            }
-
-            // 第二行：血条 + 取消窗进度细条
-            let bar_x = p[0] + 14.0 * s;
-            let bar_y = p[1] + 34.0 * s;
-            let bar_w = w - 28.0 * s;
-            let bar_h = 14.0 * s;
-            let hp_ratio = (snap.hp as f32 / snap.max_hp.max(1) as f32).clamp(0.0, 1.0);
-            draw.add_rect(
-                [bar_x, bar_y],
-                [bar_x + bar_w, bar_y + bar_h],
-                ImColor32::from_rgba(32, 22, 18, 220),
-            )
-            .filled(true)
-            .rounding(3.0)
-            .build();
-            draw.add_rect(
-                [bar_x, bar_y],
-                [bar_x + bar_w * hp_ratio, bar_y + bar_h],
-                ImColor32::from_rgba(196, 62, 46, 240),
-            )
-            .filled(true)
-            .rounding(3.0)
-            .build();
-            draw.add_rect(
-                [bar_x, bar_y],
-                [bar_x + bar_w, bar_y + bar_h],
-                ImColor32::from_rgba(218, 172, 86, 150),
-            )
-            .rounding(3.0)
-            .build();
-
-            let hp_txt = format!("{} / {}", snap.hp.max(0), snap.max_hp);
-            let hp_tw = ui.calc_text_size(&hp_txt)[0];
-            ui.set_cursor_screen_pos([bar_x + (bar_w - hp_tw) * 0.5, bar_y - 1.5 * s]);
-            ui.text_colored([0.98, 0.95, 0.90, 0.95], &hp_txt);
-
-            let prog_y = bar_y + bar_h + 4.0 * s;
-            let prog_h = 3.0 * s;
-            draw.add_rect(
-                [bar_x, prog_y],
-                [bar_x + bar_w, prog_y + prog_h],
-                ImColor32::from_rgba(40, 40, 48, 160),
-            )
-            .filled(true)
-            .build();
-            if snap.anim_progress > 0.01 {
-                let col = if snap.dashing {
-                    ImColor32::from_rgba(110, 220, 255, 230)
-                } else if snap.in_cancel_window {
-                    ImColor32::from_rgba(115, 235, 140, 235)
-                } else {
-                    ImColor32::from_rgba(232, 182, 74, 220)
-                };
-                draw.add_rect(
-                    [bar_x, prog_y],
-                    [bar_x + bar_w * snap.anim_progress.clamp(0.0, 1.0), prog_y + prog_h],
-                    col,
-                )
-                .filled(true)
-                .build();
-            }
-
-            // 第三行：统一基础键位 + 形态切换
-            ui.set_cursor_pos([14.0 * s, 60.0 * s]);
-            ui.text_colored(
-                [0.74, 0.72, 0.68, 0.90],
-                "WASD 移动 | 空格 瞬步无敌 | 左键 轻三连 | 右键 重攻击 | [ / ] 切怪物 | N 解除",
-            );
-            // 第四行：统一 F+1..4 技能栏
-            ui.set_cursor_pos([14.0 * s, 82.0 * s]);
-            let skill_col = if snap.skill_mod_held {
-                [1.0, 0.86, 0.44, 1.0]
-            } else {
-                [0.86, 0.76, 0.56, 0.92]
-            };
-            ui.text_colored(
-                skill_col,
-                format!(
-                    "技能（F+数字）：[F+1] {}   [F+2] {}   [F+3] {}   [F+4] {}",
-                    snap.skill_names[0],
-                    snap.skill_names[1],
-                    snap.skill_names[2],
-                    snap.skill_names[3],
-                ),
-            );
+            ui.set_cursor_pos([17.0 * s, 8.0 * s]);
+            ui.text_colored([0.97, 0.86, 0.56, alpha], &msg);
         });
 }
 
@@ -2064,20 +4492,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_forms_follow_unified_light_heavy_and_four_skills_rules() {
-        assert_eq!(FORMS.len(), 7);
+    fn all_forms_follow_unified_light_heavy_four_skills_and_resource_costs() {
+        assert_eq!(FORMS.len(), 32);
         let mut seen_models = std::collections::HashSet::new();
         for form in FORMS {
             assert!(seen_models.insert(form.model), "duplicate model {}", form.model);
             assert_eq!(form.light_combo.len(), 3, "{} light combo", form.id);
+            assert_eq!(form.right_combo.len(), 2, "{} right combo", form.id);
             assert_eq!(form.heavy_combo.len(), 2, "{} heavy combo", form.id);
+            assert!(
+                form.light_stamina > 0
+                    && form.right_stamina >= form.light_stamina
+                    && form.heavy_stamina > form.light_stamina
+            );
+            assert!(form.dodge_stamina > 0);
             for (i, slot) in form.skills.iter().enumerate() {
                 assert!(!slot.moves.is_empty(), "{} skill {} empty", form.id, i + 1);
-                assert!(!slot.short_name.is_empty());
+                assert!(slot.stamina_cost > 0 && slot.fp_cost > 0, "{} skill {} costs", form.id, i + 1);
             }
             for m in form
                 .light_combo
                 .iter()
+                .chain(form.right_combo.iter())
                 .chain(form.heavy_combo.iter())
                 .chain(form.skills.iter().flat_map(|s| s.moves.iter()))
             {
@@ -2091,6 +4527,85 @@ mod tests {
     }
 
     #[test]
+    fn evade_anim_picks_directional_native_steps() {
+        let malenia = &FORMS[form_index_by_model(2120).unwrap()];
+        // 朝 -Z（yaw=0）：前=[0,-1], 后=[0,1], 左=[-1,0], 右=[1,0]
+        assert_eq!(pick_evade_anim(malenia.evade, 0.0, Some([0.0, -1.0]), false), (6000, false));
+        assert_eq!(pick_evade_anim(malenia.evade, 0.0, Some([0.0, 1.0]), false), (6001, false));
+        assert_eq!(pick_evade_anim(malenia.evade, 0.0, Some([-1.0, 0.0]), false), (6002, false));
+        assert_eq!(pick_evade_anim(malenia.evade, 0.0, Some([1.0, 0.0]), false), (6003, false));
+        assert_eq!(pick_evade_anim(malenia.evade, 0.0, None, false), (6001, false));
+
+        // 无前闪的熔炉骑士往前按空格应退回到侧闪 + 前向位移补正
+        let crucible = &FORMS[0];
+        let (id, assist) = pick_evade_anim(crucible.evade, 0.0, Some([0.0, -1.0]), false);
+        assert_eq!(id, 6002);
+        assert!(assist);
+    }
+
+    #[test]
+    fn boss_duration_cooldown_tag_burst_and_assist_parry_rules() {
+        let now = Instant::now();
+        let mut bal = CombatBalanceState::default();
+        let boss_idx = form_index_by_id("malenia").unwrap();
+        let elite_idx = form_index_by_id("red_wolf").unwrap();
+
+        // 1. 首领 25s 倒计时：第 20.5s 触发 5s 警告，第 25s 耗尽并进入 15s 冷却
+        let (warn1, dep1) = bal.tick_boss_duration(boss_idx, 19.0);
+        assert!(!warn1 && !dep1);
+        let (warn2, dep2) = bal.tick_boss_duration(boss_idx, 1.5);
+        assert!(warn2 && !dep2);
+        let (warn3, dep3) = bal.tick_boss_duration(boss_idx, 5.0);
+        assert!(!warn3 && dep3);
+        bal.start_boss_cooldown(boss_idx, true, now);
+        assert!(bal.cooldown_left(boss_idx, now).is_some_and(|s| s > 14.0));
+        bal.start_global_lockout(BOSS_TIMEOUT_LOCKOUT_SECS, now);
+        assert!(bal.global_lockout_left(now).is_some_and(|s| s > 9.5));
+        assert!(bal.global_lockout_left(now + Duration::from_secs(11)).is_none());
+        assert!(action_stamina_mult(Action::Heavy) > action_stamina_mult(Action::Light));
+        assert!(action_stamina_mult(Action::Skill4) >= 1.7);
+
+        // 2. 精英常驻无倒计时、无冷却
+        let (ew, ed) = bal.tick_boss_duration(elite_idx, 100.0);
+        assert!(!ew && !ed);
+        assert!(bal.cooldown_left(elite_idx, now).is_none());
+
+        // 3. 跨阶切怪（首领↔精英）触发 +30% 幻化连携，且 3s 内不重复刷新
+        assert_eq!(
+            bal.trigger_tag_burst(boss_idx, elite_idx, now),
+            Some(TAG_BURST_CROSS_TIER_ATK)
+        );
+        assert_eq!(bal.trigger_tag_burst(elite_idx, boss_idx, now), None);
+
+        // 4. 绝区零式招架支援：仅在 0.45s 窗口内且攻击者处于可弹反帧时零伤弹刀，精英弹刀减首领 CD 6 秒
+        let foe: FieldInsHandle = unsafe { std::mem::transmute(0x1234_5678u64) };
+        bal.arm_assist_parry(0x1000, 0x2000, now);
+        assert!(!bal.try_intercept_hit(0x1000, foe, 100, now));
+        bal.recent_parryable.insert(foe, now);
+        assert!(bal.try_intercept_hit(0x1000, foe, 100, now));
+        assert_eq!(bal.pending_assist_parry, Some(foe));
+        // 2s 内置冷却防重复
+        bal.arm_assist_parry(0x1000, 0x2000, now);
+        assert!(!bal.try_intercept_hit(0x1000, foe, 100, now));
+        // 精英弹刀减首领 CD 6 秒
+        let before_cd = bal.cooldown_left(boss_idx, now).unwrap();
+        bal.reduce_all_cooldowns(ASSIST_PARRY_ELITE_CD_REDUCE, now);
+        let after_cd = bal.cooldown_left(boss_idx, now).unwrap();
+        assert!((before_cd - after_cd - ASSIST_PARRY_ELITE_CD_REDUCE).abs() < 0.05);
+    }
+
+    #[test]
+    fn adaptive_scales_grow_with_player_stats_and_scadutree_blessing() {
+        let (a_low, c_low) = adaptive_attribute_scales([15, 15, 10, 10, 10], 0);
+        let (a_high, c_high) = adaptive_attribute_scales([60, 60, 10, 10, 10], 10);
+        assert!(a_high > a_low * 1.8);
+        assert!(c_high < c_low);
+        assert!(possess_base_damage_scale("malenia", 1) < possess_base_damage_scale("man_serpent", 1));
+        assert!(possess_base_damage_scale("malenia", 1) < possess_base_damage_scale("malenia", 3));
+        assert!(possess_base_damage_scale("man_serpent", 2) < 0.6);
+    }
+
+    #[test]
     fn light_heavy_and_multi_step_skills_chain_cleanly() {
         let crucible = &FORMS[0];
         let l1 = pick_next_move(crucible, None, Action::Light).unwrap();
@@ -2099,15 +4614,6 @@ mod tests {
         let l1_again = pick_next_move(crucible, Some(l3), Action::Light).unwrap();
         assert_eq!((l1.id, l2.id, l3.id, l1_again.id), (3000, 3007, 3002, 3000));
 
-        let h1 = pick_next_move(crucible, None, Action::Heavy).unwrap();
-        let h2 = pick_next_move(crucible, Some(h1), Action::Heavy).unwrap();
-        assert_eq!((h1.id, h2.id), (3003, 3026));
-
-        let t1 = pick_next_move(crucible, None, Action::Skill1).unwrap();
-        let t2 = pick_next_move(crucible, Some(t1), Action::Skill1).unwrap();
-        assert_eq!((t1.id, t2.id), (3011, 3012));
-
-        // 蒙格 F+4 NIHIL 三连
         let mohg = &FORMS[form_index_by_model(4800).unwrap()];
         let n1 = pick_next_move(mohg, None, Action::Skill4).unwrap();
         let n2 = pick_next_move(mohg, Some(n1), Action::Skill4).unwrap();
@@ -2116,33 +4622,13 @@ mod tests {
     }
 
     #[test]
-    fn cancel_window_allows_early_dodge_feint_and_post_hit_chain() {
-        let m = &FORMS[0].light_combo[0];
-        assert!(can_cancel_with(m, 0.15, Action::Dodge));
-        assert!(!can_cancel_with(m, 0.15, Action::Light));
-        assert!(!can_cancel_with(m, 0.85, Action::Dodge));
-        assert!(!can_cancel_with(m, 0.85, Action::Light));
-        assert!(can_cancel_with(m, 0.98, Action::Light));
-        assert!(can_cancel_with(m, 0.98, Action::Dodge));
-    }
-
-    #[test]
-    fn dynamic_speed_accelerates_startup_and_recovery_but_keeps_hit_weight() {
-        let m = &FORMS[0].light_combo[0];
-        assert!(dynamic_anim_speed(m, 0.2) > 1.3);
-        assert!(dynamic_anim_speed(m, 0.85) < 1.1);
-        assert!(dynamic_anim_speed(m, 1.1) > 1.4);
-    }
-
-    #[test]
-    fn input_buffer_prioritizes_dodge_and_expires_after_250ms() {
-        let mut inp = SharedInput::default();
-        let t0 = Instant::now();
-        inp.queue(Action::Light, t0);
-        assert_eq!(inp.peek(t0 + Duration::from_millis(100)), Some(Action::Light));
-        inp.queue(Action::Dodge, t0 + Duration::from_millis(80));
-        assert_eq!(inp.peek(t0 + Duration::from_millis(120)), Some(Action::Dodge));
-        assert_eq!(inp.peek(t0 + Duration::from_millis(400)), None);
+    fn near_camera_alpha_fades_smoothly_when_close_and_stays_opaque_when_far() {
+        let cam = &FORMS[form_index_by_model(5220).unwrap()].camera;
+        assert_eq!(near_camera_alpha([0.0, 2.2, 8.0], [0.0, 2.2, 0.0], cam), 1.0);
+        let mid = near_camera_alpha([0.0, 2.2, 3.8], [0.0, 2.2, 0.0], cam);
+        assert!(mid > cam.fade_min_alpha && mid < 1.0);
+        let close = near_camera_alpha([0.0, 2.2, 1.5], [0.0, 2.2, 0.0], cam);
+        assert!((close - cam.fade_min_alpha).abs() < 1e-4);
     }
 
     #[test]
@@ -2152,5 +4638,53 @@ mod tests {
             assert!((-yaw.sin() - dx).abs() < 1e-4);
             assert!((-yaw.cos() - dz).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn fool_loadout_encodes_decodes_deduplicates_and_swaps() {
+        let def = default_loadout_indices();
+        assert_eq!(def.len(), LOADOUT_SLOTS);
+        assert_eq!(decode_loadout(&encode_loadout(&def)), def);
+        // 含重复与非法模型 ID 时自动去重并补满 4 个不重复形态
+        let parsed = decode_loadout("2500,2500,999999,4800");
+        let uniq: std::collections::HashSet<_> = parsed.iter().copied().collect();
+        assert_eq!(uniq.len(), LOADOUT_SLOTS);
+        assert_eq!(parsed[0], form_index_by_model(2500).unwrap());
+        assert_eq!(parsed[1], form_index_by_model(4800).unwrap());
+        // 选中已上场的形态应自动互换槽位而非重复
+        sync_fool_loadout(true, Some(def));
+        let swapped = set_fool_slot(0, def[2]);
+        assert_eq!(swapped[0], def[2]);
+        assert_eq!(swapped[2], def[0]);
+        let replaced = set_fool_slot(3, form_index_by_model(4800).unwrap());
+        assert_eq!(replaced[3], form_index_by_model(4800).unwrap());
+        sync_fool_loadout(false, Some(def));
+    }
+
+    #[test]
+    fn aim_bullet_locks_target_handle_and_directs_launch_basis() {
+        ACTIVE_FLAG.store(true, Ordering::Release);
+        *VESSEL_BULLET_AIM.lock().unwrap() = Some(VesselBulletAim {
+            vessel_owner: 0x1122334455667788,
+            vessel_pos: [0.0, 0.0, 0.0],
+            target_handle: 0x99AABBCCDDEEFF00,
+            target_pos: [0.0, 0.0, 10.0],
+            updated: Instant::now(),
+        });
+        let mut data = [0u8; 0x110];
+        data[0..8].copy_from_slice(&0x1122334455667788u64.to_le_bytes());
+        // spawn_pos = [0, 1.0, 0]
+        data[0x80..0x84].copy_from_slice(&0.0f32.to_le_bytes());
+        data[0x84..0x88].copy_from_slice(&1.0f32.to_le_bytes());
+        data[0x88..0x8c].copy_from_slice(&0.0f32.to_le_bytes());
+        assert!(aim_bullet(&mut data));
+        assert_eq!(
+            u64::from_le_bytes(data[0x20..0x28].try_into().unwrap()),
+            0x99AABBCCDDEEFF00
+        );
+        let dir_z = f32::from_le_bytes(data[0x78..0x7c].try_into().unwrap());
+        assert!((dir_z - 1.0).abs() < 1e-4);
+        clear_vessel_bullet_aim();
+        ACTIVE_FLAG.store(false, Ordering::Release);
     }
 }

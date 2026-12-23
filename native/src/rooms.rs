@@ -162,9 +162,10 @@ impl Room {
         let progress=&run.regional_event;
         self.patches_angry|=progress.patches_angry;self.patches_dead|=progress.patches_dead;
         let draw=run.event_draw(self.node);
-        let custom_panel=matches!(draw,erdtree_tower::events::Draw::EmberFurnace|erdtree_tower::events::Draw::SpiritFurnace|erdtree_tower::events::Draw::FrenzyAltar|erdtree_tower::events::Draw::Survival|erdtree_tower::events::Draw::Naidan);
-        self.event_hostless=progress.mausoleum.is_none()&&!progress.trial&&progress.stormveil.is_none()&&!progress.descent&&!progress.recovery
-            &&!progress.scarabs&&!progress.locked&&draw!=erdtree_tower::events::Draw::Dance&&!custom_panel&&run.gamble(self.node).filter(|_|solo).is_none()&&!run.altar(self.node);
+        let custom_panel=matches!(draw,erdtree_tower::events::Draw::EmberFurnace|erdtree_tower::events::Draw::SpiritFurnace|erdtree_tower::events::Draw::FrenzyAltar|erdtree_tower::events::Draw::Survival|erdtree_tower::events::Draw::Naidan|erdtree_tower::events::Draw::ArenaBet|erdtree_tower::events::Draw::MiquellaEcho|erdtree_tower::events::Draw::NightRift);
+        let arena_hide_host=draw==erdtree_tower::events::Draw::ArenaBet&&(progress.guards||progress.opened!=0);
+        self.event_hostless=arena_hide_host||(progress.mausoleum.is_none()&&!progress.trial&&progress.stormveil.is_none()&&!progress.descent&&!progress.recovery
+            &&!progress.scarabs&&!progress.locked&&draw!=erdtree_tower::events::Draw::Dance&&!custom_panel&&run.gamble(self.node).filter(|_|solo).is_none()&&!run.altar(self.node));
         // 死亡重试回到已结束的事件：引导者不再提供任何选项
         if progress.settled {
             let menu=super::native_talk::EventMenu{trial:true,used:true,..Default::default()};
@@ -178,6 +179,25 @@ impl Room {
     }
     pub fn take_event_request(&mut self)->Option<super::native_talk::EventRequest> {
         self.talks.iter_mut().find_map(|talk|talk.take_event_request())
+    }
+    /// 斗兽场开战时立即隐藏并撤离帕奇（避免挡路或被斗士误伤）
+    pub fn hide_event_host(&mut self,world:&mut WorldChrMan) {
+        self.event_hostless=true;
+        if let Some(host)=super::event_hosts::HOSTS.get(self.event_host) {
+            let _=super::native_talk::set_flag(host.flag,false);
+        }
+        for (handle,address) in self.handles.drain(..) {
+            if let Some(chr)=world.chr_ins_by_handle_mut(&handle).filter(|c|std::ptr::from_ref(&**c) as usize==address) {
+                chr.chr_flags1c5.set_is_invincible(true);
+                chr.debug_flags.set_disabled_hit(true);
+                chr.debug_flags.set_character_disabled(true);
+                chr.base_transparency=0.0;
+                chr.base_transparency_modifier=0.0;
+                chr.chr_ctrl.flags.set_disable_player_collision(true);
+                chr.chr_ctrl.flags.set_disable_character_capsule_collision(true);
+            }
+        }
+        self.talks.clear();
     }
     pub fn consume_key(&mut self)->Result<(),String>{
         self.talks.first_mut().ok_or("等待事件交互加载")?.consume_key()

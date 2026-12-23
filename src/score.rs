@@ -14,6 +14,8 @@ pub struct Score {
     pub law:u32,
     /// 登顶后又打通了几幕
     pub depth:u32,
+    /// 隐藏结局额外加分（米塔恩 +30，夜王 +35）
+    pub ending_bonus:u32,
     /// 登顶（之后继续深入也算）
     pub won:bool,pub act:u8,
     pub floors:u32,pub bosses:u32,pub elites:u32,pub battles:u32,
@@ -22,18 +24,24 @@ impl Score {
     pub fn of(record:&Record)->Self {
         let finished=record.result==Outcome::Won;
         let won=record.summited();
-        let act=if record.endless {record.act.max(1)}else{record.act.clamp(1,3)};
+        let ending_bonus=record.effective_ending().map_or(0,|e|e.score_bonus());
+        let hidden_ending=record.ending.is_some_and(|e|e.is_hidden());
+        let act=if record.endless {record.act.max(1)}else if hidden_ending {record.act.clamp(1,4)}else{record.act.clamp(1,3)};
         let layer=record.layer as u32;
-        let floors=if act>3 {
+        let floors=if act>3&&record.endless {
             // 旧版无尽每幕 16 层，新版第 4 幕起 8 层：实际走过的节点数更多时以它为准
             (3*FLOORS+u32::from(act-4)*crate::DEEP_FLOORS as u32+layer).max(record.nodes)
-        }else if won {u32::from(act)*FLOORS}else{u32::from(act-1)*FLOORS+layer.min(FLOORS)};
+        }else if act==4&&hidden_ending {
+            let cap=record.ending.map_or(3,|e|e.finale_floors());
+            (3*FLOORS+layer.min(cap)).max(record.nodes)
+        }else if won {u32::from(act.min(3))*FLOORS}else{u32::from(act-1)*FLOORS+layer.min(FLOORS)};
         // Boss 按走到第几幕算（战斗记录可能不全，比如更早版本的联机成员），精英按战斗记录
         let bosses=u32::from(act-1)+u32::from(finished||won&&act==3);
         let elites=record.fights.iter().filter(|f|f.won&&f.kind=="精英").count() as u32;
-        Self{law:record.law.score(),depth:u32::from(act.saturating_sub(4)),won,act,floors,bosses,elites,battles:record.battles}
+        let depth=if record.endless {u32::from(act.saturating_sub(4))}else{0};
+        Self{law:record.law.score(),depth,ending_bonus,won,act,floors,bosses,elites,battles:record.battles}
     }
-    pub fn total(&self)->u32 {self.law+self.depth*DEPTH_POINTS}
+    pub fn total(&self)->u32 {self.law+self.depth*DEPTH_POINTS+self.ending_bonus}
     /// S 登顶、A 第三幕、B 第二幕、C 第一幕
     pub fn rank(&self)->char {if self.won {'S'}else{['C','B','A'][usize::from(self.act.min(3)-1)]}}
     /// 比较纪录用：先比评级，再比评分，最后比走到第几幕

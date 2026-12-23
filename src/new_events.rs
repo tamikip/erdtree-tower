@@ -413,6 +413,106 @@ impl Run {
         *self = next;
         Ok(())
     }
+
+    pub fn begin_arena_bet(&mut self, stake: u32, fight_both: bool) -> RuleResult<()> {
+        let id = self.active_node(NodeKind::Event)?;
+        if self.event_draw(id) != Draw::ArenaBet || self.regional_event.settled {
+            return Err("当前不是可用的斗兽场开盘事件".into());
+        }
+        if self.regional_event.opened != 0 || self.regional_event.guards {
+            return Err("斗兽场对决已经开始或已结束".into());
+        }
+        if fight_both && stake != 0 {
+            return Err("亲自下场不可同时下注".into());
+        }
+        if !fight_both && stake != 0 && !ARENA_BET_STAKES.contains(&stake) {
+            return Err("不支持的下注档位".into());
+        }
+        let mut next = self.clone();
+        if stake > 0 {
+            next.gold = next.gold.checked_sub(stake).ok_or("卢恩不足")?;
+        }
+        next.regional_event.opened = 1;
+        next.regional_event.guards = true;
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
+    pub fn finish_arena_bet(&mut self, stake: u32, outcome: ArenaBetOutcome) -> RuleResult<u32> {
+        let id = self.active_node(NodeKind::Event)?;
+        if self.event_draw(id) != Draw::ArenaBet {
+            return Err("当前不是斗兽场开盘事件".into());
+        }
+        if self.regional_event.opened != 1 || !self.regional_event.guards {
+            return Err("斗兽场对决尚未开始或已结算".into());
+        }
+        let payout = match outcome {
+            ArenaBetOutcome::Win => stake.checked_mul(2).ok_or("卢恩数量超限")?,
+            ArenaBetOutcome::Draw => stake,
+            ArenaBetOutcome::Lose => 0,
+        };
+        let mut next = self.clone();
+        next.gold = next.gold.checked_add(payout).ok_or("卢恩数量超限")?;
+        next.regional_event.guards = false;
+        next.regional_event.opened = 3;
+        next.validate()?;
+        *self = next;
+        Ok(payout)
+    }
+
+    pub fn finish_arena_fight(&mut self, items: &[u32]) -> RuleResult<u32> {
+        let id = self.active_node(NodeKind::Event)?;
+        if self.event_draw(id) != Draw::ArenaBet {
+            return Err("当前不是斗兽场开盘事件".into());
+        }
+        if self.regional_event.opened != 1 || !self.regional_event.guards {
+            return Err("斗兽场对决尚未开始或已结算".into());
+        }
+        let reward = arena_fight_gold(self.act);
+        let mut next = self.clone();
+        next.gold = next.gold.checked_add(reward).ok_or("卢恩数量超限")?;
+        for &item in items {
+            if !next.claimed_items.contains(&item) {
+                next.claimed_items.push(item);
+            }
+        }
+        next.regional_event.guards = false;
+        next.regional_event.opened = 3;
+        next.validate()?;
+        *self = next;
+        Ok(reward)
+    }
+
+    pub fn skip_arena_bet(&mut self) -> RuleResult<()> {
+        let id = self.active_node(NodeKind::Event)?;
+        if self.event_draw(id) != Draw::ArenaBet || self.regional_event.settled {
+            return Err("当前不是可用的斗兽场开盘事件".into());
+        }
+        if self.regional_event.opened != 0 || self.regional_event.guards {
+            return Err("斗兽场对决已经开始或已结束".into());
+        }
+        self.regional_event.opened = 3;
+        self.validate()?;
+        Ok(())
+    }
+}
+
+// ── 6. 斗兽场开盘（电子斗蛐蛐） ──
+pub const ARENA_BET_STAKES: [u32; 2] = [1000, 2000];
+pub const ARENA_BET_DECAY_START_SECS: u64 = 60;
+pub const ARENA_BET_DECAY_PERCENT: f32 = 0.05;
+pub const ARENA_FIGHT_BASE_GOLD: u32 = 2500;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArenaBetOutcome {
+    Win,
+    Draw,
+    Lose,
+}
+
+pub fn arena_fight_gold(act: u8) -> u32 {
+    ARENA_FIGHT_BASE_GOLD.saturating_add(u32::from(act.min(6)) * 500)
 }
 
 // ── 5. 奶蛋（泰拉瑞亚奇遇） ──
@@ -561,5 +661,59 @@ mod tests {
         assert!(!run.regional_event.guards);
         assert!(run.finish_survival(8, &[]).is_err());
         run.leave_regional_event().unwrap();
+    }
+
+    #[test]
+    fn arena_bet_handles_bet_payouts_draw_fight_both_and_skip() {
+        let (base, node) = run_at(Draw::ArenaBet, Class::Samurai);
+
+        // Insufficient runes rejected
+        let mut broke = base.clone();
+        broke.gold = 999;
+        assert!(broke.begin_arena_bet(1000, false).is_err());
+
+        // Win 2x payout
+        let mut win = base.clone();
+        win.gold = 2500;
+        win.begin_arena_bet(1000, false).unwrap();
+        assert_eq!(win.gold, 1500);
+        assert!(win.regional_event.guards);
+        assert!(win.leave_regional_event().is_err());
+        assert_eq!(win.finish_arena_bet(1000, ArenaBetOutcome::Win).unwrap(), 2000);
+        assert_eq!(win.gold, 3500);
+        assert!(!win.regional_event.guards);
+        assert!(win.finish_arena_bet(1000, ArenaBetOutcome::Win).is_err());
+        win.leave_regional_event().unwrap();
+
+        // Draw refunds stake
+        let mut draw = base.clone();
+        draw.gold = 2000;
+        draw.begin_arena_bet(2000, false).unwrap();
+        assert_eq!(draw.gold, 0);
+        assert_eq!(draw.finish_arena_bet(2000, ArenaBetOutcome::Draw).unwrap(), 2000);
+        assert_eq!(draw.gold, 2000);
+
+        // Lose keeps stake
+        let mut lose = base.clone();
+        lose.gold = 2000;
+        lose.begin_arena_bet(2000, false).unwrap();
+        assert_eq!(lose.finish_arena_bet(2000, ArenaBetOutcome::Lose).unwrap(), 0);
+        assert_eq!(lose.gold, 0);
+
+        // Fight both rewards gold + items
+        let mut fight = base.clone();
+        fight.gold = 100;
+        fight.begin_arena_bet(0, true).unwrap();
+        let eq = survival_equipment(&fight, node, true).unwrap();
+        let reward = fight.finish_arena_fight(&[eq]).unwrap();
+        assert_eq!(reward, arena_fight_gold(fight.act));
+        assert_eq!(fight.gold, 100 + reward);
+        assert!(fight.claimed_items.contains(&eq));
+        fight.leave_regional_event().unwrap();
+
+        // Skip unlocks immediately
+        let mut skip = base.clone();
+        skip.skip_arena_bet().unwrap();
+        skip.leave_regional_event().unwrap();
     }
 }

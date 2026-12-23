@@ -22,6 +22,7 @@ fn choose(ids:impl IntoIterator<Item=u32>,requested:&[u32])->HashMap<u32,u32> {
     chosen
 }
 pub fn sync(data:&mut PlayerGameData)->Result<(),String> {
+    if super::fool_memory::active() {return Ok(());}
     let mut checked=CHECKED.lock().map_err(|_|"法术词缀同步锁不可用")?;
     if checked.is_some_and(|at|at.elapsed()<Duration::from_millis(500)){return Ok(());}
     *checked=Some(Instant::now());

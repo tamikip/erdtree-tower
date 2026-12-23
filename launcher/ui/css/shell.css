@@ -386,6 +386,7 @@ html:is([lang="en-US"], [lang="zh-TW"]) #bgTitle[src] + .localized-tower-title {
 }
 .social-brand-icon.social-qq { --social-mask: url('../assets/icons/social-qq.svg'); }
 .social-brand-icon.social-bilibili { --social-mask: url('../assets/icons/social-bilibili.svg'); }
+.social-brand-icon.social-afdian { --social-mask: url('../assets/icons/social-afdian.png'); }
 .social-item:hover .social-brand-icon { background: var(--brand); }
 
 .social-item img {

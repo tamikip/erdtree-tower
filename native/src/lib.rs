@@ -129,6 +129,8 @@ mod event_hosts;
 mod boss_phases;
 mod boss_summons;
 mod fool;
+mod fool_puppet;
+mod fool_memory;
 mod possess;
 mod tarnished_foes;
 mod title_bgm;
@@ -758,7 +760,7 @@ impl ImguiRenderLoop for TowerPreview {
         // HansFix 惜别泪滴：左上角状态小图标（画在最上层，全屏面板 / 路线图预览打开时不画）。
         // 身上的特效由游戏原生渲染（regulation 里 SpEffectVfx 1699000 / 1699001），不用叠加层画。
         tears::draw_hud(ui,&mut |icon|rewards.icon(icon),!run_screen&&!self.map_preview);
-        fool::draw_hud(ui,!run_screen&&!self.map_preview);
+        fool::draw_hud(ui,&mut |icon|rewards.icon(icon),!run_screen&&!self.map_preview);
         possess::draw_hud(ui,!run_screen&&!self.map_preview,runtime::PLAYER_READY.load(Ordering::Relaxed));
         if options::pressed(ui,Hotkey::Debug) {debug_menu::toggle();}
         self.debug.draw(ui,view.as_ref());
@@ -1030,6 +1032,7 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         std::mem::forget(pre_physics_task);
         log("Character capture task registered");
         // HansFix 死瞳：角色行为（c0000.hks）更新之前处理「左手弓 + 右手匕首按 L2」
+        std::mem::forget(task.run_recurring(possess::ai_override as fn(&FD4TaskData),CSTaskGroupIndex::AI_SimulationStep));
         std::mem::forget(task.run_recurring(deadeye::pre_behavior_early as fn(&FD4TaskData),CSTaskGroupIndex::ChrIns_PreBehavior));
         std::mem::forget(task.run_recurring(possess::pre_behavior as fn(&FD4TaskData),CSTaskGroupIndex::ChrIns_PreBehavior));
         std::mem::forget(task.run_recurring(deadeye::pre_behavior_safe as fn(&FD4TaskData),CSTaskGroupIndex::ChrIns_PreBehaviorSafe));

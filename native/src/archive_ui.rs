@@ -247,12 +247,16 @@ fn history(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<TextureI
             let draw=ui.get_window_draw_list();
             draw.add_rect(min,max,if selected{ImColor32::from_rgba(46,38,25,238)}else if hover{ImColor32::from_rgba(32,27,19,226)}else{ImColor32::from_rgba(18,16,12,214)}).filled(true).rounding(4.0*s).build();
             draw.add_rect(min,max,if selected{ImColor32::from_rgba(214,180,112,220)}else{ImColor32::from_rgba(171,143,87,60)}).rounding(4.0*s).thickness(if selected{1.6*s}else{s}).build();
-            let (label,color)=match record.result {_ if record.summited()=>("登顶",(214,172,96)),Outcome::Won=>("登顶",(214,172,96)),Outcome::Dead=>("倒下",(204,92,72)),Outcome::Ended=>("暂离",(140,130,110))};
-            let (pill_min,pill_max)=([min[0]+18.0*s,min[1]+22.0*s],[min[0]+82.0*s,min[1]+54.0*s]);
+            let (label,color)=if let Some(e)=record.effective_ending() {
+                (e.badge(),e.accent_rgb())
+            } else {
+                match record.result {Outcome::Won=>("登顶",(214,172,96)),Outcome::Dead=>("倒下",(204,92,72)),Outcome::Ended=>("暂离",(140,130,110))}
+            };
+            let (pill_min,pill_max)=([min[0]+14.0*s,min[1]+22.0*s],[min[0]+92.0*s,min[1]+54.0*s]);
             draw.add_rect(pill_min,pill_max,ImColor32::from_rgba(color.0,color.1,color.2,50)).filled(true).rounding(16.0*s).build();
             draw.add_rect(pill_min,pill_max,ImColor32::from_rgba(color.0,color.1,color.2,220)).rounding(16.0*s).thickness(1.3*s).build();
             drop(draw);
-            text([min[0]+50.0*s,min[1]+26.0*s],label,[f32::from(color.0)/255.0,f32::from(color.1)/255.0,f32::from(color.2)/255.0,1.0],0.92,0.5);
+            text([min[0]+53.0*s,min[1]+26.0*s],label,[f32::from(color.0)/255.0,f32::from(color.1)/255.0,f32::from(color.2)/255.0,1.0],0.86,0.5);
             text([min[0]+104.0*s,min[1]+12.0*s],&format!("{}  ·  第 {} 幕第 {} 层",crate::map_ui::class_name(record.class),record.act,record.layer),WHITE,1.0,0.0);
             let law=if record.law.is_empty(){"无苦难律法".to_string()}else{format!("律法 {} 分 · {}",record.law.score(),record.law.grade().unwrap_or("普通"))};
             text([min[0]+104.0*s,min[1]+44.0*s],&format!("{law}  ·  种子 {}",record.seed),MUTED,0.82,0.0);
@@ -272,7 +276,11 @@ fn history(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<TextureI
             text([right,min[1]+12.0*s],&when,MUTED,0.82,1.0);
             let fatal=journal::review(record).fatal;
             let (verdict,color)=match record.result {
-                Outcome::Won=>("三幕全部通关".to_string(),GOLD),
+                Outcome::Won=>match record.ending {
+                    Some(erdtree_tower::ending::Ending::PromisedConsort)=> ("真结局 · 约定之世".to_string(),[0.96,0.88,0.60,1.0]),
+                    Some(erdtree_tower::ending::Ending::Nightlord)=> ("真结局 · 永夜降临".to_string(),[0.49,0.66,1.0,1.0]),
+                    _=>("三幕全部通关".to_string(),GOLD),
+                },
                 Outcome::Dead=>(fatal.and_then(|f|f.enemies.first().cloned()).map_or("倒在途中".into(),|name|format!("倒在 {name} 面前")),RED),
                 Outcome::Ended=>("中途结算".into(),MUTED),
             };
@@ -341,7 +349,7 @@ fn codex(ui:&Ui,archive:&mut Archive,layout:&Layout,icon:&mut dyn FnMut(u32)->Op
                     let label=if lit{name.as_str()}else{"？？？"};ui.set_window_font_scale(0.9*s);
                     let fit=((r[2]-20.0)*s/ui.calc_text_size(crate::i18n::t(label))[0]).min(1.0);
                     text(at(r[0]+12.0,r[1]+7.0),label,name_color,0.9*fit,0.0);
-                    let act=if *act>0{format!("第 {act} 幕")}else{String::new()};
+                    let act=if *act==4{"终幕结局".to_owned()}else if *act>0{format!("第 {act} 幕")}else{String::new()};
                     let line=stats.map_or(if act.is_empty(){"未遇见".into()}else{format!("{act} · 未遇见")},|(seen,won)|format!("{act}{}击败 {won} / 交手 {seen}",if act.is_empty(){""}else{" · "}));
                     text(at(r[0]+12.0,r[1]+31.0),&line,MUTED,0.74,0.0);
                 },
@@ -363,6 +371,10 @@ fn codex(ui:&Ui,archive:&mut Archive,layout:&Layout,icon:&mut dyn FnMut(u32)->Op
     text(p(1130.0,196.0),&format!("旅程 {} 局  ·  登顶 {} 次",c.runs,c.wins),WHITE,0.95,0.0);
     let deepest=if c.runs==0{"尚无记录".to_string()}else{format!("最远 第 {} 幕第 {} 层{}",c.deepest.0,c.deepest.1,if c.best_law>0{format!(" · 律法最高 {} 分",c.best_law)}else{String::new()})};
     text(p(1130.0,226.0),&deepest,MUTED,0.84,0.0);
+    let endings_done:usize=erdtree_tower::ending::Ending::ALL.iter().filter(|&&e|archive.records.iter().any(|r|!r.debug&&r.effective_ending()==Some(e))).count();
+    let ending_names:Vec<&str>=erdtree_tower::ending::Ending::ALL.iter().filter(|&&e|archive.records.iter().any(|r|!r.debug&&r.effective_ending()==Some(e))).map(|e|e.name()).collect();
+    let ending_line=if ending_names.is_empty(){"结局收集 0 / 3".to_owned()}else{format!("结局收集 {endings_done} / 3（{}）",ending_names.join(" · "))};
+    text(p(1130.0,252.0),&ending_line,if endings_done==3{GOLD}else{BOON},0.80,0.0);
     let draw=ui.get_window_draw_list();ornament(&draw,p(1317.0,268.0),180.0*s,s);drop(draw);
     let right=ox+1508.0*s;
     let Some(&(item,_))=layout.items.get(archive.focus) else{return};

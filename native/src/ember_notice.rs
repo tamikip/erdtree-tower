@@ -154,9 +154,9 @@ fn popup(ember:Ember,party:bool)->Result<bool,String> {
     unsafe {CSMenuManImp::instance()}.map_err(|_|"原生菜单尚未就绪")?;
     let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"物品参数尚未就绪")?;
     let row=params.get::<EquipParamGoods>(GOODS_BASE+ember.index() as u32).ok_or("缺少余烬原生显示资源")?;
-    // HansFix 死瞳专属余烬：借用的图标（65000+icon_index）或自己图集里的图标（63000+序号，SB_Icon_TowerDeadEye）都认
-    let own=ember.index()>=51&&row.icon_id()==63000+ember.index() as u16;
-    if row.icon_id()!=ICON_BASE+ember.icon_index() as u16&&!own {return Err("余烬原生图标参数不匹配".into());}
+    // HansFix 死瞳专属余烬：新独立图标（65000+序号）、旧借用图标（65001/65025）或旧图集（63000+序号）都认
+    let deadeye_compat=ember.index()>=51&&ember.index()<=59&&matches!(row.icon_id(),id if id==63000+ember.index() as u16||id==65001||id==65025);
+    if row.icon_id()!=ICON_BASE+ember.icon_index() as u16&&!deadeye_compat {return Err("余烬原生图标参数不匹配".into());}
     let manager=unsafe {MapItemMan::instance_mut()}.map_err(|_|"物品显示队列尚未就绪")? as *mut MapItemMan as *mut u8;
     let count=unsafe {manager.add(0x148).cast::<u64>().read()};
     if count>10 {return Err("物品显示队列布局不匹配".into());}

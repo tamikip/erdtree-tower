@@ -6,7 +6,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::{LazyLock, Mutex},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -16,7 +19,7 @@ use erdtree_tower::{
     plugin_api::{ClassRules, CustomClassDef, MAX_CUSTOM_STATE_VALUE_BYTES},
 };
 use fromsoftware_shared::F32Vector4;
-use hudhook::imgui::{Condition, ImColor32, Key, Ui, WindowFlags};
+use hudhook::imgui::{Condition, ImColor32, TextureId, Ui, WindowFlags};
 
 use crate::enemies::Enemy;
 
@@ -24,7 +27,7 @@ pub const CLASS_ID: &str = "tower:fool";
 const DECK_STATE_KEY: &str = "tower:fool_deck";
 const MAX_DECK: usize = 6;
 
-const PHANTOM_DURATION: Duration = Duration::from_secs(25);
+const PHANTOM_DURATION: Duration = Duration::from_secs(15);
 const SUMMON_COOLDOWN: Duration = Duration::from_secs(6);
 const VEIL_DURATION: Duration = Duration::from_secs(4);
 const SPAWN_BIND_TIMEOUT: Duration = Duration::from_secs(4);
@@ -33,6 +36,89 @@ const TOAST_DURATION: Duration = Duration::from_secs(4);
 const FOOL_PORTRAIT_W: u32 = 220;
 const FOOL_PORTRAIT_H: u32 = 210;
 const FOOL_PORTRAIT: &[u8] = include_bytes!("fool_portrait.rgba");
+
+static ACTIVE_PHANTOM: Mutex<Option<FieldInsHandle>> = Mutex::new(None);
+static PHANTOM_ACTIVE: AtomicBool = AtomicBool::new(false);
+static TEXT_INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, Debug)]
+struct PhantomPower {
+    handle: Option<FieldInsHandle>,
+    atk_mult: f32,
+    cut_mult: f32,
+}
+
+impl Default for PhantomPower {
+    fn default() -> Self {
+        Self {
+            handle: None,
+            atk_mult: 1.0,
+            cut_mult: 1.0,
+        }
+    }
+}
+
+static LIVE_PHANTOM_POWER: LazyLock<Mutex<PhantomPower>> =
+    LazyLock::new(|| Mutex::new(PhantomPower::default()));
+
+pub fn phantom_active() -> bool {
+    PHANTOM_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn active_phantom_handle() -> Option<FieldInsHandle> {
+    ACTIVE_PHANTOM.try_lock().ok().and_then(|g| *g)
+}
+
+fn set_active_phantom(handle: Option<FieldInsHandle>) {
+    if let Ok(mut g) = ACTIVE_PHANTOM.lock() {
+        *g = handle;
+    }
+    if handle.is_none() {
+        PHANTOM_ACTIVE.store(false, Ordering::Release);
+        if let Ok(mut p) = LIVE_PHANTOM_POWER.lock() {
+            *p = PhantomPower::default();
+        }
+    }
+}
+
+fn set_phantom_power(handle: FieldInsHandle, atk_mult: f32, cut_mult: f32) {
+    if let Ok(mut g) = ACTIVE_PHANTOM.lock() {
+        *g = Some(handle);
+    }
+    if let Ok(mut p) = LIVE_PHANTOM_POWER.lock() {
+        *p = PhantomPower {
+            handle: Some(handle),
+            atk_mult,
+            cut_mult,
+        };
+    }
+    PHANTOM_ACTIVE.store(true, Ordering::Release);
+}
+
+/// 供 `damage.rs::before_hp_filters` 调用：让愚者唤出的一次性怪影替身攻防随角色属性、幽影树庇佑与幕数自适应缩放。
+pub fn scale_phantom_damage(hit: &crate::damage::Hit, damage: i32) -> i32 {
+    if !phantom_active() || damage <= 0 {
+        return damage;
+    }
+    let Ok(p) = LIVE_PHANTOM_POWER.try_lock() else {
+        return damage;
+    };
+    let Some(handle) = p.handle else {
+        return damage;
+    };
+    if hit.attacker == Some(handle) && hit.target != handle {
+        if (p.atk_mult - 1.0).abs() > 0.005 {
+            return ((damage as f32) * p.atk_mult)
+                .round()
+                .clamp(1.0, (damage.saturating_mul(6)) as f32) as i32;
+        }
+    } else if hit.target == handle && hit.attacker != Some(handle) && (p.cut_mult - 1.0).abs() > 0.005 {
+        return ((damage as f32) * p.cut_mult)
+            .round()
+            .clamp(1.0, (damage.saturating_mul(2)) as f32) as i32;
+    }
+    damage
+}
 
 pub fn is_fool(run: &Run) -> bool {
     run.extensions.custom_class.as_deref() == Some(CLASS_ID)
@@ -45,7 +131,7 @@ pub fn register() {
         name: "愚者".to_owned(),
         role: "窃影 · 幻化替身".to_owned(),
         passive_name: "窃影".to_owned(),
-        passive_desc: "击败任意敌人可收录其影牌（上限 6 张，含拓展包怪物与首领）。战斗中按 V 切牌、按 B 消耗专注唤出该怪物的全招式友方替身，同时自身进入 4 秒虚影潜行（减伤 30%）。".to_owned(),
+        passive_desc: "击败任意敌人可收录其一次性影牌（上限 6 张，含拓展包怪物与首领）。战斗中按 V 切牌、按 B 消耗该影牌与专注唤出强度随角色属性与幕数自适应的全招式友方替身，同时自身进入 4 秒虚影潜行（减伤 30%）。".to_owned(),
         base_class: Class::Confessor,
         starting_items: Vec::new(),
         starting_talisman: 6010, // 隐身面纱
@@ -190,9 +276,6 @@ pub fn decode_deck(raw: &str) -> Vec<ShadowCard> {
             break;
         }
     }
-    if out.is_empty() {
-        out.push(ShadowCard::starter());
-    }
     out
 }
 
@@ -219,19 +302,66 @@ pub fn insert_card(deck: &mut Vec<ShadowCard>, card: ShadowCard) -> bool {
     }
 }
 
-fn scaled_phantom_hp(act: u8, tier: u8) -> i32 {
-    let base: f32 = match act {
-        1 => 950.0,
-        2 => 1850.0,
-        3 => 3100.0,
-        _ => 4400.0,
+/// 计算一次性影牌替身的自适应强度：`(最大生命, 攻击倍率, 承伤倍率)`。
+/// 综合当前幕数、玩家最高两项输出属性、幽影树庇佑、玩家血量上限与怪物原始品阶（平抑低幕首领过强、抬高高幕普通怪实用性）。
+pub fn adaptive_phantom_scales(
+    act: u8,
+    tier: u8,
+    stats: [u32; 5],
+    scadutree_blessing: u8,
+    player_max_hp: i32,
+) -> (i32, f32, f32) {
+    let mut sorted = stats;
+    sorted.sort_unstable();
+    let top2 = (sorted[3] as f32 + sorted[4] as f32) * 0.5;
+    // 主属性从 15 起步为 1.0x，随构筑成长平滑抬升至 ~2.15x
+    let stat_scale = (1.0 + ((top2 - 15.0).max(0.0) / 60.0) * 1.05).clamp(0.90, 2.25);
+    let scadu = f32::from(scadutree_blessing.min(20));
+    let scadu_atk = 1.0 + 0.04 * scadu;
+    let scadu_cut = 1.0 / (1.0 + 0.03 * scadu);
+
+    let act_base_hp: f32 = match act {
+        0 | 1 => 1100.0,
+        2 => 2100.0,
+        3 => 3400.0,
+        _ => 4800.0,
     };
-    let mult: f32 = match tier {
-        2 => 1.75,
+    let tier_hp_mult: f32 = match tier {
+        2 => 1.80,
         1 => 1.35,
-        _ => 1.0,
+        _ => 1.00,
     };
-    (base * mult).round().clamp(400.0, 12000.0) as i32
+    let p_hp = (player_max_hp.max(400) as f32).clamp(400.0, 5000.0);
+    let blended_hp = (act_base_hp * 0.55 + p_hp * 1.45)
+        * tier_hp_mult
+        * (0.85 + 0.15 * stat_scale)
+        * (1.0 + 0.025 * scadu);
+    let hp = blended_hp.round().clamp(500.0, 16000.0) as i32;
+
+    // 按品阶与幕数归一化：前期首领不至于一刀秒全图，后期普通怪也能打出可观输出
+    let tier_act_atk: f32 = match (tier, act) {
+        (0, 0 | 1) => 0.95,
+        (0, 2) => 1.22,
+        (0, 3) => 1.52,
+        (0, _) => 1.88,
+        (1, 0 | 1) => 0.78,
+        (1, 2) => 0.98,
+        (1, 3) => 1.22,
+        (1, _) => 1.50,
+        (_, 0 | 1) => 0.62,
+        (_, 2) => 0.80,
+        (_, 3) => 1.02,
+        (_, _) => 1.28,
+    };
+    let atk_mult = (tier_act_atk * stat_scale * scadu_atk).clamp(0.35, 4.5);
+
+    let tier_cut: f32 = match tier {
+        2 => 0.78,
+        1 => 0.86,
+        _ => 0.94,
+    };
+    let cut_mult = (tier_cut * scadu_cut).clamp(0.35, 1.0);
+    (hp, atk_mult, cut_mult)
 }
 
 #[derive(Clone, Copy)]
@@ -241,12 +371,22 @@ enum HudCommand {
     Summon,
 }
 
+#[derive(Clone)]
+struct HudCard {
+    name: String,
+    tier: u8,
+    fp_cost: i32,
+    icon_id: Option<u32>,
+    can_possess: bool,
+}
+
 #[derive(Clone, Default)]
 struct HudSnapshot {
     active: bool,
     in_combat: bool,
-    deck: Vec<(String, u8, i32, bool)>,
+    deck: Vec<HudCard>,
     selected: usize,
+    last_cycle_at: Option<Instant>,
     phantom_name: Option<String>,
     phantom_left_secs: f32,
     cooldown_left_secs: f32,
@@ -273,6 +413,27 @@ fn take_cmds() -> Vec<HudCommand> {
         .unwrap_or_default()
 }
 
+fn take_cycle_cmds() -> Vec<HudCommand> {
+    let Ok(mut q) = COMMANDS.lock() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut rest = VecDeque::new();
+    while let Some(cmd) = q.pop_front() {
+        match cmd {
+            HudCommand::Cycle(_) | HudCommand::Select(_) => out.push(cmd),
+            HudCommand::Summon => rest.push_back(cmd),
+        }
+    }
+    *q = rest;
+    out
+}
+
+fn card_icon_id(model: i32) -> Option<u32> {
+    erdtree_tower::possess_rewards::lookup_by_model(model)
+        .and_then(|def| crate::reward_ui::possess_form_icon(def.id))
+}
+
 struct PendingPhantom {
     card: ShadowCard,
     act: u8,
@@ -290,7 +451,11 @@ struct ActivePhantom {
 pub struct Manager {
     run_seed: Option<u64>,
     deck: Vec<ShadowCard>,
+    deck_dirty: bool,
     selected: usize,
+    last_cycle_at: Option<Instant>,
+    prev_v_down: bool,
+    prev_b_down: bool,
     pending: Option<PendingPhantom>,
     active: Option<ActivePhantom>,
     cooldown_until: Option<Instant>,
@@ -314,9 +479,13 @@ fn dismiss_chr(world: &mut WorldChrMan, handle: &FieldInsHandle, address: usize)
 impl Manager {
     fn ensure_deck(&mut self, run: &mut Run) {
         let raw = run.extensions.custom_state.get(DECK_STATE_KEY).cloned();
-        if self.run_seed != Some(run.seed) || self.deck.is_empty() {
+        if self.run_seed != Some(run.seed) {
             self.run_seed = Some(run.seed);
-            self.deck = raw.as_deref().map_or_else(|| vec![ShadowCard::starter()], decode_deck);
+            self.deck_dirty = false;
+            self.deck = match raw.as_deref() {
+                None => vec![ShadowCard::starter()],
+                Some(s) => decode_deck(s),
+            };
             self.selected = self.selected.min(self.deck.len().saturating_sub(1));
             if raw.is_none() {
                 let _ = run.extensions.set_state(DECK_STATE_KEY, encode_deck(&self.deck));
@@ -324,8 +493,108 @@ impl Manager {
         }
     }
 
-    fn save_deck(&self, run: &mut Run) {
+    fn save_deck(&mut self, run: &mut Run) {
         let _ = run.extensions.set_state(DECK_STATE_KEY, encode_deck(&self.deck));
+        self.deck_dirty = true;
+    }
+
+    /// 每帧无条件轮询快捷键（大厅、营地、地图、传送、冷却、变身、战斗全阶段均可随时按 `V` / `Shift+V` 切牌；
+    /// 战斗中按 `B` 消耗当前影牌唤影），并同步 `deck_dirty` 到 `view.run` 防止被战斗副本覆盖。
+    pub fn poll_hotkeys(&mut self, world: &WorldChrMan, run: Option<&mut Run>, in_combat: bool) {
+        let Some(run) = run.filter(|r| is_fool(r)) else {
+            self.prev_v_down = false;
+            self.prev_b_down = false;
+            if let Ok(mut hud) = HUD_STATE.lock() {
+                hud.active = false;
+            }
+            return;
+        };
+        self.ensure_deck(run);
+        if self.deck_dirty {
+            let _ = run.extensions.set_state(DECK_STATE_KEY, encode_deck(&self.deck));
+            self.deck_dirty = false;
+        }
+
+        let cycle_ok = crate::input::foreground()
+            && !TEXT_INPUT_ACTIVE.load(Ordering::Acquire)
+            && !crate::debug_menu::open()
+            && !crate::run_screen::active()
+            && !crate::dance_ui::active();
+        let summon_ok = cycle_ok
+            && !crate::input::CAPTURE.load(Ordering::Acquire)
+            && !crate::input::menu_input_active();
+
+        let (v_down, shift_down, b_down) = {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                GetAsyncKeyState, VK_B, VK_SHIFT, VK_V,
+            };
+            let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+            // 同步适配手柄：LB + 十字键上 = 随时切牌（V），LB + 十字键下 = 消耗唤影（B）
+            let pad = if cycle_ok {
+                crate::possess::read_xinput_buttons()
+            } else {
+                None
+            };
+            let pad_lb = pad.is_some_and(|(btns, _, _)| (btns & 0x0100) != 0);
+            let pad_v = pad_lb && pad.is_some_and(|(btns, _, _)| (btns & 0x0001) != 0);
+            let pad_b = summon_ok && pad_lb && pad.is_some_and(|(btns, _, _)| (btns & 0x0002) != 0);
+            (
+                (cycle_ok && down(VK_V.0)) || pad_v,
+                cycle_ok && down(VK_SHIFT.0),
+                (summon_ok && down(VK_B.0)) || pad_b,
+            )
+        };
+
+        let mut changed = false;
+        if v_down && !self.prev_v_down {
+            if self.deck.is_empty() {
+                self.set_toast("影牌已耗尽，击败敌人可窃取新影牌");
+            } else {
+                let delta = if shift_down { -1 } else { 1 };
+                self.cycle(delta);
+                self.last_cycle_at = Some(Instant::now());
+            }
+            changed = true;
+        }
+        if b_down && !self.prev_b_down {
+            if in_combat {
+                push_cmd(HudCommand::Summon);
+            } else {
+                self.set_toast("仅可在战斗中消耗影牌唤影");
+                changed = true;
+            }
+        }
+        self.prev_v_down = v_down;
+        self.prev_b_down = b_down;
+
+        for cmd in take_cycle_cmds() {
+            match cmd {
+                HudCommand::Cycle(delta) => {
+                    if !self.deck.is_empty() {
+                        self.cycle(delta);
+                        self.last_cycle_at = Some(Instant::now());
+                        changed = true;
+                    }
+                }
+                HudCommand::Select(idx) if idx < self.deck.len() => {
+                    if self.selected != idx {
+                        self.selected = idx;
+                        self.last_cycle_at = Some(Instant::now());
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 即使不在 sync_idle / tick_combat 路径（例如传送中、敌人未绑定、打开地图时），也始终保持 HUD 快照最新
+        if changed || HUD_STATE.try_lock().is_ok_and(|h| !h.active) {
+            let fp = world
+                .main_player
+                .as_ref()
+                .map_or(0, |p| p.chr_ins.modules.data.fp);
+            self.publish_hud(in_combat, fp);
+        }
     }
 
     fn set_toast(&mut self, text: impl Into<String>) {
@@ -348,6 +617,7 @@ impl Manager {
         if let Some(a) = self.active.take() {
             dismiss_chr(world, &a.handle, a.address);
         }
+        set_active_phantom(None);
         self.pending = None;
         self.cooldown_until = None;
         self.restore_player_veil(world);
@@ -418,6 +688,9 @@ impl Manager {
     }
 
     fn sync_selected_possess_form(&self) {
+        if crate::possess::active() || crate::possess::fool_loadout_active() {
+            return;
+        }
         if let Some(card) = self.deck.get(self.selected)
             && let Some(form_idx) = crate::possess::form_index_by_model(card.model)
         {
@@ -511,20 +784,35 @@ impl Manager {
                 }
             }
             if let Some((handle, address, card, act)) = bound {
+                let (stats, scadu, p_max_hp) = world.main_player.as_ref().map_or(
+                    ([15, 15, 15, 15, 15], 0, 1000),
+                    |p| {
+                        let g = unsafe { p.player_game_data.as_ref() };
+                        (
+                            [g.strength, g.dexterity, g.intelligence, g.faith, g.arcane],
+                            g.scadutree_blessing,
+                            p.chr_ins.modules.data.max_hp,
+                        )
+                    },
+                );
+                let (hp, atk_mult, cut_mult) =
+                    adaptive_phantom_scales(act, card.tier, stats, scadu, p_max_hp);
                 if let Some(chr) = world.chr_ins_by_handle_mut(&handle) {
                     chr.team_type = 47; // SpiritSummon：对所有敌对怪物主动进攻，对玩家与队友零友伤
                     chr.chr_flags1c6.set_had_dropped_item(true);
                     chr.chr_flags1c6.set_has_dropped_runes(true);
                     chr.base_transparency = 0.78;
                     chr.base_transparency_modifier = 0.78;
-                    let hp = scaled_phantom_hp(act, card.tier);
+                    chr.modules.data.base_hp = hp;
+                    chr.modules.data.max_uncapped_hp = hp;
                     chr.modules.data.max_hp = hp;
                     chr.modules.data.hp = hp;
                     crate::log(format!(
-                        "FOOL_SUMMON bound {} model={} npc={} hp={} team=47",
-                        card.name, card.model, card.npc, hp
+                        "FOOL_SUMMON bound {} model={} npc={} hp={} atk_x={:.2} cut_x={:.2} team=47",
+                        card.name, card.model, card.npc, hp, atk_mult, cut_mult
                     ));
                 }
+                set_phantom_power(handle, atk_mult, cut_mult);
                 self.active = Some(ActivePhantom {
                     name: card.name,
                     handle,
@@ -534,9 +822,13 @@ impl Manager {
                 self.pending = None;
                 world.debug_chr_creator.last_created_chr = None;
             } else if now.duration_since(pending.requested_at) >= SPAWN_BIND_TIMEOUT {
-                crate::log(format!("FOOL_SUMMON bind timed out: {}", pending.card.name));
-                self.pending = None;
-                self.set_toast("唤影未能响应，请稍后重试");
+                let failed_card = self.pending.take().unwrap().card;
+                crate::log(format!("FOOL_SUMMON bind timed out: {}, refunding card", failed_card.name));
+                if insert_card(&mut self.deck, failed_card) {
+                    self.selected = self.deck.len().saturating_sub(1);
+                    self.save_deck(run);
+                }
+                self.set_toast("唤影未能响应，已退回该影牌");
             }
         }
 
@@ -551,7 +843,7 @@ impl Manager {
                     self.selected = idx;
                     self.sync_selected_possess_form();
                 }
-                HudCommand::Summon => self.try_summon(world, run.act, now),
+                HudCommand::Summon => self.try_summon(world, run, now),
                 _ => {}
             }
         }
@@ -563,7 +855,7 @@ impl Manager {
         self.publish_hud(true, fp);
     }
 
-    fn try_summon(&mut self, world: &mut WorldChrMan, act: u8, now: Instant) {
+    fn try_summon(&mut self, world: &mut WorldChrMan, run: &mut Run, now: Instant) {
         if self.pending.is_some() || world.debug_chr_creator.spawn {
             return;
         }
@@ -572,9 +864,12 @@ impl Manager {
         {
             return;
         }
-        let Some(card) = self.deck.get(self.selected).cloned() else {
+        if self.deck.is_empty() {
+            self.set_toast("影牌已耗尽，击败敌人可窃取新影牌");
             return;
-        };
+        }
+        let idx = self.selected.min(self.deck.len() - 1);
+        let card = self.deck[idx].clone();
         let cost = card.fp_cost();
         let Some((pos, yaw, cur_fp)) = world.main_player.as_ref().map(|p| {
             let ph = &p.chr_ins.modules.physics;
@@ -591,9 +886,15 @@ impl Manager {
             return;
         }
 
+        // 一次性消耗该影牌并立即持久化牌库
+        self.deck.remove(idx);
+        self.selected = self.selected.min(self.deck.len().saturating_sub(1));
+        self.save_deck(run);
+
         // 遣散上一只替身
         if let Some(old) = self.active.take() {
             dismiss_chr(world, &old.handle, old.address);
+            set_active_phantom(None);
         }
 
         // 扣除专注 + 开启 4 秒虚影潜行
@@ -627,10 +928,14 @@ impl Manager {
                 pos_z: pos[2],
             },
         );
-        self.set_toast(format!("✦ 唤影：「{}」", card.name));
+        self.set_toast(format!(
+            "✦ 消耗影牌唤影：「{}」（余 {} 张）",
+            card.name,
+            self.deck.len()
+        ));
         self.pending = Some(PendingPhantom {
             card,
-            act,
+            act: run.act,
             requested_at: now,
         });
     }
@@ -648,6 +953,7 @@ impl Manager {
     }
 
     fn publish_hud(&mut self, in_combat: bool, player_fp: i32) {
+        set_active_phantom(self.active.as_ref().map(|a| a.handle));
         let now = Instant::now();
         if self.toast.as_ref().is_some_and(|(_, exp)| now >= *exp) {
             self.toast = None;
@@ -658,16 +964,16 @@ impl Manager {
             hud.deck = self
                 .deck
                 .iter()
-                .map(|c| {
-                    (
-                        c.name.clone(),
-                        c.tier,
-                        c.fp_cost(),
-                        crate::possess::form_index_by_model(c.model).is_some(),
-                    )
+                .map(|c| HudCard {
+                    name: c.name.clone(),
+                    tier: c.tier,
+                    fp_cost: c.fp_cost(),
+                    icon_id: card_icon_id(c.model),
+                    can_possess: crate::possess::form_index_by_model(c.model).is_some(),
                 })
                 .collect();
             hud.selected = self.selected.min(self.deck.len().saturating_sub(1));
+            hud.last_cycle_at = self.last_cycle_at;
             hud.phantom_name = self.active.as_ref().map(|a| a.name.clone());
             hud.phantom_left_secs = self
                 .active
@@ -685,31 +991,65 @@ impl Manager {
     }
 }
 
-/// 屏幕左下角「愚者牌库」微型星夜黑金 HUD（仅选用愚者职业时显示）。
-pub fn draw_hud(ui: &Ui, visible: bool) {
+fn rgba(r: u8, g: u8, b: u8, a: u8) -> ImColor32 {
+    ImColor32::from_rgba(r, g, b, a)
+}
+
+fn draw_diamond(draw: &hudhook::imgui::DrawListMut<'_>, cx: f32, cy: f32, r: f32, col: ImColor32) {
+    draw.add_polyline(
+        vec![[cx, cy - r], [cx + r, cy], [cx, cy + r], [cx - r, cy]],
+        col,
+    )
+    .filled(true)
+    .build();
+}
+
+fn draw_pill(
+    ui: &Ui,
+    draw: &hudhook::imgui::DrawListMut<'_>,
+    x: f32,
+    y: f32,
+    text: &str,
+    bg: ImColor32,
+    border: ImColor32,
+    text_col: [f32; 4],
+    s: f32,
+) -> f32 {
+    let ts = ui.calc_text_size(text);
+    let pad_x = 6.0 * s;
+    let h = ts[1] + 4.0 * s;
+    let w = ts[0] + pad_x * 2.0;
+    draw.add_rect([x, y], [x + w, y + h], bg)
+        .filled(true)
+        .rounding(3.0 * s)
+        .build();
+    draw.add_rect([x, y], [x + w, y + h], border)
+        .rounding(3.0 * s)
+        .thickness(1.0 * s)
+        .build();
+    ui.set_cursor_screen_pos([x + pad_x, y + 2.0 * s]);
+    ui.text_colored(text_col, text);
+    w
+}
+
+/// 屏幕左下角「愚者牌库」暗金星夜塔罗 HUD（仅选用愚者职业时显示）。
+pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible: bool) {
+    TEXT_INPUT_ACTIVE.store(ui.io().want_text_input, Ordering::Release);
     if !visible {
         return;
     }
     let snap = match HUD_STATE.lock() {
-        Ok(s) if s.active && !s.deck.is_empty() => s.clone(),
+        Ok(s) if s.active => s.clone(),
         _ => return,
     };
 
-    if !ui.io().want_text_input {
-        if ui.is_key_pressed(Key::V) {
-            push_cmd(HudCommand::Cycle(1));
-        }
-        if snap.in_combat && ui.is_key_pressed(Key::B) {
-            push_cmd(HudCommand::Summon);
-        }
-    }
-
     let size = ui.io().display_size;
-    let s = (size[0] / 1600.0).min(size[1] / 900.0).clamp(0.65, 1.5);
-    let w = 296.0 * s;
-    let h = 114.0 * s;
-    let x = 28.0 * s;
-    let y = size[1] - 252.0 * s;
+    let s = (size[0] / 1600.0).min(size[1] / 900.0).clamp(0.68, 1.45);
+    let w = 352.0 * s;
+    let toast_h = 28.0 * s;
+    let card_h = 154.0 * s;
+    let x = 24.0 * s;
+    let y = (size[1] - 304.0 * s).max(16.0 * s);
 
     let flags = WindowFlags::NO_TITLE_BAR
         | WindowFlags::NO_RESIZE
@@ -721,131 +1061,474 @@ pub fn draw_hud(ui: &Ui, visible: bool) {
 
     ui.window("##fool_hud")
         .position([x, y], Condition::Always)
-        .size([w, h + 34.0 * s], Condition::Always)
+        .size([w, toast_h + card_h + 12.0 * s], Condition::Always)
         .flags(flags)
         .build(|| {
+            ui.set_window_font_scale(0.80 * s);
             let draw = ui.get_window_draw_list();
             let now = Instant::now();
 
-            // 顶部轻提示（窃影收录 / 唤影反馈）
+            // 切牌瞬间的金色流光脉冲（0.28s）
+            let pulse = snap
+                .last_cycle_at
+                .map(|t| (1.0 - now.saturating_duration_since(t).as_secs_f32() / 0.28).clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+
+            // 顶部浮动轻提示（窃影收录 / 消耗唤影 / 状态反馈）
             if let Some((msg, exp)) = &snap.toast
                 && now < *exp
             {
-                let fade = exp.saturating_duration_since(now).as_secs_f32().min(0.6) / 0.6;
-                let a = (fade * 235.0) as u8;
+                let fade = (exp.saturating_duration_since(now).as_secs_f32() / 0.55).clamp(0.0, 1.0);
+                let lift = (1.0 - fade) * 4.0 * s;
+                let ty = y - lift;
+                let a = (fade * 228.0) as u8;
                 draw.add_rect_filled_multicolor(
-                    [x, y],
-                    [x + w, y + 26.0 * s],
-                    ImColor32::from_rgba(12, 14, 24, (a as f32 * 0.82) as u8),
-                    ImColor32::from_rgba(12, 14, 24, (a as f32 * 0.20) as u8),
-                    ImColor32::from_rgba(12, 14, 24, (a as f32 * 0.20) as u8),
-                    ImColor32::from_rgba(12, 14, 24, (a as f32 * 0.82) as u8),
+                    [x, ty],
+                    [x + w, ty + 24.0 * s],
+                    rgba(14, 17, 29, a),
+                    rgba(14, 17, 29, (a as f32 * 0.28) as u8),
+                    rgba(10, 12, 22, (a as f32 * 0.28) as u8),
+                    rgba(10, 12, 22, a),
                 );
-                ui.set_cursor_screen_pos([x + 10.0 * s, y + 4.0 * s]);
-                ui.text_colored([0.96, 0.86, 0.60, fade], msg);
-            }
-
-            let cy = y + 30.0 * s;
-            // 黑金星夜卡片底
-            draw.add_rect_filled_multicolor(
-                [x, cy],
-                [x + w, cy + h],
-                ImColor32::from_rgba(10, 13, 24, 212),
-                ImColor32::from_rgba(8, 10, 19, 198),
-                ImColor32::from_rgba(6, 8, 15, 218),
-                ImColor32::from_rgba(10, 12, 22, 224),
-            );
-            draw.add_rect([x, cy], [x + w, cy + h], ImColor32::from_rgba(216, 186, 126, 120))
-                .rounding(5.0 * s)
+                draw.add_line(
+                    [x, ty],
+                    [x + w * 0.65, ty],
+                    rgba(232, 198, 128, (fade * 165.0) as u8),
+                )
                 .thickness(1.0 * s)
                 .build();
-            draw.add_line(
-                [x + 12.0 * s, cy + 1.0 * s],
-                [x + w - 12.0 * s, cy + 1.0 * s],
-                ImColor32::from_rgba(244, 220, 166, 175),
+                ui.set_cursor_screen_pos([x + 10.0 * s, ty + 3.0 * s]);
+                ui.text_colored([0.97, 0.87, 0.62, fade], msg);
+            }
+
+            let cy = y + toast_h + 4.0 * s;
+            let cur_tier = snap.deck.get(snap.selected).map(|c| c.tier);
+            let (accent_rgba, accent_f4, accent_dim) = match cur_tier {
+                Some(2) => (
+                    rgba(246, 204, 108, 255),
+                    [0.98, 0.83, 0.45, 1.0],
+                    rgba(246, 204, 108, 52),
+                ),
+                Some(1) => (
+                    rgba(182, 152, 252, 255),
+                    [0.78, 0.68, 1.0, 1.0],
+                    rgba(182, 152, 252, 48),
+                ),
+                Some(_) => (
+                    rgba(176, 204, 236, 255),
+                    [0.84, 0.91, 0.98, 1.0],
+                    rgba(176, 204, 236, 44),
+                ),
+                None => (
+                    rgba(142, 134, 120, 180),
+                    [0.68, 0.65, 0.60, 0.9],
+                    rgba(142, 134, 120, 32),
+                ),
+            };
+
+            // 1. 卡片投影 + 暗黑星夜琉璃底
+            draw.add_rect([x + 2.0 * s, cy + 3.0 * s], [x + w + 2.0 * s, cy + card_h + 3.0 * s], rgba(0, 0, 0, 115))
+                .filled(true)
+                .rounding(6.0 * s)
+                .build();
+            draw.add_rect_filled_multicolor(
+                [x, cy],
+                [x + w, cy + card_h],
+                rgba(13, 16, 28, 228),
+                rgba(9, 11, 21, 212),
+                rgba(6, 8, 16, 224),
+                rgba(11, 13, 24, 234),
+            );
+            // 顶部极淡暖金辉光带
+            draw.add_rect_filled_multicolor(
+                [x + 1.0 * s, cy + 1.0 * s],
+                [x + w - 1.0 * s, cy + 30.0 * s],
+                rgba(218, 186, 124, (24.0 + pulse * 36.0) as u8),
+                rgba(218, 186, 124, 8),
+                rgba(218, 186, 124, 0),
+                rgba(218, 186, 124, 0),
+            );
+            // 左侧品阶色脊柱光条
+            draw.add_rect(
+                [x + 1.0 * s, cy + 6.0 * s],
+                [x + 4.0 * s, cy + card_h - 6.0 * s],
+                accent_rgba,
             )
-            .thickness(1.0 * s)
+            .filled(true)
+            .rounding(2.0 * s)
+            .build();
+            // 双层细金边框 + 顶部高光丝线
+            let border_alpha = (132.0 + pulse * 100.0).min(245.0) as u8;
+            draw.add_rect([x, cy], [x + w, cy + card_h], rgba(214, 182, 120, border_alpha))
+                .rounding(6.0 * s)
+                .thickness((1.0 + pulse * 0.6) * s)
+                .build();
+            draw.add_rect(
+                [x + 2.0 * s, cy + 2.0 * s],
+                [x + w - 2.0 * s, cy + card_h - 2.0 * s],
+                rgba(246, 228, 184, 24),
+            )
+            .rounding(4.5 * s)
+            .thickness(0.8 * s)
+            .build();
+            draw.add_line(
+                [x + 18.0 * s, cy + 0.8 * s],
+                [x + w - 18.0 * s, cy + 0.8 * s],
+                rgba(248, 224, 170, (170.0 + pulse * 75.0).min(255.0) as u8),
+            )
+            .thickness(1.2 * s)
+            .build();
+            draw_diamond(&draw, x + 11.0 * s, cy + 16.0 * s, 3.2 * s, rgba(232, 198, 128, 220));
+
+            // 2. 标题栏：左标题 + 张数胶囊 + 右动态状态胶囊
+            ui.set_cursor_screen_pos([x + 19.0 * s, cy + 7.5 * s]);
+            ui.text_colored([0.93, 0.82, 0.59, 0.96], "愚者 · 影牌");
+
+            let count_txt = format!("{}/{}", snap.deck.len(), MAX_DECK);
+            let title_w = ui.calc_text_size("愚者 · 影牌")[0];
+            draw_pill(
+                ui,
+                &draw,
+                x + 25.0 * s + title_w,
+                cy + 6.0 * s,
+                &count_txt,
+                rgba(28, 32, 48, 210),
+                rgba(214, 182, 120, 110),
+                [0.92, 0.84, 0.66, 0.95],
+                s,
+            );
+
+            let (status_text, st_bg, st_bd, st_col) = if snap.veil_left_secs > 0.1 {
+                (
+                    format!("虚影潜行 {:.0}s", snap.veil_left_secs.ceil()),
+                    rgba(22, 46, 72, 220),
+                    rgba(126, 206, 255, 180),
+                    [0.68, 0.90, 1.0, 1.0],
+                )
+            } else if snap.phantom_left_secs > 0.1 {
+                (
+                    format!("替身 {:.0}s", snap.phantom_left_secs.ceil()),
+                    rgba(56, 44, 18, 220),
+                    rgba(242, 202, 112, 185),
+                    [0.98, 0.86, 0.54, 1.0],
+                )
+            } else if snap.cooldown_left_secs > 0.1 {
+                (
+                    format!("冷却 {:.0}s", snap.cooldown_left_secs.ceil()),
+                    rgba(34, 34, 42, 210),
+                    rgba(156, 146, 130, 130),
+                    [0.78, 0.74, 0.68, 0.92],
+                )
+            } else if snap.deck.is_empty() {
+                (
+                    "牌库已空".to_owned(),
+                    rgba(36, 30, 34, 210),
+                    rgba(150, 126, 126, 120),
+                    [0.74, 0.68, 0.66, 0.88],
+                )
+            } else if snap.in_combat {
+                (
+                    "可唤影".to_owned(),
+                    rgba(18, 46, 36, 220),
+                    rgba(120, 218, 168, 175),
+                    [0.66, 0.95, 0.78, 1.0],
+                )
+            } else {
+                (
+                    "整备 · 可切牌".to_owned(),
+                    rgba(34, 32, 44, 210),
+                    rgba(206, 178, 124, 135),
+                    [0.88, 0.80, 0.62, 0.94],
+                )
+            };
+            let st_w = ui.calc_text_size(&status_text)[0] + 12.0 * s;
+            draw_pill(
+                ui,
+                &draw,
+                x + w - st_w - 10.0 * s,
+                cy + 6.0 * s,
+                &status_text,
+                st_bg,
+                st_bd,
+                st_col,
+                s,
+            );
+
+            // 3. 主卡区（左肖像徽章 + 右名称/品阶/自适应/FP）
+            let hero_x = x + 12.0 * s;
+            let hero_y = cy + 32.0 * s;
+            let hero_w = w - 24.0 * s;
+            let hero_h = 54.0 * s;
+            draw.add_rect([hero_x, hero_y], [hero_x + hero_w, hero_y + hero_h], rgba(16, 20, 34, 175))
+                .filled(true)
+                .rounding(4.0 * s)
+                .build();
+            draw.add_rect(
+                [hero_x, hero_y],
+                [hero_x + hero_w, hero_y + hero_h],
+                if pulse > 0.05 { accent_rgba } else { accent_dim },
+            )
+            .rounding(4.0 * s)
+            .thickness((1.0 + pulse * 0.5) * s)
             .build();
 
-            let (ref name, tier, cost, can_possess) = snap.deck[snap.selected];
-            let tier_color = match tier {
-                2 => [0.97, 0.82, 0.44, 1.0],
-                1 => [0.76, 0.68, 0.98, 1.0],
-                _ => [0.88, 0.91, 0.96, 1.0],
-            };
-            let tier_tag = match tier {
-                2 => "首领",
-                1 => "精英",
-                _ => "怪影",
-            };
+            let icon_side = 44.0 * s;
+            let ix = hero_x + 5.0 * s;
+            let iy = hero_y + 5.0 * s;
+            draw.add_rect([ix, iy], [ix + icon_side, iy + icon_side], rgba(8, 10, 18, 235))
+                .filled(true)
+                .rounding(4.0 * s)
+                .build();
+            draw.add_rect([ix, iy], [ix + icon_side, iy + icon_side], accent_rgba)
+                .rounding(4.0 * s)
+                .thickness(1.1 * s)
+                .build();
 
-            // 第 1 行：标题 + 状态
-            ui.set_cursor_screen_pos([x + 12.0 * s, cy + 8.0 * s]);
-            ui.text_colored(
-                [0.89, 0.78, 0.56, 0.95],
-                format!("◇ 愚者牌库 ({}/{})", snap.deck.len(), MAX_DECK),
-            );
-            let status_text = if snap.veil_left_secs > 0.1 {
-                format!("虚影潜行 {:.0}s", snap.veil_left_secs.ceil())
-            } else if snap.phantom_left_secs > 0.1 {
-                format!("替身 {:.0}s", snap.phantom_left_secs.ceil())
-            } else if snap.cooldown_left_secs > 0.1 {
-                format!("冷却 {:.0}s", snap.cooldown_left_secs.ceil())
-            } else if snap.in_combat {
-                "就绪".to_owned()
-            } else {
-                "战前整备".to_owned()
-            };
-            let st_col = if snap.veil_left_secs > 0.1 {
-                [0.58, 0.84, 1.0, 1.0]
-            } else if snap.phantom_left_secs > 0.1 {
-                [0.95, 0.83, 0.54, 1.0]
-            } else if snap.cooldown_left_secs > 0.1 {
-                [0.72, 0.68, 0.62, 0.85]
-            } else {
-                [0.64, 0.92, 0.76, 0.95]
-            };
-            ui.set_cursor_screen_pos([x + w - 98.0 * s, cy + 8.0 * s]);
-            ui.text_colored(st_col, status_text);
+            if let Some(card) = snap.deck.get(snap.selected) {
+                if let Some(tex) = card.icon_id.and_then(|id| icon(id)) {
+                    draw.add_image(tex, [ix + 1.5 * s, iy + 1.5 * s], [ix + icon_side - 1.5 * s, iy + icon_side - 1.5 * s])
+                        .build();
+                } else {
+                    // 无预设图鉴贴图的普通/拓展怪：绘制精致星夜塔罗纹章
+                    let cx = ix + icon_side * 0.5;
+                    let cmy = iy + icon_side * 0.5;
+                    draw.add_circle([cx, cmy], 13.0 * s, accent_dim).thickness(1.1 * s).build();
+                    draw_diamond(&draw, cx, cmy, 8.5 * s, accent_dim);
+                    draw_diamond(&draw, cx, cmy, 4.8 * s, accent_rgba);
+                }
 
-            // 第 2 行：当前影牌名
-            ui.set_cursor_screen_pos([x + 12.0 * s, cy + 34.0 * s]);
-            ui.text_colored(tier_color, format!("[{tier_tag}] {name}"));
-
-            // 第 3 行：牌位点（可点选）
-            for i in 0..snap.deck.len() {
-                let px = x + 12.0 * s + (i as f32) * 26.0 * s;
-                let py = cy + 62.0 * s;
-                let on = i == snap.selected;
-                let c = match snap.deck[i].1 {
-                    2 => ImColor32::from_rgba(242, 206, 114, if on { 255 } else { 115 }),
-                    1 => ImColor32::from_rgba(182, 162, 246, if on { 255 } else { 115 }),
-                    _ => ImColor32::from_rgba(206, 214, 228, if on { 245 } else { 95 }),
+                let tx = ix + icon_side + 9.0 * s;
+                let tier_tag = match card.tier {
+                    2 => "首领",
+                    1 => "精英",
+                    _ => "怪影",
                 };
-                draw.add_rect([px, py], [px + 20.0 * s, py + 12.0 * s], c)
-                    .filled(on)
-                    .rounding(2.0 * s)
+                let tag_bg = match card.tier {
+                    2 => rgba(64, 48, 16, 220),
+                    1 => rgba(44, 34, 72, 220),
+                    _ => rgba(28, 38, 54, 220),
+                };
+                let tag_w = draw_pill(ui, &draw, tx, hero_y + 5.0 * s, tier_tag, tag_bg, accent_rgba, accent_f4, s);
+
+                // 名称（超长自动截断保留可读性）
+                let name_x = tx + tag_w + 6.0 * s;
+                let max_name_w = (hero_x + hero_w - 6.0 * s - name_x).max(40.0 * s);
+                let mut shown_name = card.name.clone();
+                while shown_name.chars().count() > 2 && ui.calc_text_size(&shown_name)[0] > max_name_w {
+                    shown_name.pop();
+                }
+                if shown_name.len() < card.name.len() {
+                    shown_name.pop();
+                    shown_name.push('…');
+                }
+                ui.set_cursor_screen_pos([name_x, hero_y + 7.0 * s]);
+                ui.text_colored([0.97, 0.94, 0.87, 0.98], &shown_name);
+
+                // 次行：一次性 · 自适应 + 右侧 FP 胶囊
+                let w1 = draw_pill(
+                    ui,
+                    &draw,
+                    tx,
+                    hero_y + 29.0 * s,
+                    "一次性",
+                    rgba(52, 28, 24, 195),
+                    rgba(226, 146, 108, 125),
+                    [0.95, 0.74, 0.60, 0.95],
+                    s,
+                );
+                let _w2 = draw_pill(
+                    ui,
+                    &draw,
+                    tx + w1 + 5.0 * s,
+                    hero_y + 29.0 * s,
+                    "强度自适应",
+                    rgba(20, 38, 54, 195),
+                    rgba(126, 188, 224, 115),
+                    [0.72, 0.88, 0.98, 0.92],
+                    s,
+                );
+
+                let fp_ok = snap.player_fp >= card.fp_cost;
+                let fp_txt = format!("{} FP", card.fp_cost);
+                let fp_w = ui.calc_text_size(&fp_txt)[0] + 12.0 * s;
+                let (fp_bg, fp_bd, fp_col) = if fp_ok {
+                    (rgba(22, 38, 64, 215), rgba(132, 186, 244, 155), [0.74, 0.90, 1.0, 0.98])
+                } else {
+                    (rgba(62, 22, 26, 215), rgba(220, 108, 108, 160), [0.98, 0.62, 0.62, 0.98])
+                };
+                draw_pill(
+                    ui,
+                    &draw,
+                    hero_x + hero_w - fp_w - 5.0 * s,
+                    hero_y + 29.0 * s,
+                    &fp_txt,
+                    fp_bg,
+                    fp_bd,
+                    fp_col,
+                    s,
+                );
+            } else {
+                // 空牌库纹章
+                let cx = ix + icon_side * 0.5;
+                let cmy = iy + icon_side * 0.5;
+                draw.add_circle([cx, cmy], 12.0 * s, rgba(130, 122, 110, 90))
+                    .thickness(1.0 * s)
                     .build();
-                ui.set_cursor_screen_pos([px, py]);
-                if ui.invisible_button(format!("##fcard_{i}"), [20.0 * s, 12.0 * s]) {
+                draw_diamond(&draw, cx, cmy, 5.2 * s, rgba(160, 148, 128, 110));
+
+                let tx = ix + icon_side + 9.0 * s;
+                ui.set_cursor_screen_pos([tx, hero_y + 8.0 * s]);
+                ui.text_colored([0.82, 0.78, 0.72, 0.94], "影牌已耗尽 · 击败敌人窃取新牌");
+                ui.set_cursor_screen_pos([tx, hero_y + 30.0 * s]);
+                ui.text_colored([0.64, 0.62, 0.58, 0.86], "一次性消耗 · 攻防血量随幕数与属性自适应");
+            }
+
+            // 4. 动态进度条（潜行 / 替身存活 / 冷却）或星金装饰分隔线
+            let bar_y = cy + 91.0 * s;
+            let bar_h = 3.2 * s;
+            let (prog, prog_col) = if snap.veil_left_secs > 0.05 {
+                ((snap.veil_left_secs / VEIL_DURATION.as_secs_f32()).clamp(0.0, 1.0), rgba(118, 210, 255, 235))
+            } else if snap.phantom_left_secs > 0.05 {
+                ((snap.phantom_left_secs / PHANTOM_DURATION.as_secs_f32()).clamp(0.0, 1.0), rgba(244, 206, 116, 235))
+            } else if snap.cooldown_left_secs > 0.05 {
+                ((snap.cooldown_left_secs / SUMMON_COOLDOWN.as_secs_f32()).clamp(0.0, 1.0), rgba(186, 152, 110, 195))
+            } else {
+                (0.0, rgba(214, 182, 120, 70))
+            };
+            draw.add_rect([hero_x, bar_y], [hero_x + hero_w, bar_y + bar_h], rgba(255, 255, 255, 22))
+                .filled(true)
+                .rounding(1.6 * s)
+                .build();
+            if prog > 0.005 {
+                draw.add_rect([hero_x, bar_y], [hero_x + hero_w * prog, bar_y + bar_h], prog_col)
+                    .filled(true)
+                    .rounding(1.6 * s)
+                    .build();
+            }
+
+            // 5. 6 槽塔罗牌轨（支持鼠标悬停预览与点击秒切，随时有效）
+            let rail_y = cy + 99.0 * s;
+            let slot_h = 21.0 * s;
+            let gap = 5.0 * s;
+            let slot_w = (hero_w - gap * ((MAX_DECK - 1) as f32)) / (MAX_DECK as f32);
+            for i in 0..MAX_DECK {
+                let sx = hero_x + (i as f32) * (slot_w + gap);
+                let has_card = i < snap.deck.len();
+                let selected = has_card && i == snap.selected;
+                let lift = if selected { 2.0 * s } else { 0.0 };
+                let sy = rail_y - lift;
+
+                ui.set_cursor_screen_pos([sx, sy]);
+                let clicked = has_card && ui.invisible_button(format!("##fcard_{i}"), [slot_w, slot_h]);
+                let hovered = has_card && ui.is_item_hovered();
+                if clicked {
                     push_cmd(HudCommand::Select(i));
+                }
+
+                if let Some(card) = snap.deck.get(i) {
+                    let (fill_c, rim_c, txt_c) = match card.tier {
+                        2 => (
+                            if selected { rgba(218, 174, 72, 95) } else if hovered { rgba(218, 174, 72, 48) } else { rgba(32, 28, 22, 190) },
+                            if selected { rgba(248, 214, 126, 255) } else { rgba(224, 184, 96, 130) },
+                            if selected { [1.0, 0.94, 0.72, 1.0] } else { [0.92, 0.80, 0.52, 0.88] },
+                        ),
+                        1 => (
+                            if selected { rgba(154, 124, 232, 95) } else if hovered { rgba(154, 124, 232, 48) } else { rgba(26, 24, 38, 190) },
+                            if selected { rgba(202, 178, 255, 255) } else { rgba(166, 140, 232, 130) },
+                            if selected { [0.95, 0.90, 1.0, 1.0] } else { [0.78, 0.70, 0.96, 0.88] },
+                        ),
+                        _ => (
+                            if selected { rgba(138, 174, 214, 92) } else if hovered { rgba(138, 174, 214, 46) } else { rgba(22, 26, 36, 190) },
+                            if selected { rgba(196, 222, 248, 255) } else { rgba(152, 176, 204, 118) },
+                            if selected { [0.95, 0.98, 1.0, 1.0] } else { [0.78, 0.85, 0.94, 0.86] },
+                        ),
+                    };
+                    draw.add_rect([sx, sy], [sx + slot_w, sy + slot_h], fill_c)
+                        .filled(true)
+                        .rounding(3.0 * s)
+                        .build();
+                    draw.add_rect([sx, sy], [sx + slot_w, sy + slot_h], rim_c)
+                        .rounding(3.0 * s)
+                        .thickness(if selected { 1.4 * s } else { 1.0 * s })
+                        .build();
+                    if selected {
+                        draw.add_line(
+                            [sx + 6.0 * s, sy + 1.2 * s],
+                            [sx + slot_w - 6.0 * s, sy + 1.2 * s],
+                            rgba(255, 244, 208, 235),
+                        )
+                        .thickness(1.3 * s)
+                        .build();
+                    }
+                    let label: String = card.name.chars().take(2).collect();
+                    let lsz = ui.calc_text_size(&label);
+                    ui.set_cursor_screen_pos([sx + (slot_w - lsz[0]) * 0.5, sy + (slot_h - lsz[1]) * 0.5]);
+                    ui.text_colored(txt_c, &label);
+
+                    if hovered {
+                        let tname = match card.tier {
+                            2 => "首领",
+                            1 => "精英",
+                            _ => "怪影",
+                        };
+                        ui.tooltip_text(format!("[{tname}] {} · 消耗 {} FP（一次性）", card.name, card.fp_cost));
+                    }
+                } else {
+                    draw.add_rect([sx, sy], [sx + slot_w, sy + slot_h], rgba(14, 16, 24, 120))
+                        .filled(true)
+                        .rounding(3.0 * s)
+                        .build();
+                    draw.add_rect([sx, sy], [sx + slot_w, sy + slot_h], rgba(186, 162, 118, 42))
+                        .rounding(3.0 * s)
+                        .thickness(0.9 * s)
+                        .build();
+                    let idx_lbl = format!("{}", i + 1);
+                    let lsz = ui.calc_text_size(&idx_lbl);
+                    ui.set_cursor_screen_pos([sx + (slot_w - lsz[0]) * 0.5, sy + (slot_h - lsz[1]) * 0.5]);
+                    ui.text_colored([0.52, 0.49, 0.44, 0.45], &idx_lbl);
                 }
             }
 
-            // 第 4 行：操作提示
-            ui.set_cursor_screen_pos([x + 12.0 * s, cy + 84.0 * s]);
-            let fp_ok = snap.player_fp >= cost;
-            let summon_col = if snap.in_combat && snap.cooldown_left_secs <= 0.05 && fp_ok {
-                [0.95, 0.84, 0.58, 0.96]
+            // 6. 底部按键提示条（微缩键帽样式）
+            let foot_y = cy + 126.0 * s;
+            let mut fx = hero_x;
+            let v_bd = if pulse > 0.05 { rgba(248, 218, 134, 240) } else { rgba(206, 178, 124, 125) };
+            let kw_v = draw_pill(ui, &draw, fx, foot_y, "V", rgba(24, 28, 42, 225), v_bd, [0.96, 0.88, 0.68, 0.98], s);
+            fx += kw_v + 4.0 * s;
+            ui.set_cursor_screen_pos([fx, foot_y + 2.0 * s]);
+            ui.text_colored([0.82, 0.79, 0.72, 0.92], "随时切牌");
+            fx += ui.calc_text_size("随时切牌")[0] + 12.0 * s;
+
+            let can_summon = snap.in_combat
+                && snap.cooldown_left_secs <= 0.05
+                && snap.deck.get(snap.selected).is_some_and(|c| snap.player_fp >= c.fp_cost);
+            let (b_bg, b_bd, b_key_col, b_txt_col) = if can_summon {
+                (rgba(48, 38, 18, 225), rgba(242, 204, 114, 195), [1.0, 0.90, 0.60, 1.0], [0.96, 0.86, 0.60, 0.98])
             } else {
-                [0.64, 0.62, 0.58, 0.78]
+                (rgba(22, 24, 34, 200), rgba(132, 124, 112, 95), [0.68, 0.65, 0.60, 0.82], [0.64, 0.62, 0.58, 0.78])
             };
-            ui.text_colored([0.78, 0.76, 0.70, 0.88], "[V] 切牌");
-            ui.same_line_with_spacing(0.0, 14.0 * s);
-            ui.text_colored(summon_col, format!("[B] 唤影 {cost}FP"));
-            if can_possess {
-                ui.same_line_with_spacing(0.0, 12.0 * s);
-                ui.text_colored([0.98, 0.84, 0.44, 0.98], "[N] 附身");
+            let kw_b = draw_pill(ui, &draw, fx, foot_y, "B", b_bg, b_bd, b_key_col, s);
+            fx += kw_b + 4.0 * s;
+            ui.set_cursor_screen_pos([fx, foot_y + 2.0 * s]);
+            ui.text_colored(b_txt_col, "消耗唤影");
+
+            // 右侧辅助提示（附身可用标记或替身名）
+            if let Some(pname) = &snap.phantom_name {
+                let p_short: String = pname.chars().take(6).collect();
+                let label = format!("✦ {p_short}");
+                let lw = ui.calc_text_size(&label)[0];
+                ui.set_cursor_screen_pos([hero_x + hero_w - lw, foot_y + 2.0 * s]);
+                ui.text_colored([0.96, 0.84, 0.52, 0.95], &label);
+            } else if snap.deck.get(snap.selected).is_some_and(|c| c.can_possess) {
+                let label = "[N] 可附身";
+                let lw = ui.calc_text_size(label)[0];
+                ui.set_cursor_screen_pos([hero_x + hero_w - lw, foot_y + 2.0 * s]);
+                ui.text_colored([0.96, 0.82, 0.46, 0.92], label);
+            } else if snap.deck.len() > 1 {
+                let label = "Shift+V 反切";
+                let lw = ui.calc_text_size(label)[0];
+                ui.set_cursor_screen_pos([hero_x + hero_w - lw, foot_y + 2.0 * s]);
+                ui.text_colored([0.62, 0.60, 0.56, 0.72], label);
             }
         });
 }
@@ -892,5 +1575,25 @@ mod tests {
         assert!(encoded.len() <= MAX_CUSTOM_STATE_VALUE_BYTES);
         let decoded = decode_deck(&encoded);
         assert_eq!(decoded, deck);
+        // 消耗完毕后空牌库不再自动重生起手牌
+        assert!(decode_deck("").is_empty());
+    }
+
+    #[test]
+    fn adaptive_phantom_scales_grow_with_act_stats_and_blessing() {
+        let (hp_early, atk_early, cut_early) =
+            adaptive_phantom_scales(1, 1, [15, 15, 10, 10, 10], 0, 800);
+        let (hp_late, atk_late, cut_late) =
+            adaptive_phantom_scales(3, 1, [60, 55, 15, 15, 10], 12, 1800);
+        assert!(hp_late > hp_early * 2);
+        assert!(atk_late > atk_early * 2.0);
+        assert!(cut_late < cut_early);
+        // 第 1 幕首领基础倍率低于普通怪以防碾压，但生命上限更高
+        let (hp_boss, atk_boss, _) =
+            adaptive_phantom_scales(1, 2, [20, 20, 10, 10, 10], 0, 900);
+        let (hp_norm, atk_norm, _) =
+            adaptive_phantom_scales(1, 0, [20, 20, 10, 10, 10], 0, 900);
+        assert!(hp_boss > hp_norm);
+        assert!(atk_boss < atk_norm);
     }
 }

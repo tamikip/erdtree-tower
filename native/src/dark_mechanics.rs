@@ -6,6 +6,7 @@
 //! - `Ember::FatalDance`（致命舞步）：按装备负重比例降低精力消耗（空载最多减免 75%）。
 //! - 见切·时隙：翻滚/后撤擦过攻击或弹体时，自身无敌、全场敌人减速 80%，持续 2 秒（冷却 10 秒），画面见 slowmo.rs。
 //! - `Ember::Shatter`（碎冰裂血）：冻伤中的敌人触发出血时追加 25% 最大生命伤害（Boss 上限 10%）并解除冻伤以便再次叠满。
+//! - `Ember::ShieldParry`（灵盾弹反）：举盾受到攻击时有 20% 概率触发弹反，零伤零耗精并击破攻击者架势。
 //!
 //! 动态武器机制词条（9875100 + kind * 4 + tier）：
 //! - `k=9`  寸劲：蓄力重击时降低架势损失。
@@ -17,14 +18,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use eldenring::cs::{
     BehaviorParam_PC, Bullet, CSBulletManager, ChrAsmArmStyle, ChrAsmHand, ChrIns, ChrInsExt,
     EquipParamAccessory, EquipParamGoods, EquipParamProtector, EquipParamWeapon, FieldInsHandle,
     ItemCategory, Magic, NpcParam, PlayerGameData, PlayerIns, ResistCorrectParam,
-    SoloParam, SoloParamRepository, SpEffectParam, WorldChrMan,
+    SoloParam, SoloParamRepository, SpEffectParam, WorldChrMan, WorldChrManDbg,
+    WorldChrManDbgFlags,
 };
 use eldenring::fd4::FD4TaskData;
 use eldenring::param::{RESIST_CORRECT_PARAM_ST, SP_EFFECT_PARAM_ST};
@@ -43,6 +45,429 @@ static VANILLA_DODGING: AtomicBool = AtomicBool::new(false);
 static CUSTOM_IFRAME: AtomicBool = AtomicBool::new(false);
 /// `ChrIns_PrePhysicsSafe` 是否剥夺原版翻滚无敌帧（防具主词条「碾压」）
 static STRIP_ROLL_IFRAME: AtomicBool = AtomicBool::new(false);
+
+// ------------------------------------------------------------------ 灵盾弹反（ShieldParry）
+const SHIELD_PARRY_RANGE: f32 = 6.5;
+const SHIELD_PARRY_DEBOUNCE: Duration = Duration::from_millis(350);
+const SHIELD_PARRY_SWING_TTL: Duration = Duration::from_millis(1200);
+const SHIELD_PARRY_WARD: Duration = Duration::from_millis(750);
+const SHIELD_PARRY_FLASH: i32 = super::embers::FIRST + 40;
+
+#[derive(Clone, Copy)]
+struct SwingRoll {
+    anim_id: i32,
+    play_time: f32,
+    won: bool,
+    at: Instant,
+}
+
+#[derive(Default)]
+struct ShieldParryState {
+    rng_seed: u64,
+    player_addr: usize,
+    guarding: bool,
+    auto_parry_on: bool,
+    swing_rolls: HashMap<FieldInsHandle, SwingRoll>,
+    last_hit_roll_at: Option<Instant>,
+    last_attacker: Option<(FieldInsHandle, Instant)>,
+    pending_parry: Option<(FieldInsHandle, Instant)>,
+    pre_block_hp: i32,
+    pre_block_stamina: i32,
+    was_guard_hit: bool,
+    ward_until: Option<Instant>,
+}
+
+static SHIELD_PARRY: LazyLock<Mutex<ShieldParryState>> =
+    LazyLock::new(|| Mutex::new(ShieldParryState::default()));
+
+fn is_shield_wep_type(wep_type: u16) -> bool {
+    // 小盾(65) / 中盾(67) / 大盾(69) / 刺击盾(89)
+    matches!(wep_type, 65 | 67 | 69 | 89)
+}
+
+fn weapon_is_shield(id: i32) -> bool {
+    if id <= 0 {
+        return false;
+    }
+    let row_id = (id as u32 / 100) * 100;
+    if let Ok(params) = unsafe { SoloParamRepository::instance() }
+        && let Some(row) = params.get::<EquipParamWeapon>(row_id)
+    {
+        return is_shield_wep_type(row.wep_type());
+    }
+    matches!(erdtree_tower::affixes::base(row_id) / 1_000_000, 30..=32)
+}
+
+fn holding_shield(player: &PlayerIns) -> bool {
+    let equip = &player.chr_asm.equipment;
+    if equip.arm_style == ChrAsmArmStyle::EmptyHanded {
+        return false;
+    }
+    let ids = &player.chr_asm.equipment_param_ids;
+    let slot = equip.active_weapon_slot(player.guard_reference_hand) as usize;
+    if ids.get(slot).copied().is_some_and(weapon_is_shield) {
+        return true;
+    }
+    if equip.arm_style == ChrAsmArmStyle::OneHanded {
+        let left_slot = equip.active_weapon_slot(ChrAsmHand::Left) as usize;
+        if ids.get(left_slot).copied().is_some_and(weapon_is_shield) {
+            return true;
+        }
+    }
+    false
+}
+
+fn actively_guarding(player: &PlayerIns, anim_id: i32) -> bool {
+    player.chr_ins.modules.action_request.action_requests.guard()
+        || player
+            .chr_ins
+            .modules
+            .action_flag
+            .action_modifiers_flags
+            .guard_type_set()
+        || player.chr_ins.modules.action_flag.guard_level > 0
+        || super::armor_mechanics::is_guard_hit_anim(anim_id)
+}
+
+fn roll_shield_parry(seed: &mut u64) -> bool {
+    if *seed == 0 {
+        *seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0x9e37_79b9_7f4a_7c15, |d| d.as_nanos() as u64)
+            | 1;
+    }
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed % 100) < u64::from(embers::SHIELD_PARRY_CHANCE_PERCENT)
+}
+
+fn set_native_auto_parry(enabled: bool) {
+    if unsafe { WorldChrManDbg::instance() }.is_err() {
+        return;
+    }
+    if let Ok(dbg) = unsafe { WorldChrManDbgFlags::instance_mut() }
+        && dbg.auto_parry != enabled
+    {
+        dbg.auto_parry = enabled;
+    }
+}
+
+fn reset_shield_parry() {
+    super::damage::SHIELD_PARRY_ACTIVE.store(false, Ordering::Release);
+    if let Ok(mut sp) = SHIELD_PARRY.lock() {
+        if sp.auto_parry_on {
+            set_native_auto_parry(false);
+            sp.auto_parry_on = false;
+        }
+        sp.guarding = false;
+        sp.pending_parry = None;
+        sp.ward_until = None;
+        sp.was_guard_hit = false;
+        sp.swing_rolls.clear();
+    }
+}
+
+/// 在 `damage.rs::before_hp_filters` 中拦截举盾受击：
+/// - 若该攻击已在 Layer 1 判定过，沿用结果绝不二次掷骰（保证严格 20% 概率）
+/// - 命中 20% 时立即把本次伤害归零，并排队由 `sync_player` 返还精力、给无敌帧并击破攻击者架势
+pub(crate) fn intercept_shield_parry(
+    target_addr: usize,
+    attacker: FieldInsHandle,
+    _damage: i32,
+) -> bool {
+    let Ok(mut sp) = SHIELD_PARRY.try_lock() else {
+        return false;
+    };
+    if sp.player_addr == 0 || sp.player_addr != target_addr {
+        return false;
+    }
+    let now = Instant::now();
+    sp.last_attacker = Some((attacker, now));
+    if !sp.guarding {
+        return false;
+    }
+    if sp
+        .last_hit_roll_at
+        .is_some_and(|t| now.duration_since(t) < SHIELD_PARRY_DEBOUNCE)
+    {
+        return false;
+    }
+    let won = if let Some(roll) = sp
+        .swing_rolls
+        .get(&attacker)
+        .filter(|r| now.duration_since(r.at) <= SHIELD_PARRY_SWING_TTL)
+    {
+        roll.won
+    } else {
+        roll_shield_parry(&mut sp.rng_seed)
+    };
+    sp.last_hit_roll_at = Some(now);
+    if won {
+        sp.pending_parry = Some((attacker, now));
+    }
+    won
+}
+
+fn any_ally_attacking(world: &WorldChrMan, player_handle: FieldInsHandle) -> bool {
+    let allies = super::spirits::all_handles(world);
+    for h in allies {
+        if h == player_handle {
+            continue;
+        }
+        if let Some(chr) = world.chr_ins_by_handle(&h)
+            && chr.modules.data.hp > 0
+            && !chr.chr_flags1c5.death_flag()
+        {
+            let ta = &chr.modules.time_act;
+            let anim = ta.anim_queue.get(ta.read_idx as usize).map_or(-1, |a| a.anim_id);
+            if is_enemy_attack_anim(anim) || is_player_attack_anim(anim) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn nearest_shield_attacker(world: &WorldChrMan, player: &PlayerIns) -> Option<FieldInsHandle> {
+    let ppos = player.chr_ins.modules.physics.position;
+    let phandle = player.chr_ins.field_ins_handle;
+    let allies = super::spirits::all_handles(world);
+    let mut best: Option<(bool, f32, FieldInsHandle)> = None;
+    for chr in world.chr_sets.iter().flatten().flat_map(|s| s.characters()) {
+        if chr.field_ins_handle == phandle || allies.contains(&chr.field_ins_handle) {
+            continue;
+        }
+        if is_friendly_team(chr.team_type)
+            || chr.modules.data.hp <= 0
+            || chr.chr_flags1c5.death_flag()
+            || chr.debug_flags.character_disabled()
+        {
+            continue;
+        }
+        let fpos = chr.modules.physics.position;
+        let dsq = (fpos.0 - ppos.0).powi(2) + (fpos.1 - ppos.1).powi(2) + (fpos.2 - ppos.2).powi(2);
+        if dsq > (SHIELD_PARRY_RANGE + 1.0).powi(2) {
+            continue;
+        }
+        let ta = &chr.modules.time_act;
+        let anim = ta.anim_queue.get(ta.read_idx as usize).map_or(-1, |a| a.anim_id);
+        let attacking = is_enemy_attack_anim(anim);
+        let better = match best {
+            None => true,
+            Some((b_atk, b_dsq, _)) => (attacking && !b_atk) || (attacking == b_atk && dsq < b_dsq),
+        };
+        if better {
+            best = Some((attacking, dsq, chr.field_ins_handle));
+        }
+    }
+    best.map(|(_, _, h)| h)
+}
+
+fn sync_shield_parry(
+    world: &mut WorldChrMan,
+    active: bool,
+    anim_id: i32,
+    attacking_now: bool,
+    now: Instant,
+) -> bool {
+    if !active {
+        reset_shield_parry();
+        return false;
+    }
+    let Some(player) = world.main_player.as_ref() else {
+        reset_shield_parry();
+        return false;
+    };
+    let phandle = player.chr_ins.field_ins_handle;
+    let paddr = &player.chr_ins as *const ChrIns as usize;
+    let ppos = player.chr_ins.modules.physics.position;
+    let cur_hp = player.chr_ins.modules.data.hp;
+    let cur_stamina = player.chr_ins.modules.data.stamina;
+    let has_shield = holding_shield(player);
+    let guarding = has_shield && actively_guarding(player, anim_id) && !attacking_now;
+    let guard_hit_now = has_shield && super::armor_mechanics::is_guard_hit_anim(anim_id);
+
+    super::damage::SHIELD_PARRY_ACTIVE.store(true, Ordering::Release);
+
+    // 扫描近身可弹反攻击（Layer 1：命中 20% 时在当前可弹反帧内短暂开启原生 auto_parry）
+    let allies = super::spirits::all_handles(world);
+    let ally_busy = any_ally_attacking(world, phandle);
+    let mut parryable_swings: Vec<(FieldInsHandle, i32, f32)> = Vec::new();
+    if guarding {
+        for chr in world.chr_sets.iter().flatten().flat_map(|s| s.characters()) {
+            if chr.field_ins_handle == phandle || allies.contains(&chr.field_ins_handle) {
+                continue;
+            }
+            if is_friendly_team(chr.team_type)
+                || chr.modules.data.hp <= 0
+                || chr.chr_flags1c5.death_flag()
+                || chr.debug_flags.character_disabled()
+            {
+                continue;
+            }
+            if !chr.modules.action_flag.action_modifiers_flags.parryable() {
+                continue;
+            }
+            let fpos = chr.modules.physics.position;
+            let dsq =
+                (fpos.0 - ppos.0).powi(2) + (fpos.1 - ppos.1).powi(2) + (fpos.2 - ppos.2).powi(2);
+            if dsq > SHIELD_PARRY_RANGE * SHIELD_PARRY_RANGE {
+                continue;
+            }
+            let ta = &chr.modules.time_act;
+            let cur = ta.anim_queue.get(ta.read_idx as usize);
+            let foe_anim = cur.map_or(-1, |a| a.anim_id);
+            let foe_time = cur.map_or(0.0, |a| a.play_time);
+            parryable_swings.push((chr.field_ins_handle, foe_anim, foe_time));
+        }
+    }
+
+    let mut fallback_attacker_needed = false;
+    let (want_auto_parry, prev_auto_parry, mut triggered, restore_hp, restore_stamina, ward_active) = {
+        let Ok(mut sp) = SHIELD_PARRY.lock() else {
+            return false;
+        };
+        sp.player_addr = paddr;
+        sp.guarding = guarding;
+        if !guard_hit_now {
+            sp.pre_block_hp = cur_hp;
+            sp.pre_block_stamina = cur_stamina;
+        }
+        sp.swing_rolls
+            .retain(|_, r| now.duration_since(r.at) <= Duration::from_millis(2500));
+
+        let mut want_auto = false;
+        for &(foe_h, foe_anim, foe_time) in &parryable_swings {
+            let need_roll = match sp.swing_rolls.get(&foe_h) {
+                None => true,
+                Some(prev) => {
+                    prev.anim_id != foe_anim
+                        || foe_time + 0.05 < prev.play_time
+                        || now.duration_since(prev.at) > Duration::from_secs(2)
+                }
+            };
+            let won = if need_roll {
+                let w = roll_shield_parry(&mut sp.rng_seed);
+                sp.swing_rolls.insert(
+                    foe_h,
+                    SwingRoll {
+                        anim_id: foe_anim,
+                        play_time: foe_time,
+                        won: w,
+                        at: now,
+                    },
+                );
+                w
+            } else {
+                let entry = sp.swing_rolls.get_mut(&foe_h).unwrap();
+                entry.play_time = foe_time;
+                entry.won
+            };
+            if won && !ally_busy {
+                want_auto = true;
+            }
+        }
+
+        // Layer 2 兜底：100% 物防盾挡住纯物理攻击可能跳过 before_hp，靠格挡受击动画上升沿补判一次（不重复掷骰）
+        let rising_block = guard_hit_now && !sp.was_guard_hit;
+        sp.was_guard_hit = guard_hit_now;
+        if rising_block
+            && sp.pending_parry.is_none()
+            && sp
+                .last_hit_roll_at
+                .is_none_or(|t| now.duration_since(t) >= SHIELD_PARRY_DEBOUNCE)
+        {
+            fallback_attacker_needed = true;
+        }
+
+        let prev_auto = sp.auto_parry_on;
+        sp.auto_parry_on = want_auto;
+        let trig = sp.pending_parry.take().map(|(h, _)| h);
+        let ward = sp.ward_until.is_some_and(|u| now < u);
+        (
+            want_auto,
+            prev_auto,
+            trig,
+            sp.pre_block_hp,
+            sp.pre_block_stamina,
+            ward,
+        )
+    };
+
+    if want_auto_parry != prev_auto_parry {
+        set_native_auto_parry(want_auto_parry);
+        if want_auto_parry {
+            super::log("DARK_MOD shield_parry native parry window armed (20% roll won)");
+        }
+    }
+
+    // 处理 0 伤纯物理格挡的兜底 20% 判定
+    if fallback_attacker_needed && triggered.is_none() {
+        let candidate = SHIELD_PARRY
+            .lock()
+            .ok()
+            .and_then(|sp| {
+                sp.last_attacker
+                    .filter(|(_, t)| now.duration_since(*t) <= Duration::from_millis(400))
+                    .map(|(h, _)| h)
+            })
+            .or_else(|| world.main_player.as_ref().and_then(|p| nearest_shield_attacker(world, p)));
+        if let Some(attacker_h) = candidate
+            && let Ok(mut sp) = SHIELD_PARRY.lock()
+        {
+            let won = if let Some(roll) = sp
+                .swing_rolls
+                .get(&attacker_h)
+                .filter(|r| now.duration_since(r.at) <= SHIELD_PARRY_SWING_TTL)
+            {
+                roll.won
+            } else {
+                roll_shield_parry(&mut sp.rng_seed)
+            };
+            sp.last_hit_roll_at = Some(now);
+            if won {
+                triggered = Some(attacker_h);
+            }
+        }
+    }
+
+    let mut ward_now = ward_active;
+    if let Some(attacker_h) = triggered {
+        if let Ok(mut sp) = SHIELD_PARRY.lock() {
+            sp.ward_until = Some(now + SHIELD_PARRY_WARD);
+        }
+        ward_now = true;
+        if let Some(player) = world.main_player.as_mut() {
+            let data = &mut player.chr_ins.modules.data;
+            if restore_hp > data.hp {
+                data.hp = restore_hp.min(data.max_hp);
+            }
+            if restore_stamina > data.stamina {
+                data.stamina = restore_stamina.min(data.max_stamina);
+            }
+            player.chr_ins.apply_speffect(SHIELD_PARRY_FLASH, false);
+        }
+        if let Some(foe) = world.chr_ins_by_handle_mut(&attacker_h) {
+            let primed = super::embers::prime_stance_break(foe);
+            foe.modules
+                .action_flag
+                .action_modifiers_flags
+                .set_poise_forced_break(true);
+            foe.apply_speffect(SHIELD_PARRY_FLASH, false);
+            super::log(format!(
+                "DARK_MOD shield_parry triggered: attacker={attacker_h} stance_primed={primed:?}"
+            ));
+        } else {
+            super::log(format!(
+                "DARK_MOD shield_parry triggered: attacker={attacker_h} (out of range)"
+            ));
+        }
+        crate::sfx::play("confirm");
+    }
+
+    ward_now
+}
 
 /// 在物理与伤害判定前读取原版翻滚无敌，并按需赋予飞鸿/见切无敌帧
 pub fn pre_physics(_: &FD4TaskData) {
@@ -772,6 +1197,7 @@ pub fn finish_frame(world: &mut WorldChrMan, clear: bool) {
             eng.stance_until = None;
             eng.tracks.clear();
             eng.combat_key = None;
+            reset_shield_parry();
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
             STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
         }
@@ -794,6 +1220,7 @@ pub fn sync_player(
         eng.plague.sync(world, has(Ember::Plague) || (in_active_run && party_plague), now, immune_dummy);
 
         let Some(player) = world.main_player.as_ref() else {
+            reset_shield_parry();
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
             STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
             return;
@@ -811,6 +1238,7 @@ pub fn sync_player(
             eng.mikiri_until = None;
             eng.mikiri_ward_until = None;
             eng.mikiri_held = false;
+            reset_shield_parry();
             CUSTOM_IFRAME.store(false, Ordering::Relaxed);
             STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
             return;
@@ -882,9 +1310,19 @@ pub fn sync_player(
             super::log(format!("DARK_MOD mikiri triggered: slow x{} for {duration}ms, ward={ward_ms}ms, cd={cooldown}ms", eng.mikiri_factor));
         }
 
+        // 4. 灵盾弹反（Ember::ShieldParry）：举盾受到攻击时 20% 概率触发弹反
+        let shield_parry_ward =
+            sync_shield_parry(world, has(Ember::ShieldParry), anim_id, attacking_now, now);
+        let Some(player) = world.main_player.as_ref() else {
+            CUSTOM_IFRAME.store(false, Ordering::Relaxed);
+            STRIP_ROLL_IFRAME.store(false, Ordering::Relaxed);
+            return;
+        };
+
         // 发布自定义无敌标志给 ChrIns_PrePhysicsSafe
         let custom_iframe = eng.leap_until.is_some_and(|t| now < t)
-            || eng.mikiri_ward_until.is_some_and(|t| now < t);
+            || eng.mikiri_ward_until.is_some_and(|t| now < t)
+            || shield_parry_ward;
         CUSTOM_IFRAME.store(custom_iframe, Ordering::Relaxed);
         STRIP_ROLL_IFRAME.store(in_active_run && super::armor_mechanics::strip_roll_iframe(), Ordering::Relaxed);
 
@@ -1173,5 +1611,18 @@ mod tests {
         }
         assert!(!is_friendly_team(6));
         assert!(!is_friendly_team(26));
+    }
+
+    #[test]
+    fn shield_parry_classifies_shields_and_hits_20_percent_rate() {
+        for wt in [65u16, 67, 69, 89] {
+            assert!(is_shield_wep_type(wt), "shield wep_type {wt}");
+        }
+        for wt in [1u16, 3, 50, 57, 61] {
+            assert!(!is_shield_wep_type(wt), "non-shield wep_type {wt}");
+        }
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let wins = (0..10_000).filter(|_| roll_shield_parry(&mut seed)).count();
+        assert!((1800..=2200).contains(&wins), "expected ~20% wins, got {wins}/10000");
     }
 }

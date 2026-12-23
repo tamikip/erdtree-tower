@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('Menu','Install','Restore')][string]$Action = 'Menu',
+    [ValidateSet('Menu','Install','ForceInstall','Restore')][string]$Action = 'Menu',
     [string]$GameDir
 )
 $ErrorActionPreference = 'Stop'
@@ -28,13 +28,13 @@ function Format-TowerNetworkError([string]$Message) {
         $fix = '如果你之前手动覆盖过联机补丁或删掉了 .tower-network，请在 Steam 中右键艾尔登法环 → 属性 → 已安装文件 → “验证游戏文件的完整性”恢复原版文件，并手动清理残留的 OnlineFix64.dll / OnlineFix.ini / winmm.dll / dlllist.txt。'
     } elseif ($Message -match 'Selected profile does not match|已有 OnlineFix 文件但未记录在备份中') {
         $cause = '游戏目录里已经存在未通过本工具安装的 OnlineFix 文件（OnlineFix64.dll 或 OnlineFix.ini），且没有原版备份。'
-        $fix = '为防止把你的原版 steam_api64.dll 彻底弄丢，本工具拒绝直接覆盖。请先通过 Steam “验证游戏文件的完整性”恢复纯净原版，并删除 OnlineFix64.dll / OnlineFix.ini / winmm.dll / dlllist.txt 后再运行本工具切换。'
+        $fix = '正版玩家请先通过 Steam 验证完整性恢复原版后再选 [B]；学习版或已折腾过目录的玩家，请直接在下方菜单选择 [R] 强行修复并覆盖安装 B 补丁（无需备份，会直接重写全套 B 文件与 dlllist.txt）。'
     } elseif ($Message -match 'Mixed Steam API proxies|steam_api64_o\.dll') {
         $cause = '检测到游戏目录中混装了其他 Steam 代理文件（steam_api64_o.dll）。'
-        $fix = '请先卸载/清理旧的破解补丁或第三方联机补丁（删除 steam_api64_o.dll），并在 Steam 验证游戏文件完整性后再使用本工具切换。'
+        $fix = '正版玩家可清理旧代理并在 Steam 验证完整性后再切；学习版玩家可直接在下方菜单选择 [R] 强行修复并覆盖安装 B 补丁（会自动清理 steam_api64_o.dll 并重写 dlllist.txt）。'
     } elseif ($Message -match 'Missing original steam_api64\.dll') {
         $cause = '游戏目录缺少原版 steam_api64.dll，无法在切 B 前完成原版备份。'
-        $fix = '请先在 Steam 中“验证游戏文件的完整性”补回原版 steam_api64.dll，再重新运行本工具。'
+        $fix = '正版玩家请先在 Steam 中“验证游戏文件的完整性”补回原版 steam_api64.dll；学习版或不需要还原 A 的玩家，可直接在下方菜单选择 [R] 强行覆盖安装 B 补丁。'
     } elseif ($Message -match 'Interrupted|pending\.json') {
         $cause = '上一次 A/B 切换中途被强行关闭或中断，文件正处于半完成状态。'
         $fix = '请在本工具中选择 [A] 还原为原版 Steam，工具会自动按备份回滚修复；修复完成后再按需重新切换。'
@@ -43,7 +43,7 @@ function Format-TowerNetworkError([string]$Message) {
         $fix = '请检查 Windows 安全中心 / 杀毒软件的隔离区，放行并恢复 payload 里的 OnlineFix64.dll、steam_api64.dll、winmm.dll，或将补丁压缩包重新完整解压到单独文件夹后再试。'
     } elseif ($Message -match 'Unsupported dlllist\.txt|B patch list is not ready') {
         $cause = '游戏目录里的 dlllist.txt 内容与爬塔加载器不匹配（可能被其他工具改动过或带了多余换行）。'
-        $fix = '请在本工具中选择 [B] 重新应用一次，工具会自动修正 dlllist.txt。'
+        $fix = '请在本工具中选择 [R] 强行修复并覆盖安装 B 补丁（或选 [B] 重新应用），工具会自动重写标准 dlllist.txt。'
     } elseif ($Message -match 'Damaged A/B backup|Incomplete A/B backup|Invalid A/B backup|Invalid A/B state') {
         $cause = '游戏目录里的 .tower-network 原版备份已损坏或不完整，为避免覆盖出错已中止操作。'
         $fix = '请不要拿别人的备份混用；建议直接在 Steam 中“验证游戏文件的完整性”恢复纯净原版文件，并手动清理 OnlineFix64.dll / OnlineFix.ini / winmm.dll / dlllist.txt。'
@@ -246,7 +246,7 @@ function Assert-TowerProcessesClosed {
     }
 }
 
-function Invoke-TowerInstallB([string]$TargetDir) {
+function Invoke-TowerInstallB([string]$TargetDir, [switch]$Force) {
     Assert-TowerProcessesClosed
     $store = Join-Path $TargetDir '.tower-network'
     $recovery = Join-Path $store 'restore-tools'
@@ -260,7 +260,7 @@ function Invoke-TowerInstallB([string]$TargetDir) {
     }
     $restore = '@echo off' + "`r`n" + 'chcp 65001 >nul' + "`r`n" + '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0restore-tools\Network-Manual.ps1" -Action Restore -GameDir "%~dp0.."' + "`r`npause`r`n"
     [IO.File]::WriteAllText((Join-Path $store 'Restore-A.cmd'), $restore, [Text.Encoding]::ASCII)
-    Set-TowerNetwork $TargetDir 'OnlineFix' (Join-Path $PSScriptRoot 'payload')
+    Set-TowerNetwork $TargetDir 'OnlineFix' (Join-Path $PSScriptRoot 'payload') -Force:$Force
 }
 
 function Invoke-TowerRestoreA([string]$TargetDir) {
@@ -279,7 +279,13 @@ function Invoke-TowerRestoreA([string]$TargetDir) {
 function Show-TowerNetworkStatus([string]$TargetDir) {
     $current = Get-TowerNetwork $TargetDir
     $store = Join-Path $TargetDir '.tower-network'
-    $hasBackup = [IO.File]::Exists((Join-Path $store 'state.json'))
+    $hasBackup = $false
+    if ([IO.File]::Exists((Join-Path $store 'state.json'))) {
+        try {
+            $st = [IO.File]::ReadAllText((Join-Path $store 'state.json')) | ConvertFrom-Json
+            $hasBackup = [bool]$st.Original
+        } catch {}
+    }
     $hasPending = [IO.File]::Exists((Join-Path $store 'pending.json'))
     $hasMixed = [IO.File]::Exists((Join-Path $TargetDir 'steam_api64_o.dll'))
 
@@ -294,7 +300,7 @@ function Show-TowerNetworkStatus([string]$TargetDir) {
     if ($hasBackup) {
         Write-Host '  原版备份：已有本机原版备份（.tower-network），可随时安全切回 A'
     } elseif ($current -eq 'OnlineFix') {
-        Write-Host '  原版备份：未找到 .tower-network 备份（外部手动安装过 B，需先通过 Steam 验证文件完整性再切）' -ForegroundColor Yellow
+        Write-Host '  原版备份：无原版备份（学习版或外部安装过 B；若启动器报 dlllist/组件错，直接选 [R] 强行修复）' -ForegroundColor Yellow
     } else {
         Write-Host '  原版备份：首次切到 B 时将自动备份本机原版文件'
     }
@@ -312,7 +318,7 @@ try {
     . (Join-Path $PSScriptRoot 'Tower-Network.ps1')
     . (Join-Path $PSScriptRoot 'Network-Files.ps1')
 
-    if ($Action -in @('Install','Restore')) {
+    if ($Action -in @('Install','ForceInstall','Restore')) {
         Assert-TowerProcessesClosed
         if (!$GameDir) {
             $GameDir = Open-TowerGameFileDialog ''
@@ -323,6 +329,10 @@ try {
         if ($Action -eq 'Install') {
             Invoke-TowerInstallB $resolved
             Write-Host '【切换成功】已切换为 B 环境（Spacewar / OnlineFix）。本机原版文件与独立还原脚本保存在：Game\.tower-network' -ForegroundColor Green
+            Write-Host '现在可以直接打开原来的爬塔启动器游玩（全队需同为 B 环境，且 Steam 保持登录）。'
+        } elseif ($Action -eq 'ForceInstall') {
+            Invoke-TowerInstallB $resolved -Force
+            Write-Host '【强行修复成功】已用干净的 B 补丁覆盖写入全套文件并重置 dlllist.txt（不依赖原版备份）。' -ForegroundColor Green
             Write-Host '现在可以直接打开原来的爬塔启动器游玩（全队需同为 B 环境，且 Steam 保持登录）。'
         } else {
             $res = Invoke-TowerRestoreA $resolved
@@ -360,11 +370,12 @@ try {
         Write-Host ''
         Write-Host '请选择要切换的联机环境：'
         Write-Host '  [A] 切换 / 还原为 A 环境（原版 Steam 1245620）'
-        Write-Host '  [B] 切换 / 安装为 B 环境（Spacewar / OnlineFix 480）'
+        Write-Host '  [B] 切换 / 安装为 B 环境（Spacewar / OnlineFix 480，自动备份原版）'
+        Write-Host '  [R] 强行修复 / 覆盖安装 B 补丁（学习版、dlllist/组件报错专用，无需备份）' -ForegroundColor Yellow
         Write-Host '  [C] 更换游戏目录'
         Write-Host '  [Q] 退出'
         Write-Host ''
-        $choice = Read-Host '请输入 A / B / C / Q'
+        $choice = Read-Host '请输入 A / B / R / C / Q'
         if ($null -eq $choice) { return }
         $choice = $choice.Trim().ToUpperInvariant()
 
@@ -377,8 +388,8 @@ try {
             }
             continue
         }
-        if ($choice -notin @('A','B')) {
-            Write-Host '无效输入，请输入 A、B、C 或 Q。' -ForegroundColor Yellow
+        if ($choice -notin @('A','B','R')) {
+            Write-Host '无效输入，请输入 A、B、R、C 或 Q。' -ForegroundColor Yellow
             continue
         }
 
@@ -388,6 +399,13 @@ try {
                 Write-Host ''
                 Write-Host '【切换成功】已切换为 B 环境（Spacewar / OnlineFix，AppID 480）！' -ForegroundColor Green
                 Write-Host '  · 本机原版文件已备份在：Game\.tower-network（切勿删除）'
+                Write-Host '  · 请保持 Steam 登录在线，直接用原来的爬塔启动器启动即可'
+                Write-Host '  · 联机队友也必须同为 B 环境'
+            } elseif ($choice -eq 'R') {
+                Invoke-TowerInstallB $targetDir -Force
+                Write-Host ''
+                Write-Host '【强行修复成功】已用干净的 B 补丁整套覆盖写入并重置标准 dlllist.txt！' -ForegroundColor Green
+                Write-Host '  · 已自动清理冲突的 steam_api64_o.dll，不依赖原版备份（若原有备份存在则保持不动）'
                 Write-Host '  · 请保持 Steam 登录在线，直接用原来的爬塔启动器启动即可'
                 Write-Host '  · 联机队友也必须同为 B 环境'
             } else {

@@ -48,7 +48,9 @@ impl Drop for NativeTalk {
             OWNED_MENU_OPEN.store(false,Ordering::Release);
         }
         if matches!(self.state,22..=24){super::custom_event_ui::close();}
-        if self.spirit_session.is_some() {if let Err(error)=self.suspend(){super::log(format!("Spirit menu cleanup: {error}"));}}
+        if matches!(self.state,EMBER_REMOVE_STATE|EMBER_REMOVE_CONFIRM_STATE){clear_ember_remove_menu();}
+        if matches!(self.state,FOOL_SLOTS_STATE|FOOL_PICK_STATE){clear_fool_loadout_menu();}
+        if self.spirit_session.is_some() || super::fool_memory::active() {if let Err(error)=self.suspend(){super::log(format!("Menu cleanup: {error}"));}}
     }
 }
 #[derive(Clone,Copy,Default)]
@@ -82,6 +84,152 @@ pub const BATTLEMAGE_REFUSED:i32=9500184;
 /// 铁匠菜单里选了战斗法师的哪一种补正（0 智力、1 信仰），由运行时校验武器、记进存档
 static BATTLEMAGE_REQUEST:std::sync::Mutex<Option<u8>>=std::sync::Mutex::new(None);
 pub fn take_battlemage()->Option<u8> {BATTLEMAGE_REQUEST.lock().ok()?.take()}
+/// 梅琳娜「移除余烬」菜单：同步当前持有的余烬列表，并把玩家确认移除的余烬交回运行时处理
+const EMBER_REMOVE_CHOICE:i32=14;
+const EMBER_REMOVE_STATE:u8=31;
+const EMBER_REMOVE_CONFIRM_STATE:u8=32;
+const EMBER_REMOVE_PREV:i32=901;
+const EMBER_REMOVE_NEXT:i32=902;
+const EMBER_REMOVE_PER_PAGE:usize=6;
+#[derive(Default)]
+struct EmberRemoveMenu {
+    choices:Vec<erdtree_tower::embers::Ember>,
+    page:usize,
+    selected:Option<erdtree_tower::embers::Ember>,
+}
+impl EmberRemoveMenu {
+    fn open(&mut self,embers:Vec<erdtree_tower::embers::Ember>)->bool {
+        self.choices=embers;
+        self.page=0;
+        self.selected=None;
+        !self.choices.is_empty()
+    }
+    fn page_rows(&self)->Vec<(i32,i32)> {
+        let start=self.page.saturating_mul(EMBER_REMOVE_PER_PAGE);
+        let mut rows:Vec<(i32,i32)>=self.choices.iter().skip(start).take(EMBER_REMOVE_PER_PAGE).enumerate()
+            .map(|(i,&e)|(i as i32+1,super::custom_event_ui::ember_name(e))).collect();
+        if self.page>0 {rows.push((EMBER_REMOVE_PREV,super::custom_event_ui::PAGE_PREV));}
+        if start+EMBER_REMOVE_PER_PAGE<self.choices.len() {rows.push((EMBER_REMOVE_NEXT,super::custom_event_ui::PAGE_NEXT));}
+        rows.push((999,9500003));
+        rows
+    }
+    fn pick(&mut self,choice:i32)->Option<erdtree_tower::embers::Ember> {
+        let idx=usize::try_from(choice-1).ok()?;
+        let ember=*self.choices.get(self.page.saturating_mul(EMBER_REMOVE_PER_PAGE)+idx)?;
+        self.selected=Some(ember);
+        Some(ember)
+    }
+}
+static HELD_EMBERS:std::sync::LazyLock<std::sync::Mutex<Vec<erdtree_tower::embers::Ember>>>=std::sync::LazyLock::new(||std::sync::Mutex::new(Vec::new()));
+static REMOVE_EMBER_REQUEST:std::sync::Mutex<Option<erdtree_tower::embers::Ember>>=std::sync::Mutex::new(None);
+static EMBER_MENU:std::sync::LazyLock<std::sync::Mutex<EmberRemoveMenu>>=std::sync::LazyLock::new(||std::sync::Mutex::new(EmberRemoveMenu::default()));
+pub fn sync_held_embers(embers:&[erdtree_tower::embers::Ember]) {
+    if let Ok(mut slot)=HELD_EMBERS.lock() {
+        if slot.as_slice()!=embers {
+            slot.clear();
+            slot.extend_from_slice(embers);
+        }
+    }
+}
+pub fn take_remove_ember()->Option<erdtree_tower::embers::Ember> {
+    REMOVE_EMBER_REQUEST.lock().ok()?.take()
+}
+fn has_held_embers()->bool {
+    HELD_EMBERS.lock().map(|g|!g.is_empty()).unwrap_or(false)
+}
+fn clear_ember_remove_menu() {
+    if let Ok(mut menu)=EMBER_MENU.lock() {
+        *menu=EmberRemoveMenu::default();
+    }
+}
+/// 愚者专属梅琳娜「记忆变身形态」菜单：选 4 个上场变身形态，其余作为备选分页浏览与随时替换/互换
+const FOOL_LOADOUT_CHOICE:i32=13;
+const FOOL_SLOTS_STATE:u8=33;
+const FOOL_PICK_STATE:u8=34;
+const FOOL_PICK_PREV:i32=911;
+const FOOL_PICK_NEXT:i32=912;
+const FOOL_PICK_BACK:i32=913;
+const FOOL_PICK_PER_PAGE:usize=6;
+#[derive(Default)]
+struct FoolLoadoutMenu {
+    slot:usize,
+    page:usize,
+    forms:Vec<usize>,
+}
+impl FoolLoadoutMenu {
+    fn open_slots(&mut self) {
+        self.slot=0;
+        self.page=0;
+        self.forms=super::possess::unlocked_form_indices();
+    }
+    fn open_pick(&mut self,slot:usize) {
+        self.slot=slot.min(super::possess::LOADOUT_SLOTS-1);
+        self.page=0;
+        self.forms=super::possess::unlocked_form_indices();
+    }
+    fn slot_rows(&self)->Vec<(i32,i32)> {
+        let mut rows:Vec<(i32,i32)>=(0..super::possess::LOADOUT_SLOTS)
+            .map(|s|(s as i32+1,super::custom_event_ui::fool_loadout_slot_label(s)))
+            .collect();
+        rows.push((999,9500003));
+        rows
+    }
+    fn pick_rows(&self)->Vec<(i32,i32)> {
+        let start=self.page.saturating_mul(FOOL_PICK_PER_PAGE);
+        let mut rows:Vec<(i32,i32)>=self.forms.iter().skip(start).take(FOOL_PICK_PER_PAGE).enumerate()
+            .map(|(i,&form_idx)|(i as i32+1,super::custom_event_ui::fool_loadout_form_label(form_idx)))
+            .collect();
+        if self.page>0 {rows.push((FOOL_PICK_PREV,super::custom_event_ui::PAGE_PREV));}
+        if start+FOOL_PICK_PER_PAGE<self.forms.len() {rows.push((FOOL_PICK_NEXT,super::custom_event_ui::PAGE_NEXT));}
+        rows.push((FOOL_PICK_BACK,super::custom_event_ui::FOOL_LOADOUT_BACK));
+        rows
+    }
+    fn pick(&self,choice:i32)->Option<usize> {
+        let idx=usize::try_from(choice-1).ok()?;
+        self.forms.get(self.page.saturating_mul(FOOL_PICK_PER_PAGE)+idx).copied()
+    }
+}
+static FOOL_LOADOUT_MENU:std::sync::LazyLock<std::sync::Mutex<FoolLoadoutMenu>>=std::sync::LazyLock::new(||std::sync::Mutex::new(FoolLoadoutMenu::default()));
+static FOOL_LOADOUT_SAVE_REQUEST:std::sync::Mutex<Option<[usize;super::possess::LOADOUT_SLOTS]>>=std::sync::Mutex::new(None);
+pub fn take_fool_loadout_save()->Option<[usize;super::possess::LOADOUT_SLOTS]> {
+    FOOL_LOADOUT_SAVE_REQUEST.lock().ok()?.take()
+}
+const POSSESS_UPGRADE_CHOICE:i32=5;
+const POSSESS_UPGRADE_CONFIRM_STATE:u8=37;
+static POSSESS_UPGRADE_SAVE_REQUEST:std::sync::Mutex<Option<u8>>=std::sync::Mutex::new(None);
+pub fn take_possess_upgrade_save()->Option<u8> {
+    POSSESS_UPGRADE_SAVE_REQUEST.lock().ok()?.take()
+}
+const ENDING_SHRINE_CHOICE:i32=6;
+const ENDING_SHRINE_STATE:u8=38;
+const ENDING_SHRINE_CONFIRM_STATE:u8=39;
+#[derive(Clone,Default)]
+struct EndingShrineSnapshot {
+    act:u8,
+    endless:bool,
+    in_finale:bool,
+    runes:u32,
+    relics:Vec<erdtree_tower::ending::EndingRelic>,
+    pending:Option<(erdtree_tower::ending::EndingRelic,u32)>,
+}
+static ENDING_SHRINE_SNAP:std::sync::LazyLock<std::sync::Mutex<EndingShrineSnapshot>>=std::sync::LazyLock::new(||std::sync::Mutex::new(EndingShrineSnapshot::default()));
+static ENDING_RELIC_REQUEST:std::sync::Mutex<Option<(erdtree_tower::ending::EndingRelic,u32)>>=std::sync::Mutex::new(None);
+pub fn set_ending_shrine_state(act:u8,endless:bool,in_finale:bool,runes:u32,relics:Vec<erdtree_tower::ending::EndingRelic>) {
+    if let Ok(mut s)=ENDING_SHRINE_SNAP.lock() {
+        s.act=act;s.endless=endless;s.in_finale=in_finale;s.runes=runes;s.relics=relics;
+    }
+}
+pub fn take_ending_relic_request()->Option<(erdtree_tower::ending::EndingRelic,u32)> {
+    ENDING_RELIC_REQUEST.lock().ok()?.take()
+}
+fn ending_shrine_visible()->bool {
+    ENDING_SHRINE_SNAP.lock().ok().is_some_and(|s|!s.endless&&!s.in_finale&&(1..=3).contains(&s.act))
+}
+fn clear_fool_loadout_menu() {
+    if let Ok(mut m)=FOOL_LOADOUT_MENU.lock() {
+        *m=FoolLoadoutMenu::default();
+    }
+}
 /// 营地调灵（小红帽）：菜单项与无可用骨灰提示（文字在 scene-builder/RecoveryText.cs）。
 pub const REVIVE_OPTION:i32=30_001_000;
 pub const REVIVE_DONE:i32=REVIVE_OPTION+3;
@@ -191,6 +339,27 @@ impl NativeTalk {
         self.event(19,&[98,CAMP_BACK,-1])?;
         self.event(10,&[1])?;self.state=CAMP_REFILL_STATE;Ok(())
     }
+    /// 梅琳娜「移除余烬」分页子菜单
+    fn open_ember_remove_menu(&mut self)->Result<(),String> {
+        let rows=EMBER_MENU.lock().map(|m|m.page_rows()).unwrap_or_default();
+        self.event(110,&[])?;self.event(20,&[])?;
+        for (choice,message) in rows {self.event(19,&[choice,message,-1])?;}
+        self.event(10,&[1])?;self.state=EMBER_REMOVE_STATE;Ok(())
+    }
+    /// 愚者专属：梅琳娜「记忆变身形态」4 槽上场列表
+    fn open_fool_slots_menu(&mut self)->Result<(),String> {
+        let rows=FOOL_LOADOUT_MENU.lock().map(|m|m.slot_rows()).unwrap_or_default();
+        self.event(110,&[])?;self.event(20,&[])?;
+        for (choice,message) in rows {self.event(19,&[choice,message,-1])?;}
+        self.event(10,&[1])?;self.state=FOOL_SLOTS_STATE;Ok(())
+    }
+    /// 愚者专属：分页浏览全部备选与上场怪物并装备到当前槽位
+    fn open_fool_pick_menu(&mut self)->Result<(),String> {
+        let rows=FOOL_LOADOUT_MENU.lock().map(|m|m.pick_rows()).unwrap_or_default();
+        self.event(110,&[])?;self.event(20,&[])?;
+        for (choice,message) in rows {self.event(19,&[choice,message,-1])?;}
+        self.event(10,&[1])?;self.state=FOOL_PICK_STATE;Ok(())
+    }
     pub fn dialog(&mut self, text: i32) -> Result<(), String> {
         self.camp.waiting_since = None;
         self.event(17, &[7, text, 1, 0, 1])?;
@@ -212,6 +381,9 @@ impl NativeTalk {
             OWNED_MENU_OPEN.store(false,Ordering::Release);
         }
         if matches!(self.state,22..=24){super::custom_event_ui::close();}
+        if matches!(self.state,EMBER_REMOVE_STATE|EMBER_REMOVE_CONFIRM_STATE){clear_ember_remove_menu();}
+        if matches!(self.state,FOOL_SLOTS_STATE|FOOL_PICK_STATE){clear_fool_loadout_menu();}
+        if super::fool_memory::active() {super::fool_memory::cancel();}
         for event in [67,18,35] {self.event(event,&[])?;}
         self.spirit_session=None;
         self.state=0;self.choice=None;self.event_request=None;self.event_confirmation=None;
@@ -334,16 +506,24 @@ impl NativeTalk {
                         self.event(19,&[choice,message,-1])?;
                     }
                 } else if self.service==1 {
-                    // 换战灰／质变只在梅琳娜（综合服务）那里提供，铁匠只管强化：选项编号保持 1、2（战斗法师仍是 4）
+                    // 换战灰／质变只在梅琳娜（综合服务）那里提供，铁匠只管强化：选项编号保持 1、2（战斗法师仍是 4，变身强化为 5）
                     for (choice,message) in [(1,9500001),(2,9500041)] {
                         self.event(19,&[choice,message,-1])?;
+                    }
+                    if super::possess::fool_loadout_active() {
+                        self.event(19,&[POSSESS_UPGRADE_CHOICE,super::custom_event_ui::POSSESS_UPGRADE_OPTION,-1])?;
+                    }
+                    if ending_shrine_visible() {
+                        self.event(19,&[ENDING_SHRINE_CHOICE,super::custom_event_ui::ENDING_SHRINE_OPTION,-1])?;
                     }
                     if super::embers::BATTLEMAGE_HELD.load(Ordering::Relaxed) {self.event(19,&[4,BATTLEMAGE_OPTION,-1])?;}
                     self.event(19,&[99,9500003,-1])?;
                 } else if self.service==5 {
                     for (i,message) in [9500040,9500042,9500043,9500045,9500046,9500071].into_iter().enumerate() {self.event(19,&[i as i32+1,message,-1])?;}
+                    if super::possess::fool_loadout_active(){self.event(19,&[FOOL_LOADOUT_CHOICE,super::custom_event_ui::FOOL_LOADOUT_OPTION,-1])?;}
                     // HansFix：储物箱（选项 10，原版赐福的 OpenRepository）
                     self.event(19,&[STORAGE_CHOICE,STORAGE_OPTION,-1])?;
+                    if has_held_embers(){self.event(19,&[EMBER_REMOVE_CHOICE,super::custom_event_ui::EMBER_REMOVE_OPTION,-1])?;}
                     // 训练场：没有暂退与结束旅程，换成打开训练场面板
                     if super::training::active() {self.event(19,&[TRAINING_CHOICE,super::training::LABEL,-1])?;}
                     else {
@@ -407,6 +587,44 @@ impl NativeTalk {
                         for i in 0..self.talismans.len(){self.event(19,&[i as i32+1,self.talismans[i].text,-1])?;}
                         self.event(19,&[999,9500003,-1])?;self.event(10,&[1])?;self.state=17;return Ok(());
                     }
+                    if choice==POSSESS_UPGRADE_CHOICE && super::possess::fool_loadout_active() {
+                        if super::possess::upgrade_level() >= erdtree_tower::possess_rewards::MAX_UPGRADE_LEVEL {
+                            return self.dialog(super::custom_event_ui::POSSESS_UPGRADE_MAX);
+                        }
+                        let player=unsafe {eldenring::cs::PlayerIns::local_player()}.map_err(|_|"角色未加载")?;
+                        if super::smith::remaining(unsafe {player.player_game_data.as_ref()})==0 {
+                            return self.dialog(NO_STONE);
+                        }
+                        self.event(17,&confirmation_dialog(super::custom_event_ui::POSSESS_UPGRADE_CONFIRM))?;
+                        self.state=POSSESS_UPGRADE_CONFIRM_STATE;
+                        return Ok(());
+                    }
+                    if choice==ENDING_SHRINE_CHOICE && ending_shrine_visible() {
+                        use erdtree_tower::ending::EndingRelic;
+                        let snap=ENDING_SHRINE_SNAP.lock().map(|s|s.clone()).unwrap_or_default();
+                        let mut opts:Vec<(i32,i32)>=Vec::new();
+                        if !snap.relics.contains(&EndingRelic::NeedleShard) {
+                            opts.push((1,super::custom_event_ui::ENDING_SHRINE_NEEDLE));
+                        }
+                        if !snap.relics.contains(&EndingRelic::MoonFragment) {
+                            opts.push((2,super::custom_event_ui::ENDING_SHRINE_MOON));
+                        }
+                        if snap.act>=3 && !snap.relics.contains(&EndingRelic::GateSeal) {
+                            opts.push((3,super::custom_event_ui::ENDING_SHRINE_FORGE_GATE));
+                        }
+                        if snap.act>=3 && !snap.relics.contains(&EndingRelic::NightCrown) {
+                            opts.push((4,super::custom_event_ui::ENDING_SHRINE_FORGE_CROWN));
+                        }
+                        if opts.is_empty() {
+                            return self.dialog(super::custom_event_ui::ENDING_SHRINE_ALL_DONE);
+                        }
+                        self.event(110,&[])?;self.event(20,&[])?;
+                        for (id,label) in opts {self.event(19,&[id,label,-1])?;}
+                        self.event(19,&[99,9500003,-1])?;
+                        self.event(10,&[1])?;
+                        self.state=ENDING_SHRINE_STATE;
+                        return Ok(());
+                    }
                     if let Some((event,args,menu))=smith_menu(choice) {
                         if choice==1 {super::smith::configure_menu()?;}
                         self.event(event,&args)?;self.menu_kind=menu;OWNED_MENU_OPEN.store(true,Ordering::Release);self.state=7;
@@ -415,6 +633,34 @@ impl NativeTalk {
                 }
                 if self.service==5&&choice!=1 {
                     if choice==TRAINING_CHOICE {self.state=0;super::training::open();return Ok(());}
+                    if choice==FOOL_LOADOUT_CHOICE && super::possess::fool_loadout_active() {
+                        let native_ok=unsafe {eldenring::cs::PlayerIns::local_player_mut()}
+                            .map_err(|_|"角色未加载".to_string())
+                            .and_then(|player|super::fool_memory::open(unsafe {player.player_game_data.as_mut()}));
+                        match native_ok {
+                            Ok(()) => {
+                                if let Err(err)=self.event(super::fool_memory::OPEN_EVENT,&super::fool_memory::OPEN_ARGS) {
+                                    super::fool_memory::cancel();
+                                    return Err(err);
+                                }
+                                self.menu_kind=super::fool_memory::MENU_KIND;
+                                OWNED_MENU_OPEN.store(true,Ordering::Release);
+                                self.state=7;
+                                return Ok(());
+                            }
+                            Err(err) => {
+                                super::log(format!("FOOL_MEMORY fallback to talk list: {err}"));
+                                if let Ok(mut m)=FOOL_LOADOUT_MENU.lock() {m.open_slots();}
+                                return self.open_fool_slots_menu();
+                            }
+                        }
+                    }
+                    if choice==EMBER_REMOVE_CHOICE {
+                        let held=HELD_EMBERS.lock().map(|g|g.clone()).unwrap_or_default();
+                        let opened=EMBER_MENU.lock().map(|mut m|m.open(held)).unwrap_or(false);
+                        if !opened {return self.dialog(super::custom_event_ui::EMBER_REMOVE_EMPTY);}
+                        return self.open_ember_remove_menu();
+                    }
                     if choice==11 && SAVE_ALLOWED.load(Ordering::Acquire) {
                         self.state=0;
                         super::suspension::REQUEST.store(true,Ordering::Release);
@@ -576,6 +822,80 @@ impl NativeTalk {
                 if let Some(stat)=stat && super::embers::BATTLEMAGE_HELD.load(Ordering::Relaxed)
                     && let Ok(mut request)=BATTLEMAGE_REQUEST.lock(){*request=Some(stat);}
             },
+            EMBER_REMOVE_STATE => if self.query(59,&[1,0])?==0 {
+                let choice=self.query(23,&[])?;
+                if choice==EMBER_REMOVE_PREV {
+                    if let Ok(mut m)=EMBER_MENU.lock() {m.page=m.page.saturating_sub(1);}
+                    return self.open_ember_remove_menu();
+                }
+                if choice==EMBER_REMOVE_NEXT {
+                    if let Ok(mut m)=EMBER_MENU.lock() {
+                        if (m.page+1)*EMBER_REMOVE_PER_PAGE<m.choices.len() {m.page+=1;}
+                    }
+                    return self.open_ember_remove_menu();
+                }
+                let picked=if (1..=EMBER_REMOVE_PER_PAGE as i32).contains(&choice) {
+                    EMBER_MENU.lock().ok().and_then(|mut m|m.pick(choice))
+                } else {None};
+                if let Some(ember)=picked {
+                    self.event(17,&confirmation_dialog(super::custom_event_ui::ember_remove_confirm(ember)))?;
+                    self.state=EMBER_REMOVE_CONFIRM_STATE;
+                } else {
+                    clear_ember_remove_menu();
+                    self.state=0;
+                }
+            },
+            EMBER_REMOVE_CONFIRM_STATE => if self.query(58,&[0])?==0 {
+                let selected=EMBER_MENU.lock().ok().and_then(|mut m|m.selected.take());
+                if dialog_confirmed(self.query(22,&[])?) {
+                    clear_ember_remove_menu();
+                    if let Some(ember)=selected {
+                        if let Ok(mut held)=HELD_EMBERS.lock() {held.retain(|&e|e!=ember);}
+                        if let Ok(mut req)=REMOVE_EMBER_REQUEST.lock() {*req=Some(ember);}
+                        return self.dialog(super::custom_event_ui::EMBER_REMOVE_DONE);
+                    }
+                    self.state=0;
+                } else {
+                    let has_any=EMBER_MENU.lock().map(|m|!m.choices.is_empty()).unwrap_or(false);
+                    if has_any {return self.open_ember_remove_menu();}
+                    self.state=0;
+                }
+            },
+            FOOL_SLOTS_STATE => if self.query(59,&[1,0])?==0 {
+                let choice=self.query(23,&[])?;
+                if (1..=super::possess::LOADOUT_SLOTS as i32).contains(&choice) {
+                    if let Ok(mut m)=FOOL_LOADOUT_MENU.lock() {m.open_pick((choice-1) as usize);}
+                    return self.open_fool_pick_menu();
+                }
+                clear_fool_loadout_menu();
+                self.state=0;
+            },
+            FOOL_PICK_STATE => if self.query(59,&[1,0])?==0 {
+                let choice=self.query(23,&[])?;
+                if choice==FOOL_PICK_PREV {
+                    if let Ok(mut m)=FOOL_LOADOUT_MENU.lock() {m.page=m.page.saturating_sub(1);}
+                    return self.open_fool_pick_menu();
+                }
+                if choice==FOOL_PICK_NEXT {
+                    if let Ok(mut m)=FOOL_LOADOUT_MENU.lock() {
+                        if (m.page+1)*FOOL_PICK_PER_PAGE<m.forms.len() {m.page+=1;}
+                    }
+                    return self.open_fool_pick_menu();
+                }
+                if choice==FOOL_PICK_BACK {
+                    return self.open_fool_slots_menu();
+                }
+                let picked=if (1..=FOOL_PICK_PER_PAGE as i32).contains(&choice) {
+                    FOOL_LOADOUT_MENU.lock().ok().and_then(|m|m.pick(choice).map(|idx|(m.slot,idx)))
+                } else {None};
+                if let Some((slot,form_idx))=picked {
+                    let next=super::possess::set_fool_slot(slot,form_idx);
+                    if let Ok(mut req)=FOOL_LOADOUT_SAVE_REQUEST.lock() {*req=Some(next);}
+                    return self.open_fool_slots_menu();
+                }
+                clear_fool_loadout_menu();
+                self.state=0;
+            },
             17 => if self.query(59,&[1,0])?==0 {
                 let choice=self.query(23,&[])?;
                 self.talisman=usize::try_from(choice-1).ok().and_then(|i|self.talismans.get(i)).copied();
@@ -589,6 +909,54 @@ impl NativeTalk {
                 super::smith::upgrade_talisman(unsafe {player.player_game_data.as_mut()},offer.ok_or("护符选择已失效")?)?;
                 self.dialog(9500114)?;
             },
+            POSSESS_UPGRADE_CONFIRM_STATE => if self.query(58,&[0])?==0 {
+                self.state=0;
+                if !dialog_confirmed(self.query(22,&[])?) {return Ok(());}
+                if super::possess::upgrade_level() >= erdtree_tower::possess_rewards::MAX_UPGRADE_LEVEL {
+                    return self.dialog(super::custom_event_ui::POSSESS_UPGRADE_MAX);
+                }
+                let player=unsafe {eldenring::cs::PlayerIns::local_player_mut()}.map_err(|_|"角色未加载")?;
+                if player.chr_ins.modules.data.hp<=0{return Ok(());}
+                super::smith::consume_one(unsafe {player.player_game_data.as_mut()})?;
+                let next=super::possess::increment_upgrade_level();
+                if let Ok(mut req)=POSSESS_UPGRADE_SAVE_REQUEST.lock() {*req=Some(next);}
+                self.dialog(super::custom_event_ui::POSSESS_UPGRADE_DONE)?;
+            },
+            ENDING_SHRINE_STATE => if self.query(59,&[1,0])?==0 {
+                use erdtree_tower::ending::{CAMP_FORGE_PRICE,EndingRelic};
+                let pick=self.query(23,&[])?;
+                let selected=match pick {
+                    1=>Some((EndingRelic::NeedleShard,0u32,super::custom_event_ui::ENDING_SHRINE_CONFIRM_NEEDLE)),
+                    2=>Some((EndingRelic::MoonFragment,0u32,super::custom_event_ui::ENDING_SHRINE_CONFIRM_MOON)),
+                    3=>Some((EndingRelic::GateSeal,CAMP_FORGE_PRICE,super::custom_event_ui::ENDING_SHRINE_CONFIRM_GATE)),
+                    4=>Some((EndingRelic::NightCrown,CAMP_FORGE_PRICE,super::custom_event_ui::ENDING_SHRINE_CONFIRM_CROWN)),
+                    _=>None,
+                };
+                if let Some((relic,cost,confirm_msg))=selected {
+                    let runes=ENDING_SHRINE_SNAP.lock().map(|s|s.runes).unwrap_or(0);
+                    if cost>0 && runes<cost {
+                        self.state=0;
+                        return self.dialog(super::custom_event_ui::ENDING_SHRINE_NO_RUNES);
+                    }
+                    if let Ok(mut s)=ENDING_SHRINE_SNAP.lock() {s.pending=Some((relic,cost));}
+                    self.event(17,&confirmation_dialog(confirm_msg))?;
+                    self.state=ENDING_SHRINE_CONFIRM_STATE;
+                } else {
+                    self.state=0;
+                }
+            },
+            ENDING_SHRINE_CONFIRM_STATE => if self.query(58,&[0])?==0 {
+                self.state=0;
+                let pending=ENDING_SHRINE_SNAP.lock().ok().and_then(|mut s|s.pending.take());
+                if !dialog_confirmed(self.query(22,&[])?) {return Ok(());}
+                if let Some((relic,cost))=pending {
+                    if let Ok(mut s)=ENDING_SHRINE_SNAP.lock() {
+                        if !s.relics.contains(&relic) {s.relics.push(relic);}
+                    }
+                    if let Ok(mut req)=ENDING_RELIC_REQUEST.lock() {*req=Some((relic,cost));}
+                    self.dialog(super::custom_event_ui::ENDING_SHRINE_GRANTED)?;
+                }
+            },
             5 => self.state=6,
             6 => if self.query(25,&[23])? == 0 {self.state=0;},
             7 => self.state=8,
@@ -598,8 +966,21 @@ impl NativeTalk {
                         sync_inventory_before_menu_close(false,true);
                         SELL_MENU_OPEN.store(false,Ordering::Release);
                     }
+                    if self.menu_kind==super::fool_memory::MENU_KIND && super::fool_memory::active() {
+                        if let Ok(player)=unsafe {eldenring::cs::PlayerIns::local_player_mut()} {
+                            if let Some(next)=super::fool_memory::finish(unsafe {player.player_game_data.as_mut()}) {
+                                if let Ok(mut req)=FOOL_LOADOUT_SAVE_REQUEST.lock() {*req=Some(next);}
+                            }
+                        } else {
+                            super::fool_memory::cancel();
+                        }
+                    }
                     OWNED_MENU_OPEN.store(false,Ordering::Release);
                     self.spirit_session=None;self.state=0;
+                } else if self.menu_kind==super::fool_memory::MENU_KIND && super::fool_memory::active() {
+                    if let Ok(player)=unsafe {eldenring::cs::PlayerIns::local_player_mut()} {
+                        super::fool_memory::refresh(unsafe {player.player_game_data.as_mut()});
+                    }
                 } else if let Some(session)=self.spirit_session.as_mut()
                     && let Ok(player)=(unsafe {eldenring::cs::PlayerIns::local_player()}) {
                     session.refresh(unsafe {player.player_game_data.as_ref()});
@@ -833,6 +1214,41 @@ mod tests {
         assert_eq!(super::attendant_menu(super::STORAGE_CHOICE),Some((30,vec![],3)));
         assert!(super::smith_uses_allowance(1));assert!(super::smith_uses_allowance(2));
         assert!(!super::smith_uses_allowance(3));assert!(!super::smith_uses_allowance(4));
+    }
+    #[test]
+    fn melina_ember_remove_menu_paginates_and_picks_selected_ember() {
+        use erdtree_tower::embers::Ember;
+        let mut menu=super::EmberRemoveMenu::default();
+        assert!(!menu.open(Vec::new()));
+        let held:Vec<_>=Ember::ALL.iter().copied().take(8).collect();
+        assert!(menu.open(held.clone()));
+        let p0=menu.page_rows();
+        assert_eq!(p0.len(),8); // 6 embers + Next + Leave
+        assert_eq!(p0[6].0,super::EMBER_REMOVE_NEXT);
+        assert_eq!(menu.pick(2),Some(held[1]));
+        menu.page=1;
+        let p1=menu.page_rows();
+        assert_eq!(p1.len(),4); // 2 embers + Prev + Leave
+        assert_eq!(p1[2].0,super::EMBER_REMOVE_PREV);
+        assert_eq!(menu.pick(2),Some(held[7]));
+        assert_eq!(menu.pick(3),None);
+    }
+    #[test]
+    fn melina_fool_loadout_menu_lists_four_slots_and_paginates_all_forms() {
+        let mut menu=super::FoolLoadoutMenu::default();
+        menu.open_slots();
+        let slots=menu.slot_rows();
+        assert_eq!(slots.len(),super::super::possess::LOADOUT_SLOTS+1);
+        menu.open_pick(1);
+        assert!(menu.forms.len()>=14);
+        let p0=menu.pick_rows();
+        assert_eq!(p0[6].0,super::FOOL_PICK_NEXT);
+        assert_eq!(p0.last().unwrap().0,super::FOOL_PICK_BACK);
+        assert_eq!(menu.pick(1),Some(menu.forms[0]));
+        menu.page=1;
+        let p1=menu.pick_rows();
+        assert!(p1.iter().any(|&(c,_)|c==super::FOOL_PICK_PREV));
+        assert_eq!(menu.pick(1),Some(menu.forms[super::FOOL_PICK_PER_PAGE]));
     }
 }
 pub fn set_flag(id: u32, enabled: bool) -> Result<(), String> {

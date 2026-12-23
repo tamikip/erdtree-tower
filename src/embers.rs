@@ -6,7 +6,9 @@ pub enum Ember {Execution,Bloodlord,Frost,Deathflame,Miquella,Rise,DragonHeart,R
     // HansFix 死瞳专属
     PhysicalArrow,CrossFletch,LightString,HawkLeap,DestinedEye,SilentEye,Seeker,Featherfall,Quiver,
     // 万法交汇（法魂特色重做：自动回蓝 + 双属性交汇爆裂 + 6 秒高速咏唱增伤）
-    Convergence}
+    Convergence,
+    // 灵盾弹反：举盾受击时 20% 概率触发弹反，零伤零耗精并破架势
+    ShieldParry}
 
 // 运行时数值（参数类的数值见 scene-builder/EmberAssets.cs，说明文字同步引用这些常量）
 pub const EXECUTION_SECONDS:u32=10;
@@ -212,28 +214,31 @@ pub const MIKIRI_COOLDOWN_MS:u64=10_000;
 /// 碎冰裂血：冻伤中的敌人触发出血时追加的最大生命伤害（百分比），Boss 有独立上限
 pub const SHATTER_PERCENT:u32=25;
 pub const SHATTER_BOSS_PERCENT:u32=10;
+/// 灵盾弹反：举盾受击时触发弹反的概率（百分比）
+pub const SHIELD_PARRY_CHANCE_PERCENT:u32=20;
 pub fn shatter_damage(max_hp:i32,boss:bool)->i32 {
     let pct=if boss {SHATTER_BOSS_PERCENT} else {SHATTER_PERCENT};
     (i64::from(max_hp.max(0))*i64::from(pct)/100) as i32
 }
 
 impl Ember {
-    pub const ALL:[Self;60]=[Self::Execution,Self::Bloodlord,Self::Frost,Self::Deathflame,Self::Miquella,Self::Rise,Self::DragonHeart,Self::Revenge,Self::Frenzy,Self::Echo,Self::Feast,Self::Thorns,
+    pub const ALL:[Self;61]=[Self::Execution,Self::Bloodlord,Self::Frost,Self::Deathflame,Self::Miquella,Self::Rise,Self::DragonHeart,Self::Revenge,Self::Frenzy,Self::Echo,Self::Feast,Self::Thorns,
         Self::SpiritLink,Self::SpiritBurst,Self::SpiritFeast,Self::SpiritCommand,Self::SpiritTwin,Self::SoulEater,Self::Chain,Self::Godslayer,Self::SpiritKeeper,
         Self::Barrier,Self::Meditation,Self::Glintstone,Self::FullMoon,Self::Footwork,Self::SpiritResonance,Self::Pouch,Self::Arts,Self::Bulwark,Self::Breaker,Self::Harvest,Self::LastStand,Self::Martyr,Self::Mercy,Self::Battlemage,Self::FrostShackle,Self::Tent,Self::Capture,Self::Glintblade,Self::Mind,Self::Phalanx,Self::HeavyCast,Self::HunterMark,Self::VenomFletch,Self::Unseen,Self::Plague,Self::FatalDance,Self::Mikiri,Self::Shatter,
-        Self::PhysicalArrow,Self::CrossFletch,Self::LightString,Self::HawkLeap,Self::DestinedEye,Self::SilentEye,Self::Seeker,Self::Featherfall,Self::Quiver,Self::Convergence];
+        Self::PhysicalArrow,Self::CrossFletch,Self::LightString,Self::HawkLeap,Self::DestinedEye,Self::SilentEye,Self::Seeker,Self::Featherfall,Self::Quiver,Self::Convergence,Self::ShieldParry];
     // Retained only for old saves and archived runs.
     pub fn retired(self)->bool {matches!(self,Self::Stride)}
     pub fn index(self)->usize {match self {Self::Stride=>36,Self::FrostShackle=>37,Self::Tent=>38,Self::Capture=>39,Self::Glintblade=>40,Self::Mind=>41,Self::Phalanx=>42,Self::HeavyCast=>43,Self::HunterMark=>44,Self::VenomFletch=>45,Self::Unseen=>46,Self::Plague=>47,Self::FatalDance=>48,Self::Mikiri=>49,Self::Shatter=>50,
-        Self::PhysicalArrow=>51,Self::CrossFletch=>52,Self::LightString=>53,Self::HawkLeap=>54,Self::DestinedEye=>55,Self::SilentEye=>56,Self::Seeker=>57,Self::Featherfall=>58,Self::Quiver=>59,Self::Convergence=>60,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
+        Self::PhysicalArrow=>51,Self::CrossFletch=>52,Self::LightString=>53,Self::HawkLeap=>54,Self::DestinedEye=>55,Self::SilentEye=>56,Self::Seeker=>57,Self::Featherfall=>58,Self::Quiver=>59,Self::Convergence=>60,Self::ShieldParry=>61,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
     /// 每枚余烬都有自己的徽记（奖励卡 990000+序号）与原生物品图标（65000+序号，由 ember-pickup-patch 打进菜单图集）。
-    pub fn emblem_index(self)->usize {match self {Self::Convergence=>43,_=>self.index()}}
+    pub fn emblem_index(self)->usize {match self {Self::Convergence=>43,Self::ShieldParry=>29,_=>self.index()}}
     pub fn icon_index(self)->usize {match self {
-        // 死瞳专属余烬与万法交汇借用相近的已有原生拾取图标
-        Self::CrossFletch=>1,Self::PhysicalArrow|Self::LightString|Self::HawkLeap|Self::DestinedEye|Self::SilentEye|Self::Seeker|Self::Featherfall|Self::Quiver=>25,
+        // 万法交汇与灵盾弹反暂借用相近的已有原生拾取图标；死瞳 9 枚已各自入图集（65051–65059）
         Self::Convergence=>23,
+        Self::ShieldParry=>29,
         _=>self.index()}}
     pub fn name(self)->&'static str {match self {
+        Self::ShieldParry=>"灵盾弹反",
         Self::Convergence=>"万法交汇",
         Self::Unseen=>"无形之幕",
         Self::Plague=>"万疫之源",
@@ -260,6 +265,7 @@ impl Ember {
         Self::Footwork=>"黑刀刺客的身法",Self::SpiritResonance=>"灵唤师的共鸣",Self::Pouch=>"行商的无底囊",Self::Arts=>"战技的精粹",Self::Bulwark=>"坩埚骑士的铁壁",Self::Breaker=>"鲜血骑士的破势",Self::Harvest=>"处刑者的血宴",Self::LastStand=>"红狮子的不退",Self::Martyr=>"殉道者的苦修",Self::Mercy=>"黄金树的恩泽",Self::Battlemage=>"战斗法师",Self::Stride=>"已移除的余烬",
     }}
     pub fn effect(self)->String {match self {
+        Self::ShieldParry=>format!("举盾受到攻击时\n有 {SHIELD_PARRY_CHANCE_PERCENT}% 概率触发弹反\n抵消本次伤害与精力消耗\n并击破攻击者架势"),
         Self::Convergence=>format!("每秒自动回复 {} 点专注\n魔/火/雷/圣命中挂印记（{}秒）\n双属性引爆：伤+{}%，回{}%专注\n冷却{}秒，{}秒速咏且属性伤+{}%",
             CONVERGENCE_FP_PER_SEC as u32,CONVERGENCE_MARK_SECONDS,
             CONVERGENCE_DETONATE_BONUS_PERCENT,CONVERGENCE_FP_RESTORE_PERCENT,
@@ -327,7 +333,7 @@ impl Ember {
     }}
     /// 品质：余烬只有史诗（2）与传说（3），按强度定，决定抽到的概率与奖励卡的颜色
     pub fn quality(self)->u8 {match self {
-        Self::PhysicalArrow|Self::DestinedEye|Self::SilentEye|Self::Rise|Self::SpiritTwin|Self::SpiritKeeper|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind|Self::Unseen|Self::Plague|Self::Mikiri|Self::Convergence=>3,
+        Self::PhysicalArrow|Self::DestinedEye|Self::SilentEye|Self::Rise|Self::SpiritTwin|Self::SpiritKeeper|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind|Self::Unseen|Self::Plague|Self::Mikiri|Self::Convergence|Self::ShieldParry=>3,
         _=>2,
     }}
     /// 只影响敌人的余烬：联机客机上不生效（敌人由房主计算）
@@ -626,6 +632,7 @@ pub fn icon_talisman(ember:Ember)->u32 {match ember {
     Ember::Phalanx=>1010,
     Ember::HeavyCast=>1010,
     Ember::Convergence=>1010,
+    Ember::ShieldParry=>4100,
     Ember::HunterMark=>2130,
     Ember::VenomFletch=>2160,
     Ember::PhysicalArrow|Ember::HawkLeap|Ember::Seeker|Ember::Quiver=>2130,Ember::CrossFletch=>2160,Ember::LightString|Ember::Featherfall=>5050,Ember::DestinedEye|Ember::SilentEye=>1190,
@@ -788,7 +795,7 @@ mod tests {
     fn every_quality_has_embers_and_rolls_follow_the_odds() {
         assert!(Ember::ALL.iter().all(|e|matches!(e.quality(),2|3)),"embers are only epic or legendary");
         assert_eq!(Ember::SpiritKeeper.quality(),3);
-        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),23);
+        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),24);
         assert_eq!(odds(crate::affixes::QUALITY_START),[0,0,85,15]);assert_eq!(odds(crate::affixes::QUALITY_END),[0,0,72,28]);
         let mut counts=[0u32;4];
         for seed in 0..20000u64 {counts[usize::from(offer_by_quality(seed,&[],true,true,None,[0,0,50,50]).unwrap().quality())]+=1;}
@@ -918,7 +925,7 @@ mod tests {
     fn class_embers_only_reach_their_own_classes() {
         use crate::Class;
         let general=Ember::ALL.iter().filter(|e|e.classes().is_none()).count();
-        assert_eq!(general,23);
+        assert_eq!(general,24);
         assert_eq!(Ember::Thorns.classes(),Some(&[Class::Vagabond,Class::Hero][..]));
         assert_eq!(Ember::LastStand.classes(),Some(&[Class::Vagabond,Class::Hero][..]));
         assert_eq!(Ember::Chain.classes(),Some(&[Class::Vagabond,Class::Hero,Class::Samurai][..]));
@@ -944,10 +951,10 @@ mod tests {
         for _ in 0..Ember::ALL.iter().filter(|e|!e.retired()).count() {let e=offer(held.len() as u64*31,&held,true,true,None).unwrap();assert!(!held.contains(&e));held.push(e);}
         assert_eq!(offer(1,&held,true,true,None),None);
         assert_eq!(offer(5,&[],true,true,None),offer(5,&[],true,true,None));
-        // 没有骨灰、也没有法杖圣印记时只出 47 枚（不分职业时，含 9 枚死瞳专属），抽完就没有了
+        // 没有骨灰、也没有法杖圣印记时只出 48 枚（不分职业时，含 9 枚死瞳专属），抽完就没有了
         let mut plain=vec![];
         while let Some(e)=offer(plain.len() as u64*17,&plain,false,false,None) {assert!(!e.needs_spirit()&&!e.needs_casting());plain.push(e);}
-        assert_eq!(plain.len(),47);
+        assert_eq!(plain.len(),48);
     }
     #[test]
     fn deathflame_checks_health_before_the_hit() {

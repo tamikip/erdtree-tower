@@ -5,7 +5,7 @@ use erdtree_tower::{Run,contracts::Kind,embers::Ember,law::{Law,NODES}};
 use crate::enemies::Enemy;
 
 mod weapon;
-pub enum Command {EventTest(erdtree_tower::events::Draw),MausoleumTest,BossTest(u16),RadahnTest,EndBossTest,ChainTest(u32),Jump(usize),Act(u8),Oath(Kind,u8),Ember(Ember,bool),Law(Law),Item(u32),Weapon(weapon::Request),SpiritItem(u32),Heal,Runes(u32),Cheats(bool,bool),InstantBreak(bool),AshProbe}
+pub enum Command {EventTest(erdtree_tower::events::Draw),MausoleumTest,BossTest(u16),RadahnTest,EndBossTest,ChainTest(u32),Jump(usize),Act(u8),Oath(Kind,u8),Ember(Ember,bool),Law(Law),Item(u32),Weapon(weapon::Request),SpiritItem(u32),Heal,Runes(u32),Cheats(bool,bool),InstantBreak(bool),AshProbe,GrantEndingRelics}
 
 // tower-debug.enable 文件，或启动参数 debug=1（启动器的「调试模式」）
 static ENABLED:LazyLock<bool>=LazyLock::new(||crate::LOG_PATH.with_file_name("tower-debug.enable").exists()||crate::options::get().debug);
@@ -98,6 +98,12 @@ pub fn tick_enemies(world:&mut eldenring::cs::WorldChrMan) {
     if open&&let Ok(mut shown)=NEAREST.lock() {*shown=Some(nearest.map_or_else(||"附近没有敌人".to_owned(),|(_,text)|text));}
 }
 static BOUT_PROTECT:AtomicBool=AtomicBool::new(false);
+static ARENA_PROTECT:AtomicBool=AtomicBool::new(false);
+pub fn set_arena_protect(on:bool) {
+    use fromsoftware_shared::FromStatic;
+    ARENA_PROTECT.store(on,Ordering::Relaxed);
+    if let Ok(world)=unsafe {eldenring::cs::WorldChrMan::instance_mut()} {sync_player_hit(world);}
+}
 static PLAYER_PROTECTION:Mutex<PlayerProtection>=Mutex::new(PlayerProtection{previous:None});
 struct PlayerProtection {previous:Option<(usize,bool)>}
 impl PlayerProtection {
@@ -111,7 +117,7 @@ fn sync_player_hit(world:&mut eldenring::cs::WorldChrMan) {
     if let Ok(mut state)=PLAYER_PROTECTION.lock(){
         if let Some(player)=world.main_player.as_mut(){
             let chr=&mut player.chr_ins;let owner=std::ptr::from_ref(chr) as usize;
-            let wanted=GOD.load(Ordering::Relaxed)||BOUT_PROTECT.load(Ordering::Relaxed);
+            let wanted=GOD.load(Ordering::Relaxed)||BOUT_PROTECT.load(Ordering::Relaxed)||ARENA_PROTECT.load(Ordering::Relaxed);
             let hit=state.update(owner,chr.debug_flags.disabled_hit(),wanted);
             chr.debug_flags.set_disabled_hit(hit);
         }else{state.previous=None;}
@@ -163,7 +169,7 @@ fn send(command:Command) {
     if let Ok(mut queue)=QUEUE.lock() && role().allows(&command) {queue.push_back(command);}
 }
 /// HansFix：获得物品、加卢恩、回满、复制战技测试武器这几类不改旅程进度的命令，营地、准备区、测伤人偶房里也立刻执行（不必等开战）
-pub fn take_item()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|matches!(c,Command::Item(_)|Command::Weapon(_)|Command::Runes(_)|Command::Heal|Command::AshProbe))?;queue.remove(index)}
+pub fn take_item()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|matches!(c,Command::Item(_)|Command::Weapon(_)|Command::Runes(_)|Command::Heal|Command::AshProbe|Command::GrantEndingRelics))?;queue.remove(index)}
 pub fn take()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|!matches!(c,Command::EventTest(_)|Command::MausoleumTest|Command::BossTest(_)|Command::RadahnTest|Command::EndBossTest|Command::ChainTest(_)))?;queue.remove(index)}
 pub fn take_test()->Option<Command> {
     let mut queue=QUEUE.lock().ok()?;
@@ -380,6 +386,8 @@ impl Menu {
             ui.separator();
             ui.text_colored(GOLD,"常用操作");
             if ui.button("回满生命、专注与圣杯瓶") {send(Command::Heal);}
+            ui.same_line();
+            if ui.button("集齐全部结局信物") {send(Command::GrantEndingRelics);}
             wipeout(ui);
             if ui.button("卢恩 +10000") {send(Command::Runes(10000));}
             ui.same_line();
@@ -430,7 +438,7 @@ impl Menu {
         let width=ui.content_region_avail()[0];
         let columns=if width>=ui.current_font_size()*19.0 {2}else{1};
         let cell=width/columns as f32-ui.current_font_size()*0.5;
-        for (i,(label,draw)) in [("奶蛋 · 泰拉事件",Draw::Naidan),("余烬熔炉",Draw::EmberFurnace),("骨灰融合炉",Draw::SpiritFurnace),("癫火祭坛",Draw::FrenzyAltar),("大混战 · 30 秒",Draw::Survival),("舞会",Draw::Dance),("试炼岔路 · 隐形桥",Draw::Trial),("恢复泉水",Draw::Spring),("骰子赌徒",Draw::Dice),("盲盒商人",Draw::Mystery),("词条重铸",Draw::Reforge),("重练炉",Draw::Furnace),("粪金龟",Draw::Scarabs),("灵庙引路人",Draw::Mausoleum),("多宝箱",Draw::Chests),("祭坛",Draw::Altar)].into_iter().enumerate() {
+        for (i,(label,draw)) in [("神之门残响（米塔恩信物）",Draw::MiquellaEcho),("黑夜裂隙（夜王信物）",Draw::NightRift),("斗兽场开盘",Draw::ArenaBet),("奶蛋 · 泰拉事件",Draw::Naidan),("余烬熔炉",Draw::EmberFurnace),("骨灰融合炉",Draw::SpiritFurnace),("癫火祭坛",Draw::FrenzyAltar),("大混战 · 30 秒",Draw::Survival),("舞会",Draw::Dance),("试炼岔路 · 隐形桥",Draw::Trial),("恢复泉水",Draw::Spring),("骰子赌徒",Draw::Dice),("盲盒商人",Draw::Mystery),("词条重铸",Draw::Reforge),("重练炉",Draw::Furnace),("粪金龟",Draw::Scarabs),("灵庙引路人",Draw::Mausoleum),("多宝箱",Draw::Chests),("祭坛",Draw::Altar)].into_iter().enumerate() {
             if i%columns!=0 {ui.same_line();}
             if ui.button_with_size(crate::i18n::t(label),[cell,ui.current_font_size()*1.9]) {send(Command::EventTest(draw));}
         }
@@ -526,7 +534,7 @@ impl Menu {
             format!("附身「{}」[N]", cur_form.short_name)
         };
         if ui.button(p_label) {crate::possess::request_toggle();}
-        ui.text_colored([0.92, 0.80, 0.52, 0.95], "愚者附身形态（[ / ] 切换）：");
+        ui.text_colored([0.92, 0.80, 0.52, 0.95], "愚者附身形态（按 [ 或 ] 键切换）：");
         let cur_idx = crate::possess::selected_form_index();
         for (i, form) in crate::possess::forms().iter().enumerate() {
             if i > 0 { ui.same_line(); }

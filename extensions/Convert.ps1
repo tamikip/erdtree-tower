@@ -42,7 +42,7 @@ if(Test-Path -LiteralPath "$Main/atlas-parts/manifest.json" -PathType Leaf){
  }
 }
 function Copy-Tree($from,$to){
- robocopy $from $to /E /XJ /IS /IT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+ robocopy $from $to /E /XJ /IS /IT /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
  if($LASTEXITCODE -ge 8){throw "Copy failed: $from"}
 }
 foreach($inputRoot in $Source,$Game,"$Main/scene-assets","$Tower/scene-assets","$Tower/loader"){

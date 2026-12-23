@@ -994,7 +994,7 @@ mod tests {
     fn old_boss_reward_pages_migrate_to_three_legendaries() {
         use crate::{NodeKind,Phase};
         for seed in 0..40 {
-            let mut run=Run::new(seed,Class::Samurai);
+            let mut run=Run::new(seed,Class::Samurai);run.possess_rewards=false;
             while run.visited.len()+1<run.floors() {
                 let id=run.available()[0];run.enter(id).unwrap();
                 match run.nodes[id].kind {

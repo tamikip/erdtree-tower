@@ -3,9 +3,9 @@ use serde::{Deserialize,Serialize};
 use std::collections::VecDeque;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
-pub enum Kind { Guards(u8), Scarabs(u8) }
+pub enum Kind { Guards(u8), Scarabs(u8), Arena(u8) }
 impl Kind {
-    pub fn valid(self)->bool {match self {Self::Guards(slot)=>slot<3,Self::Scarabs(attempt)=>(1..=3).contains(&attempt)}}
+    pub fn valid(self)->bool {match self {Self::Guards(slot)=>slot<3,Self::Scarabs(attempt)=>(1..=3).contains(&attempt),Self::Arena(mode)=>mode<=1}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct Job {pub epoch:u64,pub wave:u8,pub player:u64,pub kind:Kind}
@@ -21,7 +21,10 @@ impl Queue {
     }
     pub fn request(&mut self,epoch:u64,player:u64,kind:Kind)->RuleResult<bool> {
         if epoch!=self.epoch||!self.members.contains(&player)||!kind.valid(){return Err("事件请求不属于当前节点或队员".into());}
-        if self.seen.iter().any(|j|j.kind==kind && (j.player==player || matches!(kind,Kind::Guards(_)))){return Ok(false);}
+        if self.seen.iter().any(|j|
+            (matches!(kind,Kind::Arena(_)) && matches!(j.kind,Kind::Arena(_)))
+            || (j.kind==kind && (j.player==player || matches!(kind,Kind::Guards(_))))
+        ){return Ok(false);}
         self.next_wave=self.next_wave.checked_add(1).ok_or("事件重试次数过多")?;
         let job=Job{epoch,wave:self.next_wave,player,kind};
         self.seen.push(job);self.waiting.push_back(job);Ok(true)
@@ -113,5 +116,16 @@ mod tests {
             assert!(q.request(epoch,player,kind).is_err());assert!(!q.busy());
         }
         for ids in [vec![],vec![0],vec![1,1],(1..=9).collect()] {assert!(Queue::new(9,ids).is_err());}
+    }
+    #[test]
+    fn arena_mode_runs_once_per_room_and_rejects_invalid_modes() {
+        let mut q=Queue::new(4,vec![1,2]).unwrap();
+        assert!(q.request(4,1,Kind::Arena(2)).is_err());
+        assert!(q.request(4,1,Kind::Arena(0)).unwrap());
+        assert!(!q.request(4,2,Kind::Arena(1)).unwrap());
+        let job=q.start().unwrap();
+        assert_eq!(job.kind,Kind::Arena(0));
+        q.finish(4,job.wave).unwrap();
+        assert!(!q.request(4,1,Kind::Arena(1)).unwrap());
     }
 }

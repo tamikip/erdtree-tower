@@ -213,6 +213,7 @@ window.HOYO_CONFIG = {
     builder: 'Erdtree Tower',
     appIcon: 'assets/icons/tower-icon.png',
     links: [
+      { label: 'Wiki 百科', href: 'https://wiki.paper2gal.com' },
       { label: '项目主页', href: 'https://github.com/tamikip/erdtree-tower' },
       { label: '第三方开源许可', action: 'openLicenses' },
     ],
@@ -365,7 +366,8 @@ window.HOYO_CONFIG = {
             rows: [
               { type: 'select', key: 'launcherLanguage', label: '启动器语言 / Launcher language', value: '自动 / Auto', options: ['自动 / Auto', '简体中文', '繁體中文', 'English'] },
               { type: 'select', key: 'windowSize', label: '窗口大小', value: '1280 × 720', options: ['960 × 540', '1280 × 720', '1600 × 900', '1920 × 1080'] },
-              { type: 'seg', key: 'background', label: '主页背景', value: '星夜', options: ['星夜', '黄金树'] },
+              { type: 'seg', key: 'background', label: '界面背景', value: '星夜', options: ['星夜', '黄金树'],
+                hint: '主页、设置、大厅与工坊同步切换' },
               { type: 'seg', key: 'settingsBackdrop', label: '设置页背景', value: '适中', options: ['鲜明', '适中', '压暗', '纯色'],
                 hint: '大厅和工坊同款。看字费劲就往后选，纯色没有图和星光' },
               { type: 'switch', key: 'closeExit', label: '启动游戏后关闭启动器', value: false },

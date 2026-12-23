@@ -52,7 +52,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 [IO.File]::WriteAllText("$stage/main.sha256",$mainHash)
 foreach($dir in 'scene-assets','loader','dll'){
  if(!(Test-Path -LiteralPath "$base/$dir")){continue}
- robocopy "$base/$dir" "$stage/$dir" /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+ robocopy "$base/$dir" "$stage/$dir" /E /XJ /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
  if($LASTEXITCODE -ge 8){throw "Copy failed $dir"}
 }
 foreach($file in 'asset-mode.txt','Tower.IconCodec.dll','Launch-Preview.ps1','Tower-Loader.ps1','changes.tsv','merge-report.txt','remaps.tsv'){

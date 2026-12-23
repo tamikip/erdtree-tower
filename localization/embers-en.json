@@ -137,5 +137,9 @@
   "射出的箭矢与弩箭\n追踪锁定的目标": "Your arrows and bolts\nhome in on the locked-on target",
   "大箭不再消耗": "Great arrows are no longer consumed",
   "翻滚动作永远轻一档\n（中→轻、重→中、过重→重）": "Your rolls are always one weight class lighter\n(medium→light, heavy→medium, overloaded→heavy)",
-  "死瞳标记更难引爆（所需点数 ×1.5）\n引爆时炸开命定之死斩击球\n范围伤害并附加命定之死\n最大生命降低 10%，持续 45 秒": "Death Marks are harder to detonate (points needed ×1.5);\ndetonating bursts the Black Blade's Destined Death slash sphere (area damage),\ninflicting Destined Death: max HP −10% for 45 seconds"
+  "死瞳标记更难引爆（所需点数 ×1.5）\n引爆时炸开命定之死斩击球\n范围伤害并附加命定之死\n最大生命降低 10%，持续 45 秒": "Death Marks are harder to detonate (points needed ×1.5);\ndetonating bursts the Black Blade's Destined Death slash sphere (area damage),\ninflicting Destined Death: max HP −10% for 45 seconds",
+  "万法交汇": "Arcane Convergence",
+  "每秒自动回复 3 点专注\n魔/火/雷/圣命中挂印记（10秒）\n双属性引爆：伤+45%，回15%专注\n冷却3秒，6秒速咏且属性伤+20%": "Regenerate 3 FP per second.\nMagic/Fire/Lightning/Holy hits apply 10s marks.\nDual-element detonation: +45% dmg, restore 15% FP\n(3s CD), +20% elemental dmg & fast cast for 6s.",
+  "灵盾弹反": "Aegis Parry",
+  "举盾受到攻击时\n有 20% 概率触发弹反\n抵消本次伤害与精力消耗\n并击破攻击者架势": "While guarding with a shield,\nincoming attacks have a 20% chance to trigger a parry,\nnegating HP and stamina loss\nand breaking the attacker's stance."
 }

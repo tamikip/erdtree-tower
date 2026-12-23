@@ -22,7 +22,7 @@ impl Style {
 
 pub struct Title {pub id:u8,pub text:&'static str,pub style:Style,pub unlock:&'static str}
 /// 编号写进存档与联机同步，只能追加新编号；排列顺序就是称号页的顺序
-pub const TITLES:[Title;10]=[
+pub const TITLES:[Title;12]=[
     Title{id:1,text:"褪色者",style:Style::Ash,unlock:"默认拥有"},
     Title{id:2,text:"登顶者",style:Style::Gold,unlock:"登顶 1 次"},
     Title{id:3,text:"艰难之王",style:Style::Ember,unlock:"苦难律法 140 分以上登顶"},
@@ -33,6 +33,8 @@ pub const TITLES:[Title;10]=[
     Title{id:7,text:"无尽行者",style:Style::Moon,unlock:"无尽模式抵达第 10 幕"},
     Title{id:9,text:"星海来客",style:Style::Star,unlock:"无尽模式抵达第 15 幕"},
     Title{id:10,text:"尽头之王",style:Style::Gold,unlock:"无尽模式抵达第 20 幕"},
+    Title{id:11,text:"约定之王",style:Style::Gold,unlock:"达成「约定之世」米塔恩结局"},
+    Title{id:12,text:"黑夜之王",style:Style::Star,unlock:"达成「永夜降临」黑夜王结局"},
 ];
 /// 称号与名字之间的分隔符（原版 Boss 名里也用它，原版字体有）
 pub const SEPARATOR:char='·';
@@ -58,6 +60,8 @@ pub fn unlocked(id:u8,records:&[Record])->bool {
         8=>depth(5),
         9=>depth(15),
         10=>depth(20),
+        11=>real().any(|r|r.ending==Some(crate::ending::Ending::PromisedConsort)),
+        12=>real().any(|r|r.ending==Some(crate::ending::Ending::Nightlord)),
         _=>false,
     }
 }
@@ -82,7 +86,7 @@ mod tests {
     fn level_one(c:char)->bool {
         // 称号用到的字，都已核对是 GB2312 一级常用字（区码 0xB0–0xD7，原版文本量大，原版字体都有）；
         // 新称号的字先用 python 的 "字".encode("gb2312") 核对区码再加进来
-        const ALLOWED:&str="褪色者登顶艰难之王长夜危机百战身无尽行不归人星海来客头";
+        const ALLOWED:&str="褪色者登顶艰难之王长夜危机百战身无尽行不归人星海来客头约定黑";
         ALLOWED.contains(c)
     }
     #[test]

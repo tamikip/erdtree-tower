@@ -86,6 +86,7 @@ fn quality(run:&Run,reward:&Reward)->usize {
     if matches!(reward,Reward::MemorySlot){return 1;}
     if let Reward::Ember(ember)=reward {return usize::from(ember.quality());}
     if let Reward::CustomEmber(id)=reward {return usize::from(crate::plugin_host::custom_ember(id).map_or(2,|e|e.quality));}
+    if let Reward::PossessForm(id)=reward {return usize::from(erdtree_tower::possess_rewards::lookup(id).map_or(2,|f|f.quality));}
     if matches!(reward,Reward::StarStream|Reward::UpgradeStone){return 2;}
     if let Some(id)=item_id(run,reward) && let Some(roll)=erdtree_tower::spirit_affixes::roll_item(run.spirit_affix_seed(),id) {
         return usize::from(roll.tier);
@@ -444,9 +445,88 @@ pub fn custom_ember_icon(id:&str)->Option<u32> {
 /// 特殊奖励的卡片图标（scene-builder/extra_reward_icons.py 生成的 990100 起 5 张）：武器强化、圣杯扩容、记忆扩容、卢恩、强化石；
 /// 文件缺失时照旧显示两个字
 const EXTRA_ICONS:u32=990100;
+/// 变身形态奖励卡的图标：直接取 `possess_rewards::CATALOG` 中绑定的专属怪物/首领骨灰图标
+pub fn possess_form_icon(id:&str)->Option<u32> {
+    let def=erdtree_tower::possess_rewards::lookup(id)?;
+    DETAILS.get(&def.icon_item).map(|detail|detail.icon)
+}
+/// 变身形态卡片简介（主卡面流派标签、羁绊凑齐提示与 4 技能概览）
+fn possess_form_summary(run:&Run,id:&str)->String {
+    let tag_line=if let Some(def)=erdtree_tower::possess_rewards::lookup(id) {
+        let counts=erdtree_tower::possess_rewards::run_loadout_tag_counts(run);
+        let cur=counts[def.tag.index()];
+        let role=if def.is_boss(){"25s爆发"}else{"常驻回蓝"};
+        if cur==1 {
+            format!("★ 凑齐 2 件【{}】羁绊！· {role}",def.tag.short())
+        } else if cur==3 {
+            format!("★ 凑齐 4 件【{}】羁绊！· {role}",def.tag.short())
+        } else {
+            format!("【{}】({cur}/4) · {role}",def.tag.name())
+        }
+    } else {
+        String::new()
+    };
+    if let Some(form)=crate::possess::forms().iter().find(|f|f.id==id) {
+        return format!(
+            "{tag_line}\nF+1~4：{} / {} / {} / {}",
+            form.skills[0].short_name,
+            form.skills[1].short_name,
+            form.skills[2].short_name,
+            form.skills[3].short_name,
+        );
+    }
+    if !tag_line.is_empty() {
+        return format!("{tag_line}\n按 N 变身 · 梅琳娜处编排 4 槽");
+    }
+    "解锁本局变身形态\n按 N 变身 · 梅琳娜处编排 4 槽".into()
+}
+/// 变身形态详情页（Tab / Y 展开完整出招表、流派羁绊与时长机制）
+fn possess_form_detail(id:&str)->Option<Detail> {
+    let def=erdtree_tower::possess_rewards::lookup(id)?;
+    let icon=DETAILS.get(&def.icon_item).map(|d|d.icon).unwrap_or(0);
+    let tier_label=if def.is_boss(){"首领形态 · 传说（单次 25s / 冷却 15s）"}else{"精英形态 · 史诗（常驻无冷却 / 命中 +4 FP）"};
+    let tag=def.tag;
+    if let Some(form)=crate::possess::forms().iter().find(|f|f.id==id) {
+        let light=form.light_combo.iter().map(|m|m.name).collect::<Vec<_>>().join(" → ");
+        let right=form.right_combo.iter().map(|m|m.name).collect::<Vec<_>>().join(" → ");
+        let heavy=form.heavy_combo.iter().map(|m|m.name).collect::<Vec<_>>().join(" → ");
+        let stats=format!(
+            "定位：{tier_label}\n流派：【{}】\n2 件羁绊：{}\n4 件羁绊：{}\n\n精力消耗：轻 {} / 右 {} / 重 {}\n战斗切怪（[ / ]）：回精 22% · 回蓝 15% · 5 秒伤害 +25%~30%\n招架支援：敌人可弹攻击时切怪直接弹刀破防（免伤 · 6 秒伤害 +45% · 精英弹刀减首领 CD 6 秒）",
+            tag.name(), tag.desc_2(), tag.desc_4(),
+            form.light_stamina, form.right_stamina, form.heavy_stamina,
+        );
+        let info=format!(
+            "【{}】解锁变身形态「{}」，空余槽位自动上阵。\nF+1~4：{} / {} / {} / {}",
+            tag.name(),
+            form.name,
+            form.skills[0].short_name, form.skills[1].short_name,
+            form.skills[2].short_name, form.skills[3].short_name,
+        );
+        let caption=format!(
+            "左键连段：{light}\n右键派生：{right}\nCtrl重击：{heavy}"
+        );
+        let skill=format!(
+            "F+1：{}（{}精 / {}蓝）\nF+2：{}（{}精 / {}蓝）\nF+3：{}（{}精 / {}蓝）\nF+4：{}（{}精 / {}蓝）",
+            form.skills[0].short_name, form.skills[0].stamina_cost, form.skills[0].fp_cost,
+            form.skills[1].short_name, form.skills[1].stamina_cost, form.skills[1].fp_cost,
+            form.skills[2].short_name, form.skills[2].stamina_cost, form.skills[2].fp_cost,
+            form.skills[3].short_name, form.skills[3].stamina_cost, form.skills[3].fp_cost,
+        );
+        return Some(Detail{icon,name:form.name.into(),info,caption,stats,skill});
+    }
+    Some(Detail{
+        icon,
+        name:def.name.into(),
+        info:format!("【{}】解锁变身形态「{}」",tag.name(),def.name),
+        caption:"按 N 变身，按 [ / ] 切换触发连携，在梅琳娜处编排 4 个上场槽位。".into(),
+        stats:format!("定位：{tier_label}\n2 件羁绊：{}\n4 件羁绊：{}",tag.desc_2(),tag.desc_4()),
+        skill:String::new(),
+    })
+}
 fn card_icon(run:&Run,reward:&Reward)->Option<u32> {
     if let Reward::Ember(ember)=reward {return ember_icon(*ember);}
     if let Reward::CustomEmber(id)=reward {return custom_ember_icon(id);}
+    if let Reward::PossessForm(id)=reward {return possess_form_icon(id);}
     if let Reward::Ammo(id)=reward {return erdtree_tower::rewards::ammo_icon(*id);}
     let extra=match reward {Reward::UpgradeWeapon=>Some(0),Reward::FlaskCapacity=>Some(1),Reward::MemorySlot=>Some(2),Reward::Gold(_)=>Some(3),Reward::UpgradeStone=>Some(4),_=>None};
     if let Some(index)=extra {return Some(EXTRA_ICONS+index);}
@@ -471,6 +551,7 @@ fn card_summary(detail:&Detail)->String {
     detail.caption.split("\n\n").next().unwrap_or("").replace('\n',"")
 }
 fn offer_detail(run:&Run,node:usize,slot:usize,reward:&Reward)->Option<Detail> {
+    if let Reward::PossessForm(id)=reward {return possess_form_detail(id);}
     let id=item_id(run,reward)?;let mut detail=DETAILS.get(&id)?.clone();
     if let Some((character,sort))=erdtree_tower::weapon_rolls::card_identity(run,node,slot,id) {
         let rolled=super::instance_description::roll_lines(character,id,sort,0)?;
@@ -891,6 +972,12 @@ impl Panel {
                         |e|("余烬",e.name,e.effect),
                     ),
                     Reward::Ammo(id)=>{let (name,info)=erdtree_tower::rewards::ammo(*id).unwrap_or(("弹药",""));("弹药",format!("{name} ×{}",erdtree_tower::rewards::AMMO_QUANTITY),info.replace(" · ","\n"))},
+                    Reward::PossessForm(id)=>{
+                        let def=erdtree_tower::possess_rewards::lookup(id);
+                        let category=if def.is_some_and(|f|f.is_boss()){"变身形态 · 传说"}else{"变身形态 · 史诗"};
+                        let name=def.map_or(id.as_str(),|f|f.name).to_owned();
+                        (category,name,possess_form_summary(run,id))
+                    },
                 };
                 let tier=quality(run,reward);
                 // 余烬：卡面与名字按余烬的品质着色，类别写成“余烬 · 品质”，外加一圈余火色的外框，和普通奖励区分开
@@ -943,10 +1030,10 @@ impl Panel {
                 if let Some(texture)=card_icon(run,reward).and_then(|icon|self.icon(icon)) {
                     let side=175.0*scale;ui.get_window_draw_list().add_image(texture,[x+(width-side)*0.5,y+91.0*scale],[x+(width+side)*0.5,y+266.0*scale]).col(ImColor32::from_rgba(255,255,255,a8(1.0))).build();
                 } else {
-                    center(ui,x+width*0.5,y+145.0*scale,match reward {Reward::UpgradeWeapon=>"强化",Reward::FlaskCapacity=>"圣杯",Reward::MemorySlot=>"记忆",Reward::StarStream=>"星流",Reward::Ammo(_)=>"弹药",_=>"卢恩"},gold);
+                    center(ui,x+width*0.5,y+145.0*scale,match reward {Reward::UpgradeWeapon=>"强化",Reward::FlaskCapacity=>"圣杯",Reward::MemorySlot=>"记忆",Reward::StarStream=>"星流",Reward::Ammo(_)=>"弹药",Reward::PossessForm(_)=>"变身",_=>"卢恩"},gold);
                 }
-                // 物品名与余烬名用标题字体：传说整名金色流光，其他品质的前缀带特效；其他奖励保持原样
-                if !ember&&!matches!(reward,Reward::Item(_)) {
+                // 物品名、余烬名与变身形态名用标题字体：传说整名金色流光，其他品质的前缀带特效；其他奖励保持原样
+                if !ember&&!matches!(reward,Reward::Item(_)|Reward::PossessForm(_)) {
                     ui.set_window_font_scale(scale*1.2);
                     let title_width=ui.calc_text_size(crate::i18n::t(&title))[0];
                     if title_width>width-40.0*scale {ui.set_window_font_scale(scale*1.2*(width-40.0*scale)/title_width);}
@@ -1464,6 +1551,30 @@ mod tests {
         }}
         assert_eq!(std::fs::metadata("../scene-assets/reward-art/rarity-cards.rgba").unwrap().len(),1536*1024*4);
         assert_eq!(std::fs::metadata("../scene-assets/reward-art/rare-blue.rgba").unwrap().len(),887*1774*4);
+    }
+    #[test]
+    fn all_possess_forms_match_catalog_and_have_verified_icons() {
+        let forms = crate::possess::forms();
+        let catalog = erdtree_tower::possess_rewards::CATALOG;
+        assert_eq!(forms.len(), catalog.len(), "native FORMS and core CATALOG must stay in 1:1 sync");
+        let run = Run::new_personal(1, erdtree_tower::Class::Samurai, 2);
+        let icon_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scene-assets/reward-icons");
+        for form in forms {
+            let def = erdtree_tower::possess_rewards::lookup(form.id)
+                .unwrap_or_else(|| panic!("missing core possess reward entry for {}", form.id));
+            assert_eq!(def.model, form.model, "model mismatch for {}", form.id);
+            assert_eq!(def.dlc, form.dlc, "dlc mismatch for {}", form.id);
+            assert_eq!(def.name, form.name, "name mismatch for {}", form.id);
+            let reward = Reward::PossessForm(form.id.to_owned());
+            let icon = card_icon(&run, &reward)
+                .unwrap_or_else(|| panic!("missing reward card icon for {}", form.id));
+            let rgba = icon_dir.join(format!("{icon}.rgba"));
+            assert!(rgba.is_file(), "missing icon rgba file {} for {}", rgba.display(), form.id);
+            let detail = offer_detail(&run, 0, 0, &reward).unwrap();
+            assert_eq!(detail.icon, icon);
+            assert_eq!(detail.name, form.name);
+            assert!(!detail.info.is_empty() && !detail.caption.is_empty() && !detail.skill.is_empty());
+        }
     }
     #[test]
     fn returning_from_details_preserves_selection_and_debounces_claim() {

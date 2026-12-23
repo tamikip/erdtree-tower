@@ -71,6 +71,7 @@ unsafe extern "C" fn spawn(manager:*mut c_void,out:*mut i32,data:*const SpawnDat
         let mut local=unsafe {(*data).clone()};
         if super::deadeye::rewrite_spawn(&mut local.0) {return unsafe {original(manager,out,&local,error)};}
         if super::charms::aim(&mut local.0){return unsafe {original(manager,out,&local,error)};}
+        if super::possess::aim_bullet(&mut local.0){return unsafe {original(manager,out,&local,error)};}
     }
     let aim=AIM.try_lock().ok().and_then(|s|*s).filter(|a|a.updated.elapsed()<Duration::from_millis(100));
     if let Some(aim)=aim.filter(|_|!data.is_null()&&!super::input::CAPTURE.load(Ordering::Relaxed)) {

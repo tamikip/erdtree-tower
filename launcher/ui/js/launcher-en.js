@@ -45,6 +45,8 @@ window.towerLauncherEnglish = {
   "在 GitHub 上提 Issue ↗": "Open an issue on GitHub ↗",
   "窗口大小": "Window size",
   "主页背景": "Home background",
+  "界面背景": "Background theme",
+  "主页、设置、大厅与工坊同步切换": "Applies to home, settings, lobby, and workshop",
   "设置页背景": "Settings background",
   "大厅和工坊同款。看字费劲就往后选，纯色没有图和星光": "Also used in the lobby and workshop. Go right if text is hard to read",
   "鲜明": "Vivid",
