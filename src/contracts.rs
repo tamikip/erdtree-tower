@@ -247,10 +247,10 @@ fn gear(kind:Kind,class:Class,seed:u64,epic:bool)->[u32;3] {
     let mut pool:Vec<u32>=crate::assets::scene_text("reward-rarities.tsv",include_str!("../scene-assets/reward-rarities.tsv")).lines().filter(|l|!l.trim().is_empty()).filter_map(|line| {
         let (id,tier)=line.split_once('\t')?;let id:u32=id.parse().ok()?;
         let tier=tier.trim().parse::<u8>().ok()?;
-        if (if epic{tier!=2}else{tier>1})||!crate::rewards::lookup(id).is_some_and(|i|i.kind==crate::rewards::ItemKind::Weapon){return None;}
+        if (if epic{tier!=2}else{tier>1})||!crate::dlc::item_allowed(id)||!crate::rewards::lookup(id).is_some_and(|i|i.kind==crate::rewards::ItemKind::Weapon){return None;}
         let family=id/1_000_000;
         // 死瞳：不论立下哪种誓约，送的都是三把随机远程武器（小弓、弓、大弓、弩、弩炮）
-        if class==Class::DeadEye {return ((40..=44).contains(&family)&&crate::dlc::item_allowed(id)).then_some(id);}
+        if class==Class::DeadEye {return (40..=44).contains(&family).then_some(id);}
         let matches=match kind {
             Kind::Steel=>(1..=23).contains(&family),
             Kind::Breaker=>matches!(family,3|4|8|12|15|17|18|19|23),

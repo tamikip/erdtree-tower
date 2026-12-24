@@ -601,9 +601,20 @@ impl Room {
     }
     pub fn retire(&self, world: &mut WorldChrMan) {
         if let Some((_, npc)) = self.pending_since {
-            if world.debug_chr_creator.spawn && world.debug_chr_creator.init_data.npc_param_id == npc {
+            if world.debug_chr_creator.init_data.npc_param_id == npc {
                 world.debug_chr_creator.spawn = false;
-                world.debug_chr_creator.last_created_chr = None;
+                if let Some(created) = world.debug_chr_creator.last_created_chr {
+                    let target = created.as_ptr() as usize;
+                    let live = world.chr_sets.iter().flatten().flat_map(|s| s.characters())
+                        .find(|c| std::ptr::from_ref(*c) as usize == target && c.npc_param_id == npc)
+                        .map(|c| c.field_ins_handle);
+                    if let Some(h) = live && !self.handles.iter().any(|&(oh, oa)| oh == h && oa == target) {
+                        if let Some(chr) = world.chr_ins_by_handle_mut(&h) {
+                            chr.debug_flags.set_character_disabled(true);
+                        }
+                    }
+                    world.debug_chr_creator.last_created_chr = None;
+                }
             }
             super::spawn_guard::set_misc_spawning(false);
         }

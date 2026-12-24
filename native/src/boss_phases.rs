@@ -25,23 +25,9 @@ pub const BAR_MALENIA_P2: i32 = 9_699_001;
 pub const BAR_GODFREY_P1: i32 = 9_699_002;
 
 /// Tower area scaling SpEffects (Act 2 Elite / Act 2 Boss / Act 3 Boss).
-const TOWER_ACT2_ELITE_SCALING: i32 = 9_641_090;
-const TOWER_ACT2_BOSS_SCALING: i32 = 9_641_100;
 const TOWER_ACT3_SCALING: i32 = 9_641_160;
 const VANILLA_MALENIA_SCALING: i32 = 7200;
 const VANILLA_GODFREY_SCALING: i32 = 7160;
-
-fn erte_scaling_swap(npc: i32) -> Option<(i32, i32)> {
-    match npc {
-        49010010 | 75210000 => Some((7120, TOWER_ACT2_BOSS_SCALING)),
-        75110010 => Some((20007020, TOWER_ACT2_BOSS_SCALING)),
-        75000084 => Some((20007070, TOWER_ACT3_SCALING)),
-        75200020 | 75300010 => Some((7070, TOWER_ACT3_SCALING)),
-        76200000 => Some((7140, TOWER_ACT3_SCALING)),
-        76600000 => Some((7140, TOWER_ACT2_ELITE_SCALING)),
-        _ => None,
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhaseSpec {
@@ -105,17 +91,10 @@ pub fn fmg_text(id: i32) -> Option<*const u16> {
     }
 }
 
-/// Allows both solo and party encounters to use 2-phase Malenia/Godfrey and ERTE scaling.
+/// Allows both solo and party encounters to use 2-phase Malenia/Godfrey.
 pub fn setup(spec: &mut Enemy, enabled: bool) -> Stage {
     if !enabled {
         return Stage::Single;
-    }
-    if let Some((remove_sp, apply_sp)) = erte_scaling_swap(spec.npc) {
-        return Stage::Phase2 {
-            bar_fmg: None,
-            remove_sp,
-            apply_sp,
-        };
     }
     if let Some(apply_sp) = super::tarnished_foes::scaling_for(spec) {
         let default_sp = super::tarnished_foes::default_scaling_for(spec.npc).unwrap_or(0);
@@ -203,11 +182,8 @@ impl Stage {
     }
 
     /// Called once when the foe's `ChrIns` binds after spawning.
-    /// Swaps vanilla area-scaling SpEffects to Tower Act 3 scaling when using a vanilla `NpcParam`.
-    pub fn on_bind(&self, chr: &mut ChrIns, authority: bool) {
-        if !authority {
-            return;
-        }
+    /// Swaps vanilla area-scaling SpEffects to Tower Act 3 scaling on both host and client.
+    pub fn on_bind(&self, chr: &mut ChrIns, _authority: bool) {
         let (remove_sp, apply_sp) = match *self {
             Self::Phase1 {
                 remove_sp,

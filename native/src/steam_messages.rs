@@ -109,6 +109,7 @@ impl Pending {
             }
         }
         for (peer,bytes) in self.transport.receive()? {
+            if bytes.starts_with(b"TSH1") {continue;}
             let packet=match Payload::decode(&bytes) {
                 Ok(packet)=>packet,
                 Err(error)=>{self.failure.get_or_insert_with(||format!("队友 {peer}：{error}"));continue;}
@@ -132,6 +133,12 @@ impl Pending {
                 },
                 packet=>{
                     if self.failure.is_some()||self.handshake.ready().is_none() {continue;}
+                    if let Payload::Order{order:erdtree_tower::party_game::Order::FoolPoses(_),..}=&packet {
+                        if let Some(slot)=self.packets.iter_mut().find(|(_,p)|matches!(p,Payload::Order{order:erdtree_tower::party_game::Order::FoolPoses(_),..})) {
+                            *slot=(peer,packet);
+                            continue;
+                        }
+                    }
                     if self.packets.len()>=64 {return Err("队伍握手缓存已满".into());}
                     self.packets.push((peer,packet));
                 },

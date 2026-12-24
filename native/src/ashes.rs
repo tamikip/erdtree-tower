@@ -119,7 +119,7 @@ fn load_verdicts(text:&str)->Vec<(i32,u16,Verdict)> {
 pub enum Verdict {Works,Partial,Broken}
 impl Verdict {
     fn label(self)->&'static str {match self {Verdict::Works=>"能用",Verdict::Partial=>"部分",Verdict::Broken=>"不能用"}}
-    fn mark(self)->&'static str {match self {Verdict::Works=>"✓",Verdict::Partial=>"△",Verdict::Broken=>"✗"}}
+    fn mark(self)->&'static str {match self {Verdict::Works=>"○",Verdict::Partial=>"△",Verdict::Broken=>"□"}}
 }
 
 pub fn active()->bool {super::debug_menu::enabled()&&ACTIVE.load(Ordering::Relaxed)}
@@ -356,6 +356,7 @@ mod star_memory {
     unsafe extern "system" {
         fn VirtualQuery(address:*const c_void,buffer:*mut Mbi,length:usize)->usize;
         fn ReadProcessMemory(process:*mut c_void,address:*const c_void,buffer:*mut c_void,size:usize,read:*mut usize)->i32;
+        fn WriteProcessMemory(process:*mut c_void,address:*mut c_void,buffer:*const c_void,size:usize,written:*mut usize)->i32;
         fn GetCurrentThread()->*mut c_void;
         fn SetThreadPriority(thread:*mut c_void,priority:i32)->i32;
     }
@@ -364,7 +365,11 @@ mod star_memory {
         let mut got=0;
         (unsafe {ReadProcessMemory(ME,address as *const c_void,out.as_mut_ptr().cast(),out.len(),&mut got)})!=0&&got==out.len()
     }
-    pub fn poke(address:usize,value:i32) {unsafe {std::ptr::write_unaligned(address as *mut i32,value)}}
+    pub fn poke(address:usize,value:i32)->bool {
+        let bytes=value.to_le_bytes();
+        let mut written=0;
+        (unsafe {WriteProcessMemory(ME,address as *mut c_void,bytes.as_ptr().cast(),bytes.len(),&mut written)})!=0&&written==bytes.len()
+    }
     /// 一条特效事件参数：特效号 450970～450979、挂点、-1、65792
     pub fn is_event(b:&[u8],dmys:&[i32])->bool {
         let v=|i:usize|i32::from_le_bytes([b[i],b[i+1],b[i+2],b[i+3]]);
@@ -428,14 +433,13 @@ fn star_set(value:i32)->bool {
     let t=std::time::Instant::now();
     let mut ok=0;
     for &site in list {
-        // ReadProcessMemory 读得到（页面还在）且内容对得上才写；r12 的 VirtualQuery 每次要算整块内存区的大小，8 次 340ms
         let mut b=[0u8;16];
-        if star_memory::read(site-4,&mut b)&&star_memory::is_event(&b,&[STAR_DMY,STAR_FALLBACK]) {star_memory::poke(site,value);ok+=1;}
+        if star_memory::read(site-4,&mut b)&&star_memory::is_event(&b,&[STAR_DMY,STAR_FALLBACK])&&star_memory::poke(site,value) {ok+=1;}
     }
     super::log(format!("ASH star set {value}: {ok}/{} sites in {}us",list.len(),t.elapsed().as_micros()));
     if ok==0||ok!=list.len() {
         super::log(format!("ASH star sites stale: {ok}/{} written, rescan next time",list.len()));
-        if ok==0 {*sites=StarSites::Unscanned;}
+        *sites=StarSites::Unscanned;
     }
     ok>0
 }

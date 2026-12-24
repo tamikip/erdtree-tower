@@ -140,8 +140,14 @@ fn eligible_offer(source:u32,target:u32,owned:&[u32])->bool {
 pub fn talisman_offers(data:&PlayerGameData)->Result<Vec<TalismanOffer>,String> {
     use eldenring::cs::{ShopLineupParam,EquipMtrlSetParam,EquipParamAccessory};
     let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"护符参数未就绪")?;
-    let owned:Vec<_>=data.equipment.equip_inventory_data.items_data.items()
+    let bag_owned:Vec<_>=data.equipment.equip_inventory_data.items_data.items()
         .filter(|e|e.quantity>0&&e.item_id.category()==ItemCategory::Accessory).map(|e|e.item_id.param_id()).collect();
+    let all_owned:Vec<_>=std::iter::once(&data.equipment.equip_inventory_data)
+        .chain(data.storage.as_ref().map(|s|&**s))
+        .flat_map(|inv|inv.items_data.items())
+        .filter(|e|e.quantity>0&&e.item_id.category()==ItemCategory::Accessory)
+        .map(|e|e.item_id.param_id())
+        .collect();
     let mut offers=Vec::new();
     for row in SHOP_FIRST..=SHOP_LAST {
         let Some(shop)=params.get::<ShopLineupParam>(row as u32) else{continue;};
@@ -149,7 +155,7 @@ pub fn talisman_offers(data:&PlayerGameData)->Result<Vec<TalismanOffer>,String> 
         let source=material.material_id02() as u32;let target=shop.equip_id() as u32;
         if shop.equip_type()!=2||material.material_id01()!=VOUCHER as i32||material.item_num01()!=1||material.item_num02()!=1
             ||material.material_cate02()!=2||params.get::<EquipParamAccessory>(source).is_none()||params.get::<EquipParamAccessory>(target).is_none(){return Err("护符兑换参数无效".into());}
-        if eligible_offer(source,target,&owned){offers.push(TalismanOffer{source,target,text:9515000+row-SHOP_FIRST});}
+        if source!=target&&bag_owned.contains(&source)&&!all_owned.contains(&target){offers.push(TalismanOffer{source,target,text:9515000+row-SHOP_FIRST});}
     }
     Ok(offers)
 }
@@ -157,6 +163,9 @@ pub fn upgrade_talisman(data:&mut PlayerGameData,offer:TalismanOffer)->Result<()
     use eldenring::cs::{ItemId,EquipInventoryData};
     let before=remaining(data);
     if before==0||!talisman_offers(data)?.contains(&offer){return Err("护符或强化石已变化，请重新选择".into());}
+    if data.equipment.equip_inventory_data.items_data.is_normal_items_full() {
+        return Err("随身物品栏已满，请先清理空位后再升级护符".into());
+    }
     let remove_fn=super::items::checked_function(0x24d1e0,&[0x48,0x89,0x5c,0x24,0x20,0x89,0x54,0x24,0x10,0x55,0x56,0x57,0x41,0x56,0x41,0x57])?;
     let equip_fn=super::items::checked_function(0x249160,&[0x40,0x53,0x55,0x56,0x57,0x41,0x56,0x48,0x81,0xec,0x90,0,0,0])?;
     let source=ItemId::new(ItemCategory::Accessory,offer.source).map_err(|e|e.to_string())?;

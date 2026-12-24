@@ -297,6 +297,9 @@ pub struct Run {
     /// 这一局已经打赢第 3 幕 Boss：之后倒下或离开也照样算登顶
     #[serde(default,skip_serializing_if="std::ops::Not::not")]
     pub summited: bool,
+    /// 当前幕登顶/终幕门前抉择已答复（防止开局无尽+持有信物在选完「继续深入」后仍重复弹窗）
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub summit_decided: bool,
     /// 局内收集的隐藏结局信物（10 枚真实贵重物品，全队共享，可同时持有多枚）
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     pub ending_relics: Vec<ending::EndingRelic>,
@@ -885,6 +888,7 @@ impl Run {
             law: law::Law::default(),
             endless: false,
             summited: false,
+            summit_decided: false,
             ending_relics: Vec::new(),
             ending_target: None,
             ending_route: None,
@@ -981,10 +985,12 @@ impl Run {
     pub fn in_finale(&self) -> bool {
         self.act == 4 && matches!(self.schema, 9 | 10) && self.ending_route.is_some()
     }
-    /// 正在打第 3 幕 Boss，或正在打第 4 幕隐藏结局 Boss，而且还没决定之后的去向（开局就打开无尽模式的不用再选）
+    /// 正在打第 3 幕 Boss，或正在打第 4 幕隐藏结局 Boss，而且还没决定之后的去向（开局无尽若有结局信物也可在第 3 幕顶挑战隐藏终幕）
     pub fn summit_pending(&self) -> bool {
-        !self.endless && self.boss_test.is_none()
-            && ((self.act == 3 && self.ending_route.is_none()) || self.in_finale())
+        !self.summit_decided
+            && self.boss_test.is_none()
+            && ((!self.endless && ((self.act == 3 && self.ending_route.is_none()) || self.in_finale()))
+                || (self.endless && self.act == 3 && self.ending_route.is_none() && !self.ending_relics.is_empty()))
             && matches!(self.phase, Phase::Combat { id } if self.nodes.get(id).is_some_and(|n| n.kind == NodeKind::Boss))
     }
     /// 这一局算不算登顶（之后继续深入、倒在更深处也算）
@@ -994,6 +1000,11 @@ impl Run {
         if self.ending_relics.contains(&relic) { return false; }
         self.ending_relics.push(relic);
         self.sync_relic_flask_limit();
+        if relic == ending::EndingRelic::FalseGoldScale {
+            if let Phase::Reward { id, .. } = self.phase {
+                self.phase = Phase::Reward { id, offers: self.offers(id) };
+            }
+        }
         true
     }
     /// 联机全队同步信物集合：补入缺失信物并同步圣杯瓶上限，返回本次新增的信物列表
@@ -1007,6 +1018,11 @@ impl Run {
         }
         if !added.is_empty() {
             self.sync_relic_flask_limit();
+            if added.contains(&ending::EndingRelic::FalseGoldScale) {
+                if let Phase::Reward { id, .. } = self.phase {
+                    self.phase = Phase::Reward { id, offers: self.offers(id) };
+                }
+            }
         }
         added
     }
@@ -1050,10 +1066,19 @@ impl Run {
             None
         }
     }
+    /// 登顶时明确选择「直接结算」（即使开局勾选了无尽模式也可在此结束旅程）
+    pub fn settle_summit(&mut self) -> RuleResult<()> {
+        if self.summit_pending() {
+            self.endless = false;
+            self.summit_decided = true;
+        }
+        Ok(())
+    }
     /// 登顶时选「继续深入」：在结算这场 Boss 战（win_combat）之前调用，之后照常领 Boss 奖励并进入下一幕无尽
     pub fn descend(&mut self) -> RuleResult<()> {
         if !self.summit_pending() {return Err("只有打赢第 3 幕或终局 Boss 时才能继续深入".into());}
         self.endless = true;
+        self.summit_decided = true;
         Ok(())
     }
     /// 第 3 幕登顶时选择进入某枚已持有信物对应的终局 Boss（单人选择或联机投票胜出）
@@ -1073,6 +1098,7 @@ impl Run {
         }
         self.ending_route = Some(relic.ending());
         self.ending_target = Some(relic);
+        self.summit_decided = true;
         Ok(())
     }
     /// 第 3 幕登顶时选择进入已解锁的隐藏结局（向后兼容旧接口）
@@ -1099,6 +1125,7 @@ impl Run {
             .iter()
             .copied()
             .find(|r| r.ending() == ending);
+        self.summit_decided = true;
         Ok(())
     }
 
@@ -1205,6 +1232,7 @@ impl Run {
         self.shop_purchased = 0;self.shop_stock=None;
         if self.nodes[id].kind==NodeKind::Event&&!settled {
             let draw=self.event_draw(id);
+            self.regional_event.active_draw=Some(draw);
             self.regional_event.scarabs=draw==events::Draw::Scarabs;
             self.regional_event.locked=draw==events::Draw::Locked;
             self.regional_event.trial=matches!(draw,events::Draw::Trial|events::Draw::Mausoleum);
@@ -1259,6 +1287,8 @@ impl Run {
         // 第 3 幕登顶选了隐藏结局 → 进入第 4 幕终局整备小幕（篝火 → 商店 → 结局 Boss，共 3 层）
         if self.nodes[id].kind==NodeKind::Boss && self.act==3 && self.ending_route.is_some() {
             self.act=4;
+            self.summit_decided=false;
+            self.larval_gift.clear_pending();
             self.reached_layer=0;
             self.hp=self.max_hp;
             self.flasks=self.flask_limit;
@@ -1272,6 +1302,8 @@ impl Run {
         }
         if self.nodes[id].kind==NodeKind::Boss && (self.act<3 || (self.endless && self.act<MAX_ENDLESS_ACT)) {
             self.act+=1;
+            self.summit_decided=false;
+            if self.act>3 {self.larval_gift.clear_pending();}
             self.reached_layer=0;
             self.hp=self.max_hp;
             self.flasks=self.flask_limit;
@@ -1526,7 +1558,7 @@ impl Run {
                 let item=rewards::lookup(id).ok_or("未知奖励物品")?;
                 let boss=matches!(self.phase,Phase::Reward{id:node,..} if self.nodes[node].kind==NodeKind::Boss)&&elite::LEGENDARY.contains(&affixes::base(id));
                 let repeatable=id==rewards::RUNE_ARC;
-                if (!item.kind.allowed(self.class)&&!boss)||(!repeatable&&self.claimed_items.contains(&id)&&!(boss&&item.kind==rewards::ItemKind::Weapon)) {return Err("该奖励不可领取".into());}
+                if (!item.kind.allowed_for(self)&&!boss)||(!repeatable&&self.claimed_items.contains(&id)&&!(boss&&item.kind==rewards::ItemKind::Weapon)) {return Err("该奖励不可领取".into());}
                 if !repeatable&&!self.claimed_items.contains(&id){self.claimed_items.push(id);}
                 // 拿到骨灰就记下它的等级：召唤后骨灰会用掉，不能等下一场胜利再看背包
                 if let (Some(level),Some(peak))=(rewards::spirit_level(id),self.spirit_peak) {self.spirit_peak=Some(peak.max(level));}
@@ -1703,8 +1735,11 @@ impl Run {
             if run.flasks>run.flask_limit||run.checkpoint.as_ref().is_some_and(|c|c.flasks>run.flask_limit) {return Err("旧存档圣杯瓶数量无效".into());}
             run.flask_limit=run.full_flask_limit();
         }
-        // 兼容旧版：拿到「伪金天平」使 flask_limit 下降后，运行期未钳制写回了降上限前的瓶数
-        if run.ending_relics.contains(&ending::EndingRelic::FalseGoldScale) {
+        if run.act > 3 {
+            run.larval_gift.clear_pending();
+        }
+        // 兼容旧版：拿到「三首猎链」等减瓶信物使 flask_limit 下降后，运行期未钳制写回了降上限前的瓶数
+        if run.total_flask_cut()[0] > 0 || run.ending_relics.contains(&ending::EndingRelic::FalseGoldScale) {
             let pre_cut=10+run.flask_bonus.saturating_mul(2);
             if run.flasks>run.flask_limit&&run.flasks<=pre_cut {
                 run.flasks=run.flask_limit;
@@ -1713,6 +1748,19 @@ impl Run {
             if let Some(cp)=run.checkpoint.as_mut()&&cp.flasks>run.flask_limit&&cp.flasks<=pre_cut {
                 cp.flasks=run.flask_limit;
                 if let Some(b)=cp.blue.as_mut(){*b=(*b).min(cp.flasks);}
+            }
+        }
+        // 兼容领奖期间同步收到「伪金天秤」导致 offers 中的卢恩卡未折半的旧存档
+        if run.ending_relics.contains(&ending::EndingRelic::FalseGoldScale) {
+            if let Phase::Reward{id,ref offers}=run.phase {
+                let expected=run.offers(id);
+                if *offers!=expected {
+                    let mut pre_scale=run.clone();
+                    pre_scale.ending_relics.retain(|&r|r!=ending::EndingRelic::FalseGoldScale);
+                    if *offers==pre_scale.offers(id) {
+                        run.phase=Phase::Reward{id,offers:expected};
+                    }
+                }
             }
         }
         run.validate()?;
@@ -1908,6 +1956,61 @@ mod summit_tests {
         let mut run=Run::new(42,Class::Samurai);assert!(!run.summit_pending()&&run.descend().is_err());
         let id=run.available()[0];run.enter(id).unwrap();assert!(!run.summit_pending()&&run.descend().is_err());
         let mut chosen_early=at_summit(42);chosen_early.endless=true;assert!(!chosen_early.summit_pending());
+        // 开局勾选无尽模式但收集了结局信物：第 3 幕顶可挑战第 4 幕隐藏终幕 Boss，打赢后自动衔接第 5 幕无尽
+        chosen_early.grant_ending_relic(ending::EndingRelic::NightCrown);
+        assert!(chosen_early.summit_pending());
+        chosen_early.enter_ending_relic(ending::EndingRelic::NightCrown).unwrap();
+        assert!(!chosen_early.summit_pending());
+        chosen_early.win_combat().unwrap();
+        chosen_early.decline_reward().unwrap();
+        assert!(chosen_early.in_finale() && chosen_early.endless && chosen_early.act == 4);
+        chosen_early.enter(0).unwrap();chosen_early.leave_camp().unwrap();
+        chosen_early.enter(1).unwrap();chosen_early.leave_shop().unwrap();
+        chosen_early.enter(2).unwrap();
+        assert!(!chosen_early.summit_pending(), "endless run auto-continues to Act 5 after beating Act 4 Finale");
+        chosen_early.win_combat().unwrap();
+        chosen_early.decline_reward().unwrap();
+        assert_eq!((chosen_early.act, chosen_early.schema, chosen_early.achieved_ending), (5, 8, Some(ending::Ending::Nightlord)));
+        assert_eq!(Run::decode(&chosen_early.encode().unwrap()).unwrap(), chosen_early);
+    }
+    #[test]
+    fn pending_larval_gift_and_reward_scale_and_rift_weights_never_brick_saves() {
+        // P0-1: Act 3 pending larval_gift entering Act 4
+        let mut run = at_summit(7);
+        run.larval_gift.begin(10);
+        run.descend().unwrap();
+        run.win_combat().unwrap();
+        run.decline_reward().unwrap();
+        assert_eq!(run.act, 4);
+        assert_eq!(Run::decode(&run.encode().unwrap()).unwrap(), run);
+
+        // P0-2: FalseGoldScale received during Phase::Reward refreshes Gold offers
+        let mut reward_run = Run::new(11, Class::Samurai);
+        let first = reward_run.available()[0];
+        reward_run.enter(first).unwrap();
+        reward_run.win_combat().unwrap();
+        if let Phase::Reward { id, ref mut offers } = reward_run.phase {
+            offers[0] = Reward::Gold(1500);
+            let _ = id;
+        }
+        // Reset offers to authentic offers(id), then sync FalseGoldScale
+        if let Phase::Reward { id, .. } = reward_run.phase {
+            reward_run.phase = Phase::Reward { id, offers: reward_run.offers(id) };
+        }
+        reward_run.merge_ending_relics(&[ending::EndingRelic::FalseGoldScale]);
+        assert_eq!(Run::decode(&reward_run.encode().unwrap()).unwrap(), reward_run);
+
+        // P0-3: Completing all 5 RIFT_POOL relics does not mutate non-NightRift draws or active room draw
+        let mut rift_run = Run::new(23, Class::Samurai);
+        let draws_before: Vec<_> = (0..rift_run.nodes.len()).map(|i| rift_run.event_draw(i)).collect();
+        for &r in &ending::EndingRelic::RIFT_POOL {
+            rift_run.grant_ending_relic(r);
+        }
+        for (i, &before) in draws_before.iter().enumerate() {
+            if before != events::Draw::NightRift {
+                assert_eq!(rift_run.event_draw(i), before, "non-NightRift room {i} mutated");
+            }
+        }
     }
     #[test]
     fn deep_acts_are_short_varied_and_always_passable() {

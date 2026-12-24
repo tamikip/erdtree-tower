@@ -93,6 +93,28 @@ using System.Runtime.InteropServices;
 public static class WinLinkConv {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool CreateHardLink(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
+    public static void RefreshArenaManifest(string baseAssets, string stageAssets) {
+        string baseM = System.IO.Path.Combine(baseAssets, "arenas-resources.txt");
+        string dstM  = System.IO.Path.Combine(stageAssets, "arenas-resources.txt");
+        string srcM  = System.IO.File.Exists(baseM) ? baseM : dstM;
+        if (!System.IO.File.Exists(srcM)) return;
+        var lines = System.IO.File.ReadAllLines(srcM, System.Text.Encoding.UTF8);
+        var outLines = new System.Collections.Generic.List<string>(lines.Length);
+        foreach (var raw in lines) {
+            var t = raw.Trim();
+            var p = t.Split('|');
+            if (p.Length != 3) { outLines.Add(raw); continue; }
+            var full = System.IO.Path.Combine(stageAssets, p[0].Replace('/', System.IO.Path.DirectorySeparatorChar));
+            if (!System.IO.File.Exists(full)) { outLines.Add(t); continue; }
+            var bytes = System.IO.File.ReadAllBytes(full);
+            if (bytes.Length < 4) { outLines.Add(t); continue; }
+            ulong h = 14695981039346656037UL;
+            for (int i = 0; i < bytes.Length; i++) { h ^= bytes[i]; h *= 1099511628211UL; }
+            outLines.Add(string.Format("{0}|{1}|{2:x16}", p[0], bytes.Length, h));
+        }
+        System.IO.File.WriteAllText(dstM, string.Join("\n", outLines) + "\n", new System.Text.UTF8Encoding(false));
+    }
 }
 "@
 
@@ -223,6 +245,7 @@ try {
             Remove-Item -LiteralPath $qualOut -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+    [WinLinkConv]::RefreshArenaManifest($BaseAssets, $stageAssets)
     Write-Host '[5/5] 正在执行启动前自检...' -ForegroundColor Cyan
     $global:LASTEXITCODE = 0
     $checkResult = & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly

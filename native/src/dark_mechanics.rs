@@ -1973,7 +1973,7 @@ pub fn observe_combat(
                 continue;
             }
             let addr = chr as *mut ChrIns as usize;
-            let boss = rank >= 2;
+            let boss = rank <= 1;
             let idx = eng
                 .tracks
                 .iter()
@@ -1992,6 +1992,7 @@ pub fn observe_combat(
                     eng.tracks.len() - 1
                 });
             let track = &mut eng.tracks[idx];
+            track.boss = boss;
 
             // 1. 巨人杀手（k=11）：本地玩家造成掉血每第 3 击追加真伤
             if let Some(tier) = giant_tier {

@@ -21,6 +21,10 @@ impl LarvalGift {
         if !self.pending(act){return false;}
         self.delivered_act=act;self.target=None;true
     }
+    /// 推进到第 4 幕起不再补发前 3 幕的换幕幼体，清除挂起的目标计数以通过读档校验。
+    pub fn clear_pending(&mut self) {
+        self.target=None;
+    }
     pub fn valid(&self,act:u8)->bool {
         (1..=act).contains(&self.delivered_act)&&self.target.is_none_or(|t|t>0&&t<=u32::MAX as u64&&self.pending(act))
     }

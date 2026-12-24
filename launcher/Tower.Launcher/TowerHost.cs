@@ -309,7 +309,13 @@ namespace Tower.Launcher
         {
             var seamless = Seamless();
             values["erscInfo"] = SeamlessLabel(seamless);
-            var ini = seamless?.Read() ?? new Dictionary<string, string>();
+            Dictionary<string, string> ini;
+            try { ini = seamless?.Read() ?? new Dictionary<string, string>(); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidOperationException || e is FormatException)
+            {
+                Log.Write("读取 ersc_settings.ini 失败：" + e.Message);
+                ini = new Dictionary<string, string>();
+            }
             foreach (var key in SeamlessSettings.Switches) values["ersc." + key] = ini.TryGetValue(key, out var on) && on == "1";
             foreach (var key in SeamlessSettings.Scalings) values["ersc." + key] = ini.TryGetValue(key, out var percent) ? percent : "（无此项）";
         }
@@ -1013,8 +1019,14 @@ namespace Tower.Launcher
                 steam ??= new LobbyClient(gameDir, settings.Network);
                 rooms = await steam.ListAsync(query);
                 if (generation != lobbyGeneration) return;
-                var version = LobbyVersion();
-                var (readyPacks, versionForPack) = BuildLobbyPackCache();
+                var (version, readyPacks, versionForPack) = await Task.Run(() =>
+                {
+                    var v = LobbyVersion();
+                    var (rp, vfp) = BuildLobbyPackCache();
+                    foreach (var p in rp) vfp(p);
+                    return (v, rp, vfp);
+                });
+                if (generation != lobbyGeneration) return;
                 form.Post("lobby", "rooms", new
                 {
                     version,
@@ -1148,7 +1160,7 @@ namespace Tower.Launcher
             if (gameDir == null) throw new InvalidOperationException("请先在设置里选择游戏目录");
             if (steam == null) ValidateNetwork(gameDir);
             steam ??= new LobbyClient(gameDir, settings.Network);
-            var currentVersion = LobbyVersion();
+            var currentVersion = await Task.Run(LobbyVersion);
             LobbyRoom? room;
             if (quick) {
                 var candidate = LobbyLaunch.QuickCandidate(await steam.QuickRoomsAsync(currentVersion), currentVersion);
@@ -1167,7 +1179,12 @@ namespace Tower.Launcher
             if (availError != null) throw new InvalidOperationException(availError);
             if (quick && room.Locked) throw new InvalidOperationException("房间已改为私密，请重新快速加入");
 
-            var (readyPacks, versionForPack) = BuildLobbyPackCache();
+            var (readyPacks, versionForPack) = await Task.Run(() =>
+            {
+                var (rp, vfp) = BuildLobbyPackCache();
+                foreach (var p in rp) vfp(p);
+                return (rp, vfp);
+            });
             var sync = EvaluateRoomSync(room, currentVersion, readyPacks, versionForPack);
             rooms.RemoveAll(r => r.Id == room.Id);
             rooms.Add(room);
@@ -1432,11 +1449,21 @@ namespace Tower.Launcher
                     manifestText = await resp.Content.ReadAsStringAsync();
                 }
 
+                var dlPrefix = Path.GetFullPath(dlRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 var parts = new List<(string Sha256, string Name)>();
                 foreach (var rawLine in manifestText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     var m = Regex.Match(rawLine.Trim(), @"^([0-9a-fA-F]{64})\s+\*?(.+)$");
-                    if (m.Success) parts.Add((m.Groups[1].Value.ToLowerInvariant(), m.Groups[2].Value.Trim()));
+                    if (!m.Success) continue;
+                    var name = m.Groups[2].Value.Trim();
+                    if (string.IsNullOrEmpty(name) || name == "." || name == ".."
+                        || Path.GetFileName(name) != name
+                        || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                        || !Path.GetFullPath(Path.Combine(dlRoot, name)).StartsWith(dlPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException("分卷校验清单包含非法文件名：" + name);
+                    }
+                    parts.Add((m.Groups[1].Value.ToLowerInvariant(), name));
                 }
                 if (parts.Count == 0)
                     throw new InvalidOperationException("分卷校验清单为空或格式异常");
@@ -2019,32 +2046,48 @@ namespace Tower.Launcher
 
         void RepairMapSaveByPath(string? filePath)
         {
-            if (string.IsNullOrWhiteSpace(filePath)) return;
+            if (string.IsNullOrWhiteSpace(filePath)) { ScanMapSaves(); return; }
             if (GameRunning() || launching || running != null || LocalAssetPreparationBusy())
-            { Toast("请先退出游戏，并等待启动或更新任务结束后再修复。", "warn"); return; }
-            var backup = SaveRecovery.Prepare(paths.InstallDir, filePath!, GameRunning);
-            lastRecoveryBackup = backup;
-            Log.Write("地图卡档修复暂存已创建，备份：" + backup);
-            ScanMapSaves();
-            form.Post("app", "toast", new
+            { Toast("请先退出游戏，并等待启动或更新任务结束后再修复。", "warn"); ScanMapSaves(); return; }
+            try
             {
-                text = "已创建恢复暂存并自动备份。启动游戏后先单独读入该角色，在大赐福即可继续旅程。",
-                kind = "ok",
-                ms = 7500,
-                button = "打开备份",
-                then = "openRecoveryBackup"
-            });
+                var backup = SaveRecovery.Prepare(paths.InstallDir, filePath!, GameRunning);
+                lastRecoveryBackup = backup;
+                Log.Write("地图卡档修复暂存已创建，备份：" + backup);
+                form.Post("app", "toast", new
+                {
+                    text = "已创建恢复暂存并自动备份。启动游戏后先单独读入该角色，在大赐福即可继续旅程。",
+                    kind = "ok",
+                    ms = 7500,
+                    button = "打开备份",
+                    then = "openRecoveryBackup"
+                });
+            }
+            catch (Exception e)
+            {
+                Log.Write("地图卡档修复失败：" + e.Message);
+                Toast("修复失败：" + e.Message, "error", 6000);
+            }
+            finally { ScanMapSaves(); }
         }
 
         void UndoMapSaveByPath(string? filePath)
         {
-            if (string.IsNullOrWhiteSpace(filePath)) return;
+            if (string.IsNullOrWhiteSpace(filePath)) { ScanMapSaves(); return; }
             if (GameRunning() || launching || running != null || LocalAssetPreparationBusy())
-            { Toast("请先退出游戏，再撤销恢复暂存。", "warn"); return; }
-            SaveRecovery.Undo(paths.InstallDir, filePath!, GameRunning);
-            Log.Write("已撤销地图卡档恢复暂存：" + filePath);
-            ScanMapSaves();
-            Toast("已撤销该角色的恢复暂存。", "info");
+            { Toast("请先退出游戏，再撤销恢复暂存。", "warn"); ScanMapSaves(); return; }
+            try
+            {
+                SaveRecovery.Undo(paths.InstallDir, filePath!, GameRunning);
+                Log.Write("已撤销地图卡档恢复暂存：" + filePath);
+                Toast("已撤销该角色的恢复暂存。", "info");
+            }
+            catch (Exception e)
+            {
+                Log.Write("撤销地图卡档恢复暂存失败：" + e.Message);
+                Toast("撤销失败：" + e.Message, "error", 6000);
+            }
+            finally { ScanMapSaves(); }
         }
 
         void OpenRecoveryBackup()

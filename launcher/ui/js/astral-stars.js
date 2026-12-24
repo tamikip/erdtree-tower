@@ -422,11 +422,20 @@
     ctx.restore();
   }
 
-  // ── 4. 60 FPS animation loop ──
+  // ── 4. 60 FPS animation loop (automatically suspends when hidden/minimized or game is running in foreground) ──
   var elapsed = 0;
   var lastTs = performance.now();
+  var rafId = 0;
+
+  function shouldSuspend() {
+    if (document.hidden) return true;
+    if (document.documentElement.hasAttribute('data-game-running') && !document.hasFocus()) return true;
+    return false;
+  }
 
   function tick(ts) {
+    rafId = 0;
+    if (shouldSuspend()) return;
     var dt = Math.max(0, Math.min(0.05, (ts - lastTs) / 1000));
     lastTs = ts;
     elapsed += dt;
@@ -479,8 +488,23 @@
       else renderScene(homeCtx, homeW, homeH, elapsed, false);
     }
 
-    requestAnimationFrame(tick);
+    rafId = requestAnimationFrame(tick);
   }
 
-  requestAnimationFrame(tick);
+  function scheduleTick() {
+    if (shouldSuspend()) {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      return;
+    }
+    if (!rafId) {
+      lastTs = performance.now();
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+
+  document.addEventListener('visibilitychange', scheduleTick);
+  window.addEventListener('focus', scheduleTick);
+  window.addEventListener('blur', scheduleTick);
+  window.addEventListener('tower-game-state', scheduleTick);
+  scheduleTick();
 })();

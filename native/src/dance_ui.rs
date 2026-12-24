@@ -74,9 +74,22 @@ pub fn draw(ui:&Ui)->bool {
     SESSION.with(|cell|{
         let mut slot=cell.borrow_mut();
         let Some(session)=slot.as_mut() else {ACTIVE.store(false,Ordering::Relaxed);return false;};
+        // 角色已卸载、按下 Home 快速结算或外部主动取消时立即释放输入控制，不弹结算卡占屏
+        if !crate::runtime::PLAYER_READY.load(Ordering::Relaxed)
+            || crate::runtime::QUICK_END.load(Ordering::Relaxed)
+            || CANCEL.swap(false,Ordering::AcqRel)
+        {
+            if !session.begun {FAILED.store(true,Ordering::Release);}
+            if let Some(key)=session.event.take()&&let Ok(mut result)=EVENT_RESULT.lock(){*result=Some((key,None));}
+            *slot=None;
+            ACTIVE.store(false,Ordering::Relaxed);
+            DANCING.store(false,Ordering::Relaxed);
+            PENDING_MOVE.store(0,Ordering::Release);
+            return false;
+        }
         if session.result.is_none()&&!session.begun {
             if let Some(at)=START_AT.lock().ok().and_then(|mut at|at.take()){session.begins=Some(at);}
-            if !crate::input::typing()&&(ui.is_key_pressed_no_repeat(Key::Escape)||ui.is_key_pressed_no_repeat(Key::GamepadFaceRight))||CANCEL.swap(false,Ordering::AcqRel){session.quit=true;}
+            if !crate::input::typing()&&(ui.is_key_pressed_no_repeat(Key::Escape)||ui.is_key_pressed_no_repeat(Key::GamepadFaceRight)){session.quit=true;}
             if !session.quit&&session.begins.is_some_and(|at|Instant::now()>=at){
                 session.begun=true;session.clock=Instant::now();
                 session.quit=!session.music.as_mut().is_some_and(|m|m.resume());
@@ -109,7 +122,7 @@ pub fn draw(ui:&Ui)->bool {
             }
             let before=session.play.phrase;let score_before=session.play.score;
             if pressed(&[Key::Space,Key::GamepadFaceDown]) {session.play.hit(t);}
-            if pressed(&[Key::Escape,Key::GamepadFaceRight])||CANCEL.swap(false,Ordering::AcqRel) {session.quit=true;}
+            if pressed(&[Key::Escape,Key::GamepadFaceRight]) {session.quit=true;}
             session.play.tick(t);
             // 这一帧判定了一句：角色做对应的舞步
             if session.play.phrase!=before && let Some((judge,_))=session.play.last {

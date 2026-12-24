@@ -90,6 +90,7 @@ pub fn draw(ui:&Ui,screen:&mut LawScreen,record:Option<(u32,&str)>)->Option<LawA
     drop(background);
     let ready=t>=0.35;
     let key=|k:Key|ready&&ui.is_key_pressed(k);
+    let key_once=|k:Key|ready&&ui.is_key_pressed_no_repeat(k);
     let toggle=|screen:&mut LawScreen,id:usize| {
         screen.law=screen.law.toggle(id);screen.focus=id;
         if screen.law.has(id) {screen.flash=Some((id,now));crate::sfx::play("confirm");}else{crate::sfx::play("close");}
@@ -100,15 +101,15 @@ pub fn draw(ui:&Ui,screen:&mut LawScreen,record:Option<(u32,&str)>)->Option<LawA
     if key(Key::GamepadDpadUp){screen.focus=moved(screen.focus,0,-1);}
     if key(Key::GamepadDpadDown){screen.focus=moved(screen.focus,0,1);}
     if screen.focus!=before {crate::sfx::play("hover");}
-    if key(Key::GamepadFaceDown){toggle(screen,screen.focus);}
-    if key(Key::GamepadFaceUp)&&!screen.law.is_empty(){screen.law=Law::default();crate::sfx::play("close");}
-    if screen.endless_unlocked&&(key(Key::Tab)||key(Key::GamepadR1)) {
+    if key_once(Key::GamepadFaceDown){toggle(screen,screen.focus);}
+    if key_once(Key::GamepadFaceUp)&&!screen.law.is_empty(){screen.law=Law::default();crate::sfx::play("close");}
+    if screen.endless_unlocked&&(key_once(Key::Tab)||key_once(Key::GamepadR1)) {
         screen.endless=!screen.endless;
         crate::sfx::play(if screen.endless {"confirm"} else {"close"});
     }
-    if ui.io().key_ctrl&&key(Key::V) {if let Some(law)=ui.clipboard_text().and_then(|text|Law::parse_pasted(&text)){screen.law=law;crate::sfx::play("confirm");}}
-    let mut action=if key(Key::Enter)||key(Key::GamepadFaceLeft){Some(LawAction::Start(screen.law,screen.endless&&screen.endless_unlocked))}else if key(Key::Escape)||key(Key::GamepadFaceRight){Some(LawAction::Back)}
-        else if crate::options::pressed(ui,erdtree_tower::options::Hotkey::Archive)||key(Key::GamepadBack){Some(LawAction::Archive)}else{None};
+    if ui.io().key_ctrl&&key_once(Key::V) {if let Some(law)=ui.clipboard_text().and_then(|text|Law::parse_pasted(&text)){screen.law=law;crate::sfx::play("confirm");}}
+    let mut action=if key_once(Key::Enter)||key_once(Key::GamepadFaceLeft){Some(LawAction::Start(screen.law,screen.endless&&screen.endless_unlocked))}else if key_once(Key::Escape)||key_once(Key::GamepadFaceRight){Some(LawAction::Back)}
+        else if crate::options::pressed(ui,erdtree_tower::options::Hotkey::Archive)||key_once(Key::GamepadBack){Some(LawAction::Archive)}else{None};
     let score=screen.law.score();
     let shown=screen.shown.map_or(score as f32,|v|v+(score as f32-v)*(1.0-(-dt*12.0).exp()));
     screen.shown=Some(if (shown-score as f32).abs()<0.5 {score as f32}else{shown});

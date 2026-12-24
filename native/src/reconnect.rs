@@ -3,13 +3,18 @@ use erdtree_tower::{Run,party_roster::Roster,party_handshake::{Payload,Handshake
 
 pub fn save(owner:(u32,i32),link:&super::party::Link,run:&Run)->Result<(),String> {
     if link.host()||link.roster().is_none(){return Ok(());}
-    let ticket=Ticket{version:erdtree_tower::party_handshake::VERSION,owner,player:link.config.player,host:link.config.host,session:link.config.session,seed:run.initial_seed.unwrap_or(run.seed),generation:link.reconnect_generation()};
-    let path=super::hub::path(owner,"reconnect");
-    let text=ticket.encode()?;
-    static LAST:std::sync::Mutex<Option<(std::path::PathBuf,String)>>=std::sync::Mutex::new(None);
+    let key=(owner,link.config.player,link.config.host,link.config.session,run.initial_seed.unwrap_or(run.seed),link.reconnect_generation());
+    type SavedKey=((u32,i32),u64,u64,u64,u64,u64);
+    static LAST:std::sync::Mutex<Option<(SavedKey,Instant)>>=std::sync::Mutex::new(None);
     let mut last=LAST.lock().map_err(|_|"重连存档锁不可用")?;
-    if last.as_ref()==Some(&(path.clone(),text.clone()))&&path.exists(){return Ok(());}
-    atomic_write(&path,&text)?;*last=Some((path,text));Ok(())
+    let path=super::hub::path(owner,"reconnect");
+    if let Some((prev_key,checked_at))=*last && prev_key==key {
+        if checked_at.elapsed()<Duration::from_secs(5) {return Ok(());}
+        if path.exists() {*last=Some((key,Instant::now()));return Ok(());}
+    }
+    let ticket=Ticket{version:erdtree_tower::party_handshake::VERSION,owner,player:link.config.player,host:link.config.host,session:link.config.session,seed:run.initial_seed.unwrap_or(run.seed),generation:link.reconnect_generation()};
+    let text=ticket.encode()?;
+    atomic_write(&path,&text)?;*last=Some((key,Instant::now()));Ok(())
 }
 fn atomic_write(path:&std::path::Path,text:&str)->Result<(),String> {
     use std::io::Write;
@@ -76,7 +81,7 @@ impl Pending {
             }
         }
         for (peer,bytes) in self.transport.receive()? {
-            if peer!=self.roster.host{continue;}
+            if peer!=self.roster.host||bytes.starts_with(b"TSH1"){continue;}
             self.send_failed=None;
             match Payload::decode(&bytes)? {
                 Payload::Reconnect{message:Message::Reject{nonce,reason},..} if nonce==self.nonce=>return Err(reason),
@@ -102,6 +107,30 @@ impl Pending {
                     _=>{},
                 },
                 packet@Payload::Order{session,..} if session==self.ticket.session&&self.offer.is_some()=>{
+                    let snapshot_tag=match &packet {
+                        Payload::Order{order:erdtree_tower::party_game::Order::FoolPoses(_),..}=>Some(1u8),
+                        Payload::Order{order:erdtree_tower::party_game::Order::Titles(_),..}=>Some(2),
+                        Payload::Order{order:erdtree_tower::party_game::Order::Drops(_),..}=>Some(3),
+                        Payload::Order{order:erdtree_tower::party_game::Order::EndingRelics(_),..}=>Some(4),
+                        Payload::Order{order:erdtree_tower::party_game::Order::ChariotPose{..},..}=>Some(5),
+                        Payload::Order{order:erdtree_tower::party_game::Order::FrostShackles{..},..}=>Some(6),
+                        _=>None,
+                    };
+                    if let Some(tag)=snapshot_tag {
+                        let same_tag=|p:&Payload|match p {
+                            Payload::Order{order:erdtree_tower::party_game::Order::FoolPoses(_),..}=>tag==1,
+                            Payload::Order{order:erdtree_tower::party_game::Order::Titles(_),..}=>tag==2,
+                            Payload::Order{order:erdtree_tower::party_game::Order::Drops(_),..}=>tag==3,
+                            Payload::Order{order:erdtree_tower::party_game::Order::EndingRelics(_),..}=>tag==4,
+                            Payload::Order{order:erdtree_tower::party_game::Order::ChariotPose{..},..}=>tag==5,
+                            Payload::Order{order:erdtree_tower::party_game::Order::FrostShackles{..},..}=>tag==6,
+                            _=>false,
+                        };
+                        if let Some(slot)=self.packets.iter_mut().find(|(_,p)|same_tag(p)) {
+                            *slot=(peer,packet);
+                            continue;
+                        }
+                    }
                     if self.packets.len()>=64{return Err("重连消息过多，请重新加入房间".into());}
                     self.packets.push((peer,packet));
                 },

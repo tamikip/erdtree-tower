@@ -16,7 +16,7 @@ pub struct Flasks {
 }
 
 pub(crate) fn capacity(_class:Class,bonus:u8,cut:[u8;2])->Result<[u8;2],String> {
-    if bonus>4||cut[0]>10||cut[1]>2 {return Err("圣杯容量增益无效".into());}
+    if bonus>4||cut[0]>18||cut[1]>2 {return Err("圣杯容量增益无效".into());}
     let base=5+bonus;
     let red=base.saturating_sub(cut[0]);
     let overflow=cut[0].saturating_sub(base);

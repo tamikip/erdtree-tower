@@ -1,6 +1,6 @@
 use serde::{Deserialize,Serialize};
 use crate::{party_roster::Roster,RuleResult};
-pub const VERSION:u32=104;
+pub const VERSION:u32=106;
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub enum Payload {
     Chat{session:u64,sender:u64,text:String},

@@ -576,7 +576,7 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
         let enabled=can_travel&&selecting&&available.contains(&id);
         let clicked=selecting&&ui.invisible_button(format!("node-{id}"),[72.0,72.0]);
         let pointed=if let Some(p)=pad_point {
-            ui.is_item_visible()&&(0..2).all(|axis|p[axis]>=clip_min[axis]&&p[axis]<clip_max[axis]&&(p[axis]-pos[axis]).abs()<=36.0)
+            !crate::build_panel::occludes(ui.io().display_size,p)&&ui.is_item_visible()&&(0..2).all(|axis|p[axis]>=clip_min[axis]&&p[axis]<clip_max[axis]&&(p[axis]-pos[axis]).abs()<=36.0)
         }else{ui.is_window_hovered()&&ui.is_item_visible()&&ui.is_mouse_hovering_rect([pos[0]-36.0,pos[1]-36.0],[pos[0]+36.0,pos[1]+36.0])};
         if enabled&&!dragged&&(clicked||pointed&&confirm){enter_node(id);}
         if pointed&&selecting {

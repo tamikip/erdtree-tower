@@ -387,16 +387,20 @@ pub fn slot_of(base: u32) -> Option<u8> {
     }
 }
 
+static FOR_ITEM: LazyLock<HashMap<u32, (ArmorPrefix, u8)>> = LazyLock::new(|| {
+    ARMOR.iter().filter_map(|(&raw, &(base, tier, _))| {
+        let slot = slot_of(base)?;
+        let pool: Vec<ArmorPrefix> = ArmorPrefix::ALL.into_iter()
+            .filter(|p| !p.retired() && p.slots() & slot != 0 && (!p.legendary_only() || tier >= 3))
+            .collect();
+        let pick = crate::mix(u64::from(raw) ^ 0xa7_30_0f_1e_5e_ed_u64) as usize % pool.len();
+        Some((raw, (pool[pick], tier)))
+    }).collect()
+});
+
 /// 这件高级词条防具的主词条与品质（编号不带类别位）
 pub fn for_item(id: u32) -> Option<(ArmorPrefix, u8)> {
-    let raw = id & 0x0fff_ffff;
-    let &(base, tier, _) = ARMOR.get(&raw)?;
-    let slot = slot_of(base)?;
-    let pool: Vec<ArmorPrefix> = ArmorPrefix::ALL.into_iter()
-        .filter(|p| !p.retired() && p.slots() & slot != 0 && (!p.legendary_only() || tier >= 3))
-        .collect();
-    let pick = crate::mix(u64::from(raw) ^ 0xa7_30_0f_1e_5e_ed_u64) as usize % pool.len();
-    Some((pool[pick], tier))
+    FOR_ITEM.get(&(id & 0x0fff_ffff)).copied()
 }
 
 /// 原来的防具类型（用于把类型倍率从减伤与重量里除掉）

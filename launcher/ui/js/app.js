@@ -88,6 +88,9 @@
   var launchTimer = null;
   function setLaunchProgress(p) {
     launchStates[p.game] = p;
+    var isRunning = !!(p && (p.phase === 'running' || p.active));
+    document.documentElement.toggleAttribute('data-game-running', isRunning);
+    window.dispatchEvent(new Event('tower-game-state'));
     clearTimeout(launchTimer);
     if (LAUNCH_STAY[p.phase]) {
       launchTimer = setTimeout(function () { p.dismissed = true; renderLaunchProgress(); }, LAUNCH_STAY[p.phase]);
@@ -3346,8 +3349,8 @@
     t.paused = false;
     t.percent = Math.min(t.percent, 100);
     t.done = t.percent / 100 * t.total;
-    /* 宿主接管时重新发起（宿主那边已下好、校验过的数据会跳过） */
-    if (!simulate) bridge.game.download(key);
+    /* 宿主接管时按续传恢复（保留校验修复或回退历史版本的上下文，已下好的数据会跳过） */
+    if (!simulate) bridge.game.resume(key);
     ensureTimer();
     taskRender();
   }

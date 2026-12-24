@@ -26,19 +26,22 @@ impl Score {
         let won=record.summited();
         let ending_bonus=record.effective_ending().map_or(0,|e|e.score_bonus());
         let hidden_ending=record.ending.is_some_and(|e|e.is_hidden());
-        let act=if record.endless {record.act.max(1)}else if hidden_ending {record.act.clamp(1,4)}else{record.act.clamp(1,3)};
+        let played_finale=record.finale||hidden_ending;
+        let act=if record.endless {record.act.max(1)}else if played_finale {record.act.clamp(1,4)}else{record.act.clamp(1,3)};
         let layer=record.layer as u32;
-        let floors=if act>3&&record.endless {
+        let cap=record.ending.filter(|e|e.is_hidden()).map_or(3,|e|e.finale_floors());
+        let floors=if act==4&&played_finale {
+            (3*FLOORS+layer.min(cap)).max(record.nodes)
+        }else if act>4&&record.endless&&played_finale {
+            (3*FLOORS+cap+u32::from(act-5)*crate::DEEP_FLOORS as u32+layer).max(record.nodes)
+        }else if act>3&&record.endless {
             // 旧版无尽每幕 16 层，新版第 4 幕起 8 层：实际走过的节点数更多时以它为准
             (3*FLOORS+u32::from(act-4)*crate::DEEP_FLOORS as u32+layer).max(record.nodes)
-        }else if act==4&&hidden_ending {
-            let cap=record.ending.map_or(3,|e|e.finale_floors());
-            (3*FLOORS+layer.min(cap)).max(record.nodes)
         }else if won {u32::from(act.min(3))*FLOORS}else{u32::from(act-1)*FLOORS+layer.min(FLOORS)};
         // Boss 按走到第几幕算（战斗记录可能不全，比如更早版本的联机成员），精英按战斗记录
         let bosses=u32::from(act-1)+u32::from(finished||won&&act==3);
         let elites=record.fights.iter().filter(|f|f.won&&f.kind=="精英").count() as u32;
-        let depth=if record.endless {u32::from(act.saturating_sub(4))}else{0};
+        let depth=if record.endless {u32::from(act.saturating_sub(if played_finale {5}else{4}))}else{0};
         Self{law:record.law.score(),depth,ending_bonus,won,act,floors,bosses,elites,battles:record.battles}
     }
     pub fn total(&self)->u32 {self.law+self.depth*DEPTH_POINTS+self.ending_bonus}

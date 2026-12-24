@@ -104,6 +104,7 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
     }
     let ready=t>=0.3&&leaving.is_none();
     let pressed=|keys:&[Key]|ready&&keys.iter().any(|k|ui.is_key_pressed(*k));
+    let pressed_once=|keys:&[Key]|ready&&keys.iter().any(|k|ui.is_key_pressed_no_repeat(*k));
     let mut action=None;
     // 选定 / 确认 / 取消（键盘、手柄与鼠标都走这里）
     let choose=|screen:&mut ClassScreen,index:usize| {
@@ -120,17 +121,17 @@ pub fn draw(ui:&Ui,screen:&mut ClassScreen)->Option<ClassAction> {
     if pressed(&[Key::RightArrow,Key::D,Key::GamepadDpadRight]) {step(screen,1);}
     screen.reveal(total_cards);
     let wheel=ui.io().mouse_wheel_h-ui.io().mouse_wheel;
-    let prev=pressed(&[Key::Q,Key::GamepadL1])||ready&&wheel<0.0;
-    let next=pressed(&[Key::E,Key::Tab,Key::GamepadR1])||ready&&wheel>0.0;
+    let prev=pressed_once(&[Key::Q,Key::GamepadL1])||ready&&wheel<0.0;
+    let next=pressed_once(&[Key::E,Key::Tab,Key::GamepadR1])||ready&&wheel>0.0;
     let scroll=|screen:&mut ClassScreen,right:bool| {
         let before=screen.first;
         screen.scroll(total_cards,right);
         if screen.first!=before {screen.chosen=None;crate::sfx::play("hover");}
     };
     if prev!=next {scroll(screen,next);}
-    // 确认键不吃按住连发：按住 Enter 不会在选定后自动确认
-    if ready&&[Key::Enter,Key::GamepadFaceDown].iter().any(|k|ui.is_key_pressed_no_repeat(*k)) {choose(screen,screen.focus);}
-    else if pressed(&[Key::Escape,Key::GamepadFaceRight]) {
+    // 确认键与取消键均不吃按住连发：避免按住连跳两级
+    if pressed_once(&[Key::Enter,Key::GamepadFaceDown]) {choose(screen,screen.focus);}
+    else if pressed_once(&[Key::Escape,Key::GamepadFaceRight]) {
         if screen.chosen.take().is_some() {crate::sfx::play("close");}else{action=Some(ClassAction::Back);}
     }
     let moved=ui.io().mouse_delta!=[0.0,0.0];let time=now as f32;

@@ -395,8 +395,8 @@ pub fn has_unlocked(run: &Run, id: &str) -> bool {
     unlocked_ids(run).contains(&id)
 }
 
-/// 领取变身奖励：写入已解锁列表；若当前上场槽位未满 4 格，自动编入上场配置。
-pub fn grant(run: &mut Run, id: &str) -> RuleResult<()> {
+/// 领取变身奖励：写入已解锁列表；若上场槽位未满 4 格则直接编入，若已满 4 格则自动替换上场（优先替换史诗精英槽，原形态保留在备选池供梅琳娜随时调整），确保刚选的奖励下一战即可直接变身。
+pub fn grant_with_displaced(run: &mut Run, id: &str) -> RuleResult<Option<&'static PossessFormReward>> {
     let def = lookup(id).ok_or_else(|| format!("无效的变身形态：{id}"))?;
     let mut owned = unlocked_ids(run);
     if owned.contains(&def.id) {
@@ -416,8 +416,18 @@ pub fn grant(run: &mut Run, id: &str) -> RuleResult<()> {
                 .collect()
         })
         .unwrap_or_default();
-    if loadout.len() < MAX_LOADOUT_SLOTS && !loadout.contains(&def.model) {
-        loadout.push(def.model);
+    let mut displaced = None;
+    if !loadout.contains(&def.model) {
+        if loadout.len() < MAX_LOADOUT_SLOTS {
+            loadout.push(def.model);
+        } else {
+            let replace_slot = loadout
+                .iter()
+                .rposition(|&m| lookup_by_model(m).is_some_and(|f| !f.is_boss()))
+                .unwrap_or(MAX_LOADOUT_SLOTS - 1);
+            displaced = lookup_by_model(loadout[replace_slot]);
+            loadout[replace_slot] = def.model;
+        }
         let encoded = loadout
             .iter()
             .map(ToString::to_string)
@@ -425,6 +435,11 @@ pub fn grant(run: &mut Run, id: &str) -> RuleResult<()> {
             .join(",");
         run.extensions.set_state(LOADOUT_STATE_KEY, encoded)?;
     }
+    Ok(displaced)
+}
+
+pub fn grant(run: &mut Run, id: &str) -> RuleResult<()> {
+    let _ = grant_with_displaced(run, id)?;
     Ok(())
 }
 
@@ -540,23 +555,25 @@ mod tests {
     }
 
     #[test]
-    fn grant_unlocks_form_auto_fills_four_slots_and_blocks_duplicates() {
+    fn grant_unlocks_form_auto_equips_beyond_four_slots_and_blocks_duplicates() {
         let mut run = Run::new_personal(7, Class::Samurai, 11);
-        for id in ["crucible", "malenia", "red_wolf", "morgott", "mohg"] {
-            grant(&mut run, id).unwrap();
+        for id in ["crucible", "malenia", "red_wolf", "morgott"] {
+            assert_eq!(grant_with_displaced(&mut run, id).unwrap(), None);
         }
+        // 第 5 个新领形态优先替换上场槽中的史诗精英槽（red_wolf -> mohg），原形态仍保留在已解锁池供梅琳娜随时换回
+        let displaced = grant_with_displaced(&mut run, "mohg").unwrap();
+        assert_eq!(displaced.map(|d| d.id), Some("red_wolf"));
         assert!(grant(&mut run, "malenia").is_err());
         assert_eq!(
             unlocked_ids(&run),
             vec!["crucible", "malenia", "red_wolf", "morgott", "mohg"]
         );
-        // 前 4 个自动编入上场槽，第 5 个进入备选池等待梅琳娜编排
         assert_eq!(
             run.extensions
                 .custom_state
                 .get(LOADOUT_STATE_KEY)
                 .map(String::as_str),
-            Some("2500,2120,3181,2130")
+            Some("2500,2120,4800,2130")
         );
     }
 

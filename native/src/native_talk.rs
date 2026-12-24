@@ -644,6 +644,7 @@ impl NativeTalk {
                 if self.service==0&&choice==1 {return self.camp_refill_menu();}
                 // 原生调灵每次消耗一块强化石。
                 if self.service==0&&choice==6{
+                    self.camp.waiting_since=Some(std::time::Instant::now());
                     self.state=27;return Ok(());
                 }
                 if self.service==0&&choice==5 {
@@ -687,7 +688,13 @@ impl NativeTalk {
                     }
                     self.event(19,&[9999,9500003,-1])?;self.event(10,&[1])?;self.state=25;
             }
-            27 => {},
+            27 => {
+                if self.camp.waiting_since.is_some_and(|at|at.elapsed()>=std::time::Duration::from_secs(3)) {
+                    super::log("Camp revival talk watchdog reset state=27 -> 0");
+                    self.camp.waiting_since=None;
+                    self.state=0;
+                }
+            },
             CAMP_REFILL_STATE => if self.query(59,&[1,0])?==0 {
                 let choice=self.query(23,&[])?;
                 if choice==98 {return self.camp_main_menu();}
@@ -922,12 +929,13 @@ impl NativeTalk {
                 self.state=14;
             },
             14 => {
-                let plan=self.flask_upgrade.ok_or("圣杯瓶强化事务丢失")?;
+                self.state=0;
+                let plan=self.flask_upgrade.take().ok_or("圣杯瓶强化事务丢失")?;
                 let player=unsafe {eldenring::cs::PlayerIns::local_player_mut()}.map_err(|_|"角色未加载")?;
                 super::flasks::apply_restoration_upgrade(unsafe {player.player_game_data.as_mut()},plan.flasks)?;
                 self.event(52,&[3,erdtree_tower::elite::TEAR as i32,-(plan.cost as i32)])?;
                 super::log(format!("Sacred tear batch upgrade: consumed={}",plan.cost));
-                self.flask_upgrade=None;self.dialog(9500049)?;
+                self.dialog(9500049)?;
             },
             _ => unreachable!(),
         }

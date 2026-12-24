@@ -18,7 +18,7 @@ const TAB_FONT_SCALE:f32=1.1;
 const ROMAN:[&str;4]=["","I","II","III"];
 const GOLD:[f32;4]=[0.94,0.82,0.56,1.0];const WHITE:[f32;4]=[0.96,0.94,0.87,1.0];const MUTED:[f32;4]=[0.78,0.75,0.67,1.0];
 const DIM:[f32;4]=[0.65,0.62,0.55,1.0];const RED:[f32;4]=[0.92,0.47,0.38,1.0];const BOON:[f32;4]=[0.86,0.8,0.64,1.0];
-pub struct Archive {records:Vec<Record>,codex:Codex,bosses:Vec<(u8,&'static str,String)>,affixes:Vec<String>,tab:usize,selected:usize,focus:usize,follow:bool,opened:Option<f64>,now:u64,
+pub struct Archive {records:Vec<Record>,codex:Codex,endings_done:usize,ending_line:String,bosses:Vec<(u8,&'static str,String)>,affixes:Vec<String>,tab:usize,selected:usize,focus:usize,follow:bool,opened:Option<f64>,now:u64,
     /// 职业传承：角色存档与读到的数据；class 是选中的职业，talent 是选中的开局护符，column 0 为职业列表、1 为护符列表
     legacy:Option<((u32,i32),Legacy)>,class:usize,talent:usize,column:usize,notice:Option<(String,f64)>,
     /// 称号页：已解锁的称号编号（按全部旅程档案算）、选中的行
@@ -36,6 +36,9 @@ impl Archive {
     }
     pub fn new(records:Vec<Record>)->Self {
         let codex=journal::codex(&records);
+        let ending_names:Vec<&str>=erdtree_tower::ending::Ending::ALL.iter().filter(|&&e|records.iter().any(|r|!r.debug&&r.effective_ending()==Some(e))).map(|e|e.name()).collect();
+        let endings_done=ending_names.len();
+        let ending_line=if ending_names.is_empty(){"结局收集 0 / 3".to_owned()}else{format!("结局收集 {endings_done} / 3（{}）",ending_names.join(" · "))};
         let owner=crate::legacy::owner();
         let unlocks=owner.map(crate::cosmetic_unlocks::Unlocks::load).unwrap_or_default();
         let titles=erdtree_tower::titles::TITLES.iter().map(|t|t.id).filter(|id|unlocks.title(*id,&records)).collect();
@@ -46,7 +49,7 @@ impl Archive {
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|t|t.as_secs());
         let legacy=owner.map(|owner|(owner,crate::legacy::load(owner)));
         let class=recent_class(&recent).and_then(|c|Class::PLAYABLE.iter().position(|x|*x==c)).unwrap_or(0);
-        Self{records:recent,codex,bosses,affixes,tab:0,selected:0,focus:0,follow:true,opened:None,now,legacy,class,talent:0,column:1,notice:None,titles,title_row:0,weapon_row:1,weapon_group:0,appearance:Default::default(),rune_row:0,inscription:Default::default(),key_listen:None}
+        Self{records:recent,codex,endings_done,ending_line,bosses,affixes,tab:0,selected:0,focus:0,follow:true,opened:None,now,legacy,class,talent:0,column:1,notice:None,titles,title_row:0,weapon_row:1,weapon_group:0,appearance:Default::default(),rune_row:0,inscription:Default::default(),key_listen:None}
     }
     fn unlocked(&self,item:Item)->bool {
         match item {
@@ -121,6 +124,7 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
         }
     }
     let pressed=|keys:&[Key]|ready&&!listening&&!ui.io().want_text_input&&keys.iter().any(|k|ui.is_key_pressed(*k));
+    let pressed_once=|keys:&[Key]|ready&&!listening&&!ui.io().want_text_input&&keys.iter().any(|k|ui.is_key_pressed_no_repeat(*k));
     let mut action=None;
     let back=ready&&!listening&&!ui.io().want_text_input&&[Key::Escape,Key::GamepadFaceRight,Key::GamepadBack].iter().any(|k|ui.is_key_pressed_no_repeat(*k));
     if back && archive.tab==7 && archive.inscription.mode==2 && archive.legacy.is_some() && crate::oath_art::reliquary().is_some() {
@@ -128,36 +132,38 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
         archive.notice=None;
         crate::sfx::play("close");
     } else if back || (ready&&!listening&&!ui.io().want_text_input&&crate::options::pressed(ui,erdtree_tower::options::Hotkey::Archive)) {action=Some(ArchiveAction::Close);}
-    if pressed(&[Key::E,Key::GamepadR1]) {archive.tab=(archive.tab+1)%TABS.len();archive.key_listen=None;archive.follow=true;}
-    if pressed(&[Key::Q,Key::GamepadL1]) {archive.tab=(archive.tab+TABS.len()-1)%TABS.len();archive.key_listen=None;archive.follow=true;}
+    if pressed_once(&[Key::E,Key::GamepadR1]) {archive.tab=(archive.tab+1)%TABS.len();archive.key_listen=None;archive.follow=true;}
+    if pressed_once(&[Key::Q,Key::GamepadL1]) {archive.tab=(archive.tab+TABS.len()-1)%TABS.len();archive.key_listen=None;archive.follow=true;}
     let layout=layout(archive);
     if archive.tab==0 {
         let count=archive.records.len();
         if count>0 {
             if pressed(&[Key::UpArrow,Key::W,Key::GamepadDpadUp]) {archive.selected=archive.selected.saturating_sub(1);archive.follow=true;}
             if pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]) {archive.selected=(archive.selected+1).min(count-1);archive.follow=true;}
-            if pressed(&[Key::Enter,Key::GamepadFaceDown]) {action=Some(ArchiveAction::Open(archive.records[archive.selected].clone()));}
+            if pressed_once(&[Key::Enter,Key::GamepadFaceDown]) {action=Some(ArchiveAction::Open(archive.records[archive.selected].clone()));}
         }
     } else if archive.tab==2 {
-        legacy_keys(archive,&pressed,ui.time());
+        legacy_keys(archive,&pressed,&pressed_once,ui.time());
     } else if archive.tab==3 {
         let count=erdtree_tower::titles::listed(&archive.titles).count();
-        if pressed(&[Key::UpArrow,Key::W,Key::GamepadDpadUp]) {archive.title_row=archive.title_row.saturating_sub(1);}
-        if pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]) {archive.title_row=(archive.title_row+1).min(count-1);}
-        if pressed(&[Key::Enter,Key::GamepadFaceDown]) {wear(archive,archive.title_row,ui.time());}
+        if count>0 {
+            if pressed(&[Key::UpArrow,Key::W,Key::GamepadDpadUp]) {archive.title_row=archive.title_row.saturating_sub(1);archive.follow=true;}
+            if pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]) {archive.title_row=(archive.title_row+1).min(count-1);archive.follow=true;}
+            if pressed_once(&[Key::Enter,Key::GamepadFaceDown]) {wear(archive,archive.title_row,ui.time());}
+        }
     } else if archive.tab==4 {
-        if pressed(&[Key::Tab,Key::GamepadFaceLeft]) {set_weapon_class(archive,(archive.class+1)%Class::PLAYABLE.len());}
+        if pressed_once(&[Key::Tab,Key::GamepadFaceLeft]) {set_weapon_class(archive,(archive.class+1)%Class::PLAYABLE.len());}
         let groups=WEAPON_GROUPS.len();
-        if pressed(&[Key::PageUp,Key::GamepadL2]) {set_weapon_group(archive,(archive.weapon_group+groups-1)%groups);}
-        if pressed(&[Key::PageDown,Key::GamepadR2]) {set_weapon_group(archive,(archive.weapon_group+1)%groups);}
+        if pressed_once(&[Key::PageUp,Key::GamepadL2]) {set_weapon_group(archive,(archive.weapon_group+groups-1)%groups);}
+        if pressed_once(&[Key::PageDown,Key::GamepadR2]) {set_weapon_group(archive,(archive.weapon_group+1)%groups);}
         let rows=weapon_rows(archive.weapon_group);let mut index=rows.iter().position(|r|*r==archive.weapon_row).unwrap_or(0);
         if pressed(&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft]) {index=index.saturating_sub(1);}
         if pressed(&[Key::RightArrow,Key::D,Key::GamepadDpadRight]) {index=(index+1).min(rows.len()-1);}
         if pressed(&[Key::UpArrow,Key::W,Key::GamepadDpadUp]) {index=index.saturating_sub(3);}
         if pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]) {index=(index+3).min(rows.len()-1);}
         archive.weapon_row=rows[index];
-        if pressed(&[Key::Enter,Key::GamepadFaceDown]) {train_weapon(archive,false,ui.time());}
-        if pressed(&[Key::Space,Key::GamepadFaceUp]) {train_weapon(archive,true,ui.time());}
+        if pressed_once(&[Key::Enter,Key::GamepadFaceDown]) {train_weapon(archive,false,ui.time());}
+        if pressed_once(&[Key::Space,Key::GamepadFaceUp]) {train_weapon(archive,true,ui.time());}
     } else if archive.tab==5 {
         // Appearance navigation and search are handled inside its panel.
     } else if archive.tab==6 {
@@ -167,7 +173,7 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
         if pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]) {archive.rune_row=if r==0{1}else if r<=3{r+3}else{r};}
         if pressed(&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft])&&r>=1&&(r-1)%3>0 {archive.rune_row=r-1;}
         if pressed(&[Key::RightArrow,Key::D,Key::GamepadDpadRight])&&r>=1&&(r-1)%3<2 {archive.rune_row=r+1;}
-        if pressed(&[Key::Enter,Key::GamepadFaceDown]) {choose_great_rune(archive,archive.rune_row,ui.time());}
+        if pressed_once(&[Key::Enter,Key::GamepadFaceDown]) {choose_great_rune(archive,archive.rune_row,ui.time());}
     } else if archive.tab==7 {
         if ready && !ui.io().want_text_input {crate::inscription_ui::handle_input(ui,&mut archive.inscription,&mut archive.legacy,&mut archive.notice);}
     } else if archive.tab==8 {
@@ -402,10 +408,7 @@ fn codex(ui:&Ui,archive:&mut Archive,layout:&Layout,icon:&mut dyn FnMut(u32)->Op
     text(p(1130.0,196.0),&format!("旅程 {} 局  ·  登顶 {} 次",c.runs,c.wins),WHITE,0.95,0.0);
     let deepest=if c.runs==0{"尚无记录".to_string()}else{format!("最远 第 {} 幕第 {} 层{}",c.deepest.0,c.deepest.1,if c.best_law>0{format!(" · 律法最高 {} 分",c.best_law)}else{String::new()})};
     text(p(1130.0,226.0),&deepest,MUTED,0.84,0.0);
-    let endings_done:usize=erdtree_tower::ending::Ending::ALL.iter().filter(|&&e|archive.records.iter().any(|r|!r.debug&&r.effective_ending()==Some(e))).count();
-    let ending_names:Vec<&str>=erdtree_tower::ending::Ending::ALL.iter().filter(|&&e|archive.records.iter().any(|r|!r.debug&&r.effective_ending()==Some(e))).map(|e|e.name()).collect();
-    let ending_line=if ending_names.is_empty(){"结局收集 0 / 3".to_owned()}else{format!("结局收集 {endings_done} / 3（{}）",ending_names.join(" · "))};
-    text(p(1130.0,252.0),&ending_line,if endings_done==3{GOLD}else{BOON},0.80,0.0);
+    text(p(1130.0,252.0),&archive.ending_line,if archive.endings_done==3{GOLD}else{BOON},0.80,0.0);
     let draw=ui.get_window_draw_list();ornament(&draw,p(1317.0,268.0),180.0*s,s);drop(draw);
     let right=ox+1508.0*s;
     let Some(&(item,_))=layout.items.get(archive.focus) else{return};
@@ -583,24 +586,46 @@ fn titles(ui:&Ui,archive:&mut Archive,moved:bool,ready:bool,s:f32,ox:f32,oy:f32)
         ui.set_window_font_scale(scale*s);ui.set_cursor_screen_pos([ox+x*s-ui.calc_text_size(crate::i18n::t(value))[0]*align,oy+y*s]);ui.text_colored(color,crate::i18n::t(value));
     };
     let worn=crate::name_tags::worn();
-    let listed=erdtree_tower::titles::listed(&archive.titles);
-    text(800.0,176.0,&format!("已解锁 {} / {}",archive.titles.len(),erdtree_tower::titles::listed(&archive.titles).count()),MUTED,0.9,0.5);
-    for (row,title) in listed.enumerate() {
-        let (x,y)=(400.0,216.0+row as f32*56.0);let lit=archive.titles.contains(&title.id);
-        ui.set_cursor_screen_pos(p(x,y));ui.set_window_font_scale(s);
-        if ui.invisible_button(format!("title-{row}"),[800.0*s,50.0*s])&&ready {archive.title_row=row;wear(archive,row,ui.time());}
-        if ui.is_item_hovered()&&moved {archive.title_row=row;}
-        let focus=archive.title_row==row;
-        let draw=ui.get_window_draw_list();
-        draw.add_rect(p(x,y),p(x+800.0,y+50.0),ImColor32::from_rgba(24,20,16,if focus{220}else{150})).filled(true).rounding(6.0*s).build();
-        if focus||worn==title.id {draw.add_rect(p(x,y),p(x+800.0,y+50.0),ImColor32::from_rgba(214,180,112,if worn==title.id{240}else{140})).rounding(6.0*s).thickness(if worn==title.id{2.5}else{1.5}*s).build();}
-        drop(draw);
-        if lit {crate::fancy_text::draw(crate::fancy_text::Layer::Window,p(x+28.0,y+11.0),27.0*s,title.text,&title_style(title.style),ui.time() as f32,1.0);}
-        else {text(x+28.0,y+12.0,"？？？",DIM,1.1,0.0);}
-        text(x+240.0,y+15.0,title.unlock,if lit{WHITE}else{MUTED},0.86,0.0);
-        let (note,color)=if worn==title.id {("佩戴中",GOLD)}else if lit {(title.style.name(),MUTED)}else{("未解锁",DIM)};
-        text(x+776.0,y+15.0,note,color,0.86,1.0);
-    }
+    let listed:Vec<_>=erdtree_tower::titles::listed(&archive.titles).collect();
+    text(800.0,176.0,&format!("已解锁 {} / {}",archive.titles.len(),listed.len()),MUTED,0.9,0.5);
+    ui.set_cursor_screen_pos(p(396.0,210.0));
+    let _padding=ui.push_style_var(StyleVar::WindowPadding([0.0,0.0]));
+    ui.set_window_font_scale(CHILD_PARENT_SCALE);
+    ui.child_window("archive-titles").size([824.0*s,558.0*s]).build(|| {
+        let origin=ui.cursor_screen_pos();
+        let (row_h,gap)=(50.0*s,6.0*s);
+        if archive.follow && !listed.is_empty() {
+            let row=archive.title_row.min(listed.len()-1);
+            let (top,bottom)=(row as f32*(row_h+gap),row as f32*(row_h+gap)+row_h);
+            let (scroll,view)=(ui.scroll_y(),ui.window_size()[1]);
+            if top<scroll {ui.set_scroll_y(top);} else if bottom>scroll+view {ui.set_scroll_y(bottom-view);}
+        }
+        for (row,title) in listed.iter().enumerate() {
+            let min=[origin[0]+4.0*s,origin[1]+row as f32*(row_h+gap)];
+            let max=[min[0]+800.0*s,min[1]+row_h];
+            let lit=archive.titles.contains(&title.id);
+            ui.set_cursor_screen_pos(min);ui.set_window_font_scale(s);
+            if ui.invisible_button(format!("title-{row}"),[800.0*s,row_h])&&ready {archive.title_row=row;wear(archive,row,ui.time());}
+            if ui.is_item_hovered()&&moved {archive.title_row=row;}
+            let focus=archive.title_row==row;
+            let draw=ui.get_window_draw_list();
+            draw.add_rect(min,max,ImColor32::from_rgba(24,20,16,if focus{220}else{150})).filled(true).rounding(6.0*s).build();
+            if focus||worn==title.id {draw.add_rect(min,max,ImColor32::from_rgba(214,180,112,if worn==title.id{240}else{140})).rounding(6.0*s).thickness(if worn==title.id{2.5}else{1.5}*s).build();}
+            drop(draw);
+            let text_at=|pos:[f32;2],value:&str,color:[f32;4],scale:f32,align:f32| {
+                ui.set_window_font_scale(scale*s);ui.set_cursor_screen_pos([pos[0]-ui.calc_text_size(crate::i18n::t(value))[0]*align,pos[1]]);ui.text_colored(color,crate::i18n::t(value));
+            };
+            if lit {crate::fancy_text::draw(crate::fancy_text::Layer::Window,[min[0]+28.0*s,min[1]+11.0*s],27.0*s,title.text,&title_style(title.style),ui.time() as f32,1.0);}
+            else {text_at([min[0]+28.0*s,min[1]+12.0*s],"？？？",DIM,1.1,0.0);}
+            text_at([min[0]+240.0*s,min[1]+15.0*s],title.unlock,if lit{WHITE}else{MUTED},0.86,0.0);
+            let (note,color)=if worn==title.id {("佩戴中",GOLD)}else if lit {(title.style.name(),MUTED)}else{("未解锁",DIM)};
+            text_at([min[0]+776.0*s,min[1]+15.0*s],note,color,0.86,1.0);
+        }
+        ui.set_cursor_screen_pos([origin[0],origin[1]+listed.len() as f32*(row_h+gap)]);ui.dummy([1.0,1.0]);
+        let wheel=ui.io().mouse_wheel;
+        if wheel!=0.0&&!ui.is_window_hovered() {ui.set_scroll_y((ui.scroll_y()-wheel*60.0*s).clamp(0.0,ui.scroll_max_y()));}
+    });
+    ui.set_window_font_scale(s);
     if let Some((notice,at))=&archive.notice {if ui.time()-at<3.0 {text(800.0,780.0,notice,GOLD,0.9,0.5);}}
 }
 /// 传承页的按键：职业列表上下切换职业，右移进入护符列表，上下选择、A 选用
@@ -639,7 +664,7 @@ fn weapons(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<TextureI
         None=>{},
     }
 }
-fn legacy_keys(archive:&mut Archive,pressed:&dyn Fn(&[Key])->bool,now:f64) {
+fn legacy_keys(archive:&mut Archive,pressed:&dyn Fn(&[Key])->bool,pressed_once:&dyn Fn(&[Key])->bool,now:f64) {
     if archive.legacy.is_none() {return;}
     let (left,right,up,down)=(pressed(&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft]),pressed(&[Key::RightArrow,Key::D,Key::GamepadDpadRight]),
         pressed(&[Key::UpArrow,Key::W,Key::GamepadDpadUp]),pressed(&[Key::DownArrow,Key::S,Key::GamepadDpadDown]));
@@ -647,12 +672,12 @@ fn legacy_keys(archive:&mut Archive,pressed:&dyn Fn(&[Key])->bool,now:f64) {
         if up||down {archive.follow=true;}
         if up {archive.class=(archive.class+Class::PLAYABLE.len()-1)%Class::PLAYABLE.len();}
         if down {archive.class=(archive.class+1)%Class::PLAYABLE.len();}
-        if right||pressed(&[Key::Enter,Key::GamepadFaceDown]) {archive.column=1;}
+        if right||pressed_once(&[Key::Enter,Key::GamepadFaceDown]) {archive.column=1;}
     } else {
         if left {archive.column=0;archive.follow=true;}
         if up {archive.talent=archive.talent.saturating_sub(1);}
         if down {archive.talent=(archive.talent+1).min(4);}
-        if pressed(&[Key::Enter,Key::GamepadFaceDown]) {choose(archive,archive.talent,now);}
+        if pressed_once(&[Key::Enter,Key::GamepadFaceDown]) {choose(archive,archive.talent,now);}
     }
 }
 fn choose(archive:&mut Archive,index:usize,now:f64) {

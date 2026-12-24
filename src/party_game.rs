@@ -231,8 +231,8 @@ impl Gate {
     pub fn law_order(&self,run:&Run)->RuleResult<Option<Order>> {
         if !self.all(|r|r.seed==run.seed&&r.act==run.act&&r.visited==run.visited){return Ok(None);}
         if self.all(|r|r.law==run.law&&r.endless==run.endless){return Ok(None);}
-        // 登顶时继续深入：开奖指令先后到达，各人改成无尽模式会差一小会儿，等齐即可
-        if run.act==3&&self.all(|r|r.law==run.law){return Ok(None);}
+        // 登顶或隐藏终幕结束后继续深入：开奖指令先后到达，各人改成无尽模式会差一小会儿，等齐即可
+        if (run.act==3||run.in_finale())&&self.all(|r|r.law==run.law){return Ok(None);}
         if run.act!=1||!run.visited.is_empty()||run.phase!=Phase::Map {return Err("队伍苦难律法不一致，请重新开始共同旅程".into());}
         Ok(Some(Order::Law{epoch:self.epoch,seed:run.seed,law:run.law,endless:run.endless}))
     }
@@ -301,7 +301,7 @@ impl Gate {
         Some(Order::MausoleumOpen{epoch:self.epoch})
     }
     pub fn restart(&mut self,seed:u64)->RuleResult<Option<Order>> {
-        if self.epoch==0||!matches!(self.stage,Stage::Stopped|Stage::Reward)||!self.all(|r|r.at_hub&&r.alive){return Ok(None);}
+        if self.epoch==0||!matches!(self.stage,Stage::Stopped|Stage::Reward|Stage::Service)||!self.all(|r|r.at_hub&&r.alive){return Ok(None);}
         if seed==0{return Err("新局种子无效".into());}
         self.epoch=self.epoch.checked_add(1).ok_or("队伍序号耗尽")?;
         self.stage=Stage::Map;self.events=None;self.stormveil=None;self.trial=None;for p in &mut self.peers {p.1=None;}

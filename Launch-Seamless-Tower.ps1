@@ -353,11 +353,15 @@ foreach ($section in [regex]::Matches([IO.File]::ReadAllText($customPath),$nativ
 }
 $configPath = Join-Path $runtime ([IO.Path]::GetFileNameWithoutExtension($editableProfile) + '.launch.me3')
 # End custom DLL configuration
-foreach ($section in @(Get-TowerPluginSections $root)) {
-    $key = Get-NativeProfileKey $section
-    if (!$knownNatives.ContainsKey($key)) {
-        $config += "`r`n" + $section
-        $knownNatives[$key] = $true
+$pluginRoots = @($install)
+if ([IO.Path]::GetFullPath($root) -ine [IO.Path]::GetFullPath($install)) { $pluginRoots += $root }
+foreach ($pluginRoot in $pluginRoots) {
+    foreach ($section in @(Get-TowerPluginSections $pluginRoot)) {
+        $key = Get-NativeProfileKey $section
+        if (!$knownNatives.ContainsKey($key)) {
+            $config += "`r`n" + $section
+            $knownNatives[$key] = $true
+        }
     }
 }
 # The editable profile keeps user entries; tower-owned paths always follow this installation.

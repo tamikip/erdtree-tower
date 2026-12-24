@@ -543,7 +543,7 @@ impl TowerPreview {
             debug: Default::default(),
             visible: true,
             map_preview: false,
-            run: Some(Run::new(42, Class::Vagabond)),
+            run: None,
             last_archetype: None,
             last_prompt: 0,
             status_banner: None,
@@ -562,8 +562,11 @@ impl ImguiRenderLoop for TowerPreview {
         input::CAPTURE.store(capture, Ordering::Relaxed);
         input::watch_pointer();
         if {let io=ctx.io();io.mouse_down[0]||io.mouse_wheel!=0.0||io.mouse_delta[0]!=0.0||io.mouse_delta[1]!=0.0} {input::note_mouse();}
-        let map=runtime::with_view(|view|view.run.as_ref().is_some_and(|run|
-            matches!(run.phase,Phase::Map)&&!run.training&&!run.contract_pending())).unwrap_or(false);
+        let map = !run_screen::active() && !dance_ui::active() && runtime::with_view(|view| {
+            (self.map_preview && player_present && map_preview_available(view))
+                || (self.visible && player_present && view.room.is_none() && !view.shared_event && !view.travelling
+                    && view.run.as_ref().is_some_and(|run| matches!(run.phase, Phase::Map) && !run.training && !run.contract_pending()))
+        }).unwrap_or(false);
         reward_ui::poll_pad(ctx.io_mut(),capture&&input::active()&&!input::typing(),map);
         ctx.io_mut().mouse_draw_cursor = capture&&!wipeout::covering()&&input::cursor_arrow();
         let io = ctx.io_mut();
@@ -601,19 +604,18 @@ impl ImguiRenderLoop for TowerPreview {
     fn message_filter(&self, io: &Io) -> MessageFilter {
         if input::typing()||input::dance_input_active(){return MessageFilter::InputAll;}
         let player_present = SNAPSHOT.lock().is_ok_and(|snapshot| snapshot.is_some());
-        // HansFix：调试台开着时不挡游戏的键盘（开关背包、菜单照常），只拦鼠标；打字时才拦键盘；游戏菜单打开时全部放开
+        let route_captured = input::foreground()&&runtime::with_view(|view| input::capture_route(self.visible, player_present, view)
+            ||self.map_preview&&player_present&&map_preview_available(view)).unwrap_or(false);
+        if route_captured {
+            return MessageFilter::InputAll;
+        }
+        // HansFix：调试台开着且未处于全屏路线图/选卡界面时，不挡游戏的键盘（开关背包、菜单照常），只拦鼠标；打字时才拦键盘；游戏原生菜单打开时全部放开
         if debug_menu::open()&&input::foreground()&&player_present&&!run_screen::active()&&!dance_ui::active() {
             return if io.want_text_input {MessageFilter::InputAll}
                 else if input::menu_input_active() {MessageFilter::empty()}
                 else {MessageFilter::InputMouse|MessageFilter::InputRawMouse};
         }
-        if input::foreground()&&runtime::with_view(|view| input::capture_route(self.visible, player_present, view)
-            ||self.map_preview&&player_present&&map_preview_available(view)).unwrap_or(false)
-        {
-            MessageFilter::InputAll
-        } else {
-            MessageFilter::empty()
-        }
+        MessageFilter::empty()
     }
 
     fn initialize(&mut self, ctx: &mut Context, renderer: &mut dyn RenderContext) {
@@ -748,9 +750,10 @@ impl ImguiRenderLoop for TowerPreview {
         if FIRST_FRAME.swap(false, Ordering::Relaxed) {
             log("First overlay frame rendered");
         }
-        let view = runtime::view();
-        suspension::draw(ui,view.as_ref());
-        if let Some(view)=&view {
+        let view_arc = runtime::view_arc();
+        let view = view_arc.as_deref();
+        suspension::draw(ui,view);
+        if let Some(view)=view {
             if self.last_prompt!=view.prompt {
                 self.last_prompt=view.prompt;
                 self.visible=!view.run.as_ref().is_some_and(|run|matches!(run.phase,Phase::Combat{..}));
@@ -773,12 +776,15 @@ impl ImguiRenderLoop for TowerPreview {
             && self.last_archetype != Some(snapshot.archetype)
         {
             self.last_archetype = Some(snapshot.archetype);
-            self.run = class_from_archetype(snapshot.archetype).map(|class| Run::new(42, class));
+            self.run = None;
             log(format!("Class binding: archetype={}", snapshot.archetype));
         }
         // J：旅程档案（往期旅程与图鉴），战斗中不响应；档案打开时同一个键负责关闭
-        let fighting=view.as_ref().and_then(|v|v.run.as_ref()).is_some_and(|r|matches!(r.phase,Phase::Combat{..}));
-        if !run_screen::active()&&options::pressed(ui,Hotkey::Archive)&&!fighting&&!ui.io().want_text_input&&runtime::PLAYER_READY.load(Ordering::Relaxed) {run_screen::archive_entry();}
+        let fighting=view.and_then(|v|v.run.as_ref()).is_some_and(|r|matches!(r.phase,Phase::Combat{..}));
+        let player_ready=runtime::PLAYER_READY.load(Ordering::Relaxed);
+        let travelling_now=view.is_some_and(|v|v.travelling);
+        run_screen::dismiss_on_combat_or_unload(fighting||travelling_now,player_ready);
+        if !run_screen::active()&&options::pressed(ui,Hotkey::Archive)&&!fighting&&!ui.io().want_text_input&&player_ready {run_screen::archive_entry();}
         let rewards=&mut self.rewards;
         // 癫火舞会：跳舞时只画舞会画面（它自己接管输入）
         let run_screen=dance_ui::draw(ui)||run_screen::draw(ui,&mut |icon|rewards.icon(icon));
@@ -788,19 +794,19 @@ impl ImguiRenderLoop for TowerPreview {
         fool::draw_hud(ui,&mut |icon|rewards.icon(icon),!run_screen&&!self.map_preview);
         possess::draw_hud(ui,!run_screen&&!self.map_preview,runtime::PLAYER_READY.load(Ordering::Relaxed));
         if options::pressed(ui,Hotkey::Debug) {debug_menu::toggle();}
-        self.debug.draw(ui,view.as_ref());
+        self.debug.draw(ui,view);
         // HansFix 固有战技测试：PgUp/PgDn 等热键与屏幕提示（只在调试模式下开启测试后生效）
         ashes::hotkeys(ui);ashes::draw_hud(ui);
         // 战斗顶部 HUD（原指南针位置：Boss 词条、护盾预警、苦难律法限时）
         let hud_visible=native_hud_visible();
         let mut top_y=(24.0*(ui.io().display_size[1]/1080.0).clamp(0.65,1.8)).max(ui.io().display_size[1]*0.02);
-        if hud_visible&&!run_screen&&!self.map_preview&&let Some(combat)=view.as_ref().filter(|v|v.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Combat{..}))) {
+        if hud_visible&&!run_screen&&!self.map_preview&&let Some(combat)=view.filter(|v|v.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Combat{..}))) {
             top_y=draw_combat_top_hud(ui,combat);
         }
-        let key=format!("UI visible={} snapshot={} capture={} settlement={} view={:?}",self.visible,snapshot.is_some(),input::CAPTURE.load(Ordering::Relaxed),run_screen,view.as_ref().map(|v|(v.ready,v.busy,v.travelling,v.room.is_some(),v.shared_event,v.prompt)));
+        let key=format!("UI visible={} snapshot={} capture={} settlement={} view={:?}",self.visible,snapshot.is_some(),input::CAPTURE.load(Ordering::Relaxed),run_screen,view.map(|v|(v.ready,v.busy,v.travelling,v.room.is_some(),v.shared_event,v.prompt)));
         if self.diagnostics.due(key.clone(),std::time::Instant::now()){log(key);}
         // 整合包场地文件不完整：屏幕上方醒目提示 20 秒（开局检查一次，之后每次出发被拒再提示）
-        if let Some((id,files))=view.as_ref().and_then(|v|v.resource_alert.as_ref()) {
+        if let Some((id,files))=view.and_then(|v|v.resource_alert.as_ref()) {
             if self.resource_alert.is_none_or(|(seen,_)|seen!=*id) {self.resource_alert=Some((*id,std::time::Instant::now()));}
             if self.resource_alert.is_some_and(|(_,at)|at.elapsed()<std::time::Duration::from_secs(20)) {draw_resource_alert(ui,files);}
         }
@@ -813,8 +819,8 @@ impl ImguiRenderLoop for TowerPreview {
         top_y=custom_event_ui::draw_hud(ui,top_y);
         if run_screen {return;}
         // 右上角双计时器（本局用时 + 本场/上场用时）：非全屏结算/开局页且 HUD 显示时常驻；打开路线图时自动避让右侧边栏
-        let showing_map=self.map_preview&&view.as_ref().is_some_and(|v|map_preview_available(v)&&v.run.is_some())
-            ||(self.visible&&view.as_ref().is_some_and(|v|v.room.is_none()&&!v.shared_event&&!v.travelling
+        let showing_map=self.map_preview&&view.is_some_and(|v|map_preview_available(v)&&v.run.is_some())
+            ||(self.visible&&view.is_some_and(|v|v.room.is_none()&&!v.shared_event&&!v.travelling
                 &&v.run.as_ref().is_some_and(|r|!r.training&&r.retry_node.is_none()&&!matches!(r.phase,Phase::Combat{..}|Phase::Reward{..})&&!r.contract_pending())));
         if hud_visible {
             let map_offset=if showing_map {
@@ -824,13 +830,13 @@ impl ImguiRenderLoop for TowerPreview {
             } else {0.0};
             run_clock::draw(ui,map_offset);
         }
-        if self.map_preview&&let Some(view)=view.as_ref().filter(|view|map_preview_available(view))&&let Some(run)=&view.run {
+        if self.map_preview&&let Some(view)=view.filter(|view|map_preview_available(view))&&let Some(run)=&view.run {
             menu_input.show();
             map_ui::preview(ui,run,view);
             if build_panel::open() {let rewards=&mut self.rewards;build_panel::draw(ui,run,view,&mut |icon|rewards.icon(icon));}
             return;
         }
-        if let Some(view) = &view {
+        if let Some(view) = view {
             if let Some(dummy)=&view.dummy {dummy::draw_hud(ui,dummy);}
             // 事件房（shared_event）里 view.ready 是 false，但角色在场景里，叠层也要显示
             starsurge::draw_hud(ui,&mut |icon|rewards.icon(icon),(view.ready||view.shared_event)&&!view.travelling);
@@ -861,12 +867,10 @@ impl ImguiRenderLoop for TowerPreview {
             return;
         }
         let active_run = view
-            .as_ref()
-            .and_then(|view| view.run.as_ref())
-            .or(self.run.as_ref());
+            .and_then(|view| view.run.as_ref());
         let combat = active_run.is_some_and(|run| matches!(run.phase, Phase::Combat { .. }));
         if !combat {
-            if let (Some(run), Some(view)) = (active_run, view.as_ref()) {
+            if let (Some(run), Some(view)) = (active_run, view) {
                 if snapshot.is_some() {
                     let vitals = snapshot
                         .map(|s| {
@@ -1186,7 +1190,7 @@ mod tests {
     fn map_preview_exists_before_player_is_available() {
         let preview = TowerPreview::new();
         assert!(preview.visible);
-        assert_eq!(preview.run.unwrap().class, Class::Vagabond);
+        assert!(preview.run.is_none());
         assert_eq!(preview.last_archetype, None);
     }
     #[test]

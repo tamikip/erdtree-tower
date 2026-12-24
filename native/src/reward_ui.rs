@@ -525,7 +525,7 @@ fn possess_form_summary(run:&Run,id:&str)->String {
     let full = erdtree_tower::possess_rewards::run_loadout_count(run)
         >= erdtree_tower::possess_rewards::MAX_LOADOUT_SLOTS;
     let slot_hint = if full {
-        format!("⚠ 4槽已满：领取后入备选池，找梅琳娜编入上场")
+        "※ 4槽已满：领取后自动替换上场（原形态存入梅琳娜备选池）".to_owned()
     } else {
         format!("按 {kt} 变身 · {kp} / {kn} 切怪（手柄 LB+L3 / LB+←→）")
     };
@@ -1169,8 +1169,8 @@ impl Panel {
                 let _child=ui.push_style_color(StyleColor::ChildBg,[0.09,0.095,0.08,1.0]);
                 ui.child_window("确认放弃").size([440.0*scale,150.0*scale]).border(true).build(||{
                     crate::fancy_text::text_wrapped(ui,"放弃本次三选一奖励并继续旅程？");
-                    if (crate::pad::button(ui,"skip-confirm","确认放弃",Some(crate::pad::Input::new(crate::pad::Pad::A,"")),[0.0,0.0])||key(&[Key::GamepadFaceDown]))&&ready&&now>=self.selection.armed_at {self.selection.closing=Some((now,Pending::Skip));self.selection.skip=false;}
-                    ui.same_line();if crate::pad::button(ui,"skip-cancel","返回选择",Some(crate::pad::BACK),[0.0,0.0]){self.selection.skip=false;}
+                    if (crate::pad::button(ui,"skip-confirm","确认放弃",Some(crate::pad::CONFIRM),[0.0,0.0])||key(&[Key::Enter,Key::KeypadEnter,Key::GamepadFaceDown]))&&ready&&now>=self.selection.armed_at {self.selection.closing=Some((now,Pending::Skip));self.selection.skip=false;}
+                    ui.same_line();if crate::pad::button(ui,"skip-cancel","返回选择",Some(crate::pad::BACK),[0.0,0.0])||(key(&[Key::Escape,Key::GamepadFaceRight])&&now>=self.selection.armed_at){self.selection.skip=false;}
                 });
             }
         });

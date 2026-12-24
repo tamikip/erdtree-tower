@@ -129,7 +129,24 @@ try {
     $logPath = Join-Path $packageRoot 'tower-preview.log'
     [System.IO.File]::WriteAllText($logPath, "Tower preview launch: $(Get-Date -Format o)`r`n")
     Write-Host "预览初始化日志：$logPath"
-    $plugins = @(Get-TowerPluginSections $packageRoot)
+    $plugins = New-Object 'System.Collections.Generic.List[string]'
+    $seenPlugins = @{}
+    $pluginRoots = @($packageRoot)
+    $parentDir = Split-Path $packageRoot -Parent
+    if ($parentDir -and ((Split-Path $parentDir -Leaf) -ieq 'expansions')) {
+        $installRoot = Split-Path $parentDir -Parent
+        if ($installRoot) { $pluginRoots = @($installRoot, $packageRoot) }
+    }
+    foreach ($pluginRoot in $pluginRoots) {
+        foreach ($sec in @(Get-TowerPluginSections $pluginRoot)) {
+            $pm = [regex]::Match($sec, '(?m)^\s*path\s*=\s*[''"]([^''"\r\n]+)[''"]')
+            $pk = if ($pm.Success) { [IO.Path]::GetFullPath($pm.Groups[1].Value).ToUpperInvariant() } else { $sec }
+            if (-not $seenPlugins.ContainsKey($pk)) {
+                $seenPlugins[$pk] = $true
+                [void]$plugins.Add($sec)
+            }
+        }
+    }
     if ($plugins.Count -gt 0) {
         # The shipped preview.me3 stays untouched (updates replace it); plugins go into a generated launch profile next to it
         $launchProfile = Join-Path $packageRoot 'preview.launch.me3'

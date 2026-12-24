@@ -9,13 +9,32 @@ namespace Tower.Launcher
 {
     static class ModLogs
     {
-        static string[] Directories(string root) => new[]{
-            root,Path.Combine(root,"seamless-entry","runtime"),
-            Path.Combine(root,"seamless-entry","party-runtime"),
-            Path.Combine(root,"seamless-entry","onlinefix-runtime")
-        };
-        public static string? Latest(string root) => Directories(root).Select(d=>Path.Combine(d,"tower-preview.log"))
-            .Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+        static System.Collections.Generic.IEnumerable<string> DirectoriesForRoot(string dir)
+        {
+            yield return dir;
+            yield return Path.Combine(dir,"seamless-entry","runtime");
+            yield return Path.Combine(dir,"seamless-entry","party-runtime");
+            yield return Path.Combine(dir,"seamless-entry","onlinefix-runtime");
+            yield return Path.Combine(dir,"seamless-entry","onlinefix-party-runtime");
+        }
+
+        static string[] Directories(string root)
+        {
+            var list=new System.Collections.Generic.List<string>(DirectoriesForRoot(root));
+            try {
+                var expRoot=Path.Combine(root,"expansions");
+                if(Directory.Exists(expRoot)) {
+                    foreach(var expDir in Directory.GetDirectories(expRoot))
+                        list.AddRange(DirectoriesForRoot(expDir));
+                }
+            } catch(IOException) { }
+            catch(UnauthorizedAccessException) { }
+            return list.ToArray();
+        }
+
+        public static string? Latest(string root) =>
+            Directories(root).Select(d=>Path.Combine(d,"tower-preview.log")).Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault()
+            ?? Directories(root).Select(d=>Path.Combine(d,"crash-trace.txt")).Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
 
         static readonly Regex Private = new Regex(
             @"(?:password|passwd|token|authorization|secret|密码|口令)[""']?\s*[:=].*|[a-z]:[\\/]+Users[\\/]+[^\\/\r\n]+|(?<!\d)7656119\d{10}(?!\d)",
@@ -73,7 +92,14 @@ namespace Tower.Launcher
                     if(logs.Length>0)
                     {
                         var latest=logs[0];
-                        info.WriteLine("Runtime: "+(latest.DirectoryName==root?"solo":latest.Directory!.Name));
+                        var fullRoot=Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+                        var latestDir=Path.GetFullPath(latest.DirectoryName ?? root).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+                        var relDir=latestDir.Equals(fullRoot,StringComparison.OrdinalIgnoreCase)
+                            ? "solo"
+                            : latestDir.StartsWith(fullRoot+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
+                                ? latestDir.Substring(fullRoot.Length+1).Replace('\\','/')
+                                : latest.Directory!.Name;
+                        info.WriteLine("Runtime: "+relDir);
                         foreach(var log in logs.Where(f=>f.DirectoryName==latest.DirectoryName && latest.LastWriteTimeUtc-f.LastWriteTimeUtc<TimeSpan.FromDays(1)))
                         {
                             using var input=new FileStream(log.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);

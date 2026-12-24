@@ -10,7 +10,10 @@ fn parse_roster(text:&'static str)->Vec<Extra> {
         let slot:u32=v[10].parse().ok()?;
         let kind=match v[6] {"weak"=>NodeKind::Monster,"boss"|"phase"|"trial"=>NodeKind::Boss,"add"=>NodeKind::Monster,_=>NodeKind::Elite};
         let npc=987000000+model;
-        let spec=Enemy{npc,dlc:matches!(model,5662|5861|5253|5835),think:npc as u32,solo:slot==0,extended:slot!=0,appended:true,
+        // c5662（法魂克隆「幽影神皮民兵」）仅含 9.6KB 骨架 stub anibnd + _div00/_div01，动态刷出时父资源 [+0x90] 为空（触发 0xCD270D 保护跳过），
+        // 分包动画无法挂载导致全程/死后永久立正（A-pose）不消散；退役出随机池，仅保留联机实体槽位 678 兼容。
+        let retired=model==5662;
+        let spec=Enemy{npc,dlc:matches!(model,5662|5861|5253|5835),think:npc as u32,solo:slot==0,extended:slot!=0,appended:true,retired,
             bar:u32::from(kind==NodeKind::Boss),..enemy(v[8],model,v[5].parse().ok()?,kind)};
         Some(Extra{spec,pack:v[0],tier:v[6],en:v[9],slot})
     }).collect()
@@ -54,13 +57,37 @@ pub fn expand(mut team:Vec<Enemy>)->Vec<Enemy>{
     }
     team
 }
+pub fn vanilla_phase_pair(e:&Enemy)->Option<(Enemy,Enemy)>{
+    if e.kind!=NodeKind::Boss||e.bar==0{return None;}
+    match (e.model,e.npc) {
+        (2120,950000292)=>Some((*e,Enemy{name:"“腐败女神”玛莲妮亚",model:2120,npc:21202056,think:21200000,..*e})),
+        (4721,950000296)=>Some((Enemy{name:"“初始之王”葛孚雷",model:4720,npc:47200070,think:47200000,..*e},*e)),
+        _=>None,
+    }
+}
 pub fn replica(mut group:Vec<Enemy>,form:Option<i32>)->Vec<Enemy>{
-    if group.len()==1&&let Some(next)=next_form(&group[0])&&Some(next.model)==form{group[0]=next;}
+    if group.len()==1 {
+        if let Some(next)=next_form(&group[0])&&Some(next.model)==form {
+            group[0]=next;
+        } else if extended_flags_ready()&&let Some((p1,p2))=vanilla_phase_pair(&group[0]) {
+            group[0]=if form==Some(p2.npc)||(p2.model!=p1.model&&form==Some(p2.model)) {p2} else {p1};
+        }
+    }
     group
 }
 pub fn encounter_ids(team:&[Enemy])->Result<Vec<u32>,String>{
     let mut ids=map_entities(team)?;
-    if team.len()==1&&let Some(next)=next_form(&team[0]){ids.extend(map_entities(&[next])?);}
+    if team.len()==1 {
+        if let Some(next)=next_form(&team[0]) {
+            for id in map_entities(&[next])? {if !ids.contains(&id){ids.push(id);}}
+        } else if let Some((p1,p2))=vanilla_phase_pair(&team[0]) {
+            for spec in [p1,p2] {
+                if let Ok(extra)=map_entities(&[spec]) {
+                    for id in extra {if !ids.contains(&id){ids.push(id);}}
+                }
+            }
+        }
+    }
     Ok(ids)
 }
 pub fn wave_ready(boss:&Enemy,hp:i32,max:i32)->bool{

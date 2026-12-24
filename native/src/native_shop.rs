@@ -1090,8 +1090,11 @@ fn filter_spells(stock:&mut [Stock],tools:[bool;2],seed:u64) {
     for index in 0..stock.len() {
         if stock[index].kind==3&&!castable(0x40000000|stock[index].id as u32,tools) {
             let pool:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Weapon&&i.random_eligible()
-                &&!stock.iter().any(|s|s.kind==0&&s.id==i.id as i32)).collect();
-            stock[index]=Stock{kind:0,id:pool[hash(seed^index as u64) as usize%pool.len()].id as i32,price:3000,quantity:1};
+                &&erdtree_tower::dlc::item_allowed(i.id)
+                &&!stock.iter().any(|s|s.kind==0&&erdtree_tower::affixes::base((s.id as u32)/100*100)==i.id)).collect();
+            if !pool.is_empty() {
+                stock[index]=Stock{kind:0,id:pool[hash(seed^index as u64) as usize%pool.len()].id as i32,price:3000,quantity:1};
+            }
         }
     }
 }

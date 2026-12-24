@@ -8,7 +8,7 @@ pub struct Story {
 }
 pub const DICE:usize=0;pub const MYSTERY:usize=1;pub const REFORGE:usize=2;pub const FURNACE:usize=3;
 pub const DICE_STAKES:[u32;2]=[1000,3000];
-pub const DICE_PROFITS:[u32;2]=[2000,6000];
+pub const DICE_PROFITS:[u32;2]=[1000,3000];
 pub const BOX_PRICES:[u32;2]=[1000,2500];
 pub const REFORGE_PRICES:[u32;2]=[1000,3000];
 /// 重练炉：第一次重练的价格，之后同一座炉子每重练一次翻倍；最多重练 FURNACE_MAX_USES 次
@@ -62,6 +62,9 @@ impl Run {
     pub fn event_draw(&self,id:usize)->Draw {
         if let Some((act,node,draw))=self.event_test {if self.debug&&act==self.act&&node==id{return draw;}}
         if self.debug&&self.mausoleum_test==Some((self.act,id)){return Draw::Mausoleum;}
+        if matches!(self.phase,crate::Phase::Node{id:cur} if cur==id) {
+            if let Some(locked)=self.regional_event.active_draw {return locked;}
+        }
         if self.event_rules<2 {
             return match crate::mix(self.seed^id as u64^0x10cced)%8 {
                 0=>Draw::Locked,3=>Draw::Scarabs,4|6|7=>Draw::Trial,5=>Draw::Spring,
@@ -81,15 +84,32 @@ impl Run {
         if self.event_rules>=10 {
             weights.push((Draw::ArenaBet,4));
         }
+        let unowned_rift=crate::ending::EndingRelic::RIFT_POOL.iter().any(|r|!self.ending_relics.contains(r));
         if self.event_rules>=11 {
-            // 黑夜裂隙事件：仍有未获取的 5 枚裂隙夜王信物时保持较高权重（米塔恩信物已改为 60 秒速杀碎星拉塔恩，不再占问号池）
-            let unowned_rift=crate::ending::EndingRelic::RIFT_POOL.iter().any(|r|!self.ending_relics.contains(r));
-            let w_night=if unowned_rift {10} else {2};
-            weights.push((Draw::NightRift,w_night));
+            // 保持基础总权重恒定为 75，避免集齐 5 枚裂隙信物时改变模数导致全图其他问号房取模漂移；
+            // 当裂隙池已满且主掷命中 NightRift 时，用独立二次哈希以 8/10 概率重映射到常规事件。
+            weights.push((Draw::NightRift,10));
         }
         let total:u32=weights.iter().map(|(_,w)|w).sum();
         let mut roll=(crate::mix(self.seed^(id as u64).wrapping_mul(0x9e37)^0xe7e27)%total as u64) as u32;
-        for (draw,weight) in weights {if roll<weight {return draw;} roll-=weight;}
+        for &(draw,weight) in &weights {
+            if roll<weight {
+                if draw==Draw::NightRift && !unowned_rift {
+                    let sub=crate::mix(self.seed^(id as u64).wrapping_mul(0x517c)^0x4e69_6768);
+                    if sub%10>=2 {
+                        let regular_total:u32=weights.iter().filter(|(d,_)|*d!=Draw::NightRift).map(|(_,w)|*w).sum();
+                        let mut r2=((sub/10)%regular_total as u64) as u32;
+                        for &(d,w) in &weights {
+                            if d==Draw::NightRift {continue;}
+                            if r2<w {return d;}
+                            r2-=w;
+                        }
+                    }
+                }
+                return draw;
+            }
+            roll-=weight;
+        }
         unreachable!()
     }
     /// 问号房里的赌运事件（STORIES 下标）
@@ -275,7 +295,7 @@ mod gamble_tests {
             run.gold=5000;
             for choice in 0..2 {
                 let mut r=run.clone();let message=story_outcome(&r,choice);r.resolve_story(choice).unwrap();
-                if dice_wins(&run,id) {assert_eq!(r.gold,[7000,11000][choice]);assert!(message.contains("赢"));wins+=1;}
+                if dice_wins(&run,id) {assert_eq!(r.gold,[6000,8000][choice]);assert!(message.contains("赢"));wins+=1;}
                 else {assert_eq!(r.gold,5000-DICE_STAKES[choice]);assert!(message.contains("输"));losses+=1;}
             }
             let mut poor=run.clone();poor.gold=999;assert!(poor.resolve_story(0).is_err());

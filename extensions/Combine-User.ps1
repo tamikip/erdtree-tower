@@ -95,6 +95,36 @@ function Invoke-Converter([string[]]$CmdArgs, [string]$ErrLabel) {
     if ($LASTEXITCODE -ne 0) { throw "$ErrLabel（退出码 $LASTEXITCODE）" }
 }
 
+Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+public static class ArenaManifestSyncCombine {
+    public static void Refresh(string baseAssets, string stageAssets) {
+        string baseM = Path.Combine(baseAssets, "arenas-resources.txt");
+        string dstM  = Path.Combine(stageAssets, "arenas-resources.txt");
+        string srcM  = File.Exists(baseM) ? baseM : dstM;
+        if (!File.Exists(srcM)) return;
+        var lines = File.ReadAllLines(srcM, Encoding.UTF8);
+        var outLines = new List<string>(lines.Length);
+        foreach (var raw in lines) {
+            var t = raw.Trim();
+            var p = t.Split('|');
+            if (p.Length != 3) { outLines.Add(raw); continue; }
+            var full = Path.Combine(stageAssets, p[0].Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(full)) { outLines.Add(t); continue; }
+            var bytes = File.ReadAllBytes(full);
+            if (bytes.Length < 4) { outLines.Add(t); continue; }
+            ulong h = 14695981039346656037UL;
+            for (int i = 0; i < bytes.Length; i++) { h ^= bytes[i]; h *= 1099511628211UL; }
+            outLines.Add(string.Format("{0}|{1}|{2:x16}", p[0], bytes.Length, h));
+        }
+        File.WriteAllText(dstM, string.Join("\n", outLines) + "\n", new UTF8Encoding(false));
+    }
+}
+"@
+
 $env:PATH = "$Game;$RuntimeDir;" + $env:PATH
 $utf = New-Object System.Text.UTF8Encoding($false)
 $lock = [IO.File]::Open((Join-Path $ExpRoot '.combine.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -191,6 +221,7 @@ try {
     $checkResult = & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
     if (!$checkResult -or !$checkResult.PackageDirectory) { throw '启动前自检未通过' }
 
+    [ArenaManifestSyncCombine]::Refresh($BaseAssets, $stageAssets)
     [IO.File]::WriteAllText((Join-Path $stage 'pack.id'), $Pack, $utf)
     [IO.Directory]::Move($stage, $final)
     Write-Output "Ready: $final"

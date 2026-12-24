@@ -192,6 +192,19 @@ fn pause_equipment_menu_open(base: usize) -> bool {
     [base + 0x2af2b18, base + 0x2afccc8, base + 0x2af3f10].contains(&vtable)
 }
 
+struct CachedInventorySnapshot {
+    at: std::time::Instant,
+    player: usize,
+    head: usize,
+    len: u32,
+    key_cap: u32,
+    character: u32,
+    equipped_slots: [u32; 22],
+    rows: Vec<u8>,
+}
+
+static INVENTORY_CACHE: std::sync::Mutex<Option<CachedInventorySnapshot>> = std::sync::Mutex::new(None);
+
 fn inventory_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> {
     if !pause_equipment_menu_open(base) && !super::native_talk::owned_menu_open() {
         return None;
@@ -213,22 +226,49 @@ fn inventory_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> {
         u32::from_le_bytes(idx_bytes[i * 4..(i + 1) * 4].try_into().unwrap())
     });
     let head = ptr(bag + offset_of!(InventoryItemsData, normal_items_head))?;
-    let mut rows = vec![0u8; len as usize * size_of::<EquipInventoryDataListEntry>()];
-    let mut got = 0;
-    if unsafe { ReadProcessMemory(GetCurrentProcess(), head as *const c_void, rows.as_mut_ptr().cast(), rows.len(), &mut got) } == 0
-        || got != rows.len()
-    {
-        return None;
-    }
     let character = word(player + offset_of!(PlayerGameData, character_id))?;
-    let resolved = resolve_fallback(&rows, key_cap, &equipped_slots, query, character, super::card_affixes::identity)?;
-    if ptr(game + 8)? != player
-        || ptr(bag + offset_of!(InventoryItemsData, normal_items_head))? != head
-        || word(bag + offset_of!(InventoryItemsData, normal_items_len))? != len
-    {
-        return None;
+    let now = std::time::Instant::now();
+    if let Ok(mut guard) = INVENTORY_CACHE.lock() {
+        let fresh = guard.as_ref().is_some_and(|c| {
+            now.duration_since(c.at) < std::time::Duration::from_millis(16)
+                && c.player == player
+                && c.head == head
+                && c.len == len
+                && c.key_cap == key_cap
+                && c.character == character
+                && c.equipped_slots == equipped_slots
+        });
+        if !fresh {
+            let mut rows = vec![0u8; len as usize * size_of::<EquipInventoryDataListEntry>()];
+            let mut got = 0;
+            if unsafe { ReadProcessMemory(GetCurrentProcess(), head as *const c_void, rows.as_mut_ptr().cast(), rows.len(), &mut got) } == 0
+                || got != rows.len()
+            {
+                return None;
+            }
+            *guard = Some(CachedInventorySnapshot {
+                at: now,
+                player,
+                head,
+                len,
+                key_cap,
+                character,
+                equipped_slots,
+                rows,
+            });
+        }
+        let cached = guard.as_ref()?;
+        let resolved = resolve_fallback(&cached.rows, key_cap, &equipped_slots, query, character, super::card_affixes::identity)?;
+        drop(guard);
+        if ptr(game + 8)? != player
+            || ptr(bag + offset_of!(InventoryItemsData, normal_items_head))? != head
+            || word(bag + offset_of!(InventoryItemsData, normal_items_len))? != len
+        {
+            return None;
+        }
+        return Some(resolved);
     }
-    Some(resolved)
+    None
 }
 
 fn shop_fallback(query: u32) -> Option<(u32, u32, u32)> {
@@ -930,13 +970,16 @@ fn without_scaling(raw: *const u16) -> *const u16 {
     };
     let key = (raw as usize, KEY, KEY, KEY);
     if let Some(text) = cache.get(&key) {
-        return text.as_ptr();
+        return if text.is_empty() { raw } else { text.as_ptr() };
     }
     let Some(len) = (0..8192).position(|i| unsafe { *raw.add(i) == 0 }) else {
         return raw;
     };
     let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
     let Some(value) = strip_scaling_text(&text) else {
+        if cache.len() < 8192 {
+            cache.insert(key, Box::new([]));
+        }
         return raw;
     };
     if cache.len() >= 8192 {

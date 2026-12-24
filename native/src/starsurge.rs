@@ -170,7 +170,7 @@ struct Spawned {bullet:i32,spell:u32,cast:u64,at:Instant}
 /// 场上的一颗自己的弹体（最近一次看到的位置）
 struct Live {handle:FieldInsHandle,spell:u32,cast:u64,pos:[f32;3],vel:[f32;3],seen:Instant}
 #[derive(Default)]
-struct Combat {cycle:Cycle,live:Vec<Live>,hp:Vec<(FieldInsHandle,i32)>,counted:Vec<u64>,applied:u32,
+struct Combat {cycle:Cycle,live:Vec<Live>,hp:Vec<(FieldInsHandle,usize,i32)>,counted:Vec<u64>,applied:u32,
     /// 打满上限的那一次施法（之后它的每一次伤害判定都爆炸）与最后一次确认它还在场的时间
     burst_cast:Option<(u64,Instant)>,
     /// 爆炸自己扣的血：(敌人, 数值, 时间)，敌人掉血时先扣掉这一部分
@@ -493,11 +493,12 @@ fn burst_damage(world:&mut WorldChrMan,combat:&mut Combat,handle:&FieldInsHandle
         super::log(format!("STARSURGE_DAMAGE target={handle:?} requested={amount} missing_target"));
         return;
     };
+    let chr_addr=std::ptr::from_ref::<ChrIns>(chr) as usize;
     let before=chr.modules.data.hp;
     let hp=before.saturating_sub(amount.max(0)).max(0);
     chr.modules.data.hp=hp;
     super::log(format!("STARSURGE_DAMAGE target={handle:?} requested={amount} hp_before={before} hp_after={}",chr.modules.data.hp));
-    if let Some(entry)=combat.hp.iter_mut().find(|(h,_)|h==handle) {entry.1=hp;}
+    if let Some(entry)=combat.hp.iter_mut().find(|(h,addr,_)|h==handle&&*addr==chr_addr) {entry.2=hp;}
 }
 
 fn distance(a:[f32;3],b:[f32;3])->f32 {((a[0]-b[0]).powi(2)+(a[1]-b[1]).powi(2)+(a[2]-b[2]).powi(2)).sqrt()}
@@ -578,12 +579,18 @@ pub fn fight(world:&mut WorldChrMan,foes:&[(FieldInsHandle,u8,u8)],multiplayer:b
         }
     }
     combat.live.retain(|l|now.duration_since(l.seen)<=HIT_MEMORY);
+    combat.hp.retain(|(h,_,_)|foes.contains(h));
     // 敌人掉血：附近有自己的弹体就算这一发魔法命中
     let mut hits=Vec::new();
     for handle in foes {
         let Some(chr)=world.chr_ins_by_handle(handle) else{continue};
+        let chr_addr=std::ptr::from_ref::<ChrIns>(chr) as usize;
         let hp=chr.modules.data.hp;let q=chr.modules.physics.position;let pos=[q.0,q.1+1.0,q.2];
-        let before=match combat.hp.iter_mut().find(|(h,_)|h==handle) {Some(entry)=>std::mem::replace(&mut entry.1,hp),None=>{combat.hp.push((*handle,hp));continue;}};
+        let before=match combat.hp.iter_mut().find(|(h,_,_)|h==handle) {
+            Some(entry) if entry.1==chr_addr => std::mem::replace(&mut entry.2,hp),
+            Some(entry) => { entry.1=chr_addr; entry.2=hp; continue; }
+            None => { combat.hp.push((*handle,chr_addr,hp)); continue; }
+        };
         // 联机：成员这边敌人的 last_hit_by 是空的（生命来自房主同步），这时只按自己的弹体认；记着别人打的就不算
         let attacker=chr.last_hit_by;
         let by=handle_bits(&attacker);

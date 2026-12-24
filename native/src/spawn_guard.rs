@@ -7,13 +7,39 @@
 use eldenring::cs::{ChrDebugSpawnRequest,GameMan,WorldChrMan};
 use fromsoftware_shared::F32Vector4;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool,Ordering};
+use std::sync::atomic::{AtomicBool,AtomicU64,Ordering};
 
 static ENEMY_SPAWNING:AtomicBool=AtomicBool::new(false);
-static FOOL_SPAWNING:AtomicBool=AtomicBool::new(false);
-static PUPPET_SPAWNING:AtomicBool=AtomicBool::new(false);
-static BOSS_SUMMON_SPAWNING:AtomicBool=AtomicBool::new(false);
-static MISC_SPAWNING:AtomicBool=AtomicBool::new(false);
+/// 次要刷怪子系统的占用租约：记下置位时刻（进程内毫秒，0 = 未占用），超过 `LEASE_MS` 自动视为释放。
+/// 兜底「持有者被直接丢弃、没走到清理分支」导致占用标记永久为 true、主线刷怪与变身/唤影全部卡死的情况。
+struct Lease(AtomicU64);
+const LEASE_MS:u64=30_000;
+static EPOCH:std::sync::LazyLock<std::time::Instant>=std::sync::LazyLock::new(std::time::Instant::now);
+fn now_ms()->u64 {EPOCH.elapsed().as_millis() as u64+1}
+impl Lease {
+    const fn new()->Self {Lease(AtomicU64::new(0))}
+    fn set(&self,active:bool) {
+        if !active {self.0.store(0,Ordering::Release);return;}
+        // 已在占用中的重复置位不刷新租约，避免每帧 set(true) 的持有者把租约无限续期
+        let _=self.0.compare_exchange(0,now_ms(),Ordering::AcqRel,Ordering::Acquire);
+    }
+    fn get(&self,name:&str)->bool {
+        let at=self.0.load(Ordering::Acquire);
+        if at==0 {return false;}
+        if lease_expired(at,now_ms()) {
+            if self.0.compare_exchange(at,0,Ordering::AcqRel,Ordering::Acquire).is_ok() {
+                super::log(format!("SPAWN_GUARD lease expired: {name} held >{}s, released",LEASE_MS/1000));
+            }
+            return false;
+        }
+        true
+    }
+}
+fn lease_expired(at:u64,now:u64)->bool {at!=0&&now.saturating_sub(at)>LEASE_MS}
+static FOOL_SPAWNING:Lease=Lease::new();
+static PUPPET_SPAWNING:Lease=Lease::new();
+static BOSS_SUMMON_SPAWNING:Lease=Lease::new();
+static MISC_SPAWNING:Lease=Lease::new();
 
 pub fn set_enemy_spawning(active:bool) {ENEMY_SPAWNING.store(active,Ordering::Release);}
 pub fn enemy_spawning()->bool {ENEMY_SPAWNING.load(Ordering::Acquire)}
@@ -28,14 +54,14 @@ pub fn enemy_spawner_active(foes:&[(bool,bool)])->bool {
         && (foes.iter().any(|&(requested,bound)|requested&&!bound)
             || foes.iter().all(|&(_,bound)|!bound))
 }
-pub fn set_fool_spawning(active:bool) {FOOL_SPAWNING.store(active,Ordering::Release);}
-pub fn fool_spawning()->bool {FOOL_SPAWNING.load(Ordering::Acquire)}
-pub fn set_puppet_spawning(active:bool) {PUPPET_SPAWNING.store(active,Ordering::Release);}
-pub fn puppet_spawning()->bool {PUPPET_SPAWNING.load(Ordering::Acquire)}
-pub fn set_boss_summon_spawning(active:bool) {BOSS_SUMMON_SPAWNING.store(active,Ordering::Release);}
-pub fn boss_summon_spawning()->bool {BOSS_SUMMON_SPAWNING.load(Ordering::Acquire)}
-pub fn set_misc_spawning(active:bool) {MISC_SPAWNING.store(active,Ordering::Release);}
-pub fn misc_spawning()->bool {MISC_SPAWNING.load(Ordering::Acquire)}
+pub fn set_fool_spawning(active:bool) {FOOL_SPAWNING.set(active);}
+pub fn fool_spawning()->bool {FOOL_SPAWNING.get("fool")}
+pub fn set_puppet_spawning(active:bool) {PUPPET_SPAWNING.set(active);}
+pub fn puppet_spawning()->bool {PUPPET_SPAWNING.get("puppet")}
+pub fn set_boss_summon_spawning(active:bool) {BOSS_SUMMON_SPAWNING.set(active);}
+pub fn boss_summon_spawning()->bool {BOSS_SUMMON_SPAWNING.get("boss_summon")}
+pub fn set_misc_spawning(active:bool) {MISC_SPAWNING.set(active);}
+pub fn misc_spawning()->bool {MISC_SPAWNING.get("misc")}
 
 /// 调试刷怪互斥判定（纯函数，便于单测）：
 /// `debug_chr_creator` 与 `last_created_chr` 全局唯一，任一子系统（主线敌人、愚者附身、影牌唤怪、联机镜像、Boss 召唤小弟、服务 NPC/粪金龟/假人）
@@ -123,7 +149,13 @@ pub fn tick(world:&mut WorldChrMan,game:&GameMan) {
 
 #[cfg(test)]
 mod tests {
-    use super::{enemy_spawner_active,spawner_occupied,stale};
+    use super::{enemy_spawner_active,lease_expired,spawner_occupied,stale,LEASE_MS};
+    #[test]
+    fn stuck_spawn_lease_auto_releases() {
+        assert!(!lease_expired(0,999_999));
+        assert!(!lease_expired(1_000,1_000+LEASE_MS));
+        assert!(lease_expired(1_000,1_001+LEASE_MS));
+    }
     #[test]
     fn enemy_spawner_releases_between_waves_when_first_wave_is_bound() {
         // 刚开战首波尚未绑定

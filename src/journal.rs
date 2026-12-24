@@ -35,6 +35,9 @@ pub struct Record {
     /// 打赢过第 3 幕 Boss（之后继续深入，可能倒在更深的地方）
     #[serde(default,skip_serializing_if="std::ops::Not::not")]
     pub summited:bool,
+    /// 本局是否进入了第 4 幕隐藏结局终幕短幕（3 层）
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub finale:bool,
     /// 本局达成的结局（普通登顶、米塔恩「约定之世」、夜王「永夜降临」）；旧档缺失时由 summited() 自动视为黄金律法
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub ending:Option<crate::ending::Ending>,
@@ -48,7 +51,7 @@ pub struct Record {
 impl Default for Record {
     fn default()->Self {
         Self{time:0,play_seconds:None,seed:0,whole_seed:true,class:Class::Vagabond,result:Outcome::Ended,act:1,layer:1,nodes:0,battles:0,items:0,flask:0,memory:0,
-            law:Law::default(),endless:false,summited:false,ending:None,debug:false,oaths:vec![],embers:vec![],affixes:vec![],fights:vec![]}
+            law:Law::default(),endless:false,summited:false,finale:false,ending:None,debug:false,oaths:vec![],embers:vec![],affixes:vec![],fights:vec![]}
     }
 }
 impl Record {
@@ -58,6 +61,7 @@ impl Record {
             result:match run.phase {Phase::Won=>Outcome::Won,Phase::Dead=>Outcome::Dead,_=>Outcome::Ended},
             act:run.act,layer:run.reached_layer.max(layer),nodes:run.completed_nodes,battles:run.completed_battles,items:run.claimed_items.len(),
             flask:run.flask_bonus,memory:run.memory_bonus,law:run.law,endless:run.endless,summited:run.summited,
+            finale:run.ending_route.is_some(),
             ending:run.achieved_ending.or_else(||(run.summited||run.phase==Phase::Won).then_some(crate::ending::Ending::GoldenOrder)),
             debug:run.debug,
             oaths:run.contract.as_ref().map(|c|c.active()).unwrap_or_default(),embers:run.embers.clone(),affixes,fights}
@@ -137,7 +141,8 @@ pub fn codex(records:&[Record])->Codex {
         codex.deepest=codex.deepest.max((record.act,record.layer));
         for oath in &record.oaths {if let Some(entry)=codex.oaths.iter_mut().find(|(k,..)|*k==oath.kind) {entry.1+=1;entry.2=entry.2.max(oath.level.max(1));}}
         for ember in &record.embers {if let Some(entry)=codex.embers.iter_mut().find(|(e,_)|e==ember) {entry.1+=1;}}
-        for fight in record.fights.iter().filter(|f|f.kind=="Boss"||(f.act==4&&f.kind=="精英")) {
+        let played_finale=record.finale||record.ending.is_some_and(|e|e.is_hidden());
+        for fight in record.fights.iter().filter(|f|f.kind=="Boss"||(played_finale&&f.act==4&&f.kind=="精英")) {
             let Some(name)=fight.enemies.first() else{continue};
             match codex.bosses.iter_mut().find(|(n,..)|n==name) {
                 Some(entry)=>{entry.1+=1;entry.2+=u32::from(fight.won);},

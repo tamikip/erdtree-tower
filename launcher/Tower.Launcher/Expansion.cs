@@ -156,13 +156,36 @@ namespace Tower.Launcher
             }
         }
 
+        private static readonly object VersionCacheLock = new object();
+        private static readonly Dictionary<string, (string Stamp, string Version)> VersionCache =
+            new Dictionary<string, (string Stamp, string Version)>(StringComparer.OrdinalIgnoreCase);
+
         internal static string NetworkVersion(string root,string id)
         {
             string dir = Folder(root,id);
+            var files = NetworkFilesForDir(dir, id).ToArray();
+            var stampBuilder = new StringBuilder();
+            foreach (var rel in files)
+            {
+                var fi = new FileInfo(Path.Combine(dir, rel));
+                if (!fi.Exists) throw new FileNotFoundException("拓展包关键联机文件缺失：" + rel, fi.FullName);
+                stampBuilder.Append(rel).Append('|').Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append(';');
+            }
+            var me3Info = new FileInfo(Path.Combine(dir, "preview.me3"));
+            if (me3Info.Exists)
+                stampBuilder.Append("preview.me3|").Append(me3Info.Length).Append('|').Append(me3Info.LastWriteTimeUtc.Ticks);
+            var stamp = stampBuilder.ToString();
+            var cacheKey = dir + "|" + id;
+            lock (VersionCacheLock)
+            {
+                if (VersionCache.TryGetValue(cacheKey, out var hit) && hit.Stamp == stamp)
+                    return hit.Version;
+            }
+
             using var sha = SHA256.Create();
             string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-","");
             var hashes = new StringBuilder();
-            foreach (var file in NetworkFilesForDir(dir, id)) {
+            foreach (var file in files) {
                 using var stream = File.OpenRead(Path.Combine(dir,file));
                 hashes.Append(Hex(sha.ComputeHash(stream)));
             }
@@ -172,7 +195,12 @@ namespace Tower.Launcher
                 var m = NativeDllPattern.Match(File.ReadAllText(Path.Combine(dir, "preview.me3")));
                 if (m.Success) build = m.Groups[1].Value;
             } catch (IOException) { }
-            return build + "-" + code + "-" + Hex(sha.ComputeHash(Encoding.ASCII.GetBytes(hashes.ToString()))).Substring(0,16);
+            var computed = build + "-" + code + "-" + Hex(sha.ComputeHash(Encoding.ASCII.GetBytes(hashes.ToString()))).Substring(0,16);
+            lock (VersionCacheLock)
+            {
+                VersionCache[cacheKey] = (stamp, computed);
+            }
+            return computed;
         }
 
         internal static string Save(string id)
@@ -285,6 +313,11 @@ namespace Tower.Launcher
                             }
                         }
 
+                        if (RefreshArenaManifest(root, dir, id))
+                        {
+                            changed = true;
+                        }
+
                         if (changed)
                         {
                             updated++;
@@ -298,6 +331,68 @@ namespace Tower.Launcher
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             return updated;
+        }
+
+        internal static bool RefreshArenaManifest(string root, string expDir, string id)
+        {
+            var baseAssets = Path.Combine(root, "scene-assets");
+            var expAssets = Path.Combine(expDir, "scene-assets");
+            if (!Directory.Exists(expAssets)) return false;
+
+            var baseManifestPath = Path.Combine(baseAssets, "arenas-resources.txt");
+            var expManifestPath = Path.Combine(expAssets, "arenas-resources.txt");
+            var sourceManifest = File.Exists(baseManifestPath) ? baseManifestPath : expManifestPath;
+            if (!File.Exists(sourceManifest)) return false;
+
+            bool changed = false;
+            // 纯剑心包（shs）不含拓展怪池地图改动，直接从基础包同步最新竞技场地图与事件，避免旧版转换后升级基础包产生 32 场地版本不一致
+            if (string.Equals(id, "shs", StringComparison.OrdinalIgnoreCase) && File.Exists(baseManifestPath))
+            {
+                foreach (var raw in File.ReadAllLines(baseManifestPath, Encoding.UTF8))
+                {
+                    var parts = raw.Trim().Split('|');
+                    if (parts.Length != 3) continue;
+                    var rel = parts[0].Replace('/', Path.DirectorySeparatorChar);
+                    var srcFile = Path.Combine(baseAssets, rel);
+                    var dstFile = Path.Combine(expAssets, rel);
+                    if (File.Exists(srcFile) && !FilesEqual(srcFile, dstFile))
+                    {
+                        var parent = Path.GetDirectoryName(dstFile);
+                        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                        File.Copy(srcFile, dstFile, true);
+                        changed = true;
+                    }
+                }
+            }
+
+            // 按 AGENTS.md 规范重算拓展包当前场地文件的 FNV-1a 64 位哈希（缺失/空文件保持原行以便游戏正常告警）
+            var lines = File.ReadAllLines(sourceManifest, Encoding.UTF8);
+            var updated = new List<string>(lines.Length);
+            foreach (var line in lines)
+            {
+                var trimmed = line.Trim();
+                var parts = trimmed.Split('|');
+                if (parts.Length != 3) { updated.Add(line); continue; }
+                var full = Path.Combine(expAssets, parts[0].Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(full)) { updated.Add(trimmed); continue; }
+                var bytes = File.ReadAllBytes(full);
+                if (bytes.Length < 4) { updated.Add(trimmed); continue; }
+                ulong hash = 14695981039346656037UL;
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    hash ^= bytes[i];
+                    hash *= 1099511628211UL;
+                }
+                updated.Add($"{parts[0]}|{bytes.Length}|{hash:x16}");
+            }
+            var newText = string.Join("\n", updated) + "\n";
+            var oldText = File.Exists(expManifestPath) ? File.ReadAllText(expManifestPath, Encoding.UTF8).Replace("\r\n", "\n") : "";
+            if (!string.Equals(oldText, newText, StringComparison.Ordinal))
+            {
+                File.WriteAllText(expManifestPath, newText, new UTF8Encoding(false));
+                changed = true;
+            }
+            return changed;
         }
 
         internal static string? ResolveBasePreviewDll(string root)

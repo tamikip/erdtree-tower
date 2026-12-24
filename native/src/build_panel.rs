@@ -118,10 +118,24 @@ fn empty(ui: &Ui, s: f32, text: &str) {
     let y = wrapped(ui, pos, right, text, MUTED, 0.84 * s);
     ui.set_cursor_screen_pos([pos[0], y + 6.0 * s]);ui.dummy([0.0, 0.0]);
 }
+pub fn rect(size: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    let s = (size[0] / 1600.0).min(size[1] / 900.0).clamp(0.65, 1.6);
+    let width = 480.0 * s;
+    let pos = [size[0] - 236.0 * s - width - 14.0 * s, 20.0 * s];
+    let extent = [width, size[1] - 40.0 * s];
+    (pos, [pos[0] + extent[0], pos[1] + extent[1]])
+}
+pub fn occludes(size: [f32; 2], p: [f32; 2]) -> bool {
+    if !BUILD_OPEN.load(Ordering::Relaxed) {
+        return false;
+    }
+    let (min, max) = rect(size);
+    p[0] >= min[0] && p[0] <= max[0] && p[1] >= min[1] && p[1] <= max[1]
+}
 /// 当前构筑：誓约、余烬、护符赐福、苦难律法与身上的词条装备
 pub fn draw(ui: &Ui, run: &Run, view: &View, icon: &mut dyn FnMut(u32) -> Option<TextureId>) {
     let size = ui.io().display_size;let s = (size[0] / 1600.0).min(size[1] / 900.0).clamp(0.65, 1.6);
-    let width = 480.0 * s;let pos = [size[0] - 165.0 * s - width - 14.0 * s, 20.0 * s];let extent = [width, size[1] - 40.0 * s];
+    let width = 480.0 * s;let (pos, max_pt) = rect(size);let extent = [max_pt[0] - pos[0], max_pt[1] - pos[1]];
     let mut close = false;
     ui.window("当前构筑##build").position(pos, Condition::Always).size(extent, Condition::Always)
         .flags(WindowFlags::NO_DECORATION | WindowFlags::NO_BACKGROUND | WindowFlags::NO_MOVE | WindowFlags::NO_NAV | WindowFlags::NO_SCROLL_WITH_MOUSE).build(|| {

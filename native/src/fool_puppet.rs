@@ -54,26 +54,34 @@ fn sync_active_handles(peers: &HashMap<u64, PeerPuppet>) {
     }
 }
 
+fn live_created_puppet(world: &WorldChrMan) -> Option<&ChrIns> {
+    let target = world.debug_chr_creator.last_created_chr?.as_ptr() as usize;
+    world
+        .chr_sets
+        .iter()
+        .flatten()
+        .flat_map(|s| s.characters())
+        .find(|c| std::ptr::from_ref(*c) as usize == target)
+        .map(|c| &*c)
+}
+
 fn cancel_pending_creator(world: &mut WorldChrMan, form_idx: u16, peers: &HashMap<u64, PeerPuppet>) {
     let forms = crate::possess::forms();
     let Some(form) = forms.get(form_idx as usize) else {
         return;
     };
-    if world.debug_chr_creator.spawn
-        && world.debug_chr_creator.init_data.npc_param_id == form.npc
+    if world.debug_chr_creator.init_data.npc_param_id == form.npc
         && world.debug_chr_creator.init_data.event_entity_id == PUPPET_ENTITY_TAG
     {
         world.debug_chr_creator.spawn = false;
     }
-    if let Some(created) = world.debug_chr_creator.last_created_chr {
-        let (h, addr, tagged) = {
-            let c = unsafe { created.as_ref() };
-            (
-                c.field_ins_handle,
-                std::ptr::from_ref(c) as usize,
-                c.event_entity_id == PUPPET_ENTITY_TAG as u32,
-            )
-        };
+    if let Some((h, addr, tagged)) = live_created_puppet(world).map(|c| {
+        (
+            c.field_ins_handle,
+            std::ptr::from_ref(c) as usize,
+            c.event_entity_id == PUPPET_ENTITY_TAG as u32,
+        )
+    }) {
         if tagged && !peers.values().any(|p| p.handle == h && p.address == addr) {
             dismiss_puppet(world, &h, addr);
             world.debug_chr_creator.last_created_chr = None;
@@ -81,7 +89,12 @@ fn cancel_pending_creator(world: &mut WorldChrMan, form_idx: u16, peers: &HashMa
     }
 }
 
-fn sweep_orphan_puppets(peers: &HashMap<u64, PeerPuppet>, world: &mut WorldChrMan) {
+fn sweep_orphan_puppets(
+    peers: &HashMap<u64, PeerPuppet>,
+    pending: Option<&PendingPuppet>,
+    world: &mut WorldChrMan,
+) {
+    let forms = crate::possess::forms();
     let mut orphans: Vec<(FieldInsHandle, usize)> = Vec::new();
     for chr in world
         .chr_sets
@@ -94,9 +107,21 @@ fn sweep_orphan_puppets(peers: &HashMap<u64, PeerPuppet>, world: &mut WorldChrMa
         }
         let handle = chr.field_ins_handle;
         let addr = std::ptr::from_ref(chr) as usize;
-        if !peers.values().any(|p| p.handle == handle && p.address == addr) {
-            orphans.push((handle, addr));
+        if peers.values().any(|p| p.handle == handle && p.address == addr) {
+            continue;
         }
+        if let Some(pend) = pending
+            && let Some(form) = forms.get(pend.form_idx as usize)
+            && chr.npc_id == form.model
+            && chr.npc_param_id == form.npc
+            && world
+                .debug_chr_creator
+                .last_created_chr
+                .is_some_and(|ptr| ptr.as_ptr() as usize == addr)
+        {
+            continue;
+        }
+        orphans.push((handle, addr));
     }
     for (handle, addr) in orphans {
         dismiss_puppet(world, &handle, addr);
@@ -216,7 +241,7 @@ impl Manager {
         for peer_id in self.hidden_players.drain() {
             restore_remote_player(world, peer_id);
         }
-        sweep_orphan_puppets(&self.peers, world);
+        sweep_orphan_puppets(&self.peers, None, world);
         sync_active_handles(&self.peers);
         crate::spawn_guard::set_puppet_spawning(false);
     }
@@ -286,8 +311,21 @@ impl Manager {
         if let Some(pend) = &self.pending {
             let form = &forms[pend.form_idx as usize];
             let mut bound = None;
-            if let Some(created) = world.debug_chr_creator.last_created_chr {
-                let chr = unsafe { created.as_ref() };
+            let candidate = live_created_puppet(world).or_else(|| {
+                world
+                    .chr_sets
+                    .iter()
+                    .flatten()
+                    .flat_map(|s| s.characters())
+                    .find(|c| {
+                        c.event_entity_id == PUPPET_ENTITY_TAG as u32
+                            && c.npc_id == form.model
+                            && c.npc_param_id == form.npc
+                            && !self.peers.values().any(|p| p.handle == c.field_ins_handle)
+                    })
+                    .map(|c| &*c)
+            });
+            if let Some(chr) = candidate {
                 let handle = chr.field_ins_handle;
                 let address = std::ptr::from_ref(chr) as usize;
                 let already_owned = self.peers.values().any(|p| p.handle == handle);
@@ -461,9 +499,7 @@ impl Manager {
             }
             sync_active_handles(&self.peers);
         }
-        // 6. 无待绑定请求时，每帧清扫任何因队友快速变身/取消而异步延迟落地的孤儿视觉镜像怪
-        if self.pending.is_none() {
-            sweep_orphan_puppets(&self.peers, world);
-        }
+        // 6. 每帧无条件清扫任何因队友快速连按切怪/取消而异步延迟落地的孤儿视觉镜像怪
+        sweep_orphan_puppets(&self.peers, self.pending.as_ref(), world);
     }
 }

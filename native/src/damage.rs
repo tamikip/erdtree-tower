@@ -55,22 +55,24 @@ fn reduced(original:i32,requested:Option<i32>)->i32 {
     requested.filter(|&value|original>0&&value>=1&&value<=original).unwrap_or(original)
 }
 unsafe extern "C" fn before_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
-    unsafe {before_hp_filters(module,packet,hp,attacker)};
-    // HansFix 惜别泪滴：所有减伤（含适应）算完之后，若这一下仍会致死就留 1 点生命
-    if module!=0&&packet!=0&&hp>0 {
-        let target=unsafe {((module+8) as *const usize).read_unaligned()};
-        let value=unsafe {((packet+0x228) as *const i32).read_unaligned()};
-        if value>0&&let Ok(Some(v))=std::panic::catch_unwind(||super::tears::lethal(target,hp,value)) {
-            unsafe {((packet+0x228) as *mut i32).write_unaligned(v)};
-        }
-        let undying=TRAINING_UNDYING_PLAYER.load(Ordering::Acquire);
-        if undying!=0&&target==undying {
-            let cur=unsafe {((packet+0x228) as *const i32).read_unaligned()};
-            if cur>=hp {
-                unsafe {((packet+0x228) as *mut i32).write_unaligned(hp.saturating_sub(1))};
+    let _=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        unsafe {before_hp_filters(module,packet,hp,attacker)};
+        // HansFix 惜别泪滴：所有减伤（含适应）算完之后，若这一下仍会致死就留 1 点生命
+        if module!=0&&packet!=0&&hp>0 {
+            let target=unsafe {((module+8) as *const usize).read_unaligned()};
+            let value=unsafe {((packet+0x228) as *const i32).read_unaligned()};
+            if value>0&&let Ok(Some(v))=std::panic::catch_unwind(||super::tears::lethal(target,hp,value)) {
+                unsafe {((packet+0x228) as *mut i32).write_unaligned(v)};
+            }
+            let undying=TRAINING_UNDYING_PLAYER.load(Ordering::Acquire);
+            if undying!=0&&target==undying {
+                let cur=unsafe {((packet+0x228) as *const i32).read_unaligned()};
+                if cur>=hp {
+                    unsafe {((packet+0x228) as *mut i32).write_unaligned(hp.saturating_sub(1))};
+                }
             }
         }
-    }
+    }));
 }
 unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     let filter=FILTER.load(Ordering::Acquire);
@@ -130,16 +132,16 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     let mut damage=reduced(value,request);
     if deathflame {damage=super::embers::deathflame_hit(&hit,chr.modules.data.max_hp,damage);}
     if convergence {damage=super::embers::convergence_hit(&hit,damage);}
-    if deadeye!=0 {
-        let callback:Filter=unsafe {std::mem::transmute(deadeye)};
-        let hit=Hit{damage,..hit};
-        if let Some(v)=std::panic::catch_unwind(||callback(&hit)).ok().flatten() {damage=v.clamp(0,damage.saturating_mul(20));}
-    }
     if revival&&let Some(v)=super::spirits::revival::damage(&hit,damage) {damage=v;}
     damage=super::charms::damage(&hit,damage);
     if possess {damage=super::possess::scale_damage(&hit,damage);}
     if phantom {damage=super::fool::scale_phantom_damage(&hit,damage);}
     if ending_debuff {damage=super::ending_relics::scale_damage(&hit,damage);}
+    if deadeye!=0 {
+        let callback:Filter=unsafe {std::mem::transmute(deadeye)};
+        let hit=Hit{damage,..hit};
+        if let Some(v)=std::panic::catch_unwind(||callback(&hit)).ok().flatten() {damage=v.clamp(0,damage.saturating_mul(20));}
+    }
     if damage!=value {unsafe {((packet+0x228) as *mut i32).write_unaligned(damage)};}
     if *TRACE&&LINES.fetch_add(1,Ordering::Relaxed)<256 {
         super::log(format!("DAMAGE_HIT target={} model={} hp={} power={:?} percent={:?} pure={:?} final={} applied={damage}",
@@ -149,36 +151,38 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
 
 fn has_observer(observer:usize,deadeye:usize)->bool {observer!=0||deadeye!=0}
 unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
-    // HansFix 失衡保底：玩家打中敌人时记下目标和那一刻的失衡值（stance_floor 下一帧补到至少 1 点）
-    if module!=0&&packet!=0&&hp>0&&attacker!=0 {
-        let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
-        if let Some(chr)=unsafe {target.as_ref()} {
-            let by=unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()};
-            let (handle,stance)=(chr.field_ins_handle,chr.modules.super_armor.sa_durability);
-            let _=std::panic::catch_unwind(||super::stance_floor::on_hit(by,handle,stance));
+    let _=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // HansFix 失衡保底：玩家打中敌人时记下目标和那一刻的失衡值（stance_floor 下一帧补到至少 1 点）
+        if module!=0&&packet!=0&&hp>0&&attacker!=0 {
+            let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
+            if let Some(chr)=unsafe {target.as_ref()} {
+                let by=unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()};
+                let (handle,stance)=(chr.field_ins_handle,chr.modules.super_armor.sa_durability);
+                let _=std::panic::catch_unwind(||super::stance_floor::on_hit(by,handle,stance));
+            }
         }
-    }
-    let (observer,deadeye)=(OBSERVER.load(Ordering::Acquire),DEADEYE_OBSERVER.load(Ordering::Acquire));
-    if module==0||packet==0||hp<=0 {return;}
-    let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
-    let Some(chr)=(unsafe {target.as_ref()}) else{return};
-    let damage=hp.saturating_sub(chr.modules.data.hp);
-    if damage<=0 {return;}
-    let attacker_handle=if attacker==0 {None}else{Some(unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()})};
-    let _=std::panic::catch_unwind(||super::possess::record_coop_hit(attacker_handle,chr.event_entity_id,damage));
-    super::charms::observe(attacker_handle,chr.field_ins_handle,ids(packet).1);
-    if chr.modules.data.hp<=0&&ids(packet).1==super::charms::prism::ID {super::charms::prism::kill(attacker_handle,chr.field_ins_handle);}
-    let _=std::panic::catch_unwind(||super::plugin_host::on_damage_hit(chr.field_ins_handle,attacker_handle,damage,hp));
-    if attacker_handle.is_none()||!has_observer(observer,deadeye) {return;}
-    let hit=Hit{attacker:attacker_handle,
-        target:chr.field_ins_handle,target_address:target as usize,hp_before:hp,damage,
-        power:unsafe {(packet as *const [f32;5]).read_unaligned()},
-        percent:unsafe {((packet+0x1e8) as *const [f32;5]).read_unaligned()},behavior:ids(packet).0,atk:ids(packet).1};
-    for f in [observer,deadeye] {
-        if f==0 {continue;}
-        let callback:Observer=unsafe {std::mem::transmute(f)};
-        let _=std::panic::catch_unwind(||callback(&hit));
-    }
+        let (observer,deadeye)=(OBSERVER.load(Ordering::Acquire),DEADEYE_OBSERVER.load(Ordering::Acquire));
+        if module==0||packet==0||hp<=0 {return;}
+        let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
+        let Some(chr)=(unsafe {target.as_ref()}) else{return};
+        let damage=hp.saturating_sub(chr.modules.data.hp);
+        if damage<=0 {return;}
+        let attacker_handle=if attacker==0 {None}else{Some(unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()})};
+        let _=std::panic::catch_unwind(||super::possess::record_coop_hit(attacker_handle,chr.event_entity_id,damage));
+        super::charms::observe(attacker_handle,chr.field_ins_handle,ids(packet).1);
+        if chr.modules.data.hp<=0&&ids(packet).1==super::charms::prism::ID {super::charms::prism::kill(attacker_handle,chr.field_ins_handle);}
+        let _=std::panic::catch_unwind(||super::plugin_host::on_damage_hit(chr.field_ins_handle,attacker_handle,damage,hp));
+        if attacker_handle.is_none()||!has_observer(observer,deadeye) {return;}
+        let hit=Hit{attacker:attacker_handle,
+            target:chr.field_ins_handle,target_address:target as usize,hp_before:hp,damage,
+            power:unsafe {(packet as *const [f32;5]).read_unaligned()},
+            percent:unsafe {((packet+0x1e8) as *const [f32;5]).read_unaligned()},behavior:ids(packet).0,atk:ids(packet).1};
+        for f in [observer,deadeye] {
+            if f==0 {continue;}
+            let callback:Observer=unsafe {std::mem::transmute(f)};
+            let _=std::panic::catch_unwind(||callback(&hit));
+        }
+    }));
 }
 
 macro_rules! entry_point {($name:ident,$callback:ident,$original:ident)=>{

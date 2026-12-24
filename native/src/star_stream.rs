@@ -29,8 +29,9 @@ type PointTarget=unsafe extern "C" fn(*mut u8,*const [f32;4])->*mut u8;
 fn channeling(id:i32)->bool {matches!(id,407045010|407045012|407045110|407045112)}
 fn comet_bullet(id:i32)->bool {
     static ORIGINALS:std::sync::LazyLock<std::collections::HashMap<i32,i32>>=std::sync::LazyLock::new(||
-        erdtree_tower::assets::scene_text("spell-affix-bullets.tsv",include_str!("../../scene-assets/spell-affix-bullets.tsv")).lines().filter(|l|!l.trim().is_empty()).map(|line|{
-            let (id,base)=line.split_once('\t').unwrap();(id.parse().unwrap(),base.parse().unwrap())
+        erdtree_tower::assets::scene_text("spell-affix-bullets.tsv",include_str!("../../scene-assets/spell-affix-bullets.tsv")).lines().filter(|l|!l.trim().is_empty()).filter_map(|line|{
+            let (id,base)=line.split_once('\t')?;
+            Some((id.trim().parse().ok()?,base.trim().parse().ok()?))
         }).collect());
     (10420000..=10420004).contains(&ORIGINALS.get(&id).copied().unwrap_or(id))
 }
@@ -55,8 +56,9 @@ fn redirect(data:&mut SpawnData,aim:Aim)->bool {
 }
 unsafe extern "C" fn spawn(manager:*mut c_void,out:*mut i32,data:*const SpawnData,error:*mut i32)->usize {
     let original:Spawn=unsafe {std::mem::transmute(ORIGINAL.load(Ordering::Acquire))};
-    // 余烬「魔力辉剑」：记下本机玩家的每次施法（只读，不改这次生成）
-    if !data.is_null() {
+    let rewritten=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Option<SpawnData> {
+        if data.is_null() {return None;}
+        // 余烬「魔力辉剑」：记下本机玩家的每次施法（只读，不改这次生成）
         let observed=unsafe {&*data.cast::<super::glintblade::SpawnData>()};
         super::glintblade::observe(observed);
         super::capture::observe_spawn(observed);
@@ -65,29 +67,35 @@ unsafe extern "C" fn spawn(manager:*mut c_void,out:*mut i32,data:*const SpawnDat
         super::starsurge::observe_spawn(unsafe {&(*data).0});
         // HansFix 死瞳调试页：记录本机弹体（只读）
         super::deadeye_lab::observe_spawn(unsafe {&(*data).0});
-    }
-    // HansFix 死瞳：射击换成死瞳的变体（第二阶段、瞳箭、跳射，见 deadeye::rewrite_spawn）；改过就用副本生成
-    if !data.is_null() {
+
+        // HansFix 死瞳：射击换成死瞳的变体（第二阶段、瞳箭、跳射，见 deadeye::rewrite_spawn）；改过就用副本生成
         let mut local=unsafe {(*data).clone()};
-        if super::deadeye::rewrite_spawn(&mut local.0) {return unsafe {original(manager,out,&local,error)};}
-        if super::charms::aim(&mut local.0){return unsafe {original(manager,out,&local,error)};}
-        if super::possess::aim_bullet(&mut local.0){return unsafe {original(manager,out,&local,error)};}
-    }
-    let aim=AIM.try_lock().ok().and_then(|s|*s).filter(|a|a.updated.elapsed()<Duration::from_millis(100));
-    if let Some(aim)=aim.filter(|_|!data.is_null()&&!super::input::CAPTURE.load(Ordering::Relaxed)) {
-        let mut local=unsafe {(*data).clone()};
-        if redirect(&mut local,aim) {
-            let mut point=[0.0,0.0,0.0,1.0];
-            for (i,value) in point[..3].iter_mut().enumerate() {
-                *value=f32::from_le_bytes(local.0[0x80+i*4..0x84+i*4].try_into().unwrap())+aim.direction[i]*100.0;
-            }
-            if point.iter().all(|v|v.is_finite()) {
-                let target:PointTarget=unsafe {std::mem::transmute(POINT_TARGET.load(Ordering::Acquire))};
-                local.0[0xb0..0x100].fill(0);
-                unsafe {target(local.0.as_mut_ptr().add(0xb0),&point)};
-                if local.0[0xb0]==4 {return unsafe {original(manager,out,&local,error)};}
+        if super::deadeye::rewrite_spawn(&mut local.0) {return Some(local);}
+        if super::charms::aim(&mut local.0){return Some(local);}
+        if super::possess::aim_bullet(&mut local.0){return Some(local);}
+
+        let aim=AIM.try_lock().ok().and_then(|s|*s).filter(|a|a.updated.elapsed()<Duration::from_millis(100));
+        if let Some(aim)=aim.filter(|_|!super::input::CAPTURE.load(Ordering::Relaxed)) {
+            if redirect(&mut local,aim) {
+                let mut point=[0.0,0.0,0.0,1.0];
+                for (i,value) in point[..3].iter_mut().enumerate() {
+                    *value=f32::from_le_bytes(local.0[0x80+i*4..0x84+i*4].try_into().unwrap())+aim.direction[i]*100.0;
+                }
+                if point.iter().all(|v|v.is_finite()) {
+                    let target_addr=POINT_TARGET.load(Ordering::Acquire);
+                    if target_addr!=0 {
+                        let target:PointTarget=unsafe {std::mem::transmute(target_addr)};
+                        local.0[0xb0..0x100].fill(0);
+                        unsafe {target(local.0.as_mut_ptr().add(0xb0),&point)};
+                        if local.0[0xb0]==4 {return Some(local);}
+                    }
+                }
             }
         }
+        None
+    })).ok().flatten();
+    if let Some(local)=rewritten {
+        return unsafe {original(manager,out,&local,error)};
     }
     unsafe {original(manager,out,data,error)}
 }

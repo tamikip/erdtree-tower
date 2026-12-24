@@ -92,6 +92,22 @@ pub fn close_training() {
     let Ok(mut screens)=SCREEN.lock() else{return;};
     screens.retain(|s|!matches!(s,Screen::Training));ACTIVE.store(!screens.is_empty(),Ordering::Relaxed);
 }
+/// 角色卸载（返回标题画面）或被拉入战斗/传送时自动收起会接管输入的界面，避免输入死锁
+pub fn dismiss_on_combat_or_unload(in_combat_or_travel:bool,player_ready:bool) {
+    if player_ready && !in_combat_or_travel {return;}
+    if !ACTIVE.load(Ordering::Relaxed) {return;}
+    let Ok(mut screens)=SCREEN.lock() else{return;};
+    if !player_ready {
+        screens.retain(|s|matches!(s,Screen::Notice{..}));
+        if let Ok(mut s)=SEED.lock(){*s=None;}
+        if let Ok(mut s)=LAW_START.lock(){*s=None;}
+        if let Ok(mut s)=CLASS_START.lock(){*s=None;}
+        if let Ok(mut s)=TRAINING_CLASS.lock(){*s=None;}
+    } else if in_combat_or_travel {
+        screens.retain(|s|matches!(s,Screen::Notice{..}|Screen::TrialRewards{..}|Screen::Summary{from_archive:false,..}));
+    }
+    ACTIVE.store(!screens.is_empty(),Ordering::Relaxed);
+}
 fn law_screen(seed:Option<u64>,class:Class)->Screen {
     let (last_law,last_endless)=crate::legacy::owner().map(crate::law::last).unwrap_or_default();
     let mut screen=crate::law_ui::LawScreen::new(last_law);screen.seed=seed;
@@ -218,21 +234,22 @@ fn seed_page(ui:&Ui,input:&mut String,error:&mut String,selected:&mut u8,ready:b
     let gold=[0.84,0.72,0.46,1.0];let muted=[0.64,0.61,0.52,1.0];let white=[0.92,0.88,0.77,1.0];let red=[0.9,0.46,0.38,1.0];
     crate::oath_art::background(&ui.get_background_draw_list(),size);
     let key=|k:Key|ready&&ui.is_key_pressed(k);
+    let key_once=|k:Key|ready&&ui.is_key_pressed_no_repeat(k);
     let digits=[(Key::Alpha0,Key::Keypad0),(Key::Alpha1,Key::Keypad1),(Key::Alpha2,Key::Keypad2),(Key::Alpha3,Key::Keypad3),(Key::Alpha4,Key::Keypad4),
         (Key::Alpha5,Key::Keypad5),(Key::Alpha6,Key::Keypad6),(Key::Alpha7,Key::Keypad7),(Key::Alpha8,Key::Keypad8),(Key::Alpha9,Key::Keypad9)];
-    for (n,(a,b)) in digits.into_iter().enumerate() {if key(a)||key(b){seed_key(input,error,&n.to_string());}}
-    if key(Key::Backspace)||key(Key::GamepadFaceUp){seed_key(input,error,"退格");}
-    if key(Key::Delete){seed_key(input,error,"清空");}
-    if ui.io().key_ctrl&&key(Key::V) {
+    for (n,(a,b)) in digits.into_iter().enumerate() {if key_once(a)||key_once(b){seed_key(input,error,&n.to_string());}}
+    if key(Key::Backspace)||key_once(Key::GamepadFaceUp){seed_key(input,error,"退格");}
+    if key_once(Key::Delete){seed_key(input,error,"清空");}
+    if ui.io().key_ctrl&&key_once(Key::V) {
         for c in ui.clipboard_text().unwrap_or_default().chars().filter(char::is_ascii_digit) {seed_key(input,error,&c.to_string());}
     }
     if ui.is_key_pressed(Key::GamepadDpadLeft){*selected=(*selected+11)%12;}
     if ui.is_key_pressed(Key::GamepadDpadRight){*selected=(*selected+1)%12;}
     if ui.is_key_pressed(Key::GamepadDpadUp)||ui.is_key_pressed(Key::GamepadDpadDown){*selected=(*selected+6)%12;}
     *selected%=12;
-    if key(Key::GamepadFaceDown){seed_key(input,error,SEED_KEYS[usize::from(*selected)]);}
-    let mut start=key(Key::Enter)||key(Key::KeypadEnter)||key(Key::GamepadFaceLeft);
-    let mut close=key(Key::Escape)||key(Key::GamepadFaceRight);
+    if key_once(Key::GamepadFaceDown){seed_key(input,error,SEED_KEYS[usize::from(*selected)]);}
+    let mut start=key_once(Key::Enter)||key_once(Key::KeypadEnter)||key_once(Key::GamepadFaceLeft);
+    let mut close=key_once(Key::Escape)||key_once(Key::GamepadFaceRight);
     let mut pressed=None;
     ui.window("以种子开始##seed").position([0.0,0.0],Condition::Always).size(size,Condition::Always)
         .flags(hudhook::imgui::WindowFlags::NO_DECORATION|hudhook::imgui::WindowFlags::NO_BACKGROUND|hudhook::imgui::WindowFlags::NO_MOVE|hudhook::imgui::WindowFlags::NO_NAV).build(|| {

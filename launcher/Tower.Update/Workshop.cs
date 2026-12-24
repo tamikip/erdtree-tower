@@ -86,6 +86,7 @@ namespace Tower.Update
         }
 
         string StateFile => Path.Combine(plugins.Dir, StateFileName);
+        string CatalogCacheFile => Path.Combine(plugins.Dir, ".workshop-catalog-cache.json");
 
         public static bool IsAllowedDownloadUrl(string? url)
         {
@@ -264,12 +265,22 @@ namespace Tower.Update
 
         public async Task<List<ModInfo>> FetchAsync(HttpClient http, string? query, CancellationToken ct)
         {
+            var installed = LoadInstalled();
             var q = $"topic:{Topic}+archived:false";
             if (!string.IsNullOrWhiteSpace(query)) q += "+" + Uri.EscapeDataString(query!.Trim());
             var searchUrl = $"https://api.github.com/search/repositories?q={q}&sort=stars&order=desc&per_page=40";
-            var searchJson = await GetStringAsync(http, searchUrl, ct).ConfigureAwait(false);
+            string searchJson;
+            try
+            {
+                searchJson = await GetStringAsync(http, searchUrl, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+            {
+                var cached = LoadCatalogCache(query, installed);
+                if (cached != null) return cached;
+                throw;
+            }
             var mods = ParseSearchResponse(searchJson);
-            var installed = LoadInstalled();
 
             using var gate = new SemaphoreSlim(6);
             var tasks = mods.Select(async mod =>
@@ -282,7 +293,57 @@ namespace Tower.Update
                 finally { gate.Release(); }
             });
             await Task.WhenAll(tasks).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(query) && mods.Count > 0) SaveCatalogCache(mods);
             return mods;
+        }
+
+        void SaveCatalogCache(List<ModInfo> mods)
+        {
+            try
+            {
+                Directory.CreateDirectory(plugins.Dir);
+                var json = JsonSerializer.Serialize(mods, new JsonSerializerOptions { WriteIndented = true });
+                File.WriteAllText(CatalogCacheFile, json, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        List<ModInfo>? LoadCatalogCache(string? query, Dictionary<string, InstalledRecord> installed)
+        {
+            if (!File.Exists(CatalogCacheFile)) return null;
+            try
+            {
+                var mods = JsonSerializer.Deserialize<List<ModInfo>>(File.ReadAllText(CatalogCacheFile));
+                if (mods == null || mods.Count == 0) return null;
+                if (!string.IsNullOrWhiteSpace(query))
+                {
+                    var needle = query!.Trim();
+                    mods = mods.Where(m =>
+                        (m.Name?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                        (m.Repo?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                        (m.Description?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                        (m.Author?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
+                }
+                foreach (var mod in mods)
+                {
+                    if (installed.TryGetValue(mod.Repo, out var rec))
+                    {
+                        mod.Installed = true;
+                        mod.InstalledVersion = rec.Version;
+                        mod.InstalledPaths = new List<string>(rec.Paths);
+                        mod.UpdateAvailable = !string.IsNullOrWhiteSpace(mod.Version) && !string.Equals(mod.Version, rec.Version, StringComparison.OrdinalIgnoreCase);
+                    }
+                    else
+                    {
+                        mod.Installed = false;
+                        mod.InstalledVersion = "";
+                        mod.InstalledPaths = new List<string>();
+                        mod.UpdateAvailable = false;
+                    }
+                }
+                return mods;
+            }
+            catch { return null; }
         }
 
         async Task EnrichAsync(HttpClient http, ModInfo mod, Dictionary<string, InstalledRecord> installed, CancellationToken ct)
@@ -365,8 +426,7 @@ namespace Tower.Update
             else if (assetFilePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
                 var extractDir = Path.Combine(Path.GetDirectoryName(assetFilePath)!, "extracted");
-                Directory.CreateDirectory(extractDir);
-                ZipFile.ExtractToDirectory(assetFilePath, extractDir);
+                SafeExtractZip(assetFilePath, extractDir);
                 var payloadDir = ResolveZipPayloadDir(extractDir);
                 added.AddRange(plugins.AddFolder(payloadDir));
             }
@@ -399,12 +459,49 @@ namespace Tower.Update
             return extractDir;
         }
 
+        public static void SafeExtractZip(string zipPath, string destinationDir)
+        {
+            var fullRoot = Path.GetFullPath(destinationDir);
+            Directory.CreateDirectory(fullRoot);
+            var prefix = fullRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            long totalBytes = 0;
+            int fileCount = 0;
+            using var archive = ZipFile.OpenRead(zipPath);
+            foreach (var entry in archive.Entries)
+            {
+                if (string.IsNullOrEmpty(entry.FullName)) continue;
+                var rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+                var destPath = Path.GetFullPath(Path.Combine(fullRoot, rel));
+                if (!destPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !destPath.Equals(fullRoot, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("压缩包包含越界路径：" + entry.FullName);
+                if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\") || string.IsNullOrEmpty(entry.Name))
+                {
+                    Directory.CreateDirectory(destPath);
+                    continue;
+                }
+                if (++fileCount > 2000) throw new InvalidOperationException("压缩包内文件数超过 2000 上限");
+                Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+                using var input = entry.Open();
+                using var output = File.Create(destPath);
+                var buf = new byte[81920];
+                int n;
+                while ((n = input.Read(buf, 0, buf.Length)) > 0)
+                {
+                    totalBytes += n;
+                    if (totalBytes > MaxDownloadBytes * 2) throw new InvalidOperationException("压缩包解压体积超过安全上限");
+                    output.Write(buf, 0, n);
+                }
+            }
+        }
+
         static async Task<string> GetStringAsync(HttpClient http, string url, CancellationToken ct)
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.UserAgent.ParseAdd("ErdtreeTowerLauncher/1.0");
             req.Headers.Accept.ParseAdd("application/vnd.github+json");
             using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            if ((int)resp.StatusCode == 403 || (int)resp.StatusCode == 429)
+                throw new HttpRequestException("GitHub 接口请求过于频繁（未登录限流），请稍后再试");
             resp.EnsureSuccessStatusCode();
             return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
         }

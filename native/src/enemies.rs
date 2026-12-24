@@ -214,9 +214,14 @@ fn field_pool()->impl Iterator<Item=Enemy> {
         }
         if e.kind==NodeKind::Elite {e.act=match e.model {2140=>1,3910|4220|5040|5960=>2,5250|5081=>3,_=>e.act};}
         e
-    }).chain(ROSTER.iter().filter(|x|matches!(x.tier,"weak"|"strong"|"elite")).map(|x|x.spec))
+    }).chain(ROSTER.iter().filter(|x|!x.spec.retired&&matches!(x.tier,"weak"|"strong"|"elite")).map(|x|x.spec))
 }
 pub fn elite_combatant(e:&Enemy)->bool {e.kind==NodeKind::Elite&&!ordinary_strong(e)}
+pub fn act1_elite_npc(npc:i32)->bool {
+    boss_npc(npc)
+        ||super::tarnished_foes::TARNISHED.iter().any(|t|t.npc==npc&&t.kind!=NodeKind::Monster)
+        ||field_pool().any(|e|e.act==1&&e.npc==npc&&elite_combatant(&e))
+}
 pub fn paced_combatant(e:&Enemy)->bool {e.kind==NodeKind::Elite}
 #[test]
 fn revenant_stays_in_act_three_elites_and_act_one_bosses_exclude_cleanrot_and_revenant() {
@@ -857,7 +862,7 @@ fn boss_options(kind:NodeKind,act:u8,party:bool,dlc:bool)->Vec<Vec<usize>> {
         }
     }
     if kind==NodeKind::Boss&&(!party||extended_flags_ready()) {
-        options.extend(ROSTER.iter().enumerate().filter(|(_,x)|x.tier=="boss"&&x.spec.act==act&&(dlc||!x.spec.dlc)).map(|(i,_)|vec![ROSTER_OPTION+i]));
+        options.extend(ROSTER.iter().enumerate().filter(|(_,x)|!x.spec.retired&&x.tier=="boss"&&x.spec.act==act&&(dlc||!x.spec.dlc)).map(|(i,_)|vec![ROSTER_OPTION+i]));
     }
     options
 }
@@ -935,7 +940,7 @@ fn encounter_allowed(kind:NodeKind,id:usize)->bool {
 /// 调试菜单：所有还会抽到的怪物池敌人
 pub fn debug_pool()->&'static [Enemy] {
     static LIST:LazyLock<Vec<Enemy>>=LazyLock::new(|| {
-        let mut entries:Vec<_>=field_pool().chain(ROSTER.iter().filter(|x|x.tier=="variant").map(|x|x.spec)).collect();
+        let mut entries:Vec<_>=field_pool().chain(ROSTER.iter().filter(|x|!x.spec.retired&&x.tier=="variant").map(|x|x.spec)).collect();
         for (_,e) in BOSSES.iter().filter(|(_,e)|!e.retired) {
             let pest=e.npc==950000202;
             if elite_only(e)||pest {

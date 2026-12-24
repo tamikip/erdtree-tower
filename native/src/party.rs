@@ -95,6 +95,7 @@ struct Steam {
     handshake:erdtree_tower::party_handshake::Handshake,
     roster:erdtree_tower::party_roster::Roster,
     latency:super::party_latency::Tracker,
+    last_pump:Option<Instant>,
 }
 #[derive(Default)]
 pub struct EventSync {
@@ -338,7 +339,7 @@ impl Link {
         let config=Config{session,seed,player:roster.local,host:roster.host,address:"127.0.0.1:1".parse().unwrap(),token:String::new(),peers};
         let (tx,_commands)=mpsc::sync_channel(1);let (_events,rx)=mpsc::sync_channel(1);
         let mut link=Self{reconnect:super::reconnect::Host{known:roster.members.clone(),..Default::default()},gate:Gate::new(roster.members.clone()),config,epoch:0,arrived:false,bound:false,spawn:false,fighting:false,victory:false,rewards:false,defeated:false,stopped:None,portal:false,title:0,titles:vec![],fool_poses:vec![],last_local_pose:None,synced_relics:vec![],
-            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:Some(Steam{transport,handshake,roster,latency:Default::default()}),net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now()-Duration::from_secs(1),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
+            law_flasks:Default::default(),drawing:Default::default(),drawing_sent:None,chat:Default::default(),event:Default::default(),steam:Some(Steam{transport,handshake,roster,latency:Default::default(),last_pump:None}),net_recovery:Default::default(),queued:Default::default(),peer_faults:vec![],selected:None,ballots:vec![],tx,rx,running:Arc::new(AtomicBool::new(false)),last_report:Instant::now()-Duration::from_secs(1),last_seen:vec![],encounter:None,strikes:Default::default(),strike_epoch:0,strike_seq:0};
         for (peer,packet) in packets {match steam_event(&link.config,peer,packet){Ok(Some(event))=>link.queued.push_back(event),Ok(None)=>{},Err(e)=>ignored(peer,&e)}}
         Ok(link)
     }
@@ -735,7 +736,12 @@ impl Link {
     }
     pub fn open_rewards(&mut self)->Result<(),String>{
         if let Some(error)=&self.stopped{return Err(error.clone());}
-        if self.host()&&!self.rewards&&self.gate.rewards().is_some() {self.broadcast_rewards()?;}Ok(())
+        if self.host()&&!self.rewards&&(self.gate.rewards().is_some()||self.event.summit_voting) {self.broadcast_rewards()?;}Ok(())
+    }
+    pub fn mark_run_won(&mut self) {
+        self.victory=true;
+        self.rewards=true;
+        self.gate.stage=erdtree_tower::party_game::Stage::Reward;
     }
     /// 房主低频重发本场 Victory / Rewards：SteamNetworkingMessages 会话静默重建时会丢弃旧会话未 ACK 的可靠包，
     /// 导致存活队友不出传送门软锁或战死队友漏复活；客户端对同 epoch 重复指令完全幂等。
@@ -999,7 +1005,9 @@ impl Link {
         if let Some(error)=&self.stopped{return vec![Order::Stop(error.clone())];}
         self.flush_chat();
         let mut orders=vec![];
-        if let Err(error)=self.receive_steam(at_hub&&run.is_none()){self.stop(error);}
+        if self.host() {
+            if let Err(error)=self.receive_steam(at_hub&&run.is_none()){self.stop(error);}
+        }
         for _ in 0..64 {
             let event=self.queued.pop_front().map(Ok).unwrap_or_else(||self.rx.try_recv());
             match event {
@@ -1032,6 +1040,11 @@ impl Link {
         let mut chats=Vec::new();
         let mut heard_host=false;
         if let Some(steam)=&mut self.steam {
+                let now=Instant::now();
+                if steam.last_pump.is_some_and(|at|now.saturating_duration_since(at)<Duration::from_millis(2)) {
+                    return Ok(());
+                }
+                steam.last_pump=Some(now);
                 use erdtree_tower::party_handshake::Payload;
                 let host=self.config.host;let guest=self.config.player!=host;
                 super::charms::send(&steam.transport,self.config.session,&steam.roster);
@@ -1251,7 +1264,7 @@ impl Link {
                     Ok(None)=>{},Err(e)=>self.stop(e),
                 }
                 if let Some(run)=run {self.event.at_summit=run.summit_pending();}
-                if self.victory&&!self.rewards&&self.gate.rewards().is_some() {
+                if self.victory&&!self.rewards&&(self.gate.rewards().is_some()||self.event.summit_voting) {
                     if self.event.at_summit && self.event.summit.answer().is_none() {
                         let ballots=self.gate.summit_ballots();
                         let changed=ballots!=self.event.summit_ballots||!self.event.summit_voting;

@@ -176,7 +176,7 @@ impl ShadowCard {
 
     pub fn from_enemy(spec: &Enemy) -> Option<Self> {
         let chara_init = crate::tarnished_foes::chara_init_for(spec);
-        if spec.model == 1000 || (spec.model <= 0 && chara_init <= 0) {
+        if spec.retired || matches!(spec.model, 1000 | 5662) || (spec.model <= 0 && chara_init <= 0) {
             return None;
         }
         let tier = match spec.kind {
@@ -259,7 +259,7 @@ pub fn decode_deck(raw: &str) -> Vec<ShadowCard> {
         ) else {
             continue;
         };
-        if p[0].is_empty() {
+        if p[0].is_empty() || model == 5662 {
             continue;
         }
         out.push(ShadowCard {
@@ -581,6 +581,8 @@ fn dismiss_chr(world: &mut WorldChrMan, handle: &FieldInsHandle, address: usize)
     {
         chr.modules.data.hp = 0;
         chr.chr_flags1c5.set_death_flag(true);
+        chr.base_transparency = 0.0;
+        chr.base_transparency_modifier = 0.0;
         chr.debug_flags.set_character_disabled(true);
     }
 }
@@ -594,7 +596,10 @@ impl Manager {
             self.hud_visible_until = None;
             self.deck = match raw.as_deref() {
                 None => vec![ShadowCard::starter()],
-                Some(s) => decode_deck(s),
+                Some(s) => {
+                    let d = decode_deck(s);
+                    if d.is_empty() { vec![ShadowCard::starter()] } else { d }
+                }
             };
             self.selected = self.selected.min(self.deck.len().saturating_sub(1));
             if raw.is_none() {
@@ -753,7 +758,15 @@ impl Manager {
                 .active
                 .as_ref()
                 .is_some_and(|a| a.handle == handle && a.address == addr);
-            if !tracked {
+            let is_current_pending = self.pending.as_ref().is_some_and(|p| {
+                chr.npc_id == p.card.model
+                    && chr.npc_param_id == p.card.npc
+                    && world
+                        .debug_chr_creator
+                        .last_created_chr
+                        .is_some_and(|ptr| ptr.as_ptr() as usize == addr)
+            });
+            if !tracked && !is_current_pending {
                 orphans.push((handle, addr));
             }
         }
@@ -781,8 +794,7 @@ impl Manager {
             dismiss_chr(world, &a.handle, a.address);
         }
         if let Some(p) = self.pending.take() {
-            if world.debug_chr_creator.spawn
-                && world.debug_chr_creator.init_data.npc_param_id == p.card.npc
+            if world.debug_chr_creator.init_data.npc_param_id == p.card.npc
                 && world.debug_chr_creator.init_data.event_entity_id == PHANTOM_ENTITY_TAG
             {
                 world.debug_chr_creator.spawn = false;
@@ -815,7 +827,7 @@ impl Manager {
             self.selected = self.deck.len().saturating_sub(1);
             self.sync_selected_possess_form();
             self.save_deck(run);
-            self.set_toast(format!("✦ 窃影收录：「{name}」"));
+            self.set_toast(format!("★ 窃影收录：「{name}」"));
             crate::log(format!("FOOL stole shadow card: {name} (deck={})", self.deck.len()));
         }
     }
@@ -823,6 +835,8 @@ impl Manager {
     pub fn sync_idle(&mut self, world: &mut WorldChrMan, run: Option<&mut Run>) {
         if self.active.is_some() || self.pending.is_some() || self.veil_applied {
             self.clear(world);
+        } else {
+            self.sweep_orphan_phantoms(world);
         }
         let Some(run) = run.filter(|r| is_fool(r)) else {
             let _ = take_cmds();
@@ -880,6 +894,7 @@ impl Manager {
         player_dead: bool,
     ) {
         if !is_fool(run) {
+            self.sweep_orphan_phantoms(world);
             let _ = take_cmds();
             if let Ok(mut hud) = HUD_STATE.lock() {
                 hud.active = false;
@@ -957,7 +972,7 @@ impl Manager {
                     let dx = epos[0] - cpos[0];
                     let dz = epos[2] - cpos[2];
                     let flat_dist = (dx * dx + dz * dz).sqrt();
-                    let face_yaw = dx.atan2(dz);
+                    let face_yaw = (-dx).atan2(-dz);
                     let q = yaw_to_quat(face_yaw);
                     if let Some(chr) = world
                         .chr_ins_by_handle_mut(&act.handle)
@@ -972,9 +987,12 @@ impl Manager {
                             let nx = epos[0] - dx * inv * 3.2;
                             let ny = epos[1] + 0.15;
                             let nz = epos[2] - dz * inv * 3.2;
-                            chr.modules.physics.position.0 = nx;
-                            chr.modules.physics.position.1 = ny;
-                            chr.modules.physics.position.2 = nz;
+                            let ph = &mut chr.modules.physics;
+                            ph.position.0 = nx;
+                            ph.position.1 = ny;
+                            ph.position.2 = nz;
+                            ph.last_update_position = ph.position;
+                            ph.chr_proxy_pos_update_requested = true;
                         }
                     }
                     act.last_nudge = now;
@@ -985,8 +1003,32 @@ impl Manager {
         // 3. 绑定待生成的怪影替身
         if let Some(pending) = &self.pending {
             let mut bound = None;
-            if let Some(created) = world.debug_chr_creator.last_created_chr {
-                let chr = unsafe { created.as_ref() };
+            let live_created = world
+                .debug_chr_creator
+                .last_created_chr
+                .and_then(|ptr| {
+                    let target = ptr.as_ptr() as usize;
+                    world
+                        .chr_sets
+                        .iter()
+                        .flatten()
+                        .flat_map(|s| s.characters())
+                        .find(|c| std::ptr::from_ref(*c) as usize == target)
+                })
+                .or_else(|| {
+                    world
+                        .chr_sets
+                        .iter()
+                        .flatten()
+                        .flat_map(|s| s.characters())
+                        .find(|c| {
+                            c.event_entity_id == PHANTOM_ENTITY_TAG as u32
+                                && c.npc_id == pending.card.model
+                                && c.npc_param_id == pending.card.npc
+                                && !self.active.as_ref().is_some_and(|a| a.handle == c.field_ins_handle)
+                        })
+                });
+            if let Some(chr) = live_created {
                 let handle = chr.field_ins_handle;
                 let address = std::ptr::from_ref(chr) as usize;
                 let dup = self.active.as_ref().is_some_and(|a| a.handle == handle);
@@ -1050,7 +1092,9 @@ impl Manager {
                 world.debug_chr_creator.last_created_chr = None;
             } else if now.duration_since(pending.requested_at) >= SPAWN_BIND_TIMEOUT {
                 let failed_card = self.pending.take().unwrap().card;
-                if world.debug_chr_creator.spawn && world.debug_chr_creator.init_data.npc_param_id == failed_card.npc {
+                if world.debug_chr_creator.init_data.npc_param_id == failed_card.npc
+                    && world.debug_chr_creator.init_data.event_entity_id == PHANTOM_ENTITY_TAG
+                {
                     world.debug_chr_creator.spawn = false;
                     world.debug_chr_creator.last_created_chr = None;
                 }
@@ -1065,10 +1109,8 @@ impl Manager {
             }
         }
 
-        // 3.5 无待绑定请求时，每帧清扫任何超时或提前离场后异步落地的孤儿影怪
-        if self.pending.is_none() {
-            self.sweep_orphan_phantoms(world);
-        }
+        // 3.5 每帧清扫任何超时或提前离场后异步落地的孤儿影怪
+        self.sweep_orphan_phantoms(world);
 
         // 4. 处理 HUD / 快捷键指令
         for cmd in take_cmds() {
@@ -1130,7 +1172,7 @@ impl Manager {
             let dx = epos[0] - ppos[0];
             let dz = epos[2] - ppos[2];
             let dist = (dx * dx + dz * dz).sqrt();
-            let dir_yaw = dx.atan2(dz);
+            let dir_yaw = (-dx).atan2(-dz);
             let spawn_dist = if dist <= 4.5 {
                 (dist * 0.55).max(1.8)
             } else {
@@ -1143,7 +1185,7 @@ impl Manager {
             ([sx, sy, sz], dir_yaw)
         } else {
             (
-                [ppos[0] + player_yaw.sin() * 2.8, ppos[1] + 0.15, ppos[2] + player_yaw.cos() * 2.8],
+                [ppos[0] - player_yaw.sin() * 2.8, ppos[1] + 0.15, ppos[2] - player_yaw.cos() * 2.8],
                 player_yaw,
             )
         };
@@ -1195,7 +1237,7 @@ impl Manager {
             },
         );
         self.set_toast(format!(
-            "✦ 消耗影牌唤影：「{}」（余 {} 张）",
+            "★ 消耗影牌唤影：「{}」（余 {} 张）",
             card.name,
             self.deck.len()
         ));
@@ -1798,7 +1840,7 @@ pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible
             // 右侧辅助提示（附身可用标记或替身名）
             if let Some(pname) = &snap.phantom_name {
                 let p_short: String = pname.chars().take(6).collect();
-                let label = format!("✦ {p_short}");
+                let label = format!("★ {p_short}");
                 let lw = ui.calc_text_size(&label)[0];
                 ui.set_cursor_screen_pos([hero_x + hero_w - lw, foot_y + 2.0 * s]);
                 ui.text_colored([0.96, 0.84, 0.52, 0.95], &label);

@@ -181,6 +181,14 @@ pub fn tick(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], authorit
         let q = p.chr_ins.modules.physics.position;
         [q.0, q.1, q.2]
     });
+    if std::mem::size_of_val(&world.summon_buddy_manager) == std::mem::size_of::<usize>() {
+        let mgr_ptr = unsafe {
+            std::ptr::read_volatile(std::ptr::addr_of!(world.summon_buddy_manager).cast::<usize>())
+        };
+        if mgr_ptr == 0 {
+            return;
+        }
+    }
     let active_goods = world.summon_buddy_manager.active_summon_goods_id;
 
     // 收集当前存活的本机召唤物快照：(handle, addr, buddy_param_id, disappearing)
@@ -193,7 +201,9 @@ pub fn tick(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], authorit
             if group.is_remote {
                 continue;
             }
-            let chr = unsafe { group.chr_ins.as_ref() };
+            let Some(chr) = super::spirits::live_chr(group) else {
+                continue;
+            };
             live_groups.push((
                 chr.field_ins_handle,
                 chr as *const ChrIns as usize,

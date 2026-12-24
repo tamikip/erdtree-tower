@@ -107,7 +107,10 @@ fn embedded_arena_manifest_matches_packaged_source_assets() {
 /// 清单里的一行（路径|大小|FNV-1a 64）：文件缺失返回 Some(true)，与 DLL 不一致返回 Some(false)，一致返回 None
 fn resource_problem(row:&str)->Option<bool> {
     let p:Vec<_>=row.split('|').collect();
-    let Ok(bytes)=std::fs::read(crate::LOG_PATH.with_file_name("scene-assets").join(p[0])) else {return Some(true);};
+    let assets_dir = erdtree_tower::assets::scene_assets_dir()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| crate::LOG_PATH.with_file_name("scene-assets"));
+    let Ok(bytes)=std::fs::read(assets_dir.join(p[0])) else {return Some(true);};
     let hash=bytes.iter().fold(14695981039346656037u64,|h,b|(h^u64::from(*b)).wrapping_mul(1099511628211));
     (p.len()!=3||p[1].parse::<usize>().ok()!=Some(bytes.len())||u64::from_str_radix(p[2],16).ok()!=Some(hash)).then_some(false)
 }

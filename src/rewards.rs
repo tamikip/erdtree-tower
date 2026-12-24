@@ -539,10 +539,13 @@ fn ranked_pool(run:&Run,node:usize,spirits:bool,catalog:&[Item],base_only:bool)-
     let deadeye_ranged=run.class==Class::DeadEye&&crate::mix(run.reward_seed()^(node as u64*173)^0xfa70)%2==0;
     let mut categories=if catalog.iter().any(|i|i.kind==ItemKind::Talisman) {vec![]}else{vec![run.legacy_offers(node)[0].clone()]};
     let mut extra_preferred:Vec<(ItemKind,Reward)>=Vec::new();
+    let owned_families:std::collections::HashSet<u32>=run.claimed_items.iter().map(|c|family(*c))
+        .chain((run.start_talisman!=0).then(||family(0x20000000|run.start_talisman)))
+        .collect();
     for (index,kind) in [ItemKind::Weapon,ItemKind::Armor,ItemKind::Sorcery,ItemKind::Incantation,ItemKind::Spirit,ItemKind::Talisman,ItemKind::Tool].into_iter().enumerate() {
         if kind==ItemKind::Tool&&!base_only {continue;}
         if kind==ItemKind::Spirit&&!spirits {continue;}
-        let mut pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed_for(run)&&!owned_family(run,item.id)&&!crate::spell_affixes::owned(run,item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
+        let mut pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed_for(run)&&!(deduplicated(item.id)&&owned_families.contains(&family(item.id)))&&!crate::spell_affixes::owned(run,item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
         if kind==ItemKind::Weapon&&deadeye_ranged&&pool.iter().any(|i|ranged(i.id)) {pool.retain(|i|ranged(i.id));}
         if !pool.is_empty() {
             let roll=crate::mix(run.reward_seed()^(node as u64*97+index as u64+1234));

@@ -111,12 +111,19 @@ namespace Tower.Update
             sections.RemoveAt(index);
             Save(head, sections);
             var parts = path.Replace('\\', '/').Split('/');
-            if (parts.Length >= 3 && parts[0].Equals(Folder, StringComparison.OrdinalIgnoreCase))
+            if (parts.Length >= 3 && parts[0].Equals(Folder, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(parts[1]) && parts[1] != "." && parts[1] != ".."
+                && parts[1].IndexOf(':') < 0 && parts[1].IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) < 0)
             {
                 var prefix = parts[0] + "/" + parts[1] + "/";
                 var stillUsed = sections.Any(s => PathLine.Match(s) is var m && m.Success && m.Groups[1].Value.Replace('\\', '/').StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-                var folder = System.IO.Path.Combine(Dir, parts[1]);
-                if (!stillUsed && Directory.Exists(folder)) Directory.Delete(folder, true);
+                var dirPrefix = System.IO.Path.GetFullPath(Dir).TrimEnd('\\', '/') + System.IO.Path.DirectorySeparatorChar;
+                var folder = System.IO.Path.GetFullPath(System.IO.Path.Combine(Dir, parts[1]));
+                if (!stillUsed && folder.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase) && Directory.Exists(folder)
+                    && (new DirectoryInfo(folder).Attributes & FileAttributes.ReparsePoint) == 0)
+                {
+                    Directory.Delete(folder, true);
+                }
             }
         }
 

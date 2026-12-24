@@ -181,9 +181,11 @@ impl ComposureListener {
 }
 pub fn composure_critical(owner:usize)->bool{COMPOSURE.poll(owner)}
 unsafe extern "C" fn observe_native_critical(target:usize,effect:i32,source:usize) {
-    COMPOSURE.record(source,effect);
-    if own_critical(CHAIN_OWNER.load(Ordering::Relaxed),source,effect){CRITICAL_PENDING.store(true,Ordering::Release);}
-    super::capture::observe_hit(target,effect,source);
+    let _=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        COMPOSURE.record(source,effect);
+        if own_critical(CHAIN_OWNER.load(Ordering::Relaxed),source,effect){CRITICAL_PENDING.store(true,Ordering::Release);}
+        super::capture::observe_hit(target,effect,source);
+    }));
 }
 #[unsafe(naked)]
 unsafe extern "C" fn critical_entry() {

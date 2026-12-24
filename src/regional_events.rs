@@ -6,6 +6,7 @@ pub const SPRING_GOLD:u32=800;
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Progress {
+    #[serde(default,skip_serializing_if="Option::is_none")] pub active_draw:Option<crate::events::Draw>,
     #[serde(default,skip_serializing_if="std::ops::Not::not")] pub patches_angry:bool,
     #[serde(default,skip_serializing_if="std::ops::Not::not")] pub patches_dead:bool,
     #[serde(default,skip_serializing_if="Option::is_none")] pub mausoleum:Option<crate::mausoleum::CopyState>,
@@ -31,7 +32,7 @@ fn is_zero(value:&u8)->bool {*value==0}
 impl Progress {
     /// 和刚进房间时抽到的状态不同，即玩家已经在这里做过选择或领过东西
     pub fn touched(&self)->bool {
-        *self!=Progress{trial:self.trial,locked:self.locked,scarabs:self.scarabs,recovery:self.recovery,..Progress::default()}
+        *self!=Progress{active_draw:self.active_draw,trial:self.trial,locked:self.locked,scarabs:self.scarabs,recovery:self.recovery,..Progress::default()}
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +60,8 @@ impl Run {
         let mausoleum=self.regional_event.mausoleum.is_some();
         if mausoleum&&!matches!(choice,Trial::Mausoleum|Trial::Skip)||!mausoleum&&choice==Trial::Mausoleum{return Err("当前事件不提供此选项".into());}
         let gold=if choice==Trial::Skip {self.gold.checked_add(800).ok_or("卢恩数量超限")?}else{self.gold};
-        self.regional_event=Progress::default();
+        let active_draw=self.regional_event.active_draw;
+        self.regional_event=Progress{active_draw,..Progress::default()};
         match choice {
             Trial::Mausoleum=>{self.regional_event.mausoleum=Some(crate::mausoleum::CopyState::accepted());},
             Trial::Descent=>{self.regional_event.descent=true;self.regional_event.descent_started=true;},
@@ -162,11 +164,11 @@ impl Run {
                 &&match self.phase {Phase::Dead=>true,Phase::Node{id}=>event(id),Phase::Map=>self.retry_node.is_some_and(event),_=>false};
         }
         if let Some(copy)=&self.regional_event.mausoleum {
-            return copy.valid()&&self.regional_event==Progress{trial:!copy.accepted,mausoleum:Some(copy.clone()),..Progress::default()}
+            return copy.valid()&&self.regional_event==Progress{active_draw:self.regional_event.active_draw,trial:!copy.accepted,mausoleum:Some(copy.clone()),..Progress::default()}
                 &&match self.phase {Phase::Dead=>true,Phase::Node{id}=>self.nodes.get(id).is_some_and(|n|n.kind==NodeKind::Event)&&self.event_draw(id)==crate::events::Draw::Mausoleum,_=>false};
         }
         if self.regional_event.trial {
-            return self.regional_event==Progress{trial:true,..Progress::default()}
+            return self.regional_event==Progress{active_draw:self.regional_event.active_draw,trial:true,..Progress::default()}
                 &&match self.phase {Phase::Dead=>true,Phase::Node{id}=>self.nodes.get(id).is_some_and(|n|n.kind==NodeKind::Event),_=>false};
         }
         if self.regional_event.chariot&&self.regional_event.stormveil.is_none(){return false;}
@@ -205,6 +207,13 @@ impl Run {
         }
         if self.regional_event.receipt.is_some(){return false;}
         if self.regional_event==Progress::default(){return true;}
+        if self.regional_event==(Progress{active_draw:self.regional_event.active_draw,..Progress::default()}) {
+            return match self.phase {
+                Phase::Dead => true,
+                Phase::Node{id} => self.nodes.get(id).is_some_and(|n|n.kind==NodeKind::Event),
+                _ => false,
+            };
+        }
         match self.phase {
             Phase::Dead => self.regional_event.opened<=7,
             Phase::Node{id} if self.nodes.get(id).is_some_and(|n|n.kind==NodeKind::Event) => {
