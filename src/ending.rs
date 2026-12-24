@@ -13,6 +13,8 @@ pub const MERCHANT_KILL_GOAL: u8 = 6;
 pub const ELITE_CLEAR_GOAL: u16 = 9;
 /// 光骑圣矛片：单局通关 ≥ 2 次问号房 4 选 1 挑战事件
 pub const TRIAL_CLEAR_GOAL: u8 = 2;
+/// 污秽骸印：单局通关 ≥ 2 个「黑夜侵蚀」强化精英房
+pub const CORRUPTED_ELITE_GOAL: u8 = 2;
 /// 神之门印记：60 秒内击败「碎星」拉塔恩
 pub const RADAHN_SPEEDKILL_SECS: f32 = 60.0;
 
@@ -39,7 +41,7 @@ pub enum EndingRelic {
     /// 2: 光骑圣矛片 → 黑夜光骑士·弗格尔（通关 ≥ 2 次问号房 4 选 1 挑战事件）
     #[serde(alias = "moon_fragment")]
     DarkdriftSpear,
-    /// 3: 污秽骸印 → 废弃物之王·史柴格斯（通关黑夜侵蚀强化精英房）
+    /// 3: 污秽骸印 → 废弃物之王·史柴格斯（单局通关 ≥ 2 个黑夜侵蚀强化精英房）
     DregMark,
     /// 4: 残响音叉 → 安定者·哈尔莫尼亚（问号房事件；Debuff：技能/法术 FP 消耗 +40%）
     EchoFork,
@@ -357,7 +359,7 @@ impl EndingRelic {
             Self::FalseGoldScale => "单局击杀 6 个商店商人",
             Self::NightCrown => "单局通关超过 8 个精英房（≥ 9 个）",
             Self::DarkdriftSpear => "单局通关 ≥ 2 次问号房 4 选 1 挑战试炼",
-            Self::DregMark => "通关带「黑夜侵蚀」标记的强化精英房",
+            Self::DregMark => "单局通关 ≥ 2 个带「黑夜侵蚀」标记的强化精英房",
             Self::EchoFork
             | Self::FrostMistScale
             | Self::ThunderJawFang
@@ -368,7 +370,7 @@ impl EndingRelic {
     }
 }
 
-/// 每幕（1~3 幕）确定性挑选 1 个「黑夜侵蚀」强化精英节点；击败后全队获得「污秽骸印」
+/// 每幕（1~3 幕）确定性挑选 1 个「黑夜侵蚀」强化精英节点；单局累计击败 2 个后全队获得「污秽骸印」
 pub fn corrupted_elite_node(seed: u64, act: u8, nodes: &[Node]) -> Option<usize> {
     if !(1..=3).contains(&act) {
         return None;

@@ -24,7 +24,7 @@ fn encounter_state<T:Default>(cache:&mut Option<((u64,u8,i32),T)>,scope:Option<(
     Some(&mut cache.get_or_insert_with(||(scope,T::default())).1)
 }
 
-const SPAWN_TIMEOUT: Duration = Duration::from_secs(15);
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(25);
 // [fix] A bound foe that never enters the fight (e.g. Kaiden placed outside the arena) used to stall
 // victory forever. After the others die, an untouched full-HP survivor is retired after this long.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -667,6 +667,8 @@ struct Runtime {
     larval_retry: Option<Instant>,
     /// 本次游戏里已经为第几幕发过泪滴幼体：计数万一读不到，也只发一个，不会每 2 秒再发
     larval_sent: Option<(u64,u8)>,
+    /// 本次游戏里已经为第几幕弹出过泪滴幼体未到账提示：避免每 2 秒刷屏覆盖 HUD 与日志
+    larval_warned: Option<(u64,u8)>,
     deepen_retry: Option<Instant>,
     build_checked: Option<Instant>,
     boss_fight: super::boss_affixes::Fight,
@@ -700,7 +702,7 @@ struct Runtime {
     /// 第三幕 / 终局登顶后的原生法环对话窗口
     summit_talk:super::summit_ui::NativeSummit,
     /// 联机成员收到胜利后待撤下的敌人实体：尸体留到传送时再撤；(联机场次, 实体, 收到胜利的时间, 是否已撤下不同步的活敌人)
-    victory_cleanup:Option<(u64,Vec<u32>,Instant,bool)>,
+    victory_cleanup:Option<(u64,Vec<u32>,Instant,bool,bool)>,
     /// 本局结束（死亡或通关）时这场战斗的敌人：先留在场上，复活或 15 秒后再撤，不在死亡瞬间消失
     lingering:Option<(Pending,Instant)>,
     /// 同一次死亡只扣一次赐福，等待原生复活后自动返回原房间。
@@ -776,6 +778,7 @@ fn fresh_runtime()->Runtime {
         combat_scene:None,
         larval_retry: None,
         larval_sent: None,
+        larval_warned: None,
         deepen_retry: None,
         build_checked: None,
         boss_fight: Default::default(),
@@ -1012,7 +1015,7 @@ fn stop_map_combat(state:&Runtime,world:&mut WorldChrMan) {
     let _=super::native_talk::set_flag(super::enemies::MAP_COMBAT_FLAG,false);
     if let Some(pending)=&state.pending {retire_group(pending,world);}
     if let Some(run)=&state.view.run && let Phase::Combat{id}=run.phase {
-        if let Ok(ids)=super::enemies::map_entities(&super::enemies::node_roster(run,id)) {
+        if let Ok(ids)=super::enemies::encounter_ids(&super::enemies::node_roster(run,id)) {
             for entity in ids {if let Err(error)=super::enemies::request_map_entity(entity,false){super::log(error);}}
         }
     }
@@ -1065,7 +1068,7 @@ fn tick_shop_departure(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameM
         } else {
             departure_grounded(phys.standing_on_solid_ground,phys.touching_solid_ground,phys.is_touching_ground,phys.is_falling,allow_dynamic_fallback)
         };
-        let inv=!super::possess::active()&&p.chr_ins.chr_flags1c5.is_invincible();
+        let inv=!super::possess::player_invincible_from_possess()&&p.chr_ins.chr_flags1c5.is_invincible();
         (p.chr_ins.modules.data.hp>0&&!p.chr_ins.chr_flags1c5.death_flag(),grounded,inv)
     });
     if let Some(reason)=shop_departure_wait(game.warp_requested,player){
@@ -1524,9 +1527,10 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
         if let Some(run)=state.view.run.as_ref() {
             if let Phase::Combat{id}=run.phase {
                 if state.victory_cleanup.as_ref().is_none_or(|c|c.0!=link.epoch) {
-                    state.victory_cleanup=Some((link.epoch,super::enemies::map_entities(&super::enemies::node_roster(run,id))?,Instant::now(),false));
+                    let is_boss=run.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Boss);
+                    state.victory_cleanup=Some((link.epoch,super::enemies::encounter_ids(&super::enemies::node_roster(run,id))?,Instant::now(),false,is_boss));
                     let runes=world.main_player.as_ref().map(|p|unsafe {p.player_game_data.as_ref()}.rune_count);
-                    super::log(format!("Party native death drain started epoch={} runes={runes:?}",link.epoch));
+                    super::log(format!("Party native death drain started epoch={} boss={is_boss} runes={runes:?}",link.epoch));
                 }
             }
         }
@@ -1547,10 +1551,17 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
             let arena=super::arenas::for_run(run,true);
             let in_arena=world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)==arena.block)&&!game.warp_requested;
             if in_arena {
-                let roster=super::enemies::node_roster(run,id);
+                let original=super::enemies::node_roster(run,id);
+                let roster=super::enemies::replica(original.clone(),link.event.roster_stage);
+                if original!=roster{
+                    for eid in super::enemies::map_entities(&original)?{super::enemies::request_map_entity(eid,false)?;}
+                }
                 let ids=super::enemies::map_entities(&roster)?;
                 // 与房主使用相同普通房波次和精英节奏，未到出场时机的敌人不计入就绪等待。
-                let held=member_held(&mut state.member_spawn_gaps,(link.config.session,link.epoch,run.act,id),world,run,id,&roster,&ids);
+                let mut held=member_held(&mut state.member_spawn_gaps,(link.config.session,link.epoch,run.act,id),world,run,id,&roster,&ids);
+                if roster.len()>1&&super::enemies::adds_at(&roster[0]).is_some(){
+                    held[1..].fill(link.event.roster_stage!=Some(roster[0].model));
+                }
                 let mut ready=vec![false;roster.len()];
                 static REQUESTED:std::sync::Mutex<Vec<(u64,u32)>>=std::sync::Mutex::new(Vec::new());
                 for (slot,&entity) in ids.iter().enumerate() {
@@ -1620,7 +1631,7 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
                 super::log(format!("Party victory received epoch={}",link.epoch));
                 // 击杀结算演出：仅击败幕 Boss（含终幕 Boss）时触发，队员本机的敌人按预置实体找
                 if run.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Boss)
-                    && let Ok(ids)=super::enemies::map_entities(&super::enemies::node_roster(run,id))
+                    && let Ok(ids)=super::enemies::encounter_ids(&super::enemies::node_roster(run,id))
                 {
                     let foes=world.chr_sets.iter().flatten().flat_map(|set|set.characters()).filter(|c|c.event_entity_id!=0&&ids.contains(&c.event_entity_id)).map(|c|c.field_ins_handle).collect();
                     super::wipeout::trigger(foes,None,"party victory");
@@ -1698,15 +1709,16 @@ fn finish_victory_cleanup(state:&mut Runtime,world:&mut WorldChrMan) {
     // 换了一场联机（队伍断开重连等）：过期的撤场作废，免得撤掉新一场的敌人
     let epoch=state.party.as_ref().map(|p|p.epoch);
     if state.victory_cleanup.as_ref().is_some_and(|c|Some(c.0)!=epoch) {state.victory_cleanup=None;return;}
-    let Some((_,ids,started,swept))=state.victory_cleanup.as_mut() else{return};
+    let Some((_,ids,started,swept,boss))=state.victory_cleanup.as_mut() else{return};
     if state.view.travelling {
-        let (_,ids,started,_)=state.victory_cleanup.take().unwrap();
+        let (_,ids,started,_,_)=state.victory_cleanup.take().unwrap();
         for entity in ids {if let Err(error)=super::enemies::request_map_entity(entity,false){super::log(error);}}
         super::log(format!("Party victory cleanup on departure after {:.1} s",started.elapsed().as_secs_f32()));
         return;
     }
-    // 击杀演出期间世界几乎停住，敌人的死亡也停着：这段时间不算，免得没死完就被撤下、拿不到卢恩
-    if *swept||!stray_sweep_due(super::wipeout::since(*started)) {return;}
+    // 击杀演出期间世界几乎停住，敌人的死亡也停着：这段时间不算，免得没死完就被撤下、拿不到卢恩；
+    // Boss 战房主放演出而队员不放时，房主处决动画也会多停约 5 秒，队员统一多等一段演出余量（16s）再清。
+    if *swept||!stray_sweep_due(super::wipeout::since(*started),*boss) {return;}
     *swept=true;
     let replicas:Vec<_>=world.chr_sets.iter().flatten().flat_map(|set|set.characters()).filter(|chr|ids.contains(&chr.event_entity_id))
         .map(|chr|(chr.event_entity_id,chr.modules.data.hp,chr.chr_flags1c5.death_flag())).collect();
@@ -1720,7 +1732,7 @@ fn finish_victory_cleanup(state:&mut Runtime,world:&mut WorldChrMan) {
     for &entity in &stray {if let Err(error)=super::enemies::request_map_entity(entity,false){super::log(error);}}
     if !stray.is_empty() {super::log(format!("Party victory: removed {} enemies still active locally {:?}",stray.len(),stray));}
 }
-fn stray_sweep_due(waited:Duration)->bool {waited>=Duration::from_secs(8)}
+fn stray_sweep_due(waited:Duration,boss:bool)->bool {waited>=Duration::from_secs(if boss {16} else {8})}
 /// 本局结束后留在场上的敌人：玩家活着时（复活回到大赐福，或通关）5 秒后撤下，最多留 15 秒
 /// 当前是不是单人旅程（每帧由 tick 更新）：界面据此决定显示不显示徘徊赐福
 static SOLO:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(true);
@@ -1798,7 +1810,12 @@ fn return_to_retry_room(state:&mut Runtime,world:&mut WorldChrMan,game:&mut Game
     }
     let ready=!game.warp_requested&&world.main_player.as_ref().is_some_and(|p|
         i32::from(p.current_block_id)>=0&&p.chr_ins.modules.data.hp>0&&!p.chr_ins.chr_flags1c5.death_flag()
-        &&p.chr_ins.modules.physics.standing_on_solid_ground&&!p.chr_ins.modules.physics.is_falling&&!p.chr_ins.chr_flags1c5.is_invincible());
+        &&if super::possess::active() {
+            super::possess::vessel_grounded()
+        } else {
+            p.chr_ins.modules.physics.standing_on_solid_ground&&!p.chr_ins.modules.physics.is_falling
+                &&(!p.chr_ins.chr_flags1c5.is_invincible()||super::possess::player_invincible_from_possess())
+        });
     if !retry_departure(&mut state.retry_ready_since,Instant::now(),ready){return true;}
     state.retry_ready_since=None;
     let result=(||->Result<(),String>{
@@ -1875,8 +1892,10 @@ mod victory_cleanup_tests {
     #[test]
     fn members_keep_corpses_and_only_sweep_desynced_enemies_after_eight_seconds() {
         use std::time::Duration as D;
-        assert!(!super::stray_sweep_due(D::from_secs(7)),"a riposted enemy can still be mid-animation");
-        assert!(super::stray_sweep_due(D::from_secs(8)));
+        assert!(!super::stray_sweep_due(D::from_secs(7),false),"a riposted enemy can still be mid-animation");
+        assert!(super::stray_sweep_due(D::from_secs(8),false));
+        assert!(!super::stray_sweep_due(D::from_secs(15),true),"boss room waits extra wipeout margin even if guest disabled wipeout");
+        assert!(super::stray_sweep_due(D::from_secs(16),true));
     }
     #[test]
     fn enemies_stay_while_the_player_is_dead() {
@@ -2331,7 +2350,11 @@ pub fn tick() {
             super::spirits::revival::sync(world,in_active_run&&!clear_fx&&active_embers.contains(&erdtree_tower::embers::Ember::SpiritBurst));
             super::plugin_host::tick(world,state.view.run.as_mut(),in_combat,in_active_run);
             {
-                let enemy_spawning=state.pending.as_ref().is_some_and(|p|!p.networked&&p.foes.iter().any(|f|f.fight.handle().is_none()));
+                let enemy_spawning=state.pending.as_ref().is_some_and(|p|{
+                    if p.networked {return false;}
+                    let states:Vec<(bool,bool)>=p.foes.iter().map(|f|(f.requested.is_some(),f.fight.handle().is_some())).collect();
+                    super::spawn_guard::enemy_spawner_active(&states)
+                });
                 super::spawn_guard::set_enemy_spawning(enemy_spawning);
                 let act=state.view.run.as_ref().map_or(1,|r|r.act);
                 let warping=unsafe{GameMan::instance()}.is_ok_and(|g|g.warp_requested)
@@ -2967,7 +2990,7 @@ fn tick_locked() {
         if let Some(run)=state.view.run.as_ref() {if let Phase::Combat{id}=run.phase {
             let arena=super::arenas::for_run(run,true);
             if world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)==arena.block&&p.chr_ins.modules.data.hp>0) {
-                let roster=super::enemies::node_roster(run,id);
+                let roster=super::enemies::replica(super::enemies::node_roster(run,id),state.party.as_ref().and_then(|p|p.event.roster_stage));
                 let ids=super::enemies::map_entities(&roster).unwrap_or_default();
                 for (slot,spec) in roster.iter().enumerate() {
                     let Some(name)=super::enemies::bar_text(spec) else{continue};
@@ -3530,24 +3553,52 @@ fn tick_locked() {
     let player = world.main_player.as_ref().unwrap();
     let player_data = unsafe { &mut *player.player_game_data.as_ptr() };
 
-    let larval_due=state.larval_retry.is_none_or(|t|t.elapsed()>=Duration::from_secs(2));
+    let loading=flask_loading(state.travel.as_ref().map(|(travel,..)|travel),game.warp_requested,
+        state.room.as_ref().is_some_and(|room|room.view.loading));
+    let larval_can_deliver = !loading && !game.warp_requested && !player_dead && block >= 0 && state.view.ready;
+    let larval_interval = if state.larval_warned.is_some() { Duration::from_secs(5) } else { Duration::from_secs(2) };
+    let larval_due=larval_can_deliver && state.larval_retry.is_none_or(|t|t.elapsed()>=larval_interval);
     let mut larval_sent=state.larval_sent;
-    let larval=state.view.run.as_mut().filter(|run|larval_due&&!run.training&&run.larval_gift.pending(run.act)&&!matches!(run.phase,Phase::Dead|Phase::Won)).map(|run|{
-        let before=run.larval_gift.clone();
-        let target=run.larval_gift.begin(super::rebirth::count(player_data));
-        if run.larval_gift!=before {record_checked(run)?;}
+    let mut larval_warned=state.larval_warned;
+    enum LarvalOutcome { Done, PendingSilent, Warn(String) }
+    let larval=state.view.run.as_mut().filter(|run|larval_due&&!run.training&&run.larval_gift.pending(run.act)&&!matches!(run.phase,Phase::Dead|Phase::Won)).map(|run| -> Result<LarvalOutcome, String> {
         let key=(run.initial_seed.unwrap_or(run.seed),run.act);
-        if super::rebirth::count(player_data)<target&&larval_sent!=Some(key) {
+        let held_before = super::rebirth::count(player_data);
+        if super::rebirth::at_capacity(player_data) {
+            run.larval_gift.complete_capped(run.act);
+            record(run);
+            super::log(format!("Act {} larval tear skipped: already at capacity (held={held_before})", run.act));
+            return Ok(LarvalOutcome::Done);
+        }
+        let before=run.larval_gift.clone();
+        let target=run.larval_gift.begin(held_before);
+        if run.larval_gift!=before {record_checked(run)?;}
+        if held_before<target&&larval_sent!=Some(key) {
             super::items::give(&[(0x40000000|super::rebirth::TEAR,1,-1)])?;larval_sent=Some(key);
             super::log(format!("Act {} larval tear requested: held={} target={target}",run.act,super::rebirth::count(player_data)));
         }
-        if !run.larval_gift.complete(run.act,super::rebirth::count(player_data)) {return Err("换幕泪滴幼体尚未到账：已发放过一次，若背包已满请清理后重启游戏，会再补发".to_string());}
-        record(run);super::log(format!("Act {} larval tear delivered",run.act));Ok(())
+        let held_after = super::rebirth::count(player_data);
+        if !run.larval_gift.complete(run.act, held_after) {
+            if larval_warned != Some(key) {
+                larval_warned = Some(key);
+                let lists = super::loot::goods_lists(player_data, super::rebirth::TEAR as u32);
+                super::log(format!("Act {} larval tear pending: held={held_after} target={target} lists={lists:?}", run.act));
+                return Ok(LarvalOutcome::Warn("换幕泪滴幼体尚未到账：已发放过一次，若背包已满请清理后重启游戏，会再补发".to_string()));
+            }
+            return Ok(LarvalOutcome::PendingSilent);
+        }
+        record(run);super::log(format!("Act {} larval tear delivered (held={held_after})",run.act));
+        Ok(LarvalOutcome::Done)
     });
     state.larval_sent=larval_sent;
-    match larval {Some(Err(error))=>{state.larval_retry=Some(Instant::now());report(&mut state,error);},Some(Ok(()))=>state.larval_retry=None,None=>{}}
-    let loading=flask_loading(state.travel.as_ref().map(|(travel,..)|travel),game.warp_requested,
-        state.room.as_ref().is_some_and(|room|room.view.loading));
+    state.larval_warned=larval_warned;
+    match larval {
+        Some(Err(error))=>{state.larval_retry=Some(Instant::now());report(&mut state,error);},
+        Some(Ok(LarvalOutcome::Warn(msg)))=>{state.larval_retry=Some(Instant::now());report(&mut state,msg);},
+        Some(Ok(LarvalOutcome::PendingSilent))=>{state.larval_retry=Some(Instant::now());},
+        Some(Ok(LarvalOutcome::Done))=>{state.larval_retry=None;state.larval_warned=None;},
+        None=>{},
+    }
     if let Some(flasks) = &mut state.flasks {
         if let Err(error) = flasks.observe(player_data, loading) {
             state.view.ready = false;
@@ -3557,26 +3608,26 @@ fn tick_locked() {
         }
         let (count,blue)=(flasks.total(),flasks.remaining[1]);
         if let Some(run) = &mut state.view.run {
-            run.flasks = count;run.flask_blue = Some(blue);
+            run.flasks = count.min(run.flask_limit);run.flask_blue = Some(blue.min(run.flasks));
             run.physick_empty=super::physick::empty(player_data);
             if !matches!(run.phase,Phase::Reward{..}) {
                 // 磨刀石等是重要物品：无缝联机下 items() 读不到，改按背包的全部列表找；
                 // 魔法 / 祷告也记上（商店、宝箱拿到的也算），同一个法术拿到后不再以别的前缀出现
-                let class=run.class;
-                let spell=|id:u32|erdtree_tower::spell_affixes::supported(id)&&erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind.allowed(class));
+                let spell=|id:u32,run:&Run|erdtree_tower::spell_affixes::supported(id)&&erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind.allowed_for(run));
                 // 武器 / 防具 / 护符同样记上：商店买的、宝箱开的、开局带的，之后都不再以别的前缀或品质出现
                 for id in super::loot::bag_equipment(player_data) {
-                    if erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind.allowed(class))&&!run.claimed_items.contains(&id){run.claimed_items.push(id);}
+                    if erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind.allowed_for(run))&&!run.claimed_items.contains(&id){run.claimed_items.push(id);}
                 }
                 for item in super::loot::bag_items(player_data).into_iter().filter(|i|i.category()==eldenring::cs::ItemCategory::Goods) {
                     let id=0x40000000|item.param_id();
                     if item.param_id()==erdtree_tower::rewards::DEADEYE_RUNE {run.deadeye_rune_owned=true;}
-                    else if (erdtree_tower::rewards::progression_good(id)||spell(id))&&!run.claimed_items.contains(&id){run.claimed_items.push(id);}
+                    else if (erdtree_tower::rewards::progression_good(id)||spell(id,run))&&!run.claimed_items.contains(&id){run.claimed_items.push(id);}
                 }
             }
         }
         if let Some(pending) = &mut state.pending {
-            pending.next_run.flasks = count;pending.next_run.flask_blue = Some(blue);
+            pending.next_run.flasks = count.min(pending.next_run.flask_limit);
+            pending.next_run.flask_blue = Some(blue.min(pending.next_run.flasks));
         }
     }
 
@@ -3674,7 +3725,8 @@ fn tick_locked() {
         } else {
             player.chr_ins.modules.physics.standing_on_solid_ground
                 && !player.chr_ins.modules.physics.is_falling
-                && !player.chr_ins.chr_flags1c5.is_invincible()
+                && (!player.chr_ins.chr_flags1c5.is_invincible()
+                    || super::possess::player_invincible_from_possess())
         };
         if game.warp_requested||block!=arena.block {
             travel.reused_scene=false;
@@ -4027,7 +4079,12 @@ fn tick_locked() {
         if state.view.run.as_ref().and_then(|r|r.preparing_combat)!=Some(node)||state.travel.is_some()||state.pending.is_some() {
             state.resume_combat=None;
         }else if state.view.ready && !game.warp_requested && world.main_player.as_ref().is_some_and(|p|
-            i32::from(p.current_block_id)>=0 && p.chr_ins.modules.physics.standing_on_solid_ground && !p.chr_ins.chr_flags1c5.is_invincible()) {
+            i32::from(p.current_block_id)>=0 && if super::possess::active() {
+                super::possess::vessel_grounded()
+            } else {
+                p.chr_ins.modules.physics.standing_on_solid_ground
+                    && (!p.chr_ins.chr_flags1c5.is_invincible() || super::possess::player_invincible_from_possess())
+            }) {
             state.command=Some(Action::Enter(node));state.resume_combat=None;
             super::log(format!("PRECOMBAT_RESUME node={node}"));
         }else{return;}
@@ -4110,6 +4167,13 @@ fn tick_locked() {
     let skip_party=state.party.as_ref().map(|p|(p.host(),p.fighting));let skip_requested=state.skip_fight;
     let pending=state.pending.as_mut().unwrap();
     let (outcome, enemy_hp, bound) = poll_group(pending, world, player_dead&&!party_mode, block,stall_authority);
+    let stage=pending.foes.first().and_then(|lead|{
+        let next=super::enemies::roster_extra(&lead.spec).is_some_and(|x|x.tier=="phase");
+        let adds=super::enemies::adds_at(&lead.spec).is_some()&&pending.foes.get(1).is_some_and(|f|f.requested.is_some()||f.fight.handle().is_some());
+        (next||adds).then_some(lead.spec.model)
+    });
+    if let Some(model)=stage&&let Some(link)=state.party.as_mut(){link.roster_stage(model);}
+    let pending=state.pending.as_mut().unwrap();
     let node=if let Phase::Combat{id}=pending.next_run.phase {Some(id)}else{None};
     let skipped=skip_fight_due(skip_requested,node,bound,player_dead,skip_party);
     // 跳过本关：撤下还活着的敌人，视为胜利（没生成的不再生成）；联机成员收到胜利后照常清掉本地残留的敌人
@@ -4150,10 +4214,11 @@ fn tick_locked() {
                 let bosses:Vec<_>=pending.foes.iter().filter(|f|f.spec.bar>0).filter_map(|f|Some((f.fight.handle()?,f.spec.name))).collect();
                 runtime.boss_guard.tick(world,(run.seed,run.act,id),&bosses,authority);
             }
-            // 满月女王 / 老将欧尼尔 / 老将尼奥：恢复原版召唤小怪机制
+            // 满月女王 / 老将欧尼尔 / 老将尼奥：恢复原版召唤小怪机制（等主战敌人全部绑定再放小弟，避免抢占生成器）
             {
                 let summon_foes:Vec<_>=pending.foes.iter().filter_map(|f|Some((f.fight.handle()?,f.spec.model,f.spec.npc))).collect();
-                runtime.boss_summons.tick(world,&summon_foes,authority,!pending.networked);
+                let main_ready=pending.foes.iter().all(|f|f.fight.handle().is_some())&&!super::spawn_guard::enemy_spawning();
+                runtime.boss_summons.tick(world,&summon_foes,authority,!pending.networked,main_ready);
             }
             // 第三幕双王共命（含无尽模式抽到的第三幕双王）：超时复生（屏幕上不显示提示）
             if pending.foes.len()==2&&pending.foes.iter().all(|f|super::enemies::dual(f.spec.kind,f.spec.act)&&f.spec.bar>0)
@@ -4234,9 +4299,10 @@ fn tick_locked() {
             }
             if link.host()&&!host_entities.is_empty(){
                 let epoch=link.epoch;
+                let is_boss=state.pending.as_ref().is_some_and(|p|matches!(p.next_run.phase,Phase::Combat{id} if p.next_run.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Boss)));
                 let runes=world.main_player.as_ref().map(|p|unsafe {p.player_game_data.as_ref()}.rune_count);
-                super::log(format!("Party native death drain started host=true epoch={epoch} entities={host_entities:?} runes={runes:?}"));
-                state.victory_cleanup=Some((epoch,host_entities,Instant::now(),false));
+                super::log(format!("Party native death drain started host=true epoch={epoch} boss={is_boss} entities={host_entities:?} runes={runes:?}"));
+                state.victory_cleanup=Some((epoch,host_entities,Instant::now(),false,is_boss));
             }
         }
     }
@@ -4443,7 +4509,13 @@ fn tick_radahn_probe(state:&mut Runtime,world:&mut WorldChrMan) {
 fn prepare_boss_test(state:&Runtime,world:&WorldChrMan,game:&GameMan,test:erdtree_tower::debug::BossTest)->Result<(Run,usize),String> {
     if game.warp_requested||state.travel.is_some()||state.reward_wait.is_some()||state.pending.as_ref().is_some_and(|p|!p.completed){return Err("请结束战斗、传送与领奖后再测试".into());}
     let player=world.main_player.as_ref().ok_or("角色未就绪")?;
-    if player.chr_ins.modules.data.hp<=0||!player.chr_ins.modules.physics.standing_on_solid_ground||player.chr_ins.chr_flags1c5.is_invincible(){return Err("请站稳并退出原版菜单后再测试".into());}
+    let ready_to_test = if super::possess::active() {
+        super::possess::vessel_grounded()
+    } else {
+        player.chr_ins.modules.physics.standing_on_solid_ground
+            && (!player.chr_ins.chr_flags1c5.is_invincible() || super::possess::player_invincible_from_possess())
+    };
+    if player.chr_ins.modules.data.hp<=0||!ready_to_test{return Err("请站稳并退出原版菜单后再测试".into());}
     let group=super::enemies::boss_test_roster(test.encounter,state.party.is_some(),erdtree_tower::dlc::enemies_allowed())?;
     if group.first().is_none_or(|e|e.act!=test.act){return Err("Boss 测试幕数不匹配".into());}
     let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"游戏参数未就绪")?;
@@ -4484,7 +4556,13 @@ fn prepare_event_test(state:&Runtime,world:&WorldChrMan,game:&GameMan,draw:erdtr
     if state.party_pending.is_some()||game.event_world_type==EventWorldType::Remote&&state.party.is_none(){return Err("等待队伍同步建立后再测试事件".into());}
     if game.warp_requested||state.view.busy||state.view.travelling||state.travel.is_some()||state.reward_wait.is_some()||state.pending.as_ref().is_some_and(|p|!p.completed){return Err("请等战斗、传送或领奖结束".into());}
     let player=world.main_player.as_ref().ok_or("角色尚未就绪")?;
-    if player.chr_ins.modules.data.hp<=0||!player.chr_ins.modules.physics.standing_on_solid_ground||player.chr_ins.chr_flags1c5.is_invincible(){return Err("请站稳并退出原版菜单后再测试".into());}
+    let ready_to_test = if super::possess::active() {
+        super::possess::vessel_grounded()
+    } else {
+        player.chr_ins.modules.physics.standing_on_solid_ground
+            && (!player.chr_ins.chr_flags1c5.is_invincible() || super::possess::player_invincible_from_possess())
+    };
+    if player.chr_ins.modules.data.hp<=0||!ready_to_test{return Err("请站稳并退出原版菜单后再测试".into());}
     let mut next=state.view.run.clone().ok_or("请先开始旅程")?;
     let node=next.debug_event_test(draw)?;
     Ok((next,node))
@@ -4797,7 +4875,7 @@ fn member_combat(state:&mut Runtime,world:&mut WorldChrMan) {
     let Phase::Combat{id}=run.phase else{return};
     let key=(run.seed,run.act,id);
     let flasks=state.flasks.as_ref().map(|f|f.total());
-    let roster=super::enemies::node_roster(run,id);
+    let roster=super::enemies::replica(super::enemies::node_roster(run,id),state.party.as_ref().and_then(|p|p.event.roster_stage));
     let handles:Vec<_>=super::enemies::map_entities(&roster).map(|ids|roster.iter().zip(ids).filter_map(|(spec,entity)|
         world.chr_sets.iter().flatten().flat_map(|set|set.characters())
             .find(|chr|chr.event_entity_id==entity&&chr.npc_id==spec.model&&chr.npc_param_id==spec.npc&&enemy_loaded(unsafe {chr.chr_set_entry.as_ref()}.chr_load_status))
@@ -4858,7 +4936,7 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     let Some(run)=state.view.run.as_ref() else{return};
     let Phase::Combat{id}=run.phase else{return};
     let embers=super::embers::held(Some(run));
-    let roster=super::enemies::node_roster(run,id);
+    let roster=super::enemies::replica(super::enemies::node_roster(run,id),state.party.as_ref().and_then(|p|p.event.roster_stage));
     let Ok(ids)=super::enemies::map_entities(&roster) else{return};
     let foes:Vec<_>=roster.iter().enumerate().filter_map(|(slot,spec)|{
         let chr=world.chr_sets.iter().flatten().flat_map(|set|set.characters())
@@ -5124,7 +5202,8 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
             let kt = super::options::short_label(erdtree_tower::options::Hotkey::PossessToggle);
             let kp = super::options::short_label(erdtree_tower::options::Hotkey::PossessPrev);
             let kn = super::options::short_label(erdtree_tower::options::Hotkey::PossessNext);
-            if active_slots.contains(&idx) {
+            let equipped = active_slots.contains(&idx);
+            if equipped {
                 super::possess::select_form_silent(idx);
                 super::possess::set_toast_for(
                     format!("✦ 已装备「{form}」！按 {kt}（手柄 LB+L3）变身，{kp} / {kn}（LB+←→）切怪，铁匠可强化"),
@@ -5132,11 +5211,11 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
                 );
             } else {
                 super::possess::set_toast_for(
-                    format!("✦ 已解锁「{form}」！在梅琳娜「记忆变身形态」编入 4 槽后按 {kt} 变身"),
-                    Duration::from_secs(6),
+                    format!("✦ 已解锁「{form}」至备选池（4槽已满），请找梅琳娜「记忆变身形态」替换上场"),
+                    Duration::from_secs(8),
                 );
             }
-            super::log(format!("POSSESS_REWARD claimed id={form_id} ({form})"));
+            super::log(format!("POSSESS_REWARD claimed id={form_id} ({form}) equipped={equipped} active_loadout={active_slots:?}"));
         }
     }
     saved.map_err(|error|format!("奖励已发放，但存档写入失败（{error}），稍后自动重试保存"))
@@ -6050,7 +6129,7 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                     record_checked(&next)?;
                     state.view.run=Some(next);
                     let curse=if relic.debuff_short().is_empty() {"无额外诅咒".to_owned()} else {format!("诅咒：{}",relic.debuff_short())};
-                    room.view.message=format!("已从黑夜裂隙取得结局信物「{}」（{curse}），登顶可挑战「{}」。请从传送门离开。",relic.name(),relic.boss_label());
+                    room.view.message=format!("黑夜裂隙回应了你的举动，获得了「{}」（{curse}）。遥远的注视似乎已落在塔顶，请从传送门离开。",relic.name());
                     super::log(format!("NIGHT_RIFT_EVENT granted={relic:?}"));
                     return Ok(true);
                 }
@@ -6415,7 +6494,7 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                     format!("斗兽场开盘：红方「{}」 vs 蓝方「{}」！与庄家交谈押注观战（胜者 2 倍返还），或亲自下场双杀夺宝。",pair[0].name,pair[1].name)
                 }
             }
-            Draw::NightRift|Draw::MiquellaEcho=>"黑夜裂隙：与引导者交谈，承担信物诅咒拾取 1 枚夜王信物（残响音叉 / 霜雾龙鳞 / 雷颌残牙 / 三生虫珀 / 三首猎链），或封堵裂隙领取 2500 卢恩。".into(),
+            Draw::NightRift|Draw::MiquellaEcho=>"黑夜裂隙：一道幽暗的裂隙在此低语。与引导者交谈，回应裂隙深处的异象，或封堵裂隙领取 2500 卢恩。".into(),
             _=>String::new(),
         };
     }
@@ -6925,7 +7004,8 @@ fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirit
     let ready_to_fight = if super::possess::active() {
         super::possess::vessel_grounded()
     } else {
-        !player.chr_ins.chr_flags1c5.is_invincible()
+        (!player.chr_ins.chr_flags1c5.is_invincible()
+            || super::possess::player_invincible_from_possess())
             && !player.chr_ins.modules.physics.is_falling
             && player.chr_ins.modules.physics.standing_on_solid_ground
     };
@@ -6941,6 +7021,7 @@ fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirit
     next_run.observe_hp(normalized_hp(player.chr_ins.modules.data.hp, player.chr_ins.modules.data.max_hp))?;
     let vitals = &mut player.chr_ins.modules.data;
     vitals.fp = super::travel::combat_fp(run.class, vitals.fp, vitals.max_fp);
+    if !state.bout.active(){roster=super::enemies::expand(roster);}
     let description = roster.iter().map(|e| e.name).collect::<Vec<_>>().join("、");
     let solo_boss_phases = state.party.is_none() || super::enemies::extended_flags_ready();
     state.pending = Some(Pending {
@@ -7033,6 +7114,11 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
     }else{None};
     let mut spawning = false;
     let roles:Vec<_>=pending.foes.iter().map(|f|super::enemies::role(&f.spec)).collect();
+    let linked=count>1&&super::enemies::adds_at(&pending.foes[0].spec).is_some()
+        &&super::enemies::expand(vec![pending.foes[0].spec]).iter().copied().eq(pending.foes.iter().map(|f|f.spec));
+    let release=linked&&(pending.foes[1].requested.is_some()||pending.foes[1].fight.handle().is_some()
+        ||pending.foes[0].fight.handle().and_then(|h|world.chr_ins_by_handle(&h)).is_some_and(|c|
+            super::enemies::wave_ready(&pending.foes[0].spec,c.modules.data.hp,c.modules.data.max_hp)));
     let monster_node=matches!(pending.next_run.phase,Phase::Combat{id} if pending.next_run.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Monster));
     // 精英和强怪随从共用出场节奏：默认逐只、成双 I 半血、成双 II 同时。
     let elite_node=matches!(pending.next_run.phase,Phase::Combat{id} if pending.next_run.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Elite));
@@ -7045,7 +7131,7 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
             (outcomes[j],health)
         }).collect();
         let held=super::enemies::paced_combatant(&pending.foes[i].spec)&&pacing.waits(&earlier);
-        let eligible=erdtree_tower::encounter::may_spawn_group(pending.all_at_once,pending.networked,monster_node,held,&roles,i,&outcomes);
+        let eligible=if linked{i==0||release}else{erdtree_tower::encounter::may_spawn_group(pending.all_at_once,pending.networked,monster_node,held,&roles,i,&outcomes)};
         let allowed=pending.foes[i].spawn_gap.allows(now,eligible);
         if pending.networked&&let (Some(ids),Phase::Combat{id})=(&map_ids,&pending.next_run.phase) {
             pacing_trace("host",(pending.next_run.seed,0,pending.next_run.act,*id),i,ids[i],&pending.foes[i].spec,world,
@@ -7079,28 +7165,50 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
                 }
             }
         }
-        if map_ids.is_none() && foe.fight.handle().is_none() && foe.requested.is_some() {
-            if let Some(created) = world.debug_chr_creator.last_created_chr {
+        if map_ids.is_none() && foe.fight.handle().is_none() && let Some(req_at) = foe.requested {
+            let mut candidate = world.debug_chr_creator.last_created_chr.and_then(|created| {
                 let chr = unsafe { created.as_ref() };
                 let handle = chr.field_ins_handle;
                 let address = std::ptr::from_ref(chr) as usize;
-                if chr.npc_id == foe.spec.model && chr.npc_param_id == foe.spec.npc
+                (chr.npc_id == foe.spec.model && chr.npc_param_id == foe.spec.npc
                     && chr.modules.data.hp > 0 && !chr.chr_flags1c5.death_flag()
                     && enemy_loaded(unsafe { chr.chr_set_entry.as_ref() }.chr_load_status)
                     && !prior_handles.contains(&handle)
-                    && world.chr_ins_by_handle(&handle).is_some_and(|c| std::ptr::from_ref(c) as usize == address)
-                    && foe.fight.bind(handle, true)
-                {
-                    foe.entity_address = Some(address);
-                    foe.spawn_check.bound_at = Some(Instant::now());
-                    if let Some(chr) = world.chr_ins_by_handle_mut(&handle) {
-                        chr.team_type = 6;
-                        if authority&&foe.spec.model==4730 {chr.apply_speffect(13918,false);}
-                        foe.phase.on_bind(chr, authority);
-                    }
-                    world.debug_chr_creator.last_created_chr = None;
-                    super::log(format!("Group enemy bound: {}/{} {} handle={handle} networked={}", i+1,count,foe.spec.name,pending.networked));
+                    && world.chr_ins_by_handle(&handle).is_some_and(|c| std::ptr::from_ref(c) as usize == address))
+                    .then_some((handle, address, true))
+            });
+            // 兜底：若 last_created_chr 被同帧其他子系统覆盖，0.35 秒后从世界角色表直接补绑定已刷出的目标敌人
+            if candidate.is_none() && req_at.elapsed() >= Duration::from_millis(350) {
+                candidate = world.chr_sets.iter().flatten().flat_map(|set| set.characters())
+                    .find(|chr| {
+                        let handle = chr.field_ins_handle;
+                        chr.event_entity_id == 0
+                            && chr.npc_id == foe.spec.model
+                            && chr.npc_param_id == foe.spec.npc
+                            && chr.modules.data.hp > 0
+                            && !chr.chr_flags1c5.death_flag()
+                            && !chr.debug_flags.character_disabled()
+                            && enemy_loaded(unsafe { chr.chr_set_entry.as_ref() }.chr_load_status)
+                            && !prior_handles.contains(&handle)
+                            && !matches!(chr.team_type, 1 | 2 | 3 | 26 | 47)
+                            && !super::fool_puppet::is_puppet(handle)
+                            && super::possess::active_vessel_handle() != Some(handle)
+                            && super::fool::active_phantom_handle() != Some(handle)
+                    })
+                    .map(|chr| (chr.field_ins_handle, std::ptr::from_ref(chr) as usize, false));
+            }
+            if let Some((handle, address, from_creator)) = candidate && foe.fight.bind(handle, true) {
+                foe.entity_address = Some(address);
+                foe.spawn_check.bound_at = Some(Instant::now());
+                if let Some(chr) = world.chr_ins_by_handle_mut(&handle) {
+                    chr.team_type = 6;
+                    if authority&&foe.spec.model==4730 {chr.apply_speffect(13918,false);}
+                    foe.phase.on_bind(chr, authority);
                 }
+                if from_creator {
+                    world.debug_chr_creator.last_created_chr = None;
+                }
+                super::log(format!("Group enemy bound: {}/{} {} handle={handle} networked={} fallback={}", i+1,count,foe.spec.name,pending.networked,!from_creator));
             }
         }
         if map_ids.is_none() && foe.fight.handle().is_none() && foe.requested.is_none() && !spawning && !super::spawn_guard::busy_for_enemy(world) {
@@ -7223,7 +7331,8 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
             max_hp = max_hp.saturating_add(chr.modules.data.max_hp);
             if outcome != Outcome::Victory { hp = hp.saturating_add(chr.modules.data.hp.max(0)); }
         }
-        match foe.phase.poll(outcome == Outcome::Victory, enemy_pos, Instant::now()) {
+        let threshold=observation==Observation::Alive&&enemy.is_some_and(|c|foe.phase.threshold(c.modules.data.hp,c.modules.data.max_hp));
+        match foe.phase.poll(outcome == Outcome::Victory || threshold, enemy_pos, Instant::now()) {
             super::boss_phases::TransitionAction::Keep => {}
             super::boss_phases::TransitionAction::HoldWaiting => {
                 outcome = Outcome::Waiting;
@@ -7247,6 +7356,17 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
                 foe.grace = None;
                 outcome = Outcome::Waiting;
             }
+        }
+        if linked&&i==0&&outcome==Outcome::Victory {
+            for (j,other) in pending.foes.iter().enumerate().skip(1) {
+                if let Some(ids)=&map_ids{let _=super::enemies::request_map_entity(ids[j],false);}
+                if let Some(c)=other.fight.handle().and_then(|h|world.chr_ins_by_handle_mut(&h))
+                    &&other.entity_address==Some(std::ptr::from_ref(c) as usize){c.debug_flags.set_character_disabled(true);}
+                if !pending.networked&&other.requested.is_some()&&world.debug_chr_creator.spawn&&world.debug_chr_creator.init_data.npc_param_id==other.spec.npc{
+                    world.debug_chr_creator.spawn=false;world.debug_chr_creator.last_created_chr=None;
+                }
+            }
+            return (Outcome::Victory,bound.then_some((0,max_hp)),bound);
         }
         outcomes.push(outcome);
     }
@@ -7835,7 +7955,7 @@ fn request_travel_with(
     } else {
         departure_grounded(phys.standing_on_solid_ground, phys.touching_solid_ground, phys.is_touching_ground, phys.is_falling, allow_dynamic_fallback)
     };
-    let blocked_inv = !super::possess::active() && player.chr_ins.chr_flags1c5.is_invincible();
+    let blocked_inv = !super::possess::player_invincible_from_possess() && player.chr_ins.chr_flags1c5.is_invincible();
     if game.warp_requested
         || !grounded
         || blocked_inv
@@ -7905,7 +8025,7 @@ fn request_travel_with(
     let arrival=super::arenas::combat_arrival(arena.block);
     let mut reuse=reuse_check.allowed()&&arrival.is_some();
     let previous_entities=if reuse&&state.party.is_some() {
-        match previous.and_then(|(_,_,_,node)|super::enemies::map_entities(&super::enemies::node_roster(run,node)).ok()) {
+        match previous.and_then(|(_,_,_,node)|super::enemies::encounter_ids(&super::enemies::node_roster(run,node)).ok()) {
             Some(ids)=>ids,None=>{reuse=false;vec![]}
         }
     }else{vec![]};

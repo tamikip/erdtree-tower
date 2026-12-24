@@ -360,10 +360,15 @@ impl Hub {
         if guest&&(i32::from(player.current_block_id)!=BLOCK||game.warp_requested){return Ok(None);}
         if player.chr_ins.modules.data.hp<=0 || player.chr_ins.chr_flags1c5.death_flag() {return Ok(None);}
         if (self.reset || matches!(self.warp,WarpGate::Idle)) && (game.warp_requested || i32::from(player.current_block_id)==-1) {return Ok(None);}
-        let grounded=player.chr_ins.modules.physics.standing_on_solid_ground&&!player.chr_ins.modules.physics.is_falling;
+        let possess_inv=super::possess::player_invincible_from_possess();
+        let grounded=if super::possess::active() {
+            super::possess::vessel_grounded()
+        } else {
+            player.chr_ins.modules.physics.standing_on_solid_ground&&!player.chr_ins.modules.physics.is_falling
+        };
         let switching=journey::restoring(self.owner);
         if switching && i32::from(player.current_block_id)==BLOCK {
-            if game.warp_requested||!grounded||player.chr_ins.chr_flags1c5.is_invincible(){return Ok(None);}
+            if game.warp_requested||!grounded||(player.chr_ins.chr_flags1c5.is_invincible()&&!possess_inv){return Ok(None);}
             if guard!=PartyChoiceGuard::Solo || game.save_slot!=self.owner.1 {
                 return Err("请先单独回到大赐福恢复旅程装备，再与队友组队。".into());
             }
@@ -388,7 +393,7 @@ impl Hub {
             }
             return Ok(None);
         }
-        if self.reset && (!player.chr_ins.modules.physics.standing_on_solid_ground || player.chr_ins.chr_flags1c5.is_invincible()) {return Ok(None);}
+        if self.reset && (!grounded || (player.chr_ins.chr_flags1c5.is_invincible() && !possess_inv)) {return Ok(None);}
         if self.reset {
             if !self.start {self.custom=None;}
             if let Some(c)=&self.custom && let Err(err)=super::loadout::validate_custom(c) {
@@ -422,9 +427,13 @@ impl Hub {
         let player=world.main_player.as_ref().unwrap();
         let block=i32::from(player.current_block_id);
         let was_loading=matches!(self.warp,WarpGate::Loading {..});
-        let grounded=player.chr_ins.modules.physics.standing_on_solid_ground
+        let grounded=if super::possess::active() {
+            super::possess::vessel_grounded()
+        } else {
+            player.chr_ins.modules.physics.standing_on_solid_ground
                 && !player.chr_ins.modules.physics.is_falling
-                && !player.chr_ins.chr_flags1c5.is_invincible();
+                && (!player.chr_ins.chr_flags1c5.is_invincible() || super::possess::player_invincible_from_possess())
+        };
         let step=if guest {self.warp.follow(self.clock.elapsed(),block==BLOCK&&!game.warp_requested,grounded)}
             else {self.warp.poll(self.clock.elapsed(),block==BLOCK&&!game.warp_requested,grounded)};
         match step {

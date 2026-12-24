@@ -207,8 +207,9 @@ try {
         }
     }
     Write-Host '[5/5] 正在执行启动前自检...' -ForegroundColor Cyan
-    & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
-    if ($LASTEXITCODE -ne 0) { throw '启动前自检未通过' }
+    $global:LASTEXITCODE = 0
+    $checkResult = & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
+    if (!$checkResult -or !$checkResult.PackageDirectory) { throw '启动前自检未通过' }
 
     if (Test-Path -LiteralPath $final) {
         if (!$Overwrite) { throw '目标目录已存在 expansions\erte（未传入 -Overwrite）' }

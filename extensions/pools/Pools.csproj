@@ -13,5 +13,6 @@
     <EmbeddedResource Include="encounters.tsv" />
     <EmbeddedResource Include="supplies.tsv" />
     <EmbeddedResource Include="motions.txt" />
+    <EmbeddedResource Include="../../scene-assets/random-ash-details.tsv" LogicalName="random-ash-details.tsv" />
   </ItemGroup>
 </Project>

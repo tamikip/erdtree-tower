@@ -37,7 +37,7 @@ use fromsoftware_shared::{F32Vector4, FromStatic};
 use hudhook::imgui::{Condition, Ui, WindowFlags};
 
 const INPUT_BUFFER_WINDOW: Duration = Duration::from_millis(250);
-const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(12);
 const TOAST_DURATION: Duration = Duration::from_millis(2600);
 const GRACE_INVINCIBLE_DURATION: Duration = Duration::from_millis(1200);
 const STAMINA_REGEN_PAUSE: Duration = Duration::from_millis(680);
@@ -839,9 +839,57 @@ static LOCAL_POSE: Mutex<Option<erdtree_tower::party_game::FoolPose>> = Mutex::n
 static POSE_ANIM_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static SPAWNING_BUSY: AtomicBool = AtomicBool::new(false);
 static VESSEL_GROUNDED: AtomicBool = AtomicBool::new(false);
+static GRACE_INVINCIBLE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub fn vessel_grounded() -> bool {
     active() && VESSEL_GROUNDED.load(Ordering::Acquire)
+}
+
+/// 玩家当前的 `is_invincible` 标志是否由附身系统（附身本体隐身保护或解除附身后 1.2s 宽限无敌）造成。
+/// 场内刷怪、服务房间就绪与出发检查应放行此来源的无敌，避免附身态或刚解除附身时卡住刷怪与交互。
+pub fn player_invincible_from_possess() -> bool {
+    active() || GRACE_INVINCIBLE_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn compute_vessel_grounded(
+    is_falling: bool,
+    standing_solid: bool,
+    touching_solid: bool,
+    touching_ground: bool,
+    y: f32,
+    prev_y: f32,
+) -> bool {
+    if !y.is_finite() || is_falling {
+        return false;
+    }
+    if standing_solid || touching_solid || touching_ground {
+        return true;
+    }
+    // 部分大体型/悬浮 Boss（如约定之王拉塔恩 c5220）在平地待机或行走时 Havok 接触标记会间歇性为 false，
+    // 只要未处于下落态且垂直高度稳定，仍视为稳稳站在场地上。
+    prev_y.is_finite() && (y - prev_y).abs() < 0.12
+}
+
+pub fn compute_floor_y_offset(
+    current_offset: f32,
+    anchor_player_y: f32,
+    vessel_y: f32,
+    is_falling: bool,
+    since_bind_secs: f32,
+) -> f32 {
+    if is_falling
+        || since_bind_secs > 0.6
+        || !anchor_player_y.is_finite()
+        || !vessel_y.is_finite()
+    {
+        return current_offset;
+    }
+    let delta = anchor_player_y - vessel_y;
+    if (0.20..=1.50).contains(&delta) {
+        current_offset.max(delta.clamp(0.0, 1.30))
+    } else {
+        current_offset
+    }
 }
 
 pub fn local_pose() -> Option<erdtree_tower::party_game::FoolPose> {
@@ -886,7 +934,7 @@ pub fn record_coop_hit(attacker: Option<FieldInsHandle>, entity_id: u32, damage:
     if from_vessel {
         VESSEL_HIT_EVENTS.fetch_add(1, Ordering::Relaxed);
     }
-    if entity_id == 0 {
+    if entity_id == 0 || (959_999_777..=959_999_779).contains(&entity_id) {
         return;
     }
     let from_phantom = crate::fool::active_phantom_handle().is_some_and(|h| h == by);
@@ -1601,6 +1649,10 @@ pub fn active() -> bool {
     ACTIVE_FLAG.load(Ordering::Acquire)
 }
 
+pub fn active_vessel_handle() -> Option<FieldInsHandle> {
+    LIVE_POWER.try_lock().ok().and_then(|p| p.vessel_handle)
+}
+
 pub fn is_boss_form_active() -> bool {
     active() && is_boss_form_idx(selected_form_index())
 }
@@ -2105,8 +2157,9 @@ pub fn pre_behavior(_: &FD4TaskData) {
     req.movement_request_flags.set_raw_input(false);
     req.movement_request_flags.set_cancel_eligible(false);
     req.movement_request_flags.set_dash(false);
-    player.chr_ins.debug_flags.set_disabled_movement(true);
-    // 保留次要交互（E 键开门/拾取/触碰赐福与事件），避免变身期间被每帧拦截交互
+    // 保留本体移动与次要交互状态位（上方已清空所有移动/出招请求，且每帧由附身怪坐标锚定本体位置），
+    // 避免 disabled_movement / disabled_secondary_actions 阻断 E / Y 交互（场地中央符文、赐福、NPC、宝箱、传送门）。
+    player.chr_ins.debug_flags.set_disabled_movement(false);
     player
         .chr_ins
         .debug_flags
@@ -2163,6 +2216,8 @@ struct ActivePossession {
     saved_player: SavedPlayer,
     yaw: f32,
     last_pos: [f32; 3],
+    anchor_player_y: f32,
+    floor_y_offset: f32,
     phase: CombatPhase,
     last_tick: Instant,
     entered_at: Instant,
@@ -2422,7 +2477,7 @@ fn find_target_info(
         if c.field_ins_handle == vessel_handle || Some(c.field_ins_handle) == player_handle {
             return false;
         }
-        if c.event_entity_id == POSSESS_ENTITY_TAG as u32 {
+        if (959_999_777..=959_999_779).contains(&c.event_entity_id) {
             return false;
         }
         if c.modules.data.hp <= 0
@@ -2493,7 +2548,7 @@ impl Controller {
         {
             if chr.field_ins_handle == vessel_handle
                 || Some(chr.field_ins_handle) == player_handle
-                || chr.event_entity_id == POSSESS_ENTITY_TAG as u32
+                || (959_999_777..=959_999_779).contains(&chr.event_entity_id)
                 || chr.modules.data.hp <= 0
                 || chr.chr_flags1c5.death_flag()
                 || chr.debug_flags.character_disabled()
@@ -2980,6 +3035,10 @@ impl Controller {
             return false;
         };
 
+        let anchor_player_y = world
+            .main_player
+            .as_ref()
+            .map_or(pos[1], |p| p.chr_ins.modules.physics.position.1);
         let now = Instant::now();
         if let Ok(mut lp) = LIVE_POWER.lock() {
             *lp = power;
@@ -2995,6 +3054,8 @@ impl Controller {
             saved_player,
             yaw,
             last_pos: pos,
+            anchor_player_y,
+            floor_y_offset: 0.0,
             phase: CombatPhase::Neutral,
             last_tick: now,
             entered_at: now,
@@ -3013,6 +3074,7 @@ impl Controller {
             last_loco_log: None,
         });
         ACTIVE_FLAG.store(true, Ordering::Release);
+        VESSEL_GROUNDED.store(true, Ordering::Release);
         apply_camera_profile(&form.camera);
         if let Ok(mut inp) = SHARED_INPUT.lock() {
             inp.clear();
@@ -3041,10 +3103,16 @@ impl Controller {
             } else {
                 dismiss_vessel(world, &act.handle, act.address);
             }
+            let drop_pos = [
+                act.last_pos[0],
+                act.last_pos[1] + act.floor_y_offset,
+                act.last_pos[2],
+            ];
             if let Some(g) =
-                restore_player(world, act.saved_player, Some(act.last_pos), grace, lethal)
+                restore_player(world, act.saved_player, Some(drop_pos), grace, lethal)
             {
                 self.grace_invincible_until = Some(g);
+                GRACE_INVINCIBLE_ACTIVE.store(true, Ordering::Release);
             }
             if grace && !lethal && let Some(player) = world.main_player.as_mut() {
                 player.chr_ins.apply_speffect(TRANSFORM_VFX_FLASH, false);
@@ -3190,6 +3258,7 @@ impl Controller {
                 player.chr_ins.debug_flags.set_disabled_hit(false);
             }
             self.grace_invincible_until = None;
+            GRACE_INVINCIBLE_ACTIVE.store(false, Ordering::Release);
         }
 
         // 0.5 每帧清扫任何孤儿附身怪（防止频繁连按 [ / ] / N 导致异步刷出野生怪）
@@ -3213,6 +3282,7 @@ impl Controller {
             self.prev_n_down = false;
             self.prev_prev_form_down = false;
             self.prev_next_form_down = false;
+            self.queued_switch = None;
             if self.active.is_some() || self.pending.is_some() || !self.parked.is_empty() {
                 self.clear_internal(world, false, false, false);
             }
@@ -3313,7 +3383,11 @@ impl Controller {
                     let prev_idx = act.form_idx;
                     let keep_combat = act.in_combat_started;
                     let saved = act.saved_player;
-                    let pos = act.last_pos;
+                    let pos = [
+                        act.last_pos[0],
+                        act.last_pos[1] + act.floor_y_offset,
+                        act.last_pos[2],
+                    ];
                     let yaw = act.yaw;
                     let block = act.block;
                     if in_combat && is_boss_form_idx(prev_idx)
@@ -3337,6 +3411,7 @@ impl Controller {
                     // 目标 Boss 首次召唤：先安全恢复本体并挂无敌保护，再生成新形态
                     if let Some(g) = restore_player(world, saved, Some(pos), true, false) {
                         self.grace_invincible_until = Some(g);
+                        GRACE_INVINCIBLE_ACTIVE.store(true, Ordering::Release);
                     }
                     ACTIVE_FLAG.store(false, Ordering::Release);
                     clear_vessel_drive();
@@ -3520,6 +3595,10 @@ impl Controller {
                 self.pending = None;
                 PENDING_FLAG.store(false, Ordering::Release);
                 SPAWNING_BUSY.store(false, Ordering::Release);
+                let anchor_player_y = world
+                    .main_player
+                    .as_ref()
+                    .map_or(init_pos[1], |p| p.chr_ins.modules.physics.position.1);
                 if let Ok(mut lp) = LIVE_POWER.lock() {
                     *lp = power;
                 }
@@ -3534,6 +3613,8 @@ impl Controller {
                     saved_player,
                     yaw,
                     last_pos: init_pos,
+                    anchor_player_y,
+                    floor_y_offset: 0.0,
                     phase: CombatPhase::Neutral,
                     last_tick: now,
                     entered_at: now,
@@ -3552,6 +3633,7 @@ impl Controller {
                     last_loco_log: None,
                 });
                 ACTIVE_FLAG.store(true, Ordering::Release);
+                VESSEL_GROUNDED.store(true, Ordering::Release);
                 apply_camera_profile(&form.camera);
                 if let Ok(mut inp) = SHARED_INPUT.lock() {
                     inp.clear();
@@ -3565,6 +3647,7 @@ impl Controller {
                 let fail_name = pending.form.name;
                 if world.debug_chr_creator.init_data.npc_param_id == pending.form.npc {
                     world.debug_chr_creator.spawn = false;
+                    world.debug_chr_creator.last_created_chr = None;
                 }
                 self.pending = None;
                 PENDING_FLAG.store(false, Ordering::Release);
@@ -3741,7 +3824,7 @@ impl Controller {
             let th = p.locked_on_enemy;
             let target = world.chr_ins_by_handle(&th)?;
             if target.field_ins_handle == act_state.handle
-                || target.event_entity_id == POSSESS_ENTITY_TAG as u32
+                || (959_999_777..=959_999_779).contains(&target.event_entity_id)
                 || target.modules.data.hp <= 0
                 || target.chr_flags1c5.death_flag()
                 || target.debug_flags.character_disabled()
@@ -4554,11 +4637,22 @@ impl Controller {
             vessel.base_transparency = final_alpha;
             vessel.base_transparency_modifier = final_alpha;
             let vph = &vessel.modules.physics;
-            let v_grounded = !vph.is_falling
-                && (vph.standing_on_solid_ground
-                    || vph.touching_solid_ground
-                    || vph.is_touching_ground);
+            let v_grounded = compute_vessel_grounded(
+                vph.is_falling,
+                vph.standing_on_solid_ground,
+                vph.touching_solid_ground,
+                vph.is_touching_ground,
+                new_vessel_pos[1],
+                act_state.last_pos[1],
+            );
             VESSEL_GROUNDED.store(v_grounded, Ordering::Release);
+            act_state.floor_y_offset = compute_floor_y_offset(
+                act_state.floor_y_offset,
+                act_state.anchor_player_y,
+                new_vessel_pos[1],
+                vph.is_falling,
+                now.saturating_duration_since(act_state.entered_at).as_secs_f32(),
+            );
         }
 
         if consumed_buffer
@@ -4604,9 +4698,9 @@ impl Controller {
             chr.base_transparency_modifier = 0.0;
             chr.chr_flags1c5.set_is_invincible(true);
             chr.debug_flags.set_disabled_hit(true);
-            chr.debug_flags.set_disabled_movement(true);
-            // 保留本体次要交互（E / Y 对话、开启场地中央符文、篝火、宝箱、传送门），
-            // 仅由 pre_behavior 拦截挥砍/翻滚/跳跃/移动，让变身状态也能无缝交互。
+            // 保持移动与次要交互状态位放行（实际移动与攻击请求已由 pre_behavior 拦截，坐标由下方直接同步），
+            // 确保 E / Y 原生交互按钮（场地中央符文、赐福、宝箱、NPC、传送门）可稳定弹出并触发。
+            chr.debug_flags.set_disabled_movement(false);
             chr.debug_flags.set_disabled_secondary_actions(false);
             chr.chr_ctrl.flags.set_disable_player_collision(true);
             chr.chr_ctrl
@@ -4615,14 +4709,15 @@ impl Controller {
             chr.chr_flags1c4.set_no_gravity(true);
 
             let ph = &mut chr.modules.physics;
+            let anchor_y = new_vessel_pos[1] + act_state.floor_y_offset;
             if act_state.debug_linked {
                 ph.position.0 = new_vessel_pos[0];
-                ph.position.1 = new_vessel_pos[1];
+                ph.position.1 = anchor_y;
                 ph.position.2 = new_vessel_pos[2];
             } else {
                 let right_xz = camera_right_xz();
                 ph.position.0 = new_vessel_pos[0] + right_xz[0] * form.camera.shoulder_right;
-                ph.position.1 = new_vessel_pos[1];
+                ph.position.1 = anchor_y;
                 ph.position.2 = new_vessel_pos[2] + right_xz[1] * form.camera.shoulder_right;
             }
             ph.last_update_position = ph.position;
@@ -5023,5 +5118,28 @@ mod tests {
         assert!((dir_z - 1.0).abs() < 1e-4);
         clear_vessel_bullet_aim();
         ACTIVE_FLAG.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn vessel_grounded_handles_intermittent_contact_flags_and_real_falls() {
+        // 正常踩地
+        assert!(compute_vessel_grounded(false, true, false, false, 1.0, 1.0));
+        // 大体型怪接触标记偶发全 false，但未下落且 Y 稳定 -> 仍视为站稳
+        assert!(compute_vessel_grounded(false, false, false, false, 0.76, 0.75));
+        // 正在快速下坠 -> 不可视为站稳
+        assert!(!compute_vessel_grounded(false, false, false, false, 0.40, 0.75));
+        assert!(!compute_vessel_grounded(true, true, true, true, 0.75, 0.75));
+        assert!(!compute_vessel_grounded(false, true, true, true, f32::NAN, 0.75));
+    }
+
+    #[test]
+    fn floor_y_offset_lifts_sunken_boss_origin_to_player_floor_height() {
+        // 约定之王拉塔恩在龙王平台：玩家站地 y=1.66，怪物理原点 y=0.75 -> 自动补偿 0.91m
+        let lift = compute_floor_y_offset(0.0, 1.66, 0.75, false, 0.1);
+        assert!((lift - 0.91).abs() < 1e-4);
+        // 绑定 0.6s 后锁定偏移，避免上下坡误更新
+        assert_eq!(compute_floor_y_offset(lift, 1.66, 0.20, false, 1.2), lift);
+        // 正常人型怪（差值 < 0.2m）保持 0 偏移
+        assert_eq!(compute_floor_y_offset(0.0, 1.66, 1.62, false, 0.1), 0.0);
     }
 }

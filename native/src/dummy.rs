@@ -303,14 +303,21 @@ impl Dummy {
                     self.bound_at=Some(Instant::now());
                     refill(chr,health);self.last_hp=health;
                     self.hold(chr,origin);
-                    self.bound=Some((handle,address));self.requested=None;self.retries=0;world.debug_chr_creator.last_created_chr=None;
+                    self.bound=Some((handle,address));self.requested=None;self.retries=0;
+                    super::spawn_guard::set_misc_spawning(false);
+                    world.debug_chr_creator.last_created_chr=None;
                     super::log(format!("Damage dummy bound: handle={handle} npc={npc} hp={health}"));
                     return Ok(());
                 }
             }
             if at.elapsed()>Duration::from_secs(15) {
-                if world.debug_chr_creator.init_data.npc_param_id==npc {world.debug_chr_creator.spawn=false;}
-                self.requested=None;self.retries=self.retries.saturating_add(1);
+                if world.debug_chr_creator.init_data.npc_param_id==npc {
+                    world.debug_chr_creator.spawn=false;
+                    world.debug_chr_creator.last_created_chr=None;
+                }
+                self.requested=None;
+                super::spawn_guard::set_misc_spawning(false);
+                self.retries=self.retries.saturating_add(1);
                 if self.retries>=MAX_SPAWN_RETRIES {
                     self.failed=true;self.restore_npc_soul();
                     return Err("测伤假人生成超时".into());
@@ -320,7 +327,7 @@ impl Dummy {
             }
             return Ok(());
         }
-        if !can_spawn||self.failed||self.respawn_at.is_some_and(|at|Instant::now()<at)||world.debug_chr_creator.spawn {return Ok(());}
+        if !can_spawn||self.failed||self.respawn_at.is_some_and(|at|Instant::now()<at)||super::spawn_guard::busy_for_misc(world) {return Ok(());}
         let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"敌人参数未加载")?;
         if params.get::<NpcParam>(npc as u32).is_none()||params.get::<NpcThinkParam>(self.kind.think() as u32).is_none() {self.failed=true;return Err("缺少测伤假人的敌人参数".into());}
         let player=world.main_player.as_ref().ok_or("等待角色加载")?;
@@ -345,11 +352,18 @@ impl Dummy {
         super::spawn_guard::spawn(world,&ChrDebugSpawnRequest{chr_id:self.kind.model(),npc_param_id:npc,npc_think_param_id:self.kind.think(),chara_init_param_id:0,event_entity_id:0,talk_id:-1,
             pos_x:world_pos[0],pos_y:world_pos[1],pos_z:world_pos[2]});
         self.requested=Some(Instant::now());self.respawn_at=None;
+        super::spawn_guard::set_misc_spawning(true);
         Ok(())
     }
     pub fn retire(&mut self,world:&mut WorldChrMan) {
         self.restore_npc_soul();
-        if self.requested.is_some()&&world.debug_chr_creator.init_data.npc_param_id==self.kind.npc() {world.debug_chr_creator.spawn=false;}
+        if self.requested.is_some() {
+            super::spawn_guard::set_misc_spawning(false);
+        }
+        if self.requested.is_some()&&world.debug_chr_creator.init_data.npc_param_id==self.kind.npc() {
+            world.debug_chr_creator.spawn=false;
+            world.debug_chr_creator.last_created_chr=None;
+        }
         if let Some((handle,address))=self.bound
             &&let Some(chr)=world.chr_ins_by_handle_mut(&handle).filter(|c|std::ptr::from_ref(*c) as usize==address) {
             chr.debug_flags.set_character_disabled(true);chr.debug_flags.set_force_unloaded(true);

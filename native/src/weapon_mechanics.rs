@@ -19,11 +19,24 @@ use erdtree_tower::weapon_rolls::{
     PLAGUE_BURST_KIND, THIRST_KIND,
 };
 use fromsoftware_shared::FromStatic;
+use super::hit_source::WeaponKey;
 
 /// 渴血窗口
 const THIRST_WINDOW: Duration = Duration::from_secs(30);
 /// 积蓄窗口
 const ACCRUE_WINDOW: Duration = Duration::from_secs(3);
+struct Charge {until:Instant,weapons:[Option<WeaponKey>;2]}
+impl Charge {
+    fn open(weapons:[Option<WeaponKey>;2],now:Instant)->Option<Self> {
+        weapons.iter().any(Option::is_some).then_some(Self{until:now+ACCRUE_WINDOW,weapons})
+    }
+    fn consume(charge:&mut Option<Self>,weapon:WeaponKey,at:Instant)->bool {
+        let Some(c)=charge else{return false};
+        if at>=c.until||c.until.duration_since(at)>ACCRUE_WINDOW||!c.weapons.contains(&Some(weapon)) {return false;}
+        *charge=None;
+        true
+    }
+}
 /// 血狂：停手多久清空
 const RAGE_IDLE: Duration = Duration::from_secs(5);
 /// 血狂：同一刀内多段动画切换去抖（避免蓄力/跳劈切 Start→Loop→Land 重复扣血）
@@ -119,7 +132,7 @@ struct State {
     thirst_until: Option<Instant>,
     // 积蓄
     was_evading: bool,
-    accrue_until: Option<Instant>,
+    accrue: Option<Charge>,
     foes: HashMap<usize, Foe>,
     rng: u64,
 }
@@ -184,7 +197,6 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
     let handle = player.chr_ins.field_ins_handle;
     let anim = current_anim(&player.chr_ins);
     let rage = if in_active_run { super::dark_mechanics::weapon_trait_tier(player, BLOOD_RAGE_KIND) } else { None };
-    let accrue = if in_active_run { super::dark_mechanics::weapon_trait_tier(player, ACCRUE_KIND) } else { None };
     let evading = super::dark_mechanics::is_jump_start(anim) || super::dark_mechanics::vanilla_dodging();
     with(|s| {
         if s.owner != Some(handle) {
@@ -229,11 +241,13 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
         s.last_anim = anim;
 
         // 积蓄：起跳或翻滚的瞬间开窗
-        if accrue.is_some() && alive && evading && !s.was_evading {
-            s.accrue_until = Some(now + ACCRUE_WINDOW);
-        }
-        if accrue.is_none() || s.accrue_until.is_some_and(|t| now >= t) {
-            s.accrue_until = None;
+        if !in_active_run||!alive||s.accrue.as_ref().is_some_and(|c|now>=c.until) {s.accrue=None;}
+        if in_active_run&&alive&&evading&&!s.was_evading {
+            let weapons=super::hit_source::accrue_weapons(super::deadeye_ids::handle_key(&handle));
+            s.accrue=Charge::open(weapons,now);
+            if s.accrue.is_some() {
+                super::log(format!("WEAPON_ACCRUE_ARM window_ms={} weapons={weapons:?}",ACCRUE_WINDOW.as_millis()));
+            }
         }
         s.was_evading = evading;
         if s.thirst_until.is_some_and(|t| now >= t) {
@@ -291,13 +305,40 @@ pub fn detonate(chr:&mut ChrIns,tier:u8,boss:bool) {
     super::log(format!("WEAPON_MECHANIC plague burst damage={damage} remaining_dot={remaining} bonus={} max_hp={max} boss={boss}",damage-remaining));
 }
 
+fn apply_buildup(s:&mut State,chr:&mut ChrIns,repo:Option<&SoloParamRepository>,hit:Option<&super::deadeye_mark::PrefixHit>) {
+    let apply=|chr:&mut ChrIns,status:HitStatus,amount:u32| {
+        let Some(row)=weapon_rolls::buildup_row(status,amount) else{return};
+        if repo.is_some_and(|r|r.get::<SpEffectParam>(row).is_some()) {
+            chr.apply_speffect(row as i32,false);
+            if let Some(hit)=hit {super::deadeye_mark::prefix_applied(hit,status);}
+            super::log(format!("WEAPON_MECHANIC buildup target={} status={status:?} amount={amount} row={row}",chr.field_ins_handle));
+        }else{
+            super::log_repeating("WEAPON_MECHANIC missing SpEffectParam rows; update regulation.bin with the DLL");
+        }
+    };
+    if let Some(hit)=hit.filter(|h|h.prefix.kind()==ACCRUE_KIND) {
+        if Charge::consume(&mut s.accrue,hit.weapon,hit.at) {
+            apply(chr,s.random_status(true),weapon_rolls::accrue_buildup(hit.tier));
+        }
+    }else{
+        let sleeps:Vec<_>=chr.special_effect.entries().filter(|e|ailment(repo,e.param_id)==Some(Ailment::Sleep))
+            .map(|e|e.param_id).collect();
+        if !sleeps.is_empty() {
+            for id in sleeps {chr.remove_speffect(id);}
+            apply(chr,s.random_status(false),AWAKEN_BUILDUP);
+        }
+    }
+}
+
 /// 客机只上报本人的命中；是否能引爆以及引爆的异常由房主判定。
 pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut plague_hit:impl FnMut(&mut ChrIns,u8,u8)) {
     let Some(player) = world.main_player.as_ref() else { return };
     let me = player.chr_ins.field_ins_handle;
     let tier = |kind| super::dark_mechanics::weapon_trait_tier(player, kind);
-    let (thirst, plague, awaken, accrue) = (tier(THIRST_KIND), tier(PLAGUE_BURST_KIND), tier(AWAKEN_KIND), tier(ACCRUE_KIND));
-    if thirst.is_none() && plague.is_none() && awaken.is_none() && accrue.is_none() {
+    let verified=super::deadeye_mark::take_prefix_hits(foes);
+    let (thirst, plague)=(tier(THIRST_KIND),tier(PLAGUE_BURST_KIND));
+    let awaken=if super::deadeye_mark::observing() {None}else{tier(AWAKEN_KIND)};
+    if thirst.is_none() && plague.is_none() && awaken.is_none() && verified.is_empty() {
         with(|s| s.foes.clear());
         return;
     }
@@ -306,6 +347,18 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut p
     let now = Instant::now();
     let mut heal = 0i32;
     with(|s| {
+        for hit in verified {
+            if s.owner!=Some(me) {break;}
+            let Some(chr)=world.chr_ins_by_handle_mut(&hit.target) else{continue};
+            if chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag() {
+                if hit.prefix.kind()==ACCRUE_KIND&&Charge::consume(&mut s.accrue,hit.weapon,hit.at) {
+                    super::log(format!("WEAPON_ACCRUE_HIT target={} weapon={} defeated=true",hit.target,hit.weapon.id));
+                }
+                continue;
+            }
+            apply_buildup(s,chr,repo,Some(&hit));
+        }
+        if thirst.is_none()&&plague.is_none()&&awaken.is_none() {s.foes.clear();return;}
         let mut seen = Vec::new();
         for &(handle, _, slot) in foes {
             let Some(chr) = world.chr_ins_by_handle_mut(&handle) else { continue };
@@ -350,32 +403,7 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut p
                 foe.hp=chr.modules.data.hp;
                 if foe.hp<=0 {continue;}
             }
-            let mut buildups: Vec<u32> = Vec::new();
-            // 惊醒：叫醒睡着的敌人并附加随机异常
-            let sleeps:Vec<_>=if awaken.is_some() {
-                chr.special_effect.entries().filter(|e|ailment(repo,e.param_id)==Some(Ailment::Sleep))
-                    .map(|e|e.param_id).collect()
-            } else {Vec::new()};
-            if !sleeps.is_empty() {
-                for id in sleeps {chr.remove_speffect(id);}
-                let status = s.random_status(false);
-                buildups.extend(weapon_rolls::buildup_row(status, AWAKEN_BUILDUP));
-                super::log(format!("WEAPON_MECHANIC awaken -> {status:?}"));
-            }
-            // 积蓄：窗口内的第一下
-            if let Some(t) = accrue
-                && s.accrue_until.take().is_some()
-            {
-                let status = s.random_status(true);
-                buildups.extend(weapon_rolls::buildup_row(status, weapon_rolls::accrue_buildup(t)));
-            }
-            for row in buildups {
-                if repo.is_some_and(|r| r.get::<SpEffectParam>(row).is_some()) {
-                    chr.apply_speffect(row as i32, false);
-                } else {
-                    super::log_repeating("WEAPON_MECHANIC missing SpEffectParam rows; update regulation.bin with the DLL");
-                }
-            }
+            if awaken.is_some() {apply_buildup(s,chr,repo,None);}
         }
         s.foes.retain(|a, _| seen.contains(a));
     });
@@ -392,6 +420,26 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut p
 #[cfg(test)]
 mod tests {
     use erdtree_tower::weapon_rolls::{self, HitStatus, BUILDUP_AMOUNTS};
+
+    #[test]
+    fn accrue_requires_the_same_weapon_instance_inside_the_original_window() {
+        use super::{Instant,Duration,ACCRUE_WINDOW,Charge,WeaponKey};
+        let start=Instant::now();
+        let bow=WeaponKey{slot:1,id:196350025,instance:11};
+        let sword=WeaponKey{slot:0,id:3010025,instance:12};
+        let mut charge=Charge::open([Some(bow),None],start);
+        assert!(!Charge::consume(&mut charge,sword,start));
+        assert!(!Charge::consume(&mut charge,WeaponKey{instance:55,..bow},start));
+        assert!(!Charge::consume(&mut charge,bow,start-Duration::from_millis(1)));
+        assert!(!Charge::consume(&mut charge,bow,start+ACCRUE_WINDOW));
+        assert!(Charge::consume(&mut charge,bow,start+Duration::from_secs(1)));
+        assert!(!Charge::consume(&mut charge,bow,start+Duration::from_secs(1)));
+        let mut both=Charge::open([Some(sword),Some(bow)],start);
+        assert!(Charge::consume(&mut both,sword,start));
+        assert!(!Charge::consume(&mut both,bow,start));
+        assert!(Charge::open([None,None],start).is_none());
+        assert_eq!(weapon_rolls::accrue_buildup(3),200);
+    }
 
     #[test]
     fn plague_only_halves_the_extra_damage_against_bosses() {

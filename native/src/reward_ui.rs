@@ -206,13 +206,22 @@ static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
     // 防具主词条取代防具类型：名字、简介、说明里的类型换成主词条；属性页的减伤、重量已经变了，改成提示看装备面板
     for (id,detail) in &mut result {
         if id>>28!=1 {continue;}
-        let Some((prefix,tier))=erdtree_tower::armor_prefix::for_item(*id) else {continue};
-        let line=prefix.text(tier,0);
-        if let Some(name)=erdtree_tower::armor_prefix::replace_name(&detail.name,prefix,0) {detail.name=name;}
-        for field in [&mut detail.info,&mut detail.caption] {
-            if let Some(text)=erdtree_tower::armor_prefix::replace_type_lines(field,&line) {*field=text;}
+        if let Some((prefix,tier))=erdtree_tower::armor_prefix::for_item(*id) {
+            let line=prefix.text(tier,0);
+            if let Some(name)=erdtree_tower::armor_prefix::replace_name(&detail.name,prefix,0) {detail.name=name;}
+            for field in [&mut detail.info,&mut detail.caption] {
+                if let Some(text)=erdtree_tower::armor_prefix::replace_type_lines(field,&line) {*field=text;}
+            }
+            if detail.stats.contains("防具类型") {detail.stats=format!("{line}\n减伤与重量随品质提高，以装备面板为准。");}
         }
-        if detail.stats.contains("防具类型") {detail.stats=format!("{line}\n减伤与重量随品质提高，以装备面板为准。");}
+        if let Some(conv)=super::armor_mechanics::convergence_armor_note(*id,0) {
+            if !detail.info.contains(conv) {
+                detail.info.push_str(&format!("\n【法魂】{conv}"));
+            }
+            if !detail.caption.contains(conv) {
+                detail.caption.push_str(&format!("\n\n【法魂防具效果】\n{conv}"));
+            }
+        }
     }
     for variant in erdtree_tower::talisman_passives::VARIANTS.iter() {
         let Some(base) = result.get(&variant.base).cloned() else { continue };
@@ -345,7 +354,17 @@ pub fn talisman_icon(id:u32)->Option<u32> {if let Some(g)=super::terra_legendary
 /// 奖励目录里一件物品的图标
 pub fn item_icon(id:u32)->Option<u32> {DETAILS.get(&id).map(|detail|detail.icon)}
 pub fn weapon_type_icon(kind:u8)->Option<u32> {
-    erdtree_tower::rewards::CATALOG.iter().filter(|i|i.kind==erdtree_tower::rewards::ItemKind::Weapon&&i.id/1_000_000==u32::from(kind))
+    use erdtree_tower::{rewards::{CATALOG,ItemKind},weapon_training::{KIND_INCANTATION,KIND_SORCERY,KIND_SPIRIT}};
+    let target=match kind {
+        KIND_SORCERY=>Some(ItemKind::Sorcery),
+        KIND_INCANTATION=>Some(ItemKind::Incantation),
+        KIND_SPIRIT=>Some(ItemKind::Spirit),
+        _=>None,
+    };
+    if let Some(item_kind)=target {
+        return CATALOG.iter().filter(|i|i.kind==item_kind).find_map(|i|DETAILS.get(&i.id).map(|d|d.icon));
+    }
+    CATALOG.iter().filter(|i|i.kind==ItemKind::Weapon&&i.id/1_000_000==u32::from(kind))
         .find_map(|i|DETAILS.get(&i.id).map(|d|d.icon))
 }
 fn search_key(text:&str)->String {text.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect()}
@@ -503,9 +522,16 @@ fn possess_form_summary(run:&Run,id:&str)->String {
     let kp = crate::options::short_label(erdtree_tower::options::Hotkey::PossessPrev);
     let kn = crate::options::short_label(erdtree_tower::options::Hotkey::PossessNext);
     let ks = crate::options::short_label(erdtree_tower::options::Hotkey::PossessSkill);
+    let full = erdtree_tower::possess_rewards::run_loadout_count(run)
+        >= erdtree_tower::possess_rewards::MAX_LOADOUT_SLOTS;
+    let slot_hint = if full {
+        format!("⚠ 4槽已满：领取后入备选池，找梅琳娜编入上场")
+    } else {
+        format!("按 {kt} 变身 · {kp} / {kn} 切怪（手柄 LB+L3 / LB+←→）")
+    };
     if let Some(form)=crate::possess::forms().iter().find(|f|f.id==id) {
         return format!(
-            "{tag_line}\n按 {kt} 变身 · {kp} / {kn} 切怪（手柄 LB+L3 / LB+←→）\n{ks}+1~4：{} / {} / {} / {}",
+            "{tag_line}\n{slot_hint}\n{ks}+1~4：{} / {} / {} / {}",
             form.skills[0].short_name,
             form.skills[1].short_name,
             form.skills[2].short_name,
@@ -513,7 +539,7 @@ fn possess_form_summary(run:&Run,id:&str)->String {
         );
     }
     if !tag_line.is_empty() {
-        return format!("{tag_line}\n按 N 变身 · 梅琳娜处编排 4 槽");
+        return format!("{tag_line}\n{slot_hint}");
     }
     "解锁本局变身形态\n按 N 变身 · 梅琳娜处编排 4 槽".into()
 }

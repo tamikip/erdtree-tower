@@ -31,11 +31,36 @@ namespace Tower.Launcher
             public List<ScanEntry> items { get; set; } = new();
         }
 
-        public static string[] Folders(string root) => new[] { root,
-            Path.Combine(root, "seamless-entry", "runtime"),
-            Path.Combine(root, "seamless-entry", "onlinefix-runtime"),
-            Path.Combine(root, "seamless-entry", "party-runtime"),
-            Path.Combine(root, "seamless-entry", "onlinefix-party-runtime") }.Select(Path.GetFullPath).ToArray();
+        public static string[] Folders(string root)
+        {
+            var list = new List<string>
+            {
+                root,
+                Path.Combine(root, "seamless-entry", "runtime"),
+                Path.Combine(root, "seamless-entry", "onlinefix-runtime"),
+                Path.Combine(root, "seamless-entry", "party-runtime"),
+                Path.Combine(root, "seamless-entry", "onlinefix-party-runtime")
+            };
+            var expRoot = Path.Combine(root, "expansions");
+            if (Directory.Exists(expRoot))
+            {
+                try
+                {
+                    foreach (var pack in Directory.EnumerateDirectories(expRoot))
+                    {
+                        var name = Path.GetFileName(pack);
+                        if (string.IsNullOrEmpty(name) || name.StartsWith(".")) continue;
+                        list.Add(pack);
+                        list.Add(Path.Combine(pack, "seamless-entry", "runtime"));
+                        list.Add(Path.Combine(pack, "seamless-entry", "onlinefix-runtime"));
+                        list.Add(Path.Combine(pack, "seamless-entry", "party-runtime"));
+                        list.Add(Path.Combine(pack, "seamless-entry", "onlinefix-party-runtime"));
+                    }
+                }
+                catch { }
+            }
+            return list.Select(Path.GetFullPath).ToArray();
+        }
 
         static string ClassDisplayName(string? raw) => raw switch
         {
@@ -46,11 +71,12 @@ namespace Tower.Launcher
             "Prophet" => "祷誓者",
             "Confessor" => "召唤师",
             "DeadEye" => "死瞳",
+            "Fool" => "愚者",
             null or "" => "未知职业",
             _ => raw
         };
 
-        static string EnvLabel(string folderName, int? journeySlot)
+        static string EnvLabel(string folderName, int? journeySlot, string? packId = null)
         {
             var baseLabel = folderName.ToLowerInvariant() switch
             {
@@ -60,19 +86,36 @@ namespace Tower.Launcher
                 "onlinefix-party-runtime" => "OnlineFix 联机",
                 _ => "根目录"
             };
+            if (!string.IsNullOrEmpty(packId)) baseLabel = packId + " · " + baseLabel;
             return journeySlot is int js ? baseLabel + " · 旅程槽位 " + js : baseLabel;
         }
 
         static IEnumerable<(string dir, string env)> EnumerateScanDirs(string root)
         {
+            var expPrefix = Path.GetFullPath(Path.Combine(root, "expansions")) + Path.DirectorySeparatorChar;
             var folders = Folders(root);
-            yield return (folders[0], "根目录");
-            foreach (var dir in folders.Skip(1))
+            foreach (var dir in folders)
             {
+                string? packId = null;
+                if (dir.StartsWith(expPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    var rest = dir.Substring(expPrefix.Length);
+                    var sep = rest.IndexOf(Path.DirectorySeparatorChar);
+                    packId = sep >= 0 ? rest.Substring(0, sep) : rest;
+                }
                 var name = Path.GetFileName(dir);
-                yield return (dir, EnvLabel(name, null));
+                var isRuntime = name.Equals("runtime", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("onlinefix-runtime", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("party-runtime", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("onlinefix-party-runtime", StringComparison.OrdinalIgnoreCase);
+                if (!isRuntime)
+                {
+                    yield return (dir, string.IsNullOrEmpty(packId) ? "根目录" : packId + " · 根目录");
+                    continue;
+                }
+                yield return (dir, EnvLabel(name, null, packId));
                 for (var n = 2; n <= 10; n++)
-                    yield return (Path.Combine(dir, "journey-slots", n.ToString()), EnvLabel(name, n));
+                    yield return (Path.Combine(dir, "journey-slots", n.ToString()), EnvLabel(name, n, packId));
             }
         }
 

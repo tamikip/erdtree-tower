@@ -1,7 +1,17 @@
 using SoulsFormats;
+using System.Reflection;
 
 sealed partial class Pools
 {
+    static string[] ReadAshDetails(string dir)
+    {
+        string path = Path.Combine(dir, "random-ash-details.tsv");
+        if (File.Exists(path)) return File.ReadAllLines(path).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
+        using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("random-ash-details.tsv");
+        if (s == null) return Array.Empty<string>();
+        using var r = new StreamReader(s);
+        return r.ReadToEnd().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+    }
     static string AshName(string lang)=>lang switch{"engus"=>"Flame Sweep","zhotw"=>"火焰橫掃",_=>"火焰横扫"};
     static string AshLabel(string lang)=>lang switch{"engus"=>"Ash of War: ","zhotw"=>"戰灰：",_=>"战灰："}+AshName(lang);
     static string AshSkill(string lang)=>lang switch{"engus"=>"Skill: ","zhotw"=>"戰技：",_=>"战技："}+AshName(lang);
@@ -23,7 +33,7 @@ sealed partial class Pools
     {
         var old=new Tables(baseline,defs).IDs("EquipParamGem");
         var skills=target.Get("SwordArtsParam");
-        var labels=Read(input,"random-ash-details.tsv").Select(l=>l.Split('\t')).ToDictionary(v=>int.Parse(v[0]),v=>v[1]);
+        var labels=ReadAshDetails(input).Select(l=>l.Split('\t')).ToDictionary(v=>int.Parse(v[0]),v=>v[1]);
         foreach(var (id,row) in target.Get("EquipParamGem").Rows.OrderBy(v=>v.Key)){
             if(old.Contains(id))continue;
             int skill=Number(row,"swordArtsParamId");
@@ -51,7 +61,7 @@ sealed partial class Pools
         Write("shop-catalog.txt",catalog);
         Write("shop-extras.txt",extras);
         if(hasConv){
-            var text=Read(input,"random-ash-details.tsv").ToList();
+            var text=ReadAshDetails(input).ToList();
             int id=Map("EquipParamGem",80600);
             if(!text.Any(line=>line.StartsWith(id+"\t")))text.Add($"{id}\t{AshLabel("zhocn")}\t{AshSkill("zhocn")}");
             Write("random-ash-details.tsv",text);

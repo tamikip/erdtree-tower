@@ -182,6 +182,7 @@ pub enum Order {
     /// 全队当前正在变身的愚者外观姿态：(Steam ID, 姿态)；用于队友端渲染纯视觉镜像怪物
     FoolPoses(Vec<(u64,FoolPose)>),
     FrostShackles{epoch:u64,remaining:Vec<(u8,u16)>},
+    RosterStage{epoch:u64,model:i32},
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Stage {Map,Travel,Combat,Fighting,Service,Reward,Stopped}

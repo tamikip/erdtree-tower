@@ -228,11 +228,20 @@ fn clear_inventory(inventory: &mut EquipInventoryData, function: usize) -> Resul
     if inventory.items_data.items().any(|e|!super::seamless::preserve(e.item_id,seamless)) {return Err("背包清理未完成，停止发放初始装备".into());}
     Ok(())
 }
+#[test]
+fn shadowblade_keeps_the_uchigatana_and_sidearm() {
+    let mut gear=[41_000_000,9_000_000,30_070_000,-1,-1,-1,50_000_000,-1,50_100_000,-1,-1,-1,870000,871100,870200,870300];
+    let mut expected=gear;
+    expected[3]=1_030_000;
+    starting_weapons(erdtree_tower::Class::Samurai,&mut gear);
+    assert_eq!(gear,expected);
+}
+
 /// 职业重做后的专属起手武器（在原版出身装备上调整）：狂战士右手换巨斧、战斧挪到右手第二格；召唤师右手换短剑
 fn starting_weapons(class:erdtree_tower::Class,gear:&mut [i32;16]) {
     match class {
         erdtree_tower::Class::Hero=>{gear[3]=gear[1];gear[1]=15000000;},
-        erdtree_tower::Class::Samurai=>gear[1]=1_030_000,
+        erdtree_tower::Class::Samurai=>gear[3]=1_030_000,
         erdtree_tower::Class::Confessor=>{gear[1]=2010000;},
         // HansFix 死瞳：左手黑弓、右手死瞳匕首，不带盾和副手武器；主/副箭格普通箭与毒蛇箭，主/副弩箭格普通弩箭与雷电弩箭；亡骨面具、黑夜骑兵铠甲、旅行手套、随从长裤
         erdtree_tower::Class::DeadEye=>{

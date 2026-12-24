@@ -97,6 +97,10 @@ namespace Tower.Launcher
         public static bool Debug(Dictionary<string, string> values) =>
             values.TryGetValue("debug", out var v) && new[] { "1", "true", "on", "yes" }.Contains(v.ToLowerInvariant());
 
+        /// <summary>击杀结算演出开关：默认开启，显式设为 0/false/off/no 时关闭</summary>
+        public static bool Wipeout(Dictionary<string, string> values) =>
+            !(values.TryGetValue("wipeout", out var v) && new[] { "0", "false", "off", "no" }.Contains(v.ToLowerInvariant()));
+
         /// <summary>改一行（没有就追加），其余内容不动</summary>
         public static void Write(string file, string name, string value)
         {

@@ -57,10 +57,11 @@ public class ExpansionTests {
                 File.WriteAllText(path,"test");
             }
             var profile=Path.Combine(dir,"preview.me3");
-            File.WriteAllText(profile,"savefile = \"ER_TOWER_PREVIEW.sl2\"\nstart_online = false");
+            File.WriteAllText(Path.Combine(dir,"erdtree_tower_preview_v149.dll"),"dll");
+            File.WriteAllText(profile,"savefile = \"ER_TOWER_PREVIEW.sl2\"\nstart_online = false\npath = 'erdtree_tower_preview_v149.dll'");
             File.WriteAllText(Path.Combine(dir,"pack.id"),id);
             Assert.False(Expansion.Ready(root.FullName,id));
-            File.WriteAllText(profile,$"savefile = \"{Expansion.Save(id)}\"\nstart_online = false");
+            File.WriteAllText(profile,$"savefile = \"{Expansion.Save(id)}\"\nstart_online = false\npath = 'erdtree_tower_preview_v149.dll'");
             Assert.True(Expansion.Ready(root.FullName,id));
             if (!id.Contains('-')) continue;
             Assert.True(Expansion.CanCombine(root.FullName,id));
@@ -85,7 +86,8 @@ public class ExpansionTests {
                 File.WriteAllText(path, "test");
             }
             File.WriteAllText(Path.Combine(dir, "pack.id"), id);
-            File.WriteAllText(Path.Combine(dir, "preview.me3"), $"savefile = \"{Expansion.Save(id)}\"\nstart_online = false");
+            File.WriteAllText(Path.Combine(dir, "erdtree_tower_preview_v149.dll"), "dll");
+            File.WriteAllText(Path.Combine(dir, "preview.me3"), $"savefile = \"{Expansion.Save(id)}\"\nstart_online = false\npath = 'erdtree_tower_preview_v149.dll'");
         }
         File.WriteAllText(Path.Combine(root.FullName, "expansions", "my_mod", "pack.name"), "My Custom Pack");
         var singles = Expansion.DiscoverSingles(root.FullName);
@@ -96,6 +98,67 @@ public class ExpansionTests {
         Assert.StartsWith("ER_TOWER_X", Expansion.Save("erte-my_mod"));
         Assert.EndsWith(".sl2", Expansion.Save("erte-my_mod"));
         Assert.False(Expansion.IsValidId("../evil"));
+    } finally { root.Delete(true); }
+ }
+ [Fact]
+ public void SyncCoreRuntimeUpgradesInstalledExpansionsAndPreservesPackProfile() {
+    var root = Directory.CreateTempSubdirectory();
+    try {
+        File.WriteAllText(Path.Combine(root.FullName, "erdtree_tower_preview_v149.dll"), "new-v149-dll");
+        File.WriteAllText(Path.Combine(root.FullName, "tower_transmog.dll"), "new-transmog");
+        File.WriteAllText(Path.Combine(root.FullName, "preview.me3"), "savefile = \"ER_TOWER_PREVIEW.sl2\"\nstart_online = false\npath = 'erdtree_tower_preview_v149.dll'\n");
+        var dir = Directory.CreateDirectory(Path.Combine(root.FullName, "expansions", "erte-convergence-shs")).FullName;
+        foreach (var file in Expansion.Files.Concat(Expansion.NetworkFiles("erte-convergence-shs"))) {
+            var p = Path.Combine(dir, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+            File.WriteAllText(p, "pack-specific");
+        }
+        File.WriteAllText(Path.Combine(dir, "pack.id"), "erte-convergence-shs");
+        File.WriteAllText(Path.Combine(dir, "erdtree_tower_preview_v146.dll"), "old-v146-dll");
+        File.WriteAllText(Path.Combine(dir, "tower_transmog.dll"), "old-transmog");
+        File.WriteAllText(Path.Combine(dir, "preview.me3"),
+            "savefile = \"ER_TOWER_ECS.sl2\"\nstart_online = false\n[[natives]]\npath = 'erdtree_tower_preview_v146.dll'\n[[natives]]\npath = 'dll/SHSTime.dll'\n");
+
+        var updated = Expansion.SyncCoreRuntime(root.FullName);
+        Assert.Equal(1, updated);
+        Assert.True(File.Exists(Path.Combine(dir, "erdtree_tower_preview_v149.dll")));
+        Assert.False(File.Exists(Path.Combine(dir, "erdtree_tower_preview_v146.dll")));
+        Assert.Equal("new-v149-dll", File.ReadAllText(Path.Combine(dir, "erdtree_tower_preview_v149.dll")));
+        Assert.Equal("new-transmog", File.ReadAllText(Path.Combine(dir, "tower_transmog.dll")));
+        var profile = File.ReadAllText(Path.Combine(dir, "preview.me3"));
+        Assert.Contains("erdtree_tower_preview_v149.dll", profile);
+        Assert.Contains("ER_TOWER_ECS.sl2", profile);
+        Assert.Contains("dll/SHSTime.dll", profile);
+        Assert.Equal("pack-specific", File.ReadAllText(Path.Combine(dir, "scene-assets", "regulation.bin")));
+        Assert.StartsWith("149-ECS-", Expansion.NetworkVersion(root.FullName, "erte-convergence-shs"));
+        Assert.Equal(0, Expansion.SyncCoreRuntime(root.FullName));
+    } finally { root.Delete(true); }
+ }
+ [Fact]
+ public void ShsV046TwoDllsAndV05FourDllsProduceDistinctValidNetworkVersions() {
+    var root = Directory.CreateTempSubdirectory();
+    try {
+        var dir = Directory.CreateDirectory(Path.Combine(root.FullName, "expansions", "shs")).FullName;
+        foreach (var file in Expansion.Files) {
+            var p = Path.Combine(dir, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+            File.WriteAllText(p, "data");
+        }
+        foreach (var rel in new[] { "scene-assets/action/script/c0000.hks", "scene-assets/chr/c0000.behbnd.dcx", "dll/SHSHurtbox.dll", "dll/SHSTime.dll" }) {
+            var p = Path.Combine(dir, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+            File.WriteAllText(p, rel);
+        }
+        File.WriteAllText(Path.Combine(dir, "pack.id"), "shs");
+        File.WriteAllText(Path.Combine(dir, "preview.me3"), "savefile = \"ER_TOWER_SHS.sl2\"\nstart_online = false\npath = 'erdtree_tower_preview_v149.dll'\n");
+        var v046 = Expansion.NetworkVersion(root.FullName, "shs");
+        Assert.StartsWith("149-S-", v046);
+
+        File.WriteAllText(Path.Combine(dir, "dll", "SHSProximityProbe.dll"), "probe");
+        File.WriteAllText(Path.Combine(dir, "dll", "SHSWeaponSwap.dll"), "swap");
+        var v05 = Expansion.NetworkVersion(root.FullName, "shs");
+        Assert.StartsWith("149-S-", v05);
+        Assert.NotEqual(v046, v05);
     } finally { root.Delete(true); }
  }
 }

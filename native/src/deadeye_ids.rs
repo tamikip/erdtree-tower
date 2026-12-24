@@ -46,6 +46,7 @@ pub const FEATHERFALL_EFFECT:i32=9_810_073;
 pub const CONTACT_BEHAVIOR:i32=100_109_990;
 pub const CONTACT_ATK:u32=109_990;
 pub const DETONATE_BEHAVIOR:i32=100_109_991;
+pub const DETONATE_ATK:u32=109_991;
 /// 远程武器补灵巧补正用的属性补正行 = 原行 + 这个偏移
 pub const DEX_AE_OFFSET:i32=1000;
 
@@ -59,6 +60,7 @@ pub enum Kind {Plain,Stage2,Eye,Jump}
 pub fn is_normal_shot(behavior:i32)->bool {SHOTS.contains(&behavior)&&NORMAL.contains(&behavior.rem_euclid(1000))}
 /// 射击行为（含死瞳的变体）→ (原版行为, 哪种变体)；不是射击就 None
 pub fn split(behavior:i32)->Option<(i32,Kind)> {
+    if behavior<SHOTS.start {return None;}
     [(0,Kind::Plain),(STAGE2_COPY,Kind::Stage2),(EYE_COPY,Kind::Eye),(JUMP_COPY,Kind::Jump)].into_iter()
         .map(|(offset,kind)|(behavior-offset,kind)).find(|(base,kind)|SHOTS.contains(base)&&(*kind==Kind::Plain||NORMAL.contains(&base.rem_euclid(1000))))
 }

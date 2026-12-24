@@ -141,6 +141,30 @@ fn weapon_preference_chests_preserve_category_and_increase_selected_type() {
 }
 fn choose_for_run(run:&erdtree_tower::Run,seed:u64,node:usize)->Loot {
     let mut item=choose(seed,node);
+    if erdtree_tower::weapon_training::has_any_category_preference(run.preferences())
+        && !erdtree_tower::rewards::lookup(item.id as u32).is_some_and(|i|i.kind==ItemKind::Tool)
+    {
+        let weights=[
+            (ItemKind::Weapon,500u64),
+            (ItemKind::Talisman,500u64),
+            (ItemKind::Sorcery,5*erdtree_tower::weapon_training::category_weight(run.preferences(),ItemKind::Sorcery)),
+            (ItemKind::Incantation,5*erdtree_tower::weapon_training::category_weight(run.preferences(),ItemKind::Incantation)),
+            (ItemKind::Spirit,if run.law.lone_wolf(){0}else{erdtree_tower::weapon_training::category_weight(run.preferences(),ItemKind::Spirit)}),
+        ];
+        let total:u64=weights.iter().map(|(_,w)|*w).sum();
+        let n=seed.wrapping_mul(0x9e3779b97f4a7c15)^(node as u64).wrapping_mul(7919)^0xca7e_c4e5;
+        let mut ticket=n%total.max(1);
+        let mut kind=ItemKind::Weapon;
+        for (candidate,w) in weights {
+            if ticket<w {kind=candidate;break;}
+            ticket-=w;
+        }
+        let pool:Vec<_>=CATALOG.iter().filter(|i|i.kind==kind&&i.random_eligible()).collect();
+        if !pool.is_empty() {
+            let picked=pool[(n>>32) as usize%pool.len()];
+            item=Loot{id:picked.id as i32,name:picked.name};
+        }
+    }
     if !run.preferences().is_empty()&&(item.id as u32)>>28==0 {
         let ids:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Weapon&&i.random_eligible()).map(|i|i.id).collect();
         let roll=seed.wrapping_mul(0x9e3779b97f4a7c15)^(node as u64).wrapping_mul(7919);

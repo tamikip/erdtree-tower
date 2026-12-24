@@ -42,13 +42,17 @@ pub fn debug_tick(world:&mut WorldChrMan) {
         if created {
             if let (Some(c),Ok(mut watch))=(world.debug_chr_creator.last_created_chr,SCARAB_WATCH.lock()) {*watch=Some(unsafe {c.as_ref()}.field_ins_handle);}
         }
-        if created||at.elapsed()>Duration::from_secs(5) {
-            if world.debug_chr_creator.init_data.npc_param_id==npc {world.debug_chr_creator.spawn=false;}
+        if created||at.elapsed()>Duration::from_secs(12) {
+            if world.debug_chr_creator.init_data.npc_param_id==npc {
+                world.debug_chr_creator.spawn=false;
+                world.debug_chr_creator.last_created_chr=None;
+            }
+            super::spawn_guard::set_misc_spawning(false);
             super::log(format!("STARSURGE debug scarab spawned={created}"));*pending=None;
         }
         return;
     }
-    if world.debug_chr_creator.spawn||!SCARAB_REQUEST.swap(false,Ordering::AcqRel){return;}
+    if super::spawn_guard::busy_for_misc(world)||!SCARAB_REQUEST.swap(false,Ordering::AcqRel){return;}
     let fail=|why:&str|super::log(format!("STARSURGE debug scarab: {why}"));
     let Ok(params)=(unsafe {SoloParamRepository::instance()}) else{fail("params unavailable");return};
     if params.get::<NpcParam>(npc as u32).is_none()||params.get::<NpcThinkParam>(think as u32).is_none() {fail("params missing");return;}
@@ -63,7 +67,8 @@ pub fn debug_tick(world:&mut WorldChrMan) {
         bytes.add(0xc8).write(0);
     }
     world.debug_chr_creator.last_created_chr=None;
-    world.spawn_debug_character(&ChrDebugSpawnRequest {chr_id,npc_param_id:npc,npc_think_param_id:think,chara_init_param_id:0,event_entity_id:45011899,talk_id:-1,pos_x:pos[0],pos_y:pos[1],pos_z:pos[2]});
+    super::spawn_guard::spawn(world,&ChrDebugSpawnRequest {chr_id,npc_param_id:npc,npc_think_param_id:think,chara_init_param_id:0,event_entity_id:45011899,talk_id:-1,pos_x:pos[0],pos_y:pos[1],pos_z:pos[2]});
+    super::spawn_guard::set_misc_spawning(true);
     *pending=Some(Instant::now());
     super::log("STARSURGE debug scarab requested");
 }

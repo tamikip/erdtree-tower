@@ -464,45 +464,97 @@ fn format_arena_bet_talk(query: i32) -> Option<String> {
     })
 }
 
+fn ending_rift_copy(relic: erdtree_tower::ending::EndingRelic) -> (&'static str, &'static str, &'static str, &'static str) {
+    use erdtree_tower::ending::EndingRelic;
+    match relic {
+        EndingRelic::EchoFork => (
+            "倾听裂隙深处的嗡鸣",
+            "Listen to the hum within the rift",
+            "将耳畔贴近裂隙，任由那阵刺透心神的余振在脑海回荡？\n（似乎会令心神与专注难以凝聚；联机时全队共同承受）",
+            "Press your ear to the rift and let its piercing resonance echo through your mind?\n(It feels as though your focus will be taxed; shared with the party in co-op.)",
+        ),
+        EndingRelic::FrostMistScale => (
+            "伸手探入凛冽的寒雾",
+            "Reach into the freezing mist",
+            "将手伸入翻涌的冻雾，触碰雾中冰冷而坚硬的异物？\n（刺骨寒意仿佛正蚕食生机；联机时全队共同承受）",
+            "Plunge your hand into the swirling frost to touch what lies beneath?\n(A biting chill seems to sap your vitality; shared with the party in co-op.)",
+        ),
+        EndingRelic::ThunderJawFang => (
+            "触碰迸裂雷光的残骸",
+            "Touch the lightning-scarred remains",
+            "向裂隙间跃动的雷弧伸出手，从焦黑残骸中翻找异物？\n（电流似会撕裂护身之壁；联机时全队共同承受）",
+            "Reach through the dancing arcs of lightning to sift the charred remains?\n(The surge seems to leave your guard vulnerable; shared with the party in co-op.)",
+        ),
+        EndingRelic::TriadAmber => (
+            "撬开凝固异光的树脂",
+            "Pry open the glowing amber resin",
+            "沿着裂隙边缘的粘稠树液摸索，剥离那团微弱搏动的琥珀？\n（沉滞之感仿佛正缠绕四肢；联机时全队共同承受）",
+            "Trace the viscous sap along the rift and pry loose the faintly pulsing amber?\n(A heavy lethargy seems to cling to your limbs; shared with the party in co-op.)",
+        ),
+        EndingRelic::TriHeadChain => (
+            "拽动拖向暗处的铁链",
+            "Pull the iron chain into the dark",
+            "握住垂入裂隙的冰冷铁链，循着低沉兽吼将其用力拉出？\n（随身干涸的预感悄然涌起；联机时全队共同承受）",
+            "Grasp the cold iron chain dangling into the rift and haul it back toward the growling dark?\n(A parched omen stirs at your belt; shared with the party in co-op.)",
+        ),
+        EndingRelic::FalseGoldScale => (
+            "拨动失衡的暗金天秤",
+            "Tip the unbalanced dark-gold scale",
+            "在裂隙旁伸手拨动那具无声倾斜的虚妄天秤？\n（贪婪的代价似将吞噬所得；联机时全队共同承受）",
+            "Reach beside the rift and tip the silently tilting gilded scale?\n(The price of greed seems poised to swallow your gains; shared with the party in co-op.)",
+        ),
+        EndingRelic::NightCrown => (
+            "凝视裂隙尽头的王座",
+            "Gaze upon the throne beyond the rift",
+            "直视裂隙深处无光的残冠与寂静王影？\n（沉重的威压似将压制锋芒；联机时全队共同承受）",
+            "Stare into the lightless crown and silent silhouette deep within the rift?\n(An oppressive weight seems to dull your edge; shared with the party in co-op.)",
+        ),
+        EndingRelic::DarkdriftSpear => (
+            "拾起浸染暗芒的断枪",
+            "Gather the dusk-stained spear fragment",
+            "从裂隙边缘拾起那截尚存余温的断裂枪锋？\n（隐约传来远方铁蹄的回响；联机时全队共同承受）",
+            "Pick up the still-warm broken spearhead resting at the edge of the rift?\n(Distant hoofbeats seem to echo from beyond; shared with the party in co-op.)",
+        ),
+        EndingRelic::DregMark => (
+            "翻找泥泞中的残骸",
+            "Search the mire-soaked remains",
+            "探手翻开裂隙脚下淤积的残骸与污浊泥淖？\n（一股难以名状的腐朽气息缠上指尖；联机时全队共同承受）",
+            "Sift through the mire and tangled remains pooling at the foot of the rift?\n(An indescribable rot clings to your fingertips; shared with the party in co-op.)",
+        ),
+        EndingRelic::GateSeal => (
+            "回应彼端微弱的祈愿",
+            "Answer the faint prayer beyond",
+            "向裂隙彼端遥远而庄严的呢喃伸出双手？\n（仿佛触及了某道神圣的约定；联机时全队共同承受）",
+            "Extend your hands toward the distant, solemn whisper beyond the rift?\n(It feels as though you have touched a sacred vow; shared with the party in co-op.)",
+        ),
+    }
+}
+
 fn format_ending_talk(query: i32) -> Option<String> {
     use erdtree_tower::ending::EndingRelic;
     let english = erdtree_tower::localization::english();
     let rel = query - ENDING_LABEL;
     if (0..10).contains(&rel) {
         let relic = EndingRelic::ALL[rel as usize];
-        let text = if english {
-            let debuff = erdtree_tower::localization::translate_en(relic.debuff_short());
-            let boss = erdtree_tower::localization::translate_en(relic.boss_label());
-            format!("Take [{}] -> {} ({})", relic.name_en(), boss, debuff)
+        let (opt_zh, opt_en, _, _) = ending_rift_copy(relic);
+        return Some(if english {
+            opt_en.to_owned()
         } else {
-            format!("拾取「{}」· {}（{}）", relic.name(), relic.boss_label(), relic.debuff_short())
-        };
-        return Some(if english { text } else { erdtree_tower::localization::text(&text).into_owned() });
+            erdtree_tower::localization::text(opt_zh).into_owned()
+        });
     }
     if (10..20).contains(&rel) {
         let relic = EndingRelic::ALL[(rel - 10) as usize];
-        let text = if english {
-            let debuff = erdtree_tower::localization::translate_en(relic.debuff_short());
-            let boss = erdtree_tower::localization::translate_en(relic.boss_label());
-            format!(
-                "Claim [{}] from the Night Rift?\nUnlocks Summit Boss: {}\nCurse Cost: {}\n(In co-op, the entire party receives this relic and its curse.)",
-                relic.name_en(),
-                boss,
-                debuff
-            )
+        let (_, _, confirm_zh, confirm_en) = ending_rift_copy(relic);
+        return Some(if english {
+            confirm_en.to_owned()
         } else {
-            format!(
-                "从黑夜裂隙中拾取「{}」？\n登顶可挑战：{}\n持有诅咒：{}\n（联机时全队同步获得该信物并承担诅咒）",
-                relic.name(),
-                relic.boss_label(),
-                relic.debuff_short()
-            )
-        };
-        return Some(if english { text } else { erdtree_tower::localization::text(&text).into_owned() });
+            erdtree_tower::localization::text(confirm_zh).into_owned()
+        });
     }
     let (zh, en) = match query {
         ENDING_SKIP_OPTION => ("封堵黑夜裂隙 · 获得 2500 卢恩", "Seal the Night Rift · Gain 2,500 Runes"),
-        ENDING_SKIP_CONFIRM => ("放弃拾取诅咒信物，改为封堵黑夜裂隙并领取 2500 卢恩？", "Decline the cursed relics and seal the Night Rift for 2,500 runes?"),
+        ENDING_SKIP_CONFIRM => ("不再回应裂隙中的异响，直接封堵黑夜裂隙并领取 2500 卢恩？", "Ignore the murmurs within and seal the Night Rift for 2,500 runes?"),
         _ => return None,
     };
     Some(if english {
@@ -1125,4 +1177,24 @@ pub fn draw_hud(ui: &Ui, top_y: f32) -> f32 {
         1.0,
     );
     top_y + h + 8.0 * s
+}
+
+#[cfg(test)]
+mod ending_rift_tests {
+    use super::*;
+    use erdtree_tower::ending::EndingRelic;
+
+    #[test]
+    fn night_rift_options_and_confirms_hide_relic_and_boss_names() {
+        for relic in EndingRelic::ALL {
+            let (opt_zh, opt_en, confirm_zh, confirm_en) = ending_rift_copy(relic);
+            assert!(!opt_zh.is_empty() && !opt_en.is_empty());
+            assert!(!opt_zh.contains(relic.name()), "option leaks relic name: {opt_zh}");
+            assert!(!confirm_zh.contains(relic.name()), "confirm leaks relic name: {confirm_zh}");
+            assert!(!opt_zh.contains(relic.boss_label()), "option leaks boss: {opt_zh}");
+            assert!(!confirm_zh.contains(relic.boss_label()), "confirm leaks boss: {confirm_zh}");
+            assert!(!opt_en.contains(relic.name_en()), "en option leaks relic name: {opt_en}");
+            assert!(!confirm_en.contains(relic.name_en()), "en confirm leaks relic name: {confirm_en}");
+        }
+    }
 }

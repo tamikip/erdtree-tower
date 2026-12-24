@@ -240,6 +240,7 @@ window.HOYO_CONFIG = {
               { type: 'seg', key: 'prompts', label: '按键提示',
                 value: '键鼠', options: ['键鼠', '手柄'] },
               { type: 'seg', key: 'renderer', label: '界面渲染', hint: '开插帧后模组界面闪烁、不显示或鼠标点不动，再换「独立窗口」。游戏要用无边框或窗口模式，录像用显示器捕获；SteamOS 不支持', value: '游戏内渲染', options: ['游戏内渲染', '独立窗口'] },
+              { type: 'switch', key: 'wipeout', label: '结算动画', hint: '击杀最后一个敌人时播放子弹时间终结演出（仅游戏内渲染模式生效）', value: true },
             ],
           },
           {

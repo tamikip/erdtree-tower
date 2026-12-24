@@ -111,13 +111,17 @@ fn preview_counts(group:&[Enemy])->Vec<(&'static str,usize)> {
 }
 pub fn preview_names(group:&[Enemy])->String {
     preview_counts(group).into_iter().map(|(name,count)|{
-        let name=crate::i18n::t(name);
+        let name=if erdtree_tower::localization::english() {
+            ROSTER.iter().find(|x|x.spec.name==name).map(|x|x.en.to_owned()).unwrap_or_else(||crate::i18n::t(name))
+        } else {
+            crate::i18n::t(name)
+        };
         if count>1{format!("{name} ×{count}")}else{name}
     }).collect::<Vec<_>>().join("  ·  ")
 }
 #[cfg(test)]
 fn preview_texts(group:&[Enemy])->Vec<i32> {
-    preview_counts(group).into_iter().map(|(name,count)|preview_text(PREVIEW_NAMES.iter().position(|n|*n==name).expect("Preview enemy missing"),count)).collect()
+    preview_counts(group).into_iter().map(|(name,count)|ROSTER.iter().find(|x|x.spec.name==name||x.spec.model==8500&&name=="深渊监视者·援军").map(|x|bar_text(&x.spec).unwrap()).unwrap_or_else(||preview_text(PREVIEW_NAMES.iter().position(|n|*n==name).expect("Preview enemy missing"),count))).collect()
 }
 /// 预览名文本：前 312 个在 9510000 起（之后的 9515000 是护符换购文本），再往后放在空着的 9516000～9518999（最多 187 个）。
 /// 与 scene-builder/MelinaAssets.PreviewId 一致
@@ -130,6 +134,7 @@ fn preview_text(index:usize,count:usize)->i32 {
     let base=if index<PREVIEW_FIRST_LIMIT {9510000+index as i32*16}else{PREVIEW_OVERFLOW_FIRST+(index-PREVIEW_FIRST_LIMIT) as i32*16};
     base+count.min(15) as i32
 }
+const CRYSTALIAN_MODEL:i32=3350;
 static POOLS:LazyLock<Vec<Enemy>>=LazyLock::new(||enemy_pools_text().lines().filter(|l|!l.trim().is_empty()).map(|line| {
     let p:Vec<_>=line.split('|').collect();
     let kind=match p[1]{"weak"=>NodeKind::Monster,"elite"=>NodeKind::Elite,"boss"=>NodeKind::Boss,_=>panic!("Invalid enemy tier")};
@@ -137,8 +142,8 @@ static POOLS:LazyLock<Vec<Enemy>>=LazyLock::new(||enemy_pools_text().lines().fil
     let flag=p.get(5).copied().unwrap_or("");let extra=p.get(6).copied().unwrap_or("");
     assert!(matches!(flag,""|"retired"|"dlc"|"solo"|"party")&&matches!(extra,"")||(matches!(flag,"dlc"|"party")&&matches!(extra,"retired"|"ext")),"Invalid enemy pool flag");
     let model:i32=p[2].parse().unwrap();
-    // 粪金龟、巨型骷髅与无攻击能力的野生动物保留联机槽位，但退出抽取池。
-    let mut spec=Enemy{retired:flag=="retired"||extra=="retired"||matches!(model,4191|4960|5410),dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],model,p[0].parse().unwrap(),kind)};
+    // 停用模型保留原始行与联机槽位，避免后续实体编号变化。
+    let mut spec=Enemy{retired:flag=="retired"||extra=="retired"||matches!(model,CRYSTALIAN_MODEL|4191|4960|5410),dlc:flag=="dlc",solo:flag=="solo",appended:matches!(flag,"solo"|"party"),extended:extra=="ext",..enemy(p[4],model,p[0].parse().unwrap(),kind)};
     // 扩充怪池的变体：第 8、9 列是原版参数行与 AI 行（同一模型的不同武器 / 打法），塔内参数行是 900000000 + 原版行；
     // 没有这两列时与原有怪池相同，用模型号×10000（两种写法对基础行算出的编号一样）
     if let (Some(source),Some(think))=(p.get(7),p.get(8)) {
@@ -161,6 +166,7 @@ pub const BOSS_NAME_FIRST:i32=9600000;
 static POOL_NAMES:LazyLock<Vec<&'static str>>=LazyLock::new(||{let mut names=Vec::new();for e in POOLS.iter(){if !names.contains(&e.name){names.push(e.name);}}names});
 pub fn pool_name_count()->usize {POOL_NAMES.len()}
 pub fn boss_name_count()->usize {BOSSES.len()}
+include!("roster.rs");
 pub const ERTE_NAME_FIRST:i32=9670000;
 pub static ERTE:LazyLock<Vec<Enemy>>=LazyLock::new(||include_str!("erte-debug.txt").lines().map(|line|{
     let v:Vec<_>=line.split('|').collect();
@@ -174,10 +180,11 @@ pub fn erte_matches(e:&Enemy,query:&str)->bool {
     q=="erte"||format!("c{}",e.model).contains(&q)||e.npc.to_string().contains(&q)||crate::i18n::matches(e.name,&q)
 }
 pub fn erte_text(id:i32)->bool {
-    (ERTE_NAME_FIRST..ERTE_NAME_FIRST+10000).contains(&id)&&ERTE.iter().any(|e|ERTE_NAME_FIRST+e.model==id)
+    (ERTE_NAME_FIRST..ERTE_NAME_FIRST+10000).contains(&id)&&(ERTE.iter().any(|e|ERTE_NAME_FIRST+e.model==id)||ROSTER.iter().any(|x|ERTE_NAME_FIRST+x.spec.model==id))
 }
 pub fn bar_text(spec:&Enemy)->Option<i32> {
-    if ERTE.iter().any(|e|e.npc==spec.npc && e.model==spec.model) {return Some(ERTE_NAME_FIRST+spec.model);}
+    if spec.npc==988008500{return Some(ERTE_NAME_FIRST+8500);}
+    if roster_extra(spec).is_some()||ERTE.iter().any(|e|e.npc==spec.npc && e.model==spec.model) {return Some(ERTE_NAME_FIRST+spec.model);}
     if spec.bar>0 {return Some(BOSS_NAME_FIRST+spec.bar as i32-1);}
     if boss_npc(spec.npc) {return Some(BOSS_NAME_FIRST+boss_index(spec));}
     POOL_NAMES.iter().position(|n|*n==spec.name).map(|i|POOL_NAME_FIRST+i as i32)
@@ -193,12 +200,13 @@ const ORDINARY_STRONG_MODELS:[i32;19]=[
     3704,3901,4356,
 ];
 fn ordinary_strong(e:&Enemy)->bool {
+    if let Some(x)=roster_extra(e){return matches!(x.tier,"strong"|"variant");}
     ORDINARY_STRONG_MODELS.contains(&e.model)||matches!((e.act,e.model),
         (1,4240|3010|3020|5271)|(2,3810|5550|5421)|(3,5081|5840|3900|5931|3061|5320|5061))
 }
 fn field_pool()->impl Iterator<Item=Enemy> {
     POOLS.iter().copied().filter(|e|!e.retired)
-    .filter(|e|e.kind!=NodeKind::Elite||!matches!((e.act,e.model),(2,3350|3400|3600|4130)|(3,4260))).map(|mut e|{
+    .filter(|e|e.kind!=NodeKind::Elite||!matches!((e.act,e.model),(2,3400|3600|4130)|(3,4260))).map(|mut e|{
         match (e.act,e.model) {
             (2,5251)=>e.kind=NodeKind::Monster,
             (1,5271)|(2,5513|5640|5550|5421|5081)|(3,3900|5931)=>e.kind=NodeKind::Elite,
@@ -206,7 +214,7 @@ fn field_pool()->impl Iterator<Item=Enemy> {
         }
         if e.kind==NodeKind::Elite {e.act=match e.model {2140=>1,3910|4220|5040|5960=>2,5250|5081=>3,_=>e.act};}
         e
-    })
+    }).chain(ROSTER.iter().filter(|x|matches!(x.tier,"weak"|"strong"|"elite")).map(|x|x.spec))
 }
 pub fn elite_combatant(e:&Enemy)->bool {e.kind==NodeKind::Elite&&!ordinary_strong(e)}
 pub fn paced_combatant(e:&Enemy)->bool {e.kind==NodeKind::Elite}
@@ -397,7 +405,7 @@ fn endless_guard_waves_from_different_acts_share_one_room() {
     }}}}
     assert!(mixed>0,"test should cover rooms whose waves come from different acts");
 }
-pub fn roster(kind: NodeKind, seed: u64, ordinal: usize, layer: usize,act:u8) -> Vec<Enemy> {roster_in(kind,seed,ordinal,layer,act,party())}
+pub fn roster(kind: NodeKind, seed: u64, ordinal: usize, layer: usize,act:u8) -> Vec<Enemy> {expand(roster_in(kind,seed,ordinal,layer,act,party()))}
 #[cfg(test)]
 pub(super) fn party_roster_for_test(kind:NodeKind,seed:u64,ordinal:usize,layer:usize,act:u8)->Vec<Enemy>{roster_in(kind,seed,ordinal,layer,act,true)}
 fn roster_in(kind: NodeKind, seed: u64, ordinal: usize, layer: usize,act:u8,party:bool) -> Vec<Enemy> {
@@ -435,7 +443,9 @@ fn roster_group(kind: NodeKind, seed: u64, ordinal: usize, layer: usize,act:u8,p
 }
 fn choose_strong(seed:u64,ordinal:usize,act:u8,party:bool)->Enemy {
     let pests=BOSSES.iter().filter(|(_,e)|act==2&&e.npc==950000202).map(|(_,e)|Enemy{kind:NodeKind::Elite,npc:e.npc+1,bar:0,..*e});
-    select(field_pool().filter(|e|e.act==act&&e.kind==NodeKind::Elite&&ordinary_strong(e)).chain(pests).collect(),seed,ordinal,party)
+    let pool:Vec<_>=field_pool().filter(|e|e.act==act&&e.kind==NodeKind::Elite&&ordinary_strong(e)).chain(pests).collect();
+    let size=pool.iter().filter(|e|selectable(e,party)).count().max(1);
+    strong_variant(select(pool,seed,ordinal,party),seed,ordinal/size)
 }
 fn choose_elite(seed:u64,ordinal:usize,act:u8,party:bool)->Enemy {
     let draw=ordinal.wrapping_add((seed%4) as usize);
@@ -465,6 +475,26 @@ fn choose_elite(seed:u64,ordinal:usize,act:u8,party:bool)->Enemy {
     } else {choose_in(NodeKind::Elite,seed/4,draw/4,act,party)}
 }
 
+#[test]
+fn crystalians_leave_all_draws_without_shifting_party_slots() {
+    for party in [false,true] {
+        for ordinal in 0..64 {
+            let pick=choose_elite(0,ordinal,1,party);
+            assert_ne!(pick.model,3350,"party={party} seed=0 ordinal={ordinal} npc={}",pick.npc);
+        }
+        for act in 1..=3 {for dlc in [false,true] {for kind in [NodeKind::Elite,NodeKind::Boss] {
+            for ids in boss_options(kind,act,party,dlc) {
+                let group=boss_group(kind,act,&ids);
+                assert!(!group.is_empty()&&group.iter().all(|e|e.model!=3350));
+            }
+        }}}
+    }
+    assert!(debug_pool().iter().all(|e|e.model!=3350));
+    assert!(POOLS.iter().chain(BOSSES.iter().map(|(_,e)|e)).filter(|e|e.model==3350).all(|e|e.retired));
+    for npc in [933500000,950000098,950000099] {
+        assert!(MAP_ENTITIES.iter().any(|(e,ids)|e.npc==npc&&e.model==3350&&!ids.is_empty()));
+    }
+}
 #[test]
 fn duplicate_variants_leave_draws_but_keep_party_slots() {
     let retired=[930101172,922700000,955400000,931810000,956300000,938100000,
@@ -596,8 +626,9 @@ static BOSSES:LazyLock<Vec<(usize,Enemy)>>=LazyLock::new(||boss_pool_text().line
     let flag=p.get(10).copied().unwrap_or("");
     assert!(matches!(flag,""|"solo"|"trial"|"party"|"pool"),"Invalid boss pool flag");
     let extended=flag=="pool";
-    (p[1].parse().unwrap(),Enemy{name:p[7],model:p[3].parse().unwrap(),npc:950000000+(index as i32+i32::from(extended))*2,think:p[5].parse().unwrap(),act:p[0].parse().unwrap(),kind:NodeKind::Boss,
-        retired:flag=="trial"||matches!(index,117|161|163),dlc:p[8].ends_with("_dlc"),solo:matches!(flag,"solo"|"trial"),appended:!flag.is_empty(),extended,bar:if p[9]=="1" {index+1}else{0}})
+    let model=p[3].parse().unwrap();
+    (p[1].parse().unwrap(),Enemy{name:p[7],model,npc:950000000+(index as i32+i32::from(extended))*2,think:p[5].parse().unwrap(),act:p[0].parse().unwrap(),kind:NodeKind::Boss,
+        retired:model==CRYSTALIAN_MODEL||flag=="trial"||matches!(index,117|161|163),dlc:p[8].ends_with("_dlc"),solo:matches!(flag,"solo"|"trial"),appended:!flag.is_empty(),extended,bar:if p[9]=="1" {index+1}else{0}})
 }).collect());
 static MAP_ENTITIES:LazyLock<Vec<(Enemy,Vec<u32>)>>=LazyLock::new(||{
     let mut variants=std::collections::BTreeMap::new();
@@ -644,6 +675,8 @@ pub fn map_entities(group:&[Enemy])->Result<Vec<u32>,String> {
 }
 /// 额外多人实体槽位（48040599..=48040617）：全部 11 位夜王 + 巨型污秽尸体 + 女武神二阶段 + 初始之王一阶段。
 fn extra_party_entity(spec:&Enemy,slot:usize)->Option<u32> {
+    if spec.npc==988008500&&slot==0{return Some(48040720);}
+    if let Some(x)=roster_extra(spec){return (slot==0&&x.slot!=0).then_some(48040000+x.slot);}
     match (spec.model,spec.npc,slot) {
         (4901,49010010,0)=>Some(if spec.act==3 {48040615} else {48040599}),
         (7511,75110010,0)=>Some(if spec.act==3 {48040616} else {48040600}),
@@ -668,12 +701,12 @@ fn extra_party_entity(spec:&Enemy,slot:usize)->Option<u32> {
 /// 600–699：请求 45029200+(e-600)、就绪 45029300+(e-600)、站位 45029400+(e-600)×4。
 /// 与 scene-builder/PartyEnemyEvents 和 extensions/partysync 一致
 pub const EXTENDED_FIRST:u32=48040000;
-pub const EXTENDED_SLOTS:u32=700;
+pub const EXTENDED_SLOTS:u32=760;
 pub fn extended_slot(entity:u32)->Option<u32> {entity.checked_sub(EXTENDED_FIRST).filter(|e|*e<EXTENDED_SLOTS)}
-fn extended_position(e:u32)->u32 {match e {0..250=>45028000+e*4,250..450=>45019000+(e-250)*4,450..500=>45029000+(e-450)*4,500..600=>45027200+(e-500)*4,_=>45029400+(e-600)*4}}
+fn extended_position(e:u32)->u32 {match e {0..250=>45028000+e*4,250..450=>45019000+(e-250)*4,450..500=>45029000+(e-450)*4,500..600=>45027200+(e-500)*4,600..700=>45029400+(e-600)*4,700..750=>45027700+(e-700)*4,750..758=>45027916+(e-750)*4,_=>45029854+(e-758)*4}}
 pub fn map_controls(entity:u32)->Option<(u32,u32)> {
     if let Some(e)=extended_slot(entity) {
-        return Some(if e<500 {(45018000+e,45018500+e)}else if e<600 {(45027000+e-500,45027100+e-500)}else{(45029200+e-600,45029300+e-600)});
+        return Some(if e<500 {(45018000+e,45018500+e)}else if e<600 {(45027000+e-500,45027100+e-500)}else if e<700 {(45029200+e-600,45029300+e-600)}else if e<750 {(45027600+e-700,45027650+e-700)}else if e<758 {(45027900+e-750,45027908+e-750)}else{(45029850+e-758,45029852+e-758)});
     }
     let relative=entity.checked_sub(48000000)?;
     let act=relative/10000;let slot=relative%10000;
@@ -823,6 +856,9 @@ fn boss_options(kind:NodeKind,act:u8,party:bool,dlc:bool)->Vec<Vec<usize>> {
             options.push(vec![TARNISHED_OPTION_BASE+idx]);
         }
     }
+    if kind==NodeKind::Boss&&(!party||extended_flags_ready()) {
+        options.extend(ROSTER.iter().enumerate().filter(|(_,x)|x.tier=="boss"&&x.spec.act==act&&(dlc||!x.spec.dlc)).map(|(i,_)|vec![ROSTER_OPTION+i]));
+    }
     options
 }
 const ERTE_OPTION_BASE:usize=100_000;
@@ -843,6 +879,7 @@ fn erte_extra_ready()->bool {
     }
 }
 fn boss_group(kind:NodeKind,act:u8,chosen:&[usize])->Vec<Enemy> {
+    if chosen.len()==1&&chosen[0]>=ROSTER_OPTION {return vec![ROSTER[chosen[0]-ROSTER_OPTION].spec];}
     if chosen.len()==1&&chosen[0]>=ERTE_OPTION_BASE {
         if chosen[0]>=TARNISHED_OPTION_BASE {
             return vec![crate::tarnished_foes::enemy_at(chosen[0]-TARNISHED_OPTION_BASE,act,kind)];
@@ -898,7 +935,7 @@ fn encounter_allowed(kind:NodeKind,id:usize)->bool {
 /// 调试菜单：所有还会抽到的怪物池敌人
 pub fn debug_pool()->&'static [Enemy] {
     static LIST:LazyLock<Vec<Enemy>>=LazyLock::new(|| {
-        let mut entries:Vec<_>=field_pool().collect();
+        let mut entries:Vec<_>=field_pool().chain(ROSTER.iter().filter(|x|x.tier=="variant").map(|x|x.spec)).collect();
         for (_,e) in BOSSES.iter().filter(|(_,e)|!e.retired) {
             let pest=e.npc==950000202;
             if elite_only(e)||pest {
@@ -943,6 +980,7 @@ pub fn debug_encounters()->Vec<Vec<Enemy>> {
         let parts:Option<Vec<_>>=pair.into_iter().map(|name|BOSSES.iter().find(|(_,e)|e.name==name&&encounter_act(e)==3).map(|(_,e)|{let mut spec=*e;spec.act=3;spec.kind=NodeKind::Boss;spec})).collect();
         if let Some(parts)=parts {if !result.contains(&parts){result.push(parts);}}
     }
+    result.extend(roster_tests());
     result
 }
 pub fn party_only_group(group:&[Enemy])->bool {
@@ -1063,7 +1101,7 @@ pub fn node_roster(run:&erdtree_tower::Run,id:usize)->Vec<Enemy> {
     let node=&run.nodes[id];
     if run.debug&&node.kind==NodeKind::Boss&&let Some(test)=run.boss_test.filter(|t|t.act==run.act) {
         let group=debug_encounters().get(usize::from(test.encounter)).cloned().unwrap_or_default();
-        if party()||!party_only_group(&group){return group;}
+        if party()||!party_only_group(&group){return expand(group);}
     }
     if run.in_finale()&&let Some(ending)=run.ending_route {
         if node.kind==NodeKind::Boss {
@@ -1678,7 +1716,7 @@ mod tests {
     #[test]
     fn first_act_elites_use_curated_combatants_and_tree_sentinel() {
         // 狮子混种与混种战士共用模型；新增精英均有独立联机实体。
-        let allowed=[3800,4290,4600,5192,3251,3460,2140,2500,3350,3600,4820];
+        let allowed=[3800,4290,4600,5192,3251,3460,2140,2500,3600,4820];
         let mut seen=std::collections::HashSet::new();
         for seed in 0..100 {for ordinal in 0..24 {for layer in 0..12 {
             let group=roster_in(NodeKind::Elite,seed,ordinal,layer,1,false);

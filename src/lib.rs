@@ -320,6 +320,9 @@ pub struct Run {
     /// 单局通关问号房 4 选 1 挑战试炼计数（≥ 2 次全队获得「光骑圣矛片」）
     #[serde(default)]
     pub trial_clears: u8,
+    /// 单局通关「黑夜侵蚀」强化精英房计数（≥ 2 个全队获得「污秽骸印」）
+    #[serde(default)]
+    pub corrupted_elite_clears: u8,
     /// 职业传承选用的开局护符（0：旧存档，随身的祖灵角不计入）
     #[serde(default,skip_serializing_if="no_start_talisman")]
     pub start_talisman: u32,
@@ -890,6 +893,7 @@ impl Run {
             merchant_kill_receipts: Vec::new(),
             elite_clears: 0,
             trial_clears: 0,
+            corrupted_elite_clears: 0,
             start_talisman: 0,
             weapon_preference: None,
             weapon_preferences: Vec::new(),
@@ -1238,7 +1242,10 @@ impl Run {
                 self.grant_ending_relic(ending::EndingRelic::NightCrown);
             }
             if ending::corrupted_elite_node(self.seed,self.act,&self.nodes)==Some(id) {
-                self.grant_ending_relic(ending::EndingRelic::DregMark);
+                self.corrupted_elite_clears=self.corrupted_elite_clears.saturating_add(1);
+                if self.corrupted_elite_clears>=ending::CORRUPTED_ELITE_GOAL {
+                    self.grant_ending_relic(ending::EndingRelic::DregMark);
+                }
             }
         }
         self.regional_event=Default::default();
@@ -1696,6 +1703,18 @@ impl Run {
             if run.flasks>run.flask_limit||run.checkpoint.as_ref().is_some_and(|c|c.flasks>run.flask_limit) {return Err("旧存档圣杯瓶数量无效".into());}
             run.flask_limit=run.full_flask_limit();
         }
+        // 兼容旧版：拿到「伪金天平」使 flask_limit 下降后，运行期未钳制写回了降上限前的瓶数
+        if run.ending_relics.contains(&ending::EndingRelic::FalseGoldScale) {
+            let pre_cut=10+run.flask_bonus.saturating_mul(2);
+            if run.flasks>run.flask_limit&&run.flasks<=pre_cut {
+                run.flasks=run.flask_limit;
+                run.clamp_flask_blue();
+            }
+            if let Some(cp)=run.checkpoint.as_mut()&&cp.flasks>run.flask_limit&&cp.flasks<=pre_cut {
+                cp.flasks=run.flask_limit;
+                if let Some(b)=cp.blue.as_mut(){*b=(*b).min(cp.flasks);}
+            }
+        }
         run.validate()?;
         if !run.spirit_fixed_levels {
             run.spirit_fixed_levels=true;
@@ -1773,7 +1792,7 @@ impl Run {
         }
         if self.claimed_items.len()>rewards::CATALOG.len()+affixes::CATALOG.len()+21 {return fail();}
         for (i,id) in self.claimed_items.iter().enumerate() {
-            if !(rewards::lookup(*id).is_some_and(|item|item.kind.allowed(self.class)||elite::LEGENDARY.contains(&affixes::base(*id)))||rewards::RETIRED_SPELLS.contains(id)||new_events::is_naidan_item(*id))||self.claimed_items[..i].contains(id) {return fail();}
+            if !(rewards::lookup(*id).is_some_and(|item|item.kind.allowed_for(self)||elite::LEGENDARY.contains(&affixes::base(*id)))||rewards::RETIRED_SPELLS.contains(id)||new_events::is_naidan_item(*id))||self.claimed_items[..i].contains(id) {return fail();}
         }
         let mut route = self.start_nodes();
         for id in &self.visited {

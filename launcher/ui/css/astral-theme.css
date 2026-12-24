@@ -2364,6 +2364,146 @@ dialog.update-announcement h2 {
 .lobby-pill.wait { color: #dcbd7f; }
 .lobby-pill.run { color: #a9bee0; }
 .lobby-pill.ver { color: #dc9686; }
+.lobby-pill.pack { color: #e2a47a; }
+
+/* 联机大厅拓展包同步栏与标签 */
+.lobby-packbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 9px 12px 9px 14px;
+  border: 1px solid rgba(214, 186, 128, 0.28);
+  border-radius: 3px;
+  background: linear-gradient(90deg, rgba(40, 33, 24, 0.72), rgba(20, 21, 28, 0.72) 65%);
+}
+.lobby-packbar-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.lobby-packbar-cap { font-size: 13px; color: var(--er-dim); white-space: nowrap; }
+.lobby-pack-badge {
+  font: 500 13.5px/20px var(--font-cn);
+  color: #f3dfb0;
+  padding: 1px 8px;
+  border: 1px solid rgba(214, 186, 128, 0.42);
+  border-radius: 2px;
+  background: rgba(214, 186, 128, 0.12);
+  white-space: nowrap;
+}
+.lobby-pack-badge.is-exp { color: #ffe39c; border-color: rgba(235, 198, 118, 0.62); background: rgba(214, 167, 89, 0.22); }
+.lobby-packbar-ver { font: 400 12px/18px var(--font-num); color: var(--er-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+.lobby-packbar-note { margin-left: auto; font-size: 12.5px; color: var(--er-dim); white-space: nowrap; }
+#app .sky-page .lobby-packbar .btn-ghost { flex: none; height: 28px; min-width: 0; padding: 0 11px !important; font-size: 12.5px !important; }
+
+.lobby-pack-tag {
+  flex: none;
+  font-style: normal;
+  font: 400 11.5px/17px var(--font-cn);
+  padding: 0 6px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.lobby-pack-tag.ok { color: #b7d7b8; border-color: rgba(143, 196, 154, 0.34); background: rgba(143, 196, 154, 0.11); }
+.lobby-pack-tag.sync { color: #f5d896; border-color: rgba(235, 198, 118, 0.48); background: rgba(214, 167, 89, 0.16); }
+.lobby-pack-tag.err { color: #e5a395; border-color: rgba(220, 122, 104, 0.4); background: rgba(220, 122, 104, 0.12); }
+
+/* 开房拓展包强制确认 */
+.lobby-host-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(214, 186, 128, 0.35);
+  border-radius: 3px;
+  background: rgba(34, 28, 22, 0.65);
+  font-size: 13.5px;
+  line-height: 20px;
+  color: var(--er-ink);
+  cursor: pointer;
+}
+.lobby-host-confirm input, .lobby-sync-check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: #d9bd7c;
+  cursor: pointer;
+}
+
+/* 加入房间前的拓展包同步确认弹窗 */
+.lobby-sync-mask {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(8, 10, 15, 0.72);
+  backdrop-filter: blur(4px);
+}
+.lobby-sync-card {
+  width: min(520px, 100%);
+  padding: 20px 22px 18px;
+  border: 1px solid rgba(217, 189, 124, 0.45);
+  border-radius: 4px;
+  background: linear-gradient(180deg, rgba(26, 25, 31, 0.97), rgba(16, 17, 22, 0.98));
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.lobby-sync-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.lobby-sync-head h3 { margin: 0; font: 600 17px/24px var(--er-face); color: #ffe7b4; }
+.lobby-sync-head p { margin: 3px 0 0; font-size: 13px; color: var(--er-dim); }
+.lobby-sync-head p b { color: var(--er-ink); font-weight: 500; }
+.lobby-sync-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 26px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.lobby-sync-col {
+  padding: 10px 12px;
+  border: 1px solid rgba(214, 186, 128, 0.22);
+  border-radius: 3px;
+  background: rgba(12, 13, 18, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.lobby-sync-col span { font-size: 12px; color: var(--er-dim); }
+.lobby-sync-col strong { font: 500 14.5px/20px var(--font-cn); color: #ffe7b4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lobby-sync-col small { font: 400 12px/16px var(--font-num); color: var(--er-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lobby-sync-arrow { text-align: center; font-size: 16px; color: #d9bd7c; }
+.lobby-sync-banner {
+  padding: 10px 12px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  font-size: 13.5px;
+  line-height: 20px;
+}
+.lobby-sync-banner.ok { color: #c4e2c5; border-color: rgba(143, 196, 154, 0.36); background: rgba(143, 196, 154, 0.11); }
+.lobby-sync-banner.switch { color: #f6dfaa; border-color: rgba(235, 198, 118, 0.45); background: rgba(214, 167, 89, 0.14); }
+.lobby-sync-banner.err { color: #f0b1a4; border-color: rgba(220, 122, 104, 0.42); background: rgba(220, 122, 104, 0.12); }
+.lobby-sync-sub { margin-top: 4px; font: 400 12px/17px var(--font-num); opacity: 0.9; }
+.lobby-sync-pass { display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--er-ink); }
+.lobby-sync-pass span { flex: none; }
+#app .sky-page .lobby-sync-pass .inp { flex: 1; min-width: 0; width: auto; height: 34px; padding: 0 10px; }
+.lobby-sync-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13.5px;
+  line-height: 20px;
+  color: var(--er-ink);
+  cursor: pointer;
+}
+.lobby-sync-blocked { font-size: 13px; color: #e5a395; }
+.lobby-sync-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 2px; }
+#app .sky-page .lobby-sync-foot .btn-ghost { height: 34px; min-width: 92px; padding: 0 14px !important; }
 
 .lobby-seats { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
 .lobby-seats i { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1px solid rgba(214, 190, 146, 0.5); }

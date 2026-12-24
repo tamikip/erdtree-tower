@@ -1,6 +1,17 @@
 using SoulsFormats;
 using SoulsFormats.Cryptography;
+using System.Reflection;
 string pack=args[0],dir=pack+"/scene-assets",defs=args[1];
+List<string> ReadLinesOrEmbedded(string name){
+ string path=dir+"/"+name;
+ if(File.Exists(path))return File.ReadAllLines(path).ToList();
+ using var s=Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
+ if(s==null)return new List<string>();
+ using var r=new StreamReader(s);
+ var lines=new List<string>();
+ while(r.ReadLine() is string line)lines.Add(line);
+ return lines;
+}
 var reg=RegulationDecryptor.DecryptERRegulation(dir+"/regulation.bin");
 var file=reg.Files.Single(f=>Path.GetFileName(f.Name)=="EquipParamWeapon.param");
 var weapons=PARAM.Read(file.Bytes);
@@ -9,7 +20,7 @@ var by=weapons.Rows.ToDictionary(r=>r.ID);
 var kinds=File.ReadLines(dir+"/weapon-types.tsv").Where(l=>!string.IsNullOrWhiteSpace(l)).Select(l=>l.Split('\t')).ToDictionary(p=>int.Parse(p[0]),p=>int.Parse(p[1]));
 var details=File.ReadLines(dir+"/reward-details.tsv").Where(l=>!string.IsNullOrWhiteSpace(l)).Select(l=>l.Split('\t')).ToDictionary(p=>int.Parse(p[0]));
 var added=File.ReadLines(pack+"/changes.tsv").Where(l=>l.StartsWith("weapon|")).Select(l=>int.Parse(l.Split('|')[1])).Distinct().Order().ToArray();
-var eligible=added.Where(id=>by.ContainsKey(id)&&details.ContainsKey(id)&&kinds.TryGetValue(id,out int wt)&&wt is not (0 or 59 or 81 or 83 or 85 or 86)).ToArray();
+var eligible=added.Where(id=>by.ContainsKey(id)&&details.ContainsKey(id)&&kinds.TryGetValue(id,out int wt)&&wt is not (81 or 83 or 85 or 86)).ToArray();
 var groups=by.Keys.ToLookup(i=>i/10000*10000);
 int I(PARAM.Row r,string k)=>Convert.ToInt32(r[k].Value);
 if(args.Length==2){
@@ -23,7 +34,7 @@ if(args.Length==2){
  var entries=FMG.Read(f.Bytes).Entries;
  Console.WriteLine($"{f.ID}: "+string.Join(" ",entries.Where(r=>r.ID is 160030000 or 19980000).Select(r=>$"{r.ID}={r.Text?.Substring(0,Math.Min(80,r.Text.Length))}")));
  }
- var variants=File.ReadLines(dir+"/affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>l.Split('|')).ToLookup(p=>int.Parse(p[2]));
+ var variants=ReadLinesOrEmbedded("affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>l.Split('|')).ToLookup(p=>int.Parse(p[2]));
  if(eligible.Any(i=>variants[i].Count()<4))throw new Exception($"Missing quality for {eligible.Count(i=>variants[i].Count()<4)} weapons");
  return;
 }
@@ -32,13 +43,13 @@ Directory.CreateDirectory(dst);
 if(Path.GetFullPath(dst)==Path.GetFullPath(dir))throw new Exception("Use a staging directory");
 string[] quality={"普通","稀有","史诗","传说"};
 var colors=File.ReadLines(dir+"/equipment-colors.txt").Select(l=>l.Split('|')[1]).ToArray();
-var current=File.ReadLines(dir+"/affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>int.Parse(l.Split('|')[2])).ToHashSet();
+var current=ReadLinesOrEmbedded("affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>int.Parse(l.Split('|')[2])).ToHashSet();
 var pending=eligible.Where(id=>!current.Contains(id)).ToArray();
 if(pending.Length==0){Console.WriteLine($"{Path.GetFileName(pack)} already has quality variants for all {eligible.Length} weapons");return;}
 var created=new List<(int id,int origin,int tier,int slots)>();
 var output=new Dictionary<string,List<string>>();
 void Add(string name,string text){
- if(!output.TryGetValue(name,out var lines))output[name]=lines=File.ReadAllLines(dir+"/"+name).ToList();
+ if(!output.TryGetValue(name,out var lines))output[name]=lines=ReadLinesOrEmbedded(name);
  lines.Add(text);
 }
 void Set(PARAM.Row r,string k,double value)=>r[k].Value=Convert.ChangeType(value,r[k].Value.GetType());
@@ -46,14 +57,15 @@ string[] damage={"Physics","Magic","Fire","Thunder","Dark"};
 string[] stat={"correctStrength","correctAgility","correctMagic","correctFaith","correctLuck"};
 string[] resident={"residentSpEffectId","residentSpEffectId1","residentSpEffectId2"};
 var validEffects=PARAM.Read(reg.Files.Single(f=>Path.GetFileName(f.Name)=="SpEffectParam.param").Bytes).Rows.Select(r=>r.ID).ToHashSet();
-var ice=File.ReadLines(dir+"/weapon-instance-ice.tsv").Select(int.Parse).ToHashSet();
+var ice=File.Exists(dir+"/weapon-instance-ice.tsv")?File.ReadLines(dir+"/weapon-instance-ice.tsv").Where(l=>!string.IsNullOrWhiteSpace(l)).Select(int.Parse).ToHashSet():new HashSet<int>();
 int ordinal=0;
 while(by.Keys.Any(k=>k>=200000000+ordinal*10000))ordinal=(by.Keys.Where(k=>k>=200000000).Max()-200000000)/10000+1;
+int profiles = by.Count + 8 * pending.Length <= 65000 ? 2 : 1;
 foreach(var origin in pending){
  var src=by[origin];var d=details[origin];
  if(I(src,"throwAtkRate")>=100)Set(src,"throwAtkRate",Math.Clamp(I(src,"throwAtkRate")-100,0,45));
  if(origin%10000!=0||d.Length!=7||!File.Exists($"{dir}/reward-icons/{d[1]}.rgba"))throw new Exception("Bad reward "+origin);
- for(int profile=0;profile<2;profile++)for(int tier=0;tier<4;tier++){
+ for(int profile=0;profile<profiles;profile++)for(int tier=0;tier<4;tier++){
  int id=200000000+ordinal++*10000;
  if(groups[id].Any()||id>=0x10000000)throw new Exception("Reserved ID occupied "+id);
  var r=new PARAM.Row(src){ID=id};

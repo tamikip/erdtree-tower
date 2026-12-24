@@ -211,8 +211,9 @@ try {
 
         Write-Output 'PACK_STEP verify'
         Invoke-Converter @('verify-pools', 'convergence', $stage, (Join-Path $PSScriptRoot 'pools')) '法魂池子校验失败'
-        & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
-        if ($LASTEXITCODE -ne 0) { throw '启动前自检未通过' }
+        $global:LASTEXITCODE = 0
+        $checkResult = & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
+        if (!$checkResult -or !$checkResult.PackageDirectory) { throw '启动前自检未通过' }
         [IO.File]::WriteAllText((Join-Path $ExpRoot 'convergence-source.txt'), $Source, $utf)
     }
     elseif ($Pack -eq 'shs') {
@@ -307,8 +308,9 @@ try {
             }
             $seenIcons[$ih] = $true
         }
-        & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
-        if ($LASTEXITCODE -ne 0) { throw '启动前自检未通过' }
+        $global:LASTEXITCODE = 0
+        $checkResult = & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
+        if (!$checkResult -or !$checkResult.PackageDirectory) { throw '启动前自检未通过' }
     }
 
     if (!(Select-String -LiteralPath (Join-Path $stage 'changes.tsv') -Pattern '^weapon\|')) { throw '武器转换结果为空' }

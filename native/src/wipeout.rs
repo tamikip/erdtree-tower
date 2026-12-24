@@ -113,6 +113,7 @@ pub fn since(started:Instant)->Duration {
 }
 /// 战斗中每帧：记住谁还活着，并让呈现侧提前备好显存
 pub fn observe(world:&WorldChrMan,foes:&[FieldInsHandle]) {
+    if !crate::options::wipeout_enabled() {return;}
     ARMED.store(stamp(),Ordering::Relaxed);
     let Ok(mut alive)=ALIVE.lock() else{return};
     alive.retain(|(h,at)|foes.contains(h)&&at.elapsed()<Duration::from_secs(600));
@@ -129,6 +130,7 @@ pub fn victory(foes:Vec<FieldInsHandle>) {
 }
 /// 开始演出（下一次 CameraStep 接手）。lead：镜头对着谁
 pub fn trigger(foes:Vec<FieldInsHandle>,lead:Option<FieldInsHandle>,why:&'static str) {
+    if why != DEMO && !crate::options::wipeout_enabled() {return;}
     if !recent(&PRESENTED,2000) {crate::log(format!("WIPEOUT skipped ({why}): no in-game DX12 present (renderer={:?})",crate::options::get().renderer));return;}
     if covering() {return;}
     crate::log(format!("WIPEOUT requested ({why}) foes={}",foes.len()));

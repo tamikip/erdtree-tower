@@ -134,13 +134,35 @@ namespace Tower.Launcher
                     yield return "dll/" + name + ".dll";
         }
 
+        /// <summary>
+        /// 兼容剑心修罗 v0.4.6（2 个原生 DLL：SHSHurtbox / SHSTime）与 v0.5（4 个原生 DLL）：
+        /// 必选 2 个始终纳入哈希，其余 2 个按实际存在情况排序纳入，避免 v0.4.6 报缺 DLL 且确保不同版本哈希隔离。
+        /// </summary>
+        internal static IEnumerable<string> NetworkFilesForDir(string dir, string id)
+        {
+            yield return "scene-assets/regulation.bin";
+            yield return "scene-assets/reward-catalog.txt";
+            yield return "scene-assets/action/script/c0000.hks";
+            yield return "scene-assets/chr/c0000.behbnd.dcx";
+            if (id.Split('-').Contains("shs"))
+            {
+                var dlls = new List<string> { "dll/SHSHurtbox.dll", "dll/SHSTime.dll" };
+                foreach (var opt in new[] { "dll/SHSProximityProbe.dll", "dll/SHSWeaponSwap.dll" })
+                {
+                    if (File.Exists(Path.Combine(dir, opt))) dlls.Add(opt);
+                }
+                dlls.Sort(StringComparer.Ordinal);
+                foreach (var dll in dlls) yield return dll;
+            }
+        }
+
         internal static string NetworkVersion(string root,string id)
         {
             string dir = Folder(root,id);
             using var sha = SHA256.Create();
             string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-","");
             var hashes = new StringBuilder();
-            foreach (var file in NetworkFiles(id)) {
+            foreach (var file in NetworkFilesForDir(dir, id)) {
                 using var stream = File.OpenRead(Path.Combine(dir,file));
                 hashes.Append(Hex(sha.ComputeHash(stream)));
             }
@@ -191,6 +213,129 @@ namespace Tower.Launcher
         };
         internal static string Folder(string root, string id) =>
             IsValidId(id) ? Path.Combine(root, "expansions", id) : throw new ArgumentException(nameof(id));
+
+        internal static readonly string[] CoreRuntimeFiles = {
+            "tower_transmog.dll", "Tower.IconCodec.dll", "Launch-Preview.ps1", "Tower-Loader.ps1"
+        };
+
+        /// <summary>
+        /// 基础版核心 DLL（erdtree_tower_preview_v*.dll）更新后，自动同步到已安装的拓展包目录并更新其 preview.me3，
+        /// 避免玩家更新基础版后拓展包仍卡在旧版核心 DLL（同时完整保留拓展包独有的 regulation.bin、存档配置和附加 DLL）。
+        /// </summary>
+        internal static int SyncCoreRuntime(string root, Action<string>? log = null)
+        {
+            if (string.IsNullOrWhiteSpace(root)) return 0;
+            var baseDll = ResolveBasePreviewDll(root);
+            if (string.IsNullOrEmpty(baseDll)) return 0;
+            var baseDllPath = Path.Combine(root, baseDll);
+            if (!File.Exists(baseDllPath)) return 0;
+
+            var expDir = Path.Combine(root, "expansions");
+            if (!Directory.Exists(expDir)) return 0;
+
+            int updated = 0;
+            try
+            {
+                foreach (var dir in Directory.GetDirectories(expDir))
+                {
+                    var id = Path.GetFileName(dir);
+                    if (string.IsNullOrEmpty(id) || id.StartsWith(".") || !IsValidId(id)) continue;
+                    var packIdPath = Path.Combine(dir, "pack.id");
+                    var profilePath = Path.Combine(dir, "preview.me3");
+                    if (!File.Exists(packIdPath) || !File.Exists(profilePath)) continue;
+
+                    try
+                    {
+                        bool changed = false;
+                        var dstDllPath = Path.Combine(dir, baseDll);
+                        if (!FilesEqual(baseDllPath, dstDllPath))
+                        {
+                            File.Copy(baseDllPath, dstDllPath, true);
+                            changed = true;
+                        }
+
+                        var profile = File.ReadAllText(profilePath);
+                        if (NativeDllPattern.IsMatch(profile))
+                        {
+                            var updatedProfile = NativeDllPattern.Replace(profile, baseDll);
+                            if (!string.Equals(updatedProfile, profile, StringComparison.Ordinal))
+                            {
+                                File.WriteAllText(profilePath, updatedProfile, new UTF8Encoding(false));
+                                changed = true;
+                            }
+                        }
+
+                        foreach (var oldDll in Directory.GetFiles(dir, "erdtree_tower_preview_v*.dll"))
+                        {
+                            if (!string.Equals(Path.GetFileName(oldDll), baseDll, StringComparison.OrdinalIgnoreCase))
+                            {
+                                try { File.Delete(oldDll); changed = true; } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                            }
+                        }
+
+                        foreach (var extra in CoreRuntimeFiles)
+                        {
+                            var src = Path.Combine(root, extra);
+                            if (!File.Exists(src)) continue;
+                            var dst = Path.Combine(dir, extra);
+                            if (!FilesEqual(src, dst))
+                            {
+                                File.Copy(src, dst, true);
+                                changed = true;
+                            }
+                        }
+
+                        if (changed)
+                        {
+                            updated++;
+                            log?.Invoke($"已同步拓展包核心模块：{id} -> {baseDll}");
+                        }
+                    }
+                    catch (IOException e) { log?.Invoke($"跳过同步拓展包 {id}（文件占用）：{e.Message}"); }
+                    catch (UnauthorizedAccessException e) { log?.Invoke($"跳过同步拓展包 {id}（权限不足）：{e.Message}"); }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return updated;
+        }
+
+        internal static string? ResolveBasePreviewDll(string root)
+        {
+            var me3 = Path.Combine(root, "preview.me3");
+            if (File.Exists(me3))
+            {
+                try
+                {
+                    var m = NativeDllPattern.Match(File.ReadAllText(me3));
+                    if (m.Success && File.Exists(Path.Combine(root, m.Value))) return m.Value;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            try
+            {
+                return Directory.GetFiles(root, "erdtree_tower_preview_v*.dll")
+                    .Select(Path.GetFileName)
+                    .Where(n => n != null && NativeDllPattern.IsMatch(n))
+                    .OrderByDescending(n => int.Parse(NativeDllPattern.Match(n!).Groups[1].Value))
+                    .FirstOrDefault();
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        private static bool FilesEqual(string a, string b)
+        {
+            if (!File.Exists(a) || !File.Exists(b)) return false;
+            var ia = new FileInfo(a);
+            var ib = new FileInfo(b);
+            if (ia.Length != ib.Length) return false;
+            using var sha = SHA256.Create();
+            using var sa = File.OpenRead(a);
+            using var sb = File.OpenRead(b);
+            return sha.ComputeHash(sa).SequenceEqual(sha.ComputeHash(sb));
+        }
 
         internal static bool Ready(string root, string id)
         {

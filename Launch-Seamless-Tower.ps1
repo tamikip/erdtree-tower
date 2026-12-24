@@ -161,14 +161,21 @@ if($Expansion){
     $package=Join-Path $PSScriptRoot "expansions\$Expansion"
     if([IO.File]::ReadAllText("$package\pack.id").Trim() -cne $Expansion){throw 'Expansion is incomplete'}
     if($Expansion.Split('-') -contains 'shs'){
-        $extraDlls=@('dll/SHSHurtbox.dll','dll/SHSProximityProbe.dll','dll/SHSTime.dll','dll/SHSWeaponSwap.dll')
+        $extraDlls=@('dll/SHSHurtbox.dll','dll/SHSTime.dll')
+        foreach($opt in 'dll/SHSProximityProbe.dll','dll/SHSWeaponSwap.dll'){
+            if(Test-Path -LiteralPath (Join-Path $package $opt) -PathType Leaf){$extraDlls+=$opt}
+        }
+        $extraDlls=@($extraDlls | Sort-Object)
     }
     $files=@('scene-assets/regulation.bin','scene-assets/reward-catalog.txt','scene-assets/action/script/c0000.hks','scene-assets/chr/c0000.behbnd.dcx')+$extraDlls
     $hashes=foreach($file in $files){(Get-FileHash -LiteralPath (Join-Path $package $file) -Algorithm SHA256 -ErrorAction Stop).Hash}
     $sha=[Security.Cryptography.SHA256]::Create()
     try {$signature=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($hashes -join '')))).Replace('-','').Substring(0,16)}
     finally {$sha.Dispose()}
-    $expected='146-'+$codes[$Expansion].ToUpperInvariant()+'-'+$signature
+    $build='146'
+    $me3Match=[regex]::Match([IO.File]::ReadAllText((Join-Path $package 'preview.me3')),'erdtree_tower_preview_v(\d+)\.dll')
+    if($me3Match.Success){$build=$me3Match.Groups[1].Value}
+    $expected=$build+'-'+$codes[$Expansion].ToUpperInvariant()+'-'+$signature
     if($ExpansionVersion -and $ExpansionVersion -cne $expected){throw 'Expansion files changed. Refresh the lobby and retry.'}
     $ExpansionVersion=$expected
 }

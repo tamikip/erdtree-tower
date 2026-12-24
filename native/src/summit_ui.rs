@@ -384,9 +384,9 @@ pub(crate) fn format_talk(query: i32) -> Option<String> {
         }
         INFO_LOCKED_HINT => {
             if english {
-                "Hidden Finale Relics (Collect any relic in a run to unlock its summit boss):\n- Kill 6 Merchants / Clear 9 Elites / Clear 2 Trials / Clear Eroded Elite / Night Rift Event\n- Defeat Starscourge Radahn within 60s for [Gate of Divinity Seal] (Promised Consort Radahn)".into()
+                "Hidden Finale Relics (Collect any relic in a run to unlock its summit boss):\n- Kill 6 Merchants / Clear 9 Elites / Clear 2 Trials / Clear 2 Eroded Elites / Night Rift Event\n- Defeat Starscourge Radahn within 60s for [Gate of Divinity Seal] (Promised Consort Radahn)".into()
             } else {
-                "隐藏终局信物获取方式（单局持有任意信物即可在登顶时挑战对应终局强敌）：\n· 击杀 6 商人 / 通关 9 精英 / 通关 2 次试炼 / 通关黑夜侵蚀精英 / 问号房黑夜裂隙\n· 60 秒内击败碎星拉塔恩可获「神之门印记」（挑战约定之王拉塔恩）".into()
+                "隐藏终局信物获取方式（单局持有任意信物即可在登顶时挑战对应终局强敌）：\n· 击杀 6 商人 / 通关 9 精英 / 通关 2 次试炼 / 通关 2 个黑夜侵蚀精英 / 问号房黑夜裂隙\n· 60 秒内击败碎星拉塔恩可获「神之门印记」（挑战约定之王拉塔恩）".into()
             }
         }
         CONFIRM_FORCE_FINALIZE => {

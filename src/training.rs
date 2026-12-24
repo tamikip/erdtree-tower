@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn every_weapon_type_is_listed_in_one_family() {
         let mut listed:Vec<u8>=FAMILIES.iter().flat_map(|(_,kinds)|kinds.iter().copied()).collect();listed.sort_unstable();
-        let mut known:Vec<u8>=crate::weapon_training::TYPES.iter().map(|t|t.0).collect();known.sort_unstable();
+        let mut known:Vec<u8>=crate::weapon_training::TYPES.iter().map(|t|t.0).filter(|&k|crate::weapon_training::is_weapon_kind(k)).collect();known.sort_unstable();
         assert_eq!(listed,known);
     }
 }

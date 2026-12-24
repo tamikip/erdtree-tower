@@ -194,10 +194,22 @@ foreach(string line in File.ReadLines(src+"/../changes.tsv")){
 }
 File.AppendAllLines(dst+"/../changes.tsv",delta);
 File.AppendAllLines(dst+"/reward-catalog.txt",delta);
+string[] ReadTableOrEmbedded(string folder,string file){
+ string p=folder+"/"+file;
+ if(File.Exists(p))return File.ReadAllLines(p);
+ using var s=System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(file);
+ if(s==null)return Array.Empty<string>();
+ using var r=new StreamReader(s);
+ return r.ReadToEnd().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+}
 foreach(string file in new[]{"reward-details.tsv","weapon-types.tsv","random-ash-details.tsv"}){
- var existing=File.ReadLines(dst+"/"+file).Where(l=>l.Length>0).Select(l=>int.Parse(l.Split('\t')[0])).ToHashSet();
+ if(!File.Exists(dst+"/"+file)){
+  var seeded=ReadTableOrEmbedded(dst,file);
+  File.WriteAllLines(dst+"/"+file,seeded);
+ }
+ var existing=ReadTableOrEmbedded(dst,file).Where(l=>l.Length>0).Select(l=>int.Parse(l.Split('\t')[0])).ToHashSet();
  var lines=new List<string>();
- foreach(var line in File.ReadLines(src+"/"+file).Where(l=>l.Length>0)){
+ foreach(var line in ReadTableOrEmbedded(src,file).Where(l=>l.Length>0)){
  var v=line.Split('\t');int raw=int.Parse(v[0]),id=raw&0xfffffff;
  var table=file=="random-ash-details.tsv"?J:Category(raw>>28);
  if(table==""||!newIds[table].Contains(id))continue;
@@ -215,6 +227,16 @@ foreach(string file in new[]{"reward-details.tsv","weapon-types.tsv","random-ash
  }
  if(file=="reward-details.tsv"&&lines.Count!=delta.Count)throw new Exception("Missing details");
  File.AppendAllLines(dst+"/"+file,lines);
+}
+if(File.Exists(src+"/convergence-armor-passives.tsv")){
+ var mapped=new List<string>();
+ foreach(var line in File.ReadLines(src+"/convergence-armor-passives.tsv").Where(l=>!string.IsNullOrWhiteSpace(l))){
+  var p=line.Split('\t');
+  if(p.Length<2)continue;
+  p[1]=string.Join(",",p[1].Split(',').Select(s=>Map(S,int.Parse(s)).ToString()));
+  mapped.Add(string.Join("\t",p));
+ }
+ File.WriteAllLines(dst+"/convergence-armor-passives.tsv",mapped,new UTF8Encoding(false));
 }
 File.WriteAllLines(dst+"/merge-icons.tsv",icons.Select(i=>$"{i}\t{Map("icon",i)}"));
 Report($"Added {delta.Count} rewards");

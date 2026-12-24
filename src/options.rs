@@ -9,6 +9,7 @@
 //!   key.debug=Delete     调试菜单；None 表示未绑定
 //!   sfx=70               界面音效音量（0–100，0 为关闭）
 //!   prompts=keyboard     界面按键提示：keyboard 键鼠；pad 手柄。固定显示所选的一种，不随最近用的设备切换
+//!   wipeout=1            击杀结算动画开关：1 开启（默认）；0 关闭
 
 pub const FILE: &str = "tower-options.ini";
 
@@ -237,11 +238,13 @@ pub struct Options {
     /// 界面音效音量（0–100）
     pub sfx: u8,
     pub prompts: Prompts,
+    /// 击杀最后一个敌人时是否播放全屏结算演出（默认开启）
+    pub wipeout: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { renderer:Renderer::Game, language:Default::default(), debug: false, dlc: crate::dlc::Mode::Full, keys: Hotkey::ALL.map(Hotkey::default_key), sfx: 70, prompts: Prompts::Keyboard }
+        Options { renderer:Renderer::Game, language:Default::default(), debug: false, dlc: crate::dlc::Mode::Full, keys: Hotkey::ALL.map(Hotkey::default_key), sfx: 70, prompts: Prompts::Keyboard, wipeout: true }
     }
 }
 
@@ -292,6 +295,12 @@ pub fn parse(text: &str) -> Options {
         } else if name == "prompts" {
             if let Some(prompts) = Prompts::parse(value) {
                 options.prompts = prompts;
+            }
+        } else if name == "wipeout" {
+            match value.to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => options.wipeout = true,
+                "0" | "false" | "off" | "no" => options.wipeout = false,
+                _ => {}
             }
         } else if name == "dlc" {
             if let Some(mode) = crate::dlc::Mode::parse(value) {
@@ -362,6 +371,11 @@ mod tests {
         assert_eq!(options.key(Hotkey::Build), "C");
         assert_eq!(options.prompts, Prompts::Keyboard, "keyboard prompts unless chosen otherwise");
         assert_eq!(parse("prompts = Pad").prompts, Prompts::Pad);
+        assert!(parse("").wipeout, "wipeout animation is enabled by default");
+        assert!(!parse("wipeout = 0").wipeout);
+        assert!(!parse("wipeout = false").wipeout);
+        assert!(parse("wipeout = 1").wipeout);
+        assert!(parse("wipeout = invalid").wipeout);
     }
 
     #[test]

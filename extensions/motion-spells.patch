@@ -1,9 +1,0 @@
-diff --git a/native/src/reward_ui.rs b/native/src/reward_ui.rs
-index cf85f65..0cb39d0 100644
---- a/native/src/reward_ui.rs
-+++ b/native/src/reward_ui.rs
-@@ -461,2 +461,4 @@ fn debug_search_includes_imported_spells_and_their_affixes() {
-         let base=0x40000000|raw;
-+        // extensions/pools/Motions.cs leaves out main spells whose cast motion this pack does not carry.
-+        if erdtree_tower::rewards::lookup(base).is_none(){assert!(erdtree_tower::spell_affixes::supported(base),"{query}");continue;}
-         let hits=search_items(query,80);

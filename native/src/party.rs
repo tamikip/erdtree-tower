@@ -18,7 +18,7 @@ const VICTORY_RESEND_INTERVAL:Duration=Duration::from_millis(1500);
 static LAST_DROPS:std::sync::Mutex<Vec<(u64,erdtree_tower::party_game::DroppedItem)>>=std::sync::Mutex::new(Vec::new());
 
 fn is_critical_order(order:&Order)->bool {
-    !matches!(order,Order::ForceEnd|Order::Stop(_)|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_)|Order::FoolPoses(_)|Order::EndingRelics(_)|Order::SummitVotes{..}|Order::FrostShackles{..}|Order::ChariotPose{..}|Order::Votes{..})
+    !matches!(order,Order::ForceEnd|Order::Stop(_)|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_)|Order::FoolPoses(_)|Order::EndingRelics(_)|Order::SummitVotes{..}|Order::FrostShackles{..}|Order::RosterStage{..}|Order::ChariotPose{..}|Order::Votes{..})
 }
 
 #[derive(Default)]
@@ -114,6 +114,8 @@ pub struct EventSync {
     pub pause:super::suspension::LinkState,
     pub frost_shackles:Vec<(u8,Instant)>,
     frost_sent:Option<Instant>,
+    pub roster_stage:Option<i32>,
+    roster_sent:Option<Instant>,
     pub forced_skip:Option<erdtree_tower::skip::Target>,
     pub descent_complete:bool,
     pub mausoleum_open:bool,
@@ -273,6 +275,13 @@ impl Link {
     pub fn abort_pause(&mut self)->Result<(),String> {
         if !self.host(){return Err("等待房主取消暂退".into());}
         if let Some(ticket)=self.event.pause.ticket {let order=Order::PauseAbort{epoch:self.epoch,ticket};self.send(Send::Broadcast(order.clone()))?;self.accept(&order)?;}Ok(())
+    }
+    pub fn roster_stage(&mut self,model:i32) {
+        if !self.host()||self.victory||self.defeated||!self.fighting{return;}
+        if self.event.roster_stage==Some(model)&&self.event.roster_sent.is_some_and(|t|t.elapsed()<Duration::from_secs(1)){return;}
+        if self.send(Send::Broadcast(Order::RosterStage{epoch:self.epoch,model})).is_ok(){
+            self.event.roster_stage=Some(model);self.event.roster_sent=Some(Instant::now());
+        }
     }
     pub fn frost_shackles(&mut self,remaining:Vec<(u8,u16)>) {
         if !self.host()||self.event.frost_sent.is_some_and(|t|t.elapsed()<Duration::from_millis(250)){return;}
@@ -814,6 +823,10 @@ impl Link {
                 self.event.summit_voting=true;
                 self.event.summit_ballots=ballots.clone();
             }
+            return Ok(false);
+        }
+        if let Order::RosterStage{epoch,model}=order {
+            if !self.host()&&*epoch==self.epoch&&!self.victory&&!self.defeated{self.event.roster_stage=Some(*model);}
             return Ok(false);
         }
         if let Order::FrostShackles{epoch,remaining}=order {
@@ -1490,6 +1503,15 @@ mod tests {
         link.accept(&Order::EventDone{epoch:4,wave:2,killed:2,owners:[0;3]}).unwrap();
         link.accept(&Order::Enter{epoch:5,act:1,visited:vec![],node:0,has_stonesword_key:false}).unwrap();
         assert!(!link.event.guard_cleared(0));
+    }
+    #[test]
+    fn roster_stage_ignores_stale_epochs() {
+        use super::*;
+        let (mut guest,_,_)=test_link(2);let epoch=guest.epoch;
+        guest.accept(&Order::RosterStage{epoch:epoch+1,model:7900}).unwrap();
+        assert!(guest.event.roster_stage.is_none());
+        guest.accept(&Order::RosterStage{epoch,model:7900}).unwrap();
+        assert_eq!(guest.event.roster_stage,Some(7900));
     }
     #[test]
     fn frost_shackles_sync_without_local_ownership_and_clear_on_new_room() {

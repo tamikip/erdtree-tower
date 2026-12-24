@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     sync::{
         LazyLock, Mutex, OnceLock,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -19,6 +19,7 @@ static LIVE_KEYS: LazyLock<[AtomicUsize; Hotkey::ALL.len()]> = LazyLock::new(|| 
         AtomicUsize::new(key_index(opts.key(h)).unwrap_or(0))
     })
 });
+static LIVE_WIPEOUT: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(OPTIONS.wipeout));
 static LAST_CHECK_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_MTIME_MS: AtomicU64 = AtomicU64::new(0);
 static FILE_LOCK: Mutex<()> = Mutex::new(());
@@ -44,6 +45,7 @@ pub fn init(dll: Option<PathBuf>) {
     }
     let options = &*OPTIONS;
     let _ = &*LIVE_KEYS;
+    let _ = &*LIVE_WIPEOUT;
     LAST_MTIME_MS.store(file_mtime_ms(&path()), Ordering::Relaxed);
     erdtree_tower::localization::set(options.language);
     // 单人按本机设置；联机时由房主在握手里定下整队模式（都有 DLC 才按有 DLC，见 sync_dlc）
@@ -51,11 +53,12 @@ pub fn init(dll: Option<PathBuf>) {
     let dlc = options.dlc;
     erdtree_tower::dlc::set(dlc);
     crate::log(format!(
-        "OPTIONS file={:?} debug={} dlc={} prompts={} keys={}",
+        "OPTIONS file={:?} debug={} dlc={} prompts={} wipeout={} keys={}",
         path(),
         options.debug,
         dlc.id(),
         options.prompts.id(),
+        options.wipeout,
         Hotkey::ALL.map(|h| format!("{}={}", h.id(), label(h))).join(",")
     ));
 }
@@ -79,6 +82,11 @@ static OPTIONS: LazyLock<Options> = LazyLock::new(|| {
 
 pub fn get() -> &'static Options {
     &OPTIONS
+}
+
+/// 击杀结算演出开关（支持热重载 tower-options.ini，默认开启）。
+pub fn wipeout_enabled() -> bool {
+    LIVE_WIPEOUT.load(Ordering::Relaxed)
 }
 
 /// 每 2 秒低开销检查一次 tower-options.ini 修改时间；若在启动器或外部修改过键位，自动热重载生效。
@@ -109,8 +117,9 @@ pub fn poll_reload() {
                 LIVE_KEYS[h as usize].store(idx, Ordering::Relaxed);
             }
         }
+        LIVE_WIPEOUT.store(parsed.wipeout, Ordering::Relaxed);
         LAST_MTIME_MS.store(mtime, Ordering::Relaxed);
-        crate::log("OPTIONS hot-reloaded hotkeys from tower-options.ini");
+        crate::log(format!("OPTIONS hot-reloaded from tower-options.ini (wipeout={})", parsed.wipeout));
     }
 }
 

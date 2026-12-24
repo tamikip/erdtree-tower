@@ -100,7 +100,7 @@ pub struct Room {
     started: Instant,
     /// HansFix 死瞳的卢恩：建这个房间的时刻（started 会在重建 NPC 时重置，这个不会；同一个节点重打也算新的一关）
     pub entered: Instant,
-    pending_since: Option<Instant>,
+    pending_since: Option<(Instant, i32)>,
     // [fix] When the player first stood still in this room; debug NPC spawns wait for it.
     settled: Option<Instant>,
     handles: Vec<(FieldInsHandle, usize)>,
@@ -296,10 +296,15 @@ impl Room {
         let arrived = i32::from(player.current_block_id) == self.block
             && !game.warp_requested
             && self.started.elapsed() > Duration::from_secs(1);
-        let grounded = player.chr_ins.modules.physics.standing_on_solid_ground
-            && !player.chr_ins.modules.physics.is_falling
-            && player.chr_ins.modules.data.hp > 0
-            && !player.chr_ins.chr_flags1c5.is_invincible();
+        let grounded = player.chr_ins.modules.data.hp > 0
+            && if super::possess::active() {
+                super::possess::vessel_grounded()
+            } else {
+                player.chr_ins.modules.physics.standing_on_solid_ground
+                    && !player.chr_ins.modules.physics.is_falling
+                    && (!player.chr_ins.chr_flags1c5.is_invincible()
+                        || super::possess::player_invincible_from_possess())
+            };
         let spawn_ready=spawn_settled(&mut self.settled,Instant::now(),arrived&&grounded);
         if !arrived || (!self.restored && !grounded) {
             self.view.loading = true;
@@ -421,7 +426,7 @@ impl Room {
         } else if !self.hub && self.handles.len() < specs.len() {
             let (model, pos) = specs[self.handles.len()];
             let (npc,think,init_id)=npc_data(model,service(self.hub,self.kind,self.handles.len()));
-            if let Some(at) = self.pending_since {
+            if let Some((at, _)) = self.pending_since {
                 if let Some(created) = world.debug_chr_creator.last_created_chr {
                     let chr = unsafe { created.as_ref() };
                     if chr.npc_id == model
@@ -441,11 +446,18 @@ impl Room {
                             self.talks.push(super::native_talk::NativeTalk::new(self.block, handle, service));
                             super::log(format!("Native NPC bound: model={model}, handle={handle}, service={service}"));
                             self.pending_since = None;
+                            super::spawn_guard::set_misc_spawning(false);
                             world.debug_chr_creator.last_created_chr = None;
                         }
                     }
                 }
-                if self.pending_since.is_some() && at.elapsed() > Duration::from_secs(15) {
+                if self.pending_since.is_some() && at.elapsed() > Duration::from_secs(20) {
+                    if world.debug_chr_creator.spawn && world.debug_chr_creator.init_data.npc_param_id == npc {
+                        world.debug_chr_creator.spawn = false;
+                        world.debug_chr_creator.last_created_chr = None;
+                    }
+                    self.pending_since = None;
+                    super::spawn_guard::set_misc_spawning(false);
                     return Err(format!("服务 NPC {model} 生成超时，未消耗节点"));
                 }
             } else if !spawn_ready {
@@ -453,7 +465,7 @@ impl Room {
                 // first seconds after this debug spawn was issued on a freshly loaded map. Wait until
                 // the player has stood on solid ground for a moment before creating the NPC.
                 self.view.message = "正在等待地图稳定……".into();
-            } else if !world.debug_chr_creator.spawn {
+            } else if !super::spawn_guard::busy_for_misc(world) {
                 let player = world.main_player.as_ref().unwrap();
                 let physics = &player.chr_ins.modules.physics;
                 let arena=if self.kind==NodeKind::Monster {super::arenas::for_block(self.block)}else{None};
@@ -487,7 +499,8 @@ impl Room {
                     pos_y: xyz[1],
                     pos_z: xyz[2],
                 });
-                self.pending_since = Some(Instant::now());
+                self.pending_since = Some((Instant::now(), npc));
+                super::spawn_guard::set_misc_spawning(true);
             }
             self.view.message = "正在布置 NPC……".into();
         }
@@ -587,6 +600,13 @@ impl Room {
         ready_flag(self.kind) - 991
     }
     pub fn retire(&self, world: &mut WorldChrMan) {
+        if let Some((_, npc)) = self.pending_since {
+            if world.debug_chr_creator.spawn && world.debug_chr_creator.init_data.npc_param_id == npc {
+                world.debug_chr_creator.spawn = false;
+                world.debug_chr_creator.last_created_chr = None;
+            }
+            super::spawn_guard::set_misc_spawning(false);
+        }
         self.restore_dance_host(world);
         if self.mausoleum {let _=super::native_talk::set_flag(45011859,false);}
         if let Some(hunter)=&self.hunter {hunter.retire();}

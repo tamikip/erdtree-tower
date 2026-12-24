@@ -1607,9 +1607,13 @@
   });
 
   /* ================= 联机大厅 =================
-     房间列表由宿主用 Steam 大厅查询（TowerHost.LobbyListAsync），开房 / 加入时宿主写好无缝联机密码再启动游戏。
-     lobbyState.view：'list' 房间列表 | 'host' 开房表单 */
-  var lobbyState = { view: 'list', loading: false, error: '', rooms: [], version: '', joining: null, mine: null, query: '' };
+     房间列表由宿主用 Steam 大厅查询（TowerHost.LobbyListAsync），开房 / 加入时必须确认拓展包同步后再写入无缝联机密码并启动游戏。
+     lobbyState.view：'list' 房间列表 | 'host' 开房表单 | 'code' 输入房间码 */
+  var lobbyState = {
+    view: 'list', loading: false, error: '', rooms: [], version: '', activePack: '',
+    joining: null, mine: null, query: '', hostConfirmed: false,
+    confirmRoom: null, confirmChecked: false, confirmPass: '',
+  };
   var LOBBY_ICONS = {
     package: SOCIAL_ICONS['social-workshop'],
     grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -1630,13 +1634,29 @@
   function lobbyIcon(name) {
     return '<svg class="lb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + LOBBY_ICONS[name] + '</svg>';
   }
+  function lobbyActivePack() {
+    return typeof lobbyState.activePack === 'string' && lobbyState.activePack !== '' ? lobbyState.activePack : (packs.active || '');
+  }
+  function lobbyRoomPackLabel(r, en) {
+    if (!r) return packName('', en);
+    if (r.syncState === 'unknown') {
+      return (en ? 'Unknown pack' : '未知拓展包') + (r.roomPackCode ? ' (' + r.roomPackCode + ')' : '');
+    }
+    return packName(r.roomPack || '', en);
+  }
   function lobbyStatus(r) {
-    if (!r.sameVersion) return { text: '版本不同', cls: 'ver', blocked: true };
-    if (r.full) return { text: '已满', cls: 'full', blocked: true };
-    if (r.started) return { text: '旅程中', cls: 'run', blocked: true };
-    if (!r.open) return { text: '等待房主开放', cls: 'wait', blocked: true };
-    if (r.joinError) return { text: '不可加入', cls: 'full', blocked: true };
-    return r.locked ? { text: '需要口令', cls: 'lock', blocked: false } : { text: '可加入', cls: 'ok', blocked: false };
+    if (r.full) return { text: '已满', cls: 'full', blocked: true, inspectable: false };
+    if (r.started) return { text: '旅程中', cls: 'run', blocked: true, inspectable: false };
+    if (!r.open) return { text: '等待房主开放', cls: 'wait', blocked: true, inspectable: false };
+    if (r.roomError) return { text: '不可加入', cls: 'full', blocked: true, inspectable: false };
+    var sync = r.syncState || (r.sameVersion ? 'synced' : 'mismatch');
+    if (sync === 'synced') {
+      return r.locked ? { text: '需要口令', cls: 'lock', blocked: false, inspectable: false } : { text: '可加入', cls: 'ok', blocked: false, inspectable: false };
+    }
+    if (sync === 'switchable') return { text: '可同步加入', cls: 'sync', blocked: false, inspectable: false };
+    if (sync === 'combinable') return { text: '需合成拓展包', cls: 'pack', blocked: true, inspectable: true };
+    if (sync === 'missing') return { text: '缺少拓展包', cls: 'pack', blocked: true, inspectable: true };
+    return { text: '校验不同', cls: 'ver', blocked: true, inspectable: true };
   }
   function roomCode(code) { return String(code || '').replace(/^T(.{4})(.{4})(.{4})(.{4})$/, 'T-$1-$2-$3-$4'); }
   /* 从一段文字里认出完整房间码（可以带横杠、空格，前后有别的字也行），认不出返回空 */
@@ -1649,8 +1669,8 @@
     var body = String(text || '').toUpperCase().replace(/[^0-9A-FT]/g, '').replace(/T/g, '').slice(0, 16);
     return body ? 'T-' + body.match(/.{1,4}/g).join('-') : /^\s*T/i.test(text) ? 'T' : '';
   }
-  /* 能进的排前面（人多的更靠前，和快速加入同一个顺序），要口令的其次，进不去的按有没有希望往后排 */
-  var LOBBY_ORDER = { ok: 0, lock: 1, wait: 2, run: 3, full: 4, ver: 5 };
+  /* 能进的排前面（已同步公开 > 已同步口令 > 可一键同步拓展包），不可加入的按希望程度往后排 */
+  var LOBBY_ORDER = { ok: 0, lock: 1, sync: 2, wait: 3, run: 4, full: 5, pack: 6, ver: 7 };
   function sortRooms(rooms) {
     return rooms.map(function (r, i) { return { r: r, i: i, k: LOBBY_ORDER[lobbyStatus(r).cls] }; })
       .sort(function (a, b) { return a.k - b.k || (b.r.players || 0) - (a.r.players || 0) || a.i - b.i; })
@@ -1663,10 +1683,91 @@
       (mine.state === 'open' && mine.code ? '<div class="lobby-code"><span>' + esc(roomCode(mine.code)) + '</span>' +
         '<button class="btn-ghost" data-lobby="copyCode" data-code="' + esc(mine.code) + '">复制房间码</button></div>' : '') + '</div>';
   }
+  function lobbyPackBar(L) {
+    var en = document.documentElement.lang === 'en-US';
+    var activePack = lobbyActivePack();
+    var label = packName(activePack, en);
+    return '<div class="lobby-packbar">' +
+      '<div class="lobby-packbar-main">' +
+      '<span class="lobby-packbar-cap">当前拓展包</span>' +
+      '<strong class="lobby-pack-badge' + (activePack ? ' is-exp' : '') + '">' + esc(label) + '</strong>' +
+      (L.version ? '<span class="lobby-packbar-ver" translate="no">' + esc(versionText(L.version)) + '</span>' : '') +
+      '</div>' +
+      '<span class="lobby-packbar-note">联机双方必须同步相同拓展包与版本</span>' +
+      '<button type="button" class="btn-ghost" data-lobby="openPacks">切换拓展包</button>' +
+      '</div>';
+  }
+  function lobbySyncOverlay(L) {
+    var r = L.confirmRoom;
+    if (!r) return '';
+    var en = document.documentElement.lang === 'en-US';
+    var activePack = lobbyActivePack();
+    var myLabel = packName(activePack, en);
+    var hostLabel = lobbyRoomPackLabel(r, en);
+    var sync = r.syncState || (r.sameVersion ? 'synced' : 'mismatch');
+    var canJoin = sync === 'synced' || sync === 'switchable';
+    var bannerCls = sync === 'synced' ? 'ok' : sync === 'switchable' ? 'switch' : 'err';
+    var missingList = Array.isArray(r.missingSingles) && r.missingSingles.length
+      ? r.missingSingles.map(function (k) { return packSingleName(k, en); }).join(' + ')
+      : hostLabel;
+    var statusText = sync === 'synced'
+      ? '拓展包与资源校验完全一致，确认后即可启动游戏并加入房间。'
+      : sync === 'switchable'
+        ? '本地已安装相同拓展包且资源校验一致。确认后将自动切换为目标拓展包（并改用对应独立联机存档）。'
+        : sync === 'combinable'
+          ? '本地已安装所需单拓展包，请先在拓展包设置中合成组合包后再加入该房间。'
+          : sync === 'missing'
+            ? '本地尚未安装房主使用的拓展包（缺少：' + missingList + '），请先前往拓展包设置下载或导入。'
+            : (r.syncMessage || '双方拓展包或模组版本校验不一致，请同步后再加入。');
+    var checkText = sync === 'switchable'
+      ? '我已确认将拓展包同步切换为「' + hostLabel + '」并知晓会使用该拓展包的独立联机存档'
+      : '我已确认当前拓展包「' + hostLabel + '」与房主一致，准备加入房间';
+    var actionBtn = '';
+    if (canJoin) {
+      actionBtn = '<button type="button" class="btn-ghost primary" data-lobby="commitJoin"' + (L.confirmChecked ? '' : ' disabled') + '>' +
+        (sync === 'switchable' ? '确认切换并加入游戏' : '确认已同步，加入游戏') + '</button>';
+    } else if (sync === 'combinable') {
+      actionBtn = '<button type="button" class="btn-ghost primary" data-lobby="openPacksTarget" data-pack="' + esc(r.roomPack || '') + '">前往合成拓展包</button>';
+    } else if (sync === 'missing' || (sync === 'mismatch' && r.roomPack)) {
+      actionBtn = '<button type="button" class="btn-ghost primary" data-lobby="openPacksTarget" data-pack="">前往拓展包设置</button>';
+    } else if (sync === 'mismatch' && !r.roomPack) {
+      actionBtn = '<button type="button" class="btn-ghost primary" data-lobby="checkUpdate">检查本体更新</button>';
+    }
+    return '<div class="lobby-sync-mask" role="dialog" aria-modal="true" aria-label="确认同步拓展包">' +
+      '<div class="lobby-sync-card">' +
+        '<div class="lobby-sync-head">' +
+          '<div><h3>确认同步拓展包</h3><p><b translate="no">' + esc(r.name || '') + '</b> · <span>房主</span> <span translate="no">' + esc(r.host || '—') + '</span> · ' + esc(String(r.players || 1) + '/' + String(r.max || 4)) + '</p></div>' +
+          '<button type="button" class="lobby-icon-btn" data-lobby="cancelConfirm" aria-label="取消">' + lobbyIcon('close') + '</button>' +
+        '</div>' +
+        '<div class="lobby-sync-grid">' +
+          '<div class="lobby-sync-col"><span>房主拓展包</span><strong>' + esc(hostLabel) + '</strong><small translate="no">' + esc(versionText(r.version || '')) + '</small></div>' +
+          '<div class="lobby-sync-arrow" aria-hidden="true">' + (sync === 'synced' ? '=' : '⇄') + '</div>' +
+          '<div class="lobby-sync-col"><span>本地当前拓展包</span><strong>' + esc(myLabel) + '</strong><small translate="no">' + esc(versionText(L.version || '')) + '</small></div>' +
+        '</div>' +
+        '<div class="lobby-sync-banner ' + bannerCls + '">' + esc(statusText) +
+          (sync === 'mismatch' && r.localPackVersion && r.localPackVersion !== L.version
+            ? '<div class="lobby-sync-sub" translate="no">本地目标包校验：' + esc(versionText(r.localPackVersion)) + '</div>' : '') +
+        '</div>' +
+        (canJoin && r.locked
+          ? '<label class="lobby-sync-pass"><span>房间口令</span><input class="inp" id="lobbyConfirmPass" type="password" maxlength="32" placeholder="请输入房主设置的房间口令" value="' + esc(L.confirmPass || '') + '"></label>'
+          : '') +
+        (canJoin
+          ? '<label class="lobby-sync-check"><input type="checkbox" id="lobbyConfirmCheck" data-lobby="toggleConfirm"' + (L.confirmChecked ? ' checked' : '') + '><span>' + esc(checkText) + '</span></label>'
+          : '<div class="lobby-sync-blocked">未完成拓展包同步前无法加入该房间</div>') +
+        '<div class="lobby-sync-foot">' +
+          '<button type="button" class="btn-ghost" data-lobby="cancelConfirm">取消</button>' +
+          actionBtn +
+        '</div>' +
+      '</div></div>';
+  }
 
   function openLobby() {
     dropModal();
-    lobbyState = { view: 'list', loading: true, error: '', rooms: [], version: '', joining: null, query: '', remoteQuery: '', fresh: true };
+    lobbyState = {
+      view: 'list', loading: true, error: '', rooms: [], version: '', activePack: packs.active || '',
+      joining: null, query: '', remoteQuery: '', fresh: true,
+      hostConfirmed: false, confirmRoom: null, confirmChecked: false, confirmPass: '',
+    };
     var mask = el('div', 'modal-mask');
     mask.id = 'modalMask';
     var dlg = el('div', 'set-dialog sky-page');
@@ -1758,6 +1859,7 @@
   }
 
   document.addEventListener('input', function (e) {
+    if (e.target.id === 'lobbyConfirmPass') { lobbyState.confirmPass = e.target.value; return; }
     if (e.target.id === 'lobbyCode') { typeLobbyCode(e.target, /^delete/.test(e.inputType || '')); return; }
     if (e.target.id !== 'lobbySearch') return;
     lobbyState.query = e.target.value;
@@ -1798,6 +1900,10 @@
     var fresh = L.fresh; L.fresh = false;
     var html = skyHeader(L.view === 'host' ? '开房邀请好友' : L.view === 'code' ? '输入房间码' : '联机大厅') +
       '<div class="sky-body lobby-body">';
+    var en = document.documentElement.lang === 'en-US';
+    var activePack = lobbyActivePack();
+    var activePackName = packName(activePack, en);
+    html += lobbyPackBar(L);
     if (L.view === 'host') {
       if (L.mine) html += ownRoom(L.mine);
       html += '<label class="set-row"><div class="label">房间名</div><div class="ctrl"><input class="inp" id="lobbyName" maxlength="32" placeholder="例如：一起爬塔" value="' + esc(draft.name) + '"></div></label>' +
@@ -1806,7 +1912,9 @@
         '</div><input type="hidden" id="lobbyMax" value="' + esc(String(Number(draft.max) || 4)) + '"></div></div>' +
         '<label class="set-row"><div class="label">房间口令<span class="hint">填写后不参与快速加入，好友输入口令后才能加入</span></div>' +
         '<div class="ctrl"><input class="inp" id="lobbyPassword" maxlength="32" type="password" placeholder="留空则无需口令" value="' + esc(draft.password) + '"></div></label>' +
-        '<div class="lobby-actions"><button class="btn-ghost primary" data-lobby="create">开房并启动游戏</button></div>' +
+        '<label class="lobby-host-confirm"><input type="checkbox" id="lobbyHostConfirm" data-lobby="toggleHostConfirm"' + (L.hostConfirmed ? ' checked' : '') + '>' +
+        '<span>我已确认本次开房使用「' + esc(activePackName) + '」，队友必须同步相同拓展包及版本才能加入</span></label>' +
+        '<div class="lobby-actions"><button class="btn-ghost primary" data-lobby="create"' + (L.hostConfirmed ? '' : ' disabled') + '>开房并启动游戏</button></div>' +
         '<div class="set-group-title">好友怎么进来</div>' +
         '<ol class="lobby-steps"><li>点「开房并启动游戏」，等游戏进到大赐福</li>' +
         '<li>在游戏里用联机道具开放世界，这之前好友连不上</li>' +
@@ -1818,7 +1926,7 @@
         '<p class="lobby-code-hint" id="lobbyCodeHint" role="status"></p>' +
         '<div class="set-group-title">找不到房间时</div>' +
         '<ul class="lobby-steps"><li>请房主确认已经进入游戏，并用联机道具开放了世界</li>' +
-        '<li>双方的模组版本和拓展包要一样</li><li>房主重新开房后，房间码会变</li></ul>' +
+        '<li>双方的模组版本和拓展包要一样，查找房间码后会先弹出拓展包同步确认</li><li>房主重新开房后，房间码会变</li></ul>' +
         '<p class="sky-note lobby-steam" role="note">' + esc(steamReminder) + '</p>';
     } else {
       var off = L.loading ? ' disabled' : '', remote = L.remoteQuery || '';
@@ -1827,7 +1935,7 @@
         '<input class="inp" id="lobbySearch" maxlength="80" aria-label="搜索房间" placeholder="搜索房间名、房主或房间码" value="' + esc(L.query || '') + '">' +
         '<button class="lobby-clear" data-lobby="clearSearch" aria-label="清空搜索" title="清空"' + off + '>' + lobbyIcon('close') + '</button></span>' +
         '<button class="btn-ghost sky-square' + (L.loading ? ' spin' : '') + '" data-lobby="refresh" aria-label="刷新" title="刷新"' + off + '>' + lobbyIcon('refresh') + '</button>' +
-        '<button class="btn-ghost primary lobby-quick" data-lobby="quick" title="自动匹配未开局的公开队伍"' + off + '>快速加入</button></div>' +
+        '<button class="btn-ghost primary lobby-quick" data-lobby="quick" title="自动匹配当前拓展包下未开局的公开队伍"' + off + '>快速加入</button></div>' +
         '<div class="set-group-title lobby-listhead"><span>' + (remote ? 'Steam 查找结果' : '公开房间') + '</span><span id="lobbyResults" aria-live="polite"></span>' +
         '<button type="button" class="lobby-go" hidden></button>' +
         '<button type="button" class="lobby-only" role="switch" aria-checked="false" data-lobby="onlyOpen"><span>仅显示可加入</span><i class="sw"></i></button></div>';
@@ -1842,21 +1950,29 @@
       } else {
         html += '<ul class="lobby-list' + (fresh ? ' fresh' : '') + '">' + L.rooms.map(function (r, index) {
           var status = lobbyStatus(r);
+          var sync = r.syncState || (r.sameVersion ? 'synced' : 'mismatch');
+          var packTagCls = sync === 'synced' ? 'ok' : sync === 'switchable' ? 'sync' : 'err';
+          var packTagText = lobbyRoomPackLabel(r, en) + (sync === 'switchable' ? ' · 可同步' : sync === 'combinable' ? ' · 需合成' : sync === 'missing' ? ' · 未安装' : sync === 'mismatch' ? ' · 校验不同' : '');
           var seats = '';
           for (var n = 0; n < Math.min(Number(r.max) || 0, 8); n++) seats += '<i' + (n < r.players ? ' class="on"' : '') + '></i>';
+          var actionHtml = '';
+          if (!status.blocked) {
+            actionHtml = '<button class="btn-ghost primary" data-lobby="join" data-id="' + esc(r.id) + '">' +
+              (sync === 'switchable' ? '同步并加入' : r.locked ? '输入口令' : '加入') + '</button>';
+          } else if (status.inspectable) {
+            actionHtml = '<button class="btn-ghost" data-lobby="inspectSync" data-id="' + esc(r.id) + '" title="' + esc(r.syncMessage || '') + '">' +
+              (sync === 'combinable' ? '去合成' : sync === 'missing' ? '查看同步' : '校验不同') + '</button>';
+          } else {
+            actionHtml = '<span class="lobby-pill ' + status.cls + '"' + (r.roomError || r.joinError ? ' title="' + esc(r.roomError || r.joinError) + '"' : '') + '>' + status.text + '</span>';
+          }
           return '<li class="lobby-room' + (status.blocked ? ' off' : '') + '" style="--i:' + Math.min(index, 12) + '">' +
-            '<div class="lobby-main"><div class="lobby-name">' + (r.locked ? lobbyIcon('lock') : '') + '<span>' + esc(r.name) + '</span></div>' +
+            '<div class="lobby-main"><div class="lobby-name">' + (r.locked ? lobbyIcon('lock') : '') + '<span>' + esc(r.name) + '</span>' +
+            '<em class="lobby-pack-tag ' + packTagCls + '">' + esc(packTagText) + '</em></div>' +
             '<div class="lobby-meta"><span>房主</span> <span translate="no">' + esc(r.host || '—') + '</span> · <span>' + esc(r.state || '大赐福') + '</span>' +
             (r.sameVersion || !r.version ? '' : ' · <span translate="no">' + esc(versionText(r.version)) + '</span>') + '</div></div>' +
-            (L.joining === r.id
-              ? '<div class="lobby-join"><input class="inp lobby-pass" id="lobbyJoinPass" type="password" maxlength="32" placeholder="房间口令">' +
-                '<button class="btn-ghost primary" data-lobby="joinConfirm" data-id="' + esc(r.id) + '">加入</button>' +
-                '<button class="lobby-icon-btn" data-lobby="joinCancel" aria-label="取消" title="取消">' + lobbyIcon('close') + '</button></div>'
-              : '<div class="lobby-seats" title="' + r.players + ' / ' + r.max + ' 人">' + seats + '<b>' + r.players + '/' + r.max + '</b></div>' +
-                (r.code ? '<button class="lobby-icon-btn" data-lobby="copyCode" data-code="' + esc(r.code) + '" aria-label="复制房间码" title="复制房间码 ' + esc(roomCode(r.code)) + '">' + lobbyIcon('copy') + '</button>' : '<i></i>') +
-                (status.blocked
-                  ? '<span class="lobby-pill ' + status.cls + '"' + (r.joinError ? ' title="' + esc(r.joinError) + '"' : '') + '>' + status.text + '</span>'
-                  : '<button class="btn-ghost primary" data-lobby="join" data-id="' + esc(r.id) + '">' + (r.locked ? '输入口令' : '加入') + '</button>')) +
+            '<div class="lobby-seats" title="' + r.players + ' / ' + r.max + ' 人">' + seats + '<b>' + r.players + '/' + r.max + '</b></div>' +
+            (r.code ? '<button class="lobby-icon-btn" data-lobby="copyCode" data-code="' + esc(r.code) + '" aria-label="复制房间码" title="复制房间码 ' + esc(roomCode(r.code)) + '">' + lobbyIcon('copy') + '</button>' : '<i></i>') +
+            actionHtml +
             '</li>';
         }).join('') + '</ul><div class="lobby-empty" id="lobbyNoMatch" hidden>' + lobbyIcon('search') + '<p></p><small>列表只有一部分房间，知道完整房间名可以直接去 Steam 查</small>' +
           '<button class="btn-ghost" data-lobby="onlyOpen">显示全部</button><button type="button" class="btn-ghost lobby-go" hidden></button></div>';
@@ -1864,31 +1980,83 @@
       html += '<div class="lobby-foot">' + (L.version ? '<span class="lobby-ver"><span>当前版本</span> <span translate="no">' + esc(versionText(L.version)) + '</span></span>' : '') +
         '<span role="note">' + (L.limited ? '房间太多，这里没有列全；找不到就搜完整房间名。' : esc(steamReminder)) + '</span><div id="lobbyPages" class="lobby-pages"></div></div>';
     }
-    if (L.busy) html += '<div class="lobby-busy" role="status"><i></i><span>' + esc(L.busyText || '正在确认房间状态') + '</span><span>关闭大厅可取消</span></div>';
+    if (L.confirmRoom) html += lobbySyncOverlay(L);
+    if (L.busy) html += '<div class="lobby-busy" role="status"><i></i><span>' + esc(L.busyText || '正在确认房间与拓展包状态') + '</span><span>关闭大厅可取消</span></div>';
     html += '</div>';
     /* 只换右侧内容：左栏和星光画布留着，页签的星芒才能滑过去 */
     var content = dlg.querySelector('.set-content');
     content.innerHTML = html;
     dlg.querySelectorAll('.set-tab').forEach(function (tab) {
-      tab.disabled = !!L.busy || (tab.getAttribute('data-tab-key') === 'host' && L.loading);
+      tab.disabled = !!L.busy || !!L.confirmRoom || (tab.getAttribute('data-tab-key') === 'host' && L.loading);
     });
     skySelect(dlg, L.view);
     if (L.busy) content.querySelectorAll('button, input').forEach(function (node) { node.disabled = true; });
     filterLobby();
     var codeInput = dlg.querySelector('#lobbyCode');
-    if (codeInput && !L.busy) typeLobbyCode(codeInput);
-    var focus = (searchFocused && dlg.querySelector('#lobbySearch')) || dlg.querySelector('#lobbyJoinPass') || dlg.querySelector('#lobbyName') || dlg.querySelector('#lobbyCode');
+    if (codeInput && !L.busy && !L.confirmRoom) typeLobbyCode(codeInput);
+    var focus = (L.confirmRoom && dlg.querySelector('#lobbyConfirmPass')) || (searchFocused && !L.confirmRoom && dlg.querySelector('#lobbySearch')) || (!L.confirmRoom && dlg.querySelector('#lobbyName')) || (!L.confirmRoom && dlg.querySelector('#lobbyCode'));
     if (focus) focus.focus();
     if (focus && focus.id === 'lobbySearch' && searchSelection) focus.setSelectionRange(searchSelection[0], searchSelection[1]);
   }
+
+  document.addEventListener('change', function (e) {
+    if (!document.getElementById('lobbyDialog')) return;
+    if (e.target.id === 'lobbyHostConfirm') {
+      lobbyState.hostConfirmed = !!e.target.checked;
+      var createBtn = document.querySelector('#lobbyDialog [data-lobby="create"]');
+      if (createBtn) createBtn.disabled = !lobbyState.hostConfirmed;
+    } else if (e.target.id === 'lobbyConfirmCheck') {
+      lobbyState.confirmChecked = !!e.target.checked;
+      var commitBtn = document.querySelector('#lobbyDialog [data-lobby="commitJoin"]');
+      if (commitBtn) commitBtn.disabled = !lobbyState.confirmChecked;
+    }
+  });
 
   document.addEventListener('click', function (e) {
     var b = e.target.closest('[data-lobby]');
     if (!b || !document.getElementById('lobbyDialog')) return;
     var act = b.getAttribute('data-lobby');
     var L = lobbyState;
+    if (act === 'toggleHostConfirm' || act === 'toggleConfirm') return;
     if (act === 'close') { closeModal(); return; }
     if (L.busy || b.disabled) return;
+    if (act === 'openPacks') {
+      packDraft = null;
+      openSettings('expansions');
+      bridge.expansion.list();
+      return;
+    }
+    if (act === 'openPacksTarget') {
+      var target = b.getAttribute('data-pack') || '';
+      packDraft = target || null;
+      openSettings('expansions');
+      bridge.expansion.list();
+      return;
+    }
+    if (act === 'checkUpdate') {
+      closeModal();
+      checkUpdates();
+      return;
+    }
+    if (act === 'cancelConfirm') {
+      L.confirmRoom = null; L.confirmChecked = false; L.confirmPass = '';
+      renderLobby();
+      return;
+    }
+    if (act === 'commitJoin') {
+      var cr = L.confirmRoom;
+      if (!cr) return;
+      if (!L.confirmChecked) { toast('请先勾选确认同步拓展包后再加入', 'warn'); return; }
+      var passEl = document.getElementById('lobbyConfirmPass');
+      var pass = passEl ? (passEl.value || '') : (L.confirmPass || '');
+      if (cr.locked && !pass) { toast('请输入房间密码', 'warn'); if (passEl) passEl.focus(); return; }
+      L.confirmPass = pass;
+      L.busy = true;
+      L.busyText = cr.syncState === 'switchable' ? '正在同步拓展包并启动游戏' : '正在核验拓展包并加入房间';
+      renderLobby();
+      bridge.lobby.join(cr.id, pass, { confirmSync: true, targetPack: cr.roomPack || '' });
+      return;
+    }
     if (act === 'copyCode') {
       var code = roomCode(b.getAttribute('data-code'));
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).then(function () { toast('房间码已复制', 'success'); }, function () { toast('复制失败，请选中房间码手动复制', 'warn'); });
@@ -1901,12 +2069,12 @@
       return;
     }
     if (act === 'code') { L.view = 'code'; renderLobby(); return; }
-    if (act === 'quick') { L.busy = true; L.busyText = '正在匹配公开队伍'; renderLobby(); bridge.lobby.quick(); return; }
+    if (act === 'quick') { L.busy = true; L.busyText = '正在匹配当前拓展包的公开队伍'; renderLobby(); bridge.lobby.quick(); return; }
     if (act === 'findCode') {
       var codeBox = document.getElementById('lobbyCode');
       var code = findRoomCode(codeBox ? codeBox.value : L.query);
       if (!code) { toast('请粘贴完整房间码', 'warn'); return; }
-      L.busy = true; L.busyText = '正在用房间码查找'; renderLobby(); bridge.lobby.code(code); return;
+      L.busy = true; L.busyText = '正在用房间码查找并核对拓展包'; renderLobby(); bridge.lobby.code(code); return;
     }
     if (act === 'page') {
       var nextPage = Number(b.getAttribute('data-page'));
@@ -1940,37 +2108,43 @@
     if (act === 'create') {
       var name = (document.getElementById('lobbyName').value || '').trim();
       if (!name) { toast('请填写房间名', 'warn'); return; }
+      if (!L.hostConfirmed) { toast('请先勾选确认本次开房使用的拓展包', 'warn'); return; }
       var max = parseInt(document.getElementById('lobbyMax').value, 10) || 4;
       saveStore({ lobbyHost: { name: name, max: max } });   /* 下次开房不用重填；口令不记 */
       bridge.lobby.host({
         name: name,
         max: max,
         password: document.getElementById('lobbyPassword').value || '',
+        confirmedExpansion: true,
+        expectedExpansion: lobbyActivePack(),
       });
-      L.busy = true; L.busyText = '正在准备房间'; renderLobby();
+      L.busy = true; L.busyText = '正在核验拓展包并准备房间'; renderLobby();
       return;
     }
-    if (act === 'joinCancel') { L.joining = null; renderLobby(); return; }
     var id = b.getAttribute('data-id');
     var room = L.rooms.filter(function (r) { return r.id === id; })[0];
     if (!room) return;
-    if (!room.sameVersion || room.full || room.started || !room.open || room.joinError) return;
-    if (act === 'join') {
-      if (room.locked) { L.joining = id; renderLobby(); return; }
-      bridge.lobby.join(id, '');
-      L.busy = true; L.busyText = ''; renderLobby();
+    if (act === 'inspectSync') {
+      L.confirmRoom = room; L.confirmChecked = false; L.confirmPass = '';
+      renderLobby();
       return;
     }
-    if (act === 'joinConfirm') {
-      var pass = document.getElementById('lobbyJoinPass').value || '';
-      if (!pass) { toast('请输入房间密码', 'warn'); return; }
-      bridge.lobby.join(id, pass);
-      L.busy = true; L.busyText = ''; renderLobby();
+    var st = lobbyStatus(room);
+    if (st.blocked) return;
+    if (act === 'join') {
+      L.busy = true; L.busyText = '正在核对房间与拓展包状态'; renderLobby();
+      bridge.lobby.join(id, '', { confirmSync: false });
+      return;
     }
   });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Enter' || e.isComposing || e.target.id === 'lobbySearch' || !document.getElementById('lobbyDialog')) return;
-    var confirm = Array.prototype.find.call(document.querySelectorAll('[data-lobby="joinConfirm"], [data-lobby="create"], [data-lobby="findCode"]'), function (button) { return button.offsetParent !== null; });
+    if (lobbyState.confirmRoom) {
+      var commit = document.querySelector('#lobbyDialog [data-lobby="commitJoin"]');
+      if (commit && !commit.disabled) commit.click();
+      return;
+    }
+    var confirm = Array.prototype.find.call(document.querySelectorAll('[data-lobby="create"], [data-lobby="findCode"]'), function (button) { return button.offsetParent !== null && !button.disabled; });
     if (confirm) confirm.click();
   });
 
@@ -2178,6 +2352,10 @@
       if (document.querySelector('#feedbackOverlay:not(.leaving)')) { closeFeedbackModal(); return; }
       var wiki = document.getElementById('wikiOverlay');
       if (wiki && !wiki.matches('.off,.leaving')) { closeWikiOverlay(); return; }
+      if (document.querySelector('#lobbyDialog') && lobbyState.confirmRoom) {
+        if (!lobbyState.busy) { lobbyState.confirmRoom = null; lobbyState.confirmChecked = false; lobbyState.confirmPass = ''; renderLobby(); }
+        return;
+      }
       if (document.querySelector('#modalMask:not(.leaving)')) closeModal();
       else closeWorkshop();
     }
@@ -3680,6 +3858,13 @@
         }
         var packEl = document.getElementById('packList');
         if (packEl && packEl.parentNode) renderPackList(packEl.parentNode);
+        if (document.getElementById('lobbyDialog') && lobbyState.activePack !== (p.active || '')) {
+          lobbyState.activePack = p.active || '';
+          lobbyState.hostConfirmed = false;
+          lobbyState.confirmRoom = null;
+          lobbyState.confirmChecked = false;
+          renderLobby();
+        }
         return;
       }
       if (msg.type === 'workshop' && msg.action === 'state') {
@@ -3699,9 +3884,25 @@
         if (document.getElementById('lobbyDialog')) closeModal();
         return;
       }
+      if (msg.type === 'lobby' && msg.action === 'confirm' && p.room) {
+        lobbyState.busy = false;
+        lobbyState.loading = false;
+        lobbyState.error = '';
+        if (p.version) lobbyState.version = p.version;
+        if (typeof p.activePack === 'string') lobbyState.activePack = p.activePack;
+        var existingIdx = lobbyState.rooms.findIndex(function (r) { return r.id === p.room.id; });
+        if (existingIdx >= 0) lobbyState.rooms[existingIdx] = p.room;
+        else lobbyState.rooms.unshift(p.room);
+        lobbyState.confirmRoom = p.room;
+        lobbyState.confirmChecked = false;
+        lobbyState.confirmPass = '';
+        renderLobby();
+        return;
+      }
       if (msg.type === 'lobby' && msg.action === 'resolved' && p.room) {
-        lobbyState.rooms = [p.room]; lobbyState.joining = p.room.id; lobbyState.view = 'list'; lobbyState.remoteQuery = p.room.name || '';
+        lobbyState.rooms = [p.room]; lobbyState.joining = null; lobbyState.view = 'list'; lobbyState.remoteQuery = p.room.name || '';
         lobbyState.version = p.version || ''; lobbyState.query = ''; lobbyState.page = 0; lobbyState.error = ''; lobbyState.loading = false;
+        lobbyState.confirmRoom = p.room; lobbyState.confirmChecked = false; lobbyState.confirmPass = '';
         renderLobby(); return;
       }
       /* 联机大厅的房间列表（或查询失败的原因） */
@@ -3713,8 +3914,11 @@
         lobbyState.limited = !!p.limited;
         lobbyState.page = 0;
         if (p.version) lobbyState.version = p.version;
+        if (typeof p.activePack === 'string') lobbyState.activePack = p.activePack;
         lobbyState.mine = p.mine || null;
-        if (lobbyState.joining && !lobbyState.rooms.some(function (r) { return r.id === lobbyState.joining; })) lobbyState.joining = null;
+        if (lobbyState.confirmRoom && !lobbyState.rooms.some(function (r) { return r.id === lobbyState.confirmRoom.id; })) {
+          lobbyState.confirmRoom = null; lobbyState.confirmChecked = false;
+        }
         renderLobby();
         return;
       }

@@ -1,6 +1,6 @@
 //! Full two-phase boss fights for solo (and debug boss-test) encounters:
 //! - Malenia: Phase 1「“米凯拉的锋刃”玛莲妮亚」(c2120, Npc 950000292, Think 21200000)
-//!   -> Phase 2「“腐败女神”玛莲妮亚」(c2120, Npc 21202056, Think 21201010)
+//!   -> Phase 2「“腐败女神”玛莲妮亚」(c2120, Npc 21202056, Think 21200000)
 //! - Godfrey / Hoarah Loux: Phase 1「“初始之王”葛孚雷」(c4720, Npc 47200070, Think 47200000)
 //!   -> Phase 2「“战士”荷莱·露」(c4721, Npc 950000296, Think 47210000)
 //!
@@ -118,24 +118,40 @@ pub fn setup(spec: &mut Enemy, enabled: bool) -> Stage {
         };
     }
     if let Some(apply_sp) = super::tarnished_foes::scaling_for(spec) {
+        let default_sp = super::tarnished_foes::default_scaling_for(spec.npc).unwrap_or(0);
         return Stage::Phase2 {
             bar_fmg: None,
-            remove_sp: 0,
+            remove_sp: if default_sp != apply_sp { default_sp } else { 0 },
             apply_sp,
         };
     }
     if spec.kind != NodeKind::Boss || spec.bar == 0 {
         return Stage::Single;
     }
+    if let Some(enemy) = crate::enemies::next_form(spec) {
+        return Stage::Phase1 {
+            bar_fmg: None,
+            remove_sp: 0,
+            apply_sp: 0,
+            next: PhaseSpec {
+                enemy,
+                bar_fmg: None,
+                remove_sp: 0,
+                apply_sp: 0,
+            },
+        };
+    }
     match spec.model {
         2120 => {
             // Malenia: Phase 1 is already `950000292` (Blade of Miquella); Phase 2 is Goddess of Rot (`21202056`).
+            // Note: Vanilla Malenia Phase 2 keeps `NpcThinkParam 21200000` (`battleGoalID=212000`, which branches on
+            // `SpEffect 5401`); `21201010` (`battleGoalID=212010`) is an inert Haligtree-scripted AI and freezes in Tower arenas.
             let next = PhaseSpec {
                 enemy: Enemy {
                     name: "“腐败女神”玛莲妮亚",
                     model: 2120,
                     npc: 21202056,
-                    think: 21201010,
+                    think: 21200000,
                     ..*spec
                 },
                 bar_fmg: Some(BAR_MALENIA_P2),
@@ -208,9 +224,16 @@ impl Stage {
         if remove_sp != 0 {
             chr.remove_speffect(remove_sp);
         }
-        if apply_sp != 0 {
+        if apply_sp != 0 && !chr.special_effect.entries().any(|e| e.param_id == apply_sp) {
             chr.apply_speffect(apply_sp, false);
         }
+    }
+
+    pub fn threshold(&self, hp: i32, max: i32) -> bool {
+        matches!(self, Self::Phase1 { next, .. } if next.enemy.npc == 987004391)
+            && hp > 0
+            && max > 0
+            && i64::from(hp) * 100 <= i64::from(max)
     }
 
     /// Advances phase state when `poll_group` observes Phase 1 death or transition completion.
@@ -303,7 +326,7 @@ mod tests {
                 assert_eq!(at, [1.0, 2.0, 3.0]);
                 assert_eq!(
                     (next_spec.model, next_spec.npc, next_spec.think),
-                    (2120, 21202056, 21201010)
+                    (2120, 21202056, 21200000)
                 );
                 assert_eq!(stage.bar_text(), Some(BAR_MALENIA_P2));
             }

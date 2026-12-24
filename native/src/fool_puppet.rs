@@ -5,6 +5,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -19,8 +23,86 @@ use eldenring::{
 use erdtree_tower::party_game::FoolPose;
 use fromsoftware_shared::{F32Vector4, FromStatic};
 
-const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(12);
 const ANIM_HOLD: Duration = Duration::from_millis(850);
+/// 联机远程视觉镜像专属实体标签：每帧清扫快速变身/取消残留的孤儿镜像怪，绝不产生野生敌怪。
+pub const PUPPET_ENTITY_TAG: i32 = 959_999_778;
+
+static PUPPET_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ACTIVE_HANDLES: LazyLock<Mutex<Vec<FieldInsHandle>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+pub fn active() -> bool {
+    PUPPET_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn is_puppet(handle: FieldInsHandle) -> bool {
+    if !active() {
+        return false;
+    }
+    ACTIVE_HANDLES
+        .try_lock()
+        .ok()
+        .is_some_and(|list| list.contains(&handle))
+}
+
+fn sync_active_handles(peers: &HashMap<u64, PeerPuppet>) {
+    PUPPET_ACTIVE.store(!peers.is_empty(), Ordering::Release);
+    if let Ok(mut list) = ACTIVE_HANDLES.lock() {
+        list.clear();
+        list.extend(peers.values().map(|p| p.handle));
+    }
+}
+
+fn cancel_pending_creator(world: &mut WorldChrMan, form_idx: u16, peers: &HashMap<u64, PeerPuppet>) {
+    let forms = crate::possess::forms();
+    let Some(form) = forms.get(form_idx as usize) else {
+        return;
+    };
+    if world.debug_chr_creator.spawn
+        && world.debug_chr_creator.init_data.npc_param_id == form.npc
+        && world.debug_chr_creator.init_data.event_entity_id == PUPPET_ENTITY_TAG
+    {
+        world.debug_chr_creator.spawn = false;
+    }
+    if let Some(created) = world.debug_chr_creator.last_created_chr {
+        let (h, addr, tagged) = {
+            let c = unsafe { created.as_ref() };
+            (
+                c.field_ins_handle,
+                std::ptr::from_ref(c) as usize,
+                c.event_entity_id == PUPPET_ENTITY_TAG as u32,
+            )
+        };
+        if tagged && !peers.values().any(|p| p.handle == h && p.address == addr) {
+            dismiss_puppet(world, &h, addr);
+            world.debug_chr_creator.last_created_chr = None;
+        }
+    }
+}
+
+fn sweep_orphan_puppets(peers: &HashMap<u64, PeerPuppet>, world: &mut WorldChrMan) {
+    let mut orphans: Vec<(FieldInsHandle, usize)> = Vec::new();
+    for chr in world
+        .chr_sets
+        .iter()
+        .flatten()
+        .flat_map(|set| set.characters())
+    {
+        if chr.event_entity_id != PUPPET_ENTITY_TAG as u32 {
+            continue;
+        }
+        let handle = chr.field_ins_handle;
+        let addr = std::ptr::from_ref(chr) as usize;
+        if !peers.values().any(|p| p.handle == handle && p.address == addr) {
+            orphans.push((handle, addr));
+        }
+    }
+    for (handle, addr) in orphans {
+        dismiss_puppet(world, &handle, addr);
+        crate::log(format!("FOOL_PUPPET swept orphan puppet handle={handle}"));
+    }
+}
 
 struct PeerPuppet {
     form_idx: u16,
@@ -59,7 +141,9 @@ fn step_yaw(current: f32, target: f32, max_delta: f32) -> f32 {
 }
 
 fn configure_visual_puppet(chr: &mut ChrIns) {
-    chr.team_type = 0;
+    // 使用友方骨灰阵营 47（SpiritSummon），防止播放攻击动画时对队友触发碰撞、硬直或击飞；
+    // 同时 damage.rs 对所有远程镜像的攻击伤害一律归零，确保纯视觉不干扰战斗。
+    chr.team_type = 47;
     chr.chr_flags1c5.set_is_invincible(true);
     chr.debug_flags.set_disabled_hit(true);
     chr.debug_flags.set_disabled_secondary_actions(true);
@@ -84,7 +168,11 @@ fn dismiss_puppet(world: &mut WorldChrMan, handle: &FieldInsHandle, address: usi
         .chr_ins_by_handle_mut(handle)
         .filter(|c| std::ptr::from_ref(&**c) as usize == address)
     {
+        chr.team_type = 47;
         chr.event_entity_id = 0;
+        chr.chr_flags1c5.set_is_invincible(true);
+        chr.debug_flags.set_disabled_hit(true);
+        chr.debug_flags.set_disabled_secondary_actions(true);
         let ph = &mut chr.modules.physics;
         ph.position.1 -= 200.0;
         ph.last_update_position = ph.position;
@@ -119,13 +207,17 @@ fn restore_remote_player(world: &mut WorldChrMan, peer_id: u64) {
 
 impl Manager {
     pub fn clear(&mut self, world: &mut WorldChrMan) {
+        if let Some(p) = self.pending.take() {
+            cancel_pending_creator(world, p.form_idx, &self.peers);
+        }
         for (_, puppet) in self.peers.drain() {
             dismiss_puppet(world, &puppet.handle, puppet.address);
         }
         for peer_id in self.hidden_players.drain() {
             restore_remote_player(world, peer_id);
         }
-        self.pending = None;
+        sweep_orphan_puppets(&self.peers, world);
+        sync_active_handles(&self.peers);
         crate::spawn_guard::set_puppet_spawning(false);
     }
 
@@ -161,10 +253,13 @@ impl Manager {
                 (!keep).then_some(peer_id)
             })
             .collect();
-        for peer_id in stale_peers {
-            if let Some(puppet) = self.peers.remove(&peer_id) {
-                dismiss_puppet(world, &puppet.handle, puppet.address);
+        if !stale_peers.is_empty() {
+            for peer_id in stale_peers {
+                if let Some(puppet) = self.peers.remove(&peer_id) {
+                    dismiss_puppet(world, &puppet.handle, puppet.address);
+                }
             }
+            sync_active_handles(&self.peers);
         }
         let restore_ids: Vec<u64> = self
             .hidden_players
@@ -181,7 +276,8 @@ impl Manager {
                 .get(&p.peer_id)
                 .is_some_and(|w| w.form_idx == p.form_idx && w.block == p.block);
             if !still_wanted || now.duration_since(p.requested_at) >= SPAWN_TIMEOUT {
-                self.pending = None;
+                let expired = self.pending.take().unwrap();
+                cancel_pending_creator(world, expired.form_idx, &self.peers);
             }
         }
         crate::spawn_guard::set_puppet_spawning(self.pending.is_some());
@@ -201,6 +297,7 @@ impl Manager {
                 );
                 if !already_owned
                     && loaded
+                    && chr.event_entity_id == PUPPET_ENTITY_TAG as u32
                     && chr.npc_id == form.model
                     && chr.npc_param_id == form.npc
                     && chr.modules.data.hp > 0
@@ -234,6 +331,7 @@ impl Manager {
                     },
                 );
                 self.pending = None;
+                sync_active_handles(&self.peers);
                 crate::spawn_guard::set_puppet_spawning(false);
                 world.debug_chr_creator.last_created_chr = None;
                 crate::log(format!(
@@ -296,7 +394,7 @@ impl Manager {
                             npc_param_id: form.npc,
                             npc_think_param_id: form.think,
                             chara_init_param_id: 0,
-                            event_entity_id: 0,
+                            event_entity_id: PUPPET_ENTITY_TAG,
                             talk_id: -1,
                             pos_x: pos.0,
                             pos_y: pos.1,
@@ -357,8 +455,15 @@ impl Manager {
                 puppet.last_moving = pose.moving;
             }
         }
-        for peer_id in dead_puppets {
-            self.peers.remove(&peer_id);
+        if !dead_puppets.is_empty() {
+            for peer_id in dead_puppets {
+                self.peers.remove(&peer_id);
+            }
+            sync_active_handles(&self.peers);
+        }
+        // 6. 无待绑定请求时，每帧清扫任何因队友快速变身/取消而异步延迟落地的孤儿视觉镜像怪
+        if self.pending.is_none() {
+            sweep_orphan_puppets(&self.peers, world);
         }
     }
 }

@@ -231,31 +231,63 @@ fn icon_candidates(form: &PossessForm) -> &'static [u32] {
         "grave_duelist" => &[6320, 6300, 6700],
         "runebear" => &[6720, 6730, 6700],
         "finger_creeper" => &[4120, 4150, 4200],
+        "heolstor" => &[4340, 4220, 4200],
+        "fulghor" => &[6600, 6610, 6700],
+        "fire_prelate" => &[6300, 6310, 6320],
+        "fire_knight" => &[2006300, 6300, 6310],
+        "horned_warrior" => &[6700, 6710, 6600],
+        "black_knight" => &[6710, 6700, 6600],
+        "nox_swordstress" => &[233000, 4340, 4200],
+        "fire_monk" => &[218000, 6300, 6310],
+        "beastman_azula" => &[234000, 6720, 6700],
+        "nights_cavalry" => &[240000, 6200, 6000],
         _ => &[],
     }
 }
 
-fn resolve_icon_id(params: &SoloParamRepository, form: &PossessForm, fallback: u16) -> u16 {
-    let valid = |id: u32| -> Option<u16> {
+/// 为原生记忆界面解析 `(EquipParamGoods.iconId, Magic.iconId)`：
+/// - `EquipParamGoods.iconId` 为 `u16`，原生图集 `01_common`（含自制骨灰图集 `SB_Icon_TowerSpirits` 65300+）完整支持全部 42 个怪物专属头像；
+/// - `Magic.iconId` 为有符号 `i16`，若目标头像超过 `i16::MAX` 则为 `Magic` 单独挑选合法的 `<= i16::MAX` 回退图标，绝不截断成不存在的 `32767`。
+fn resolve_icon_ids(
+    params: &SoloParamRepository,
+    form: &PossessForm,
+    fallback_goods: u16,
+    fallback_magic: i16,
+) -> (u16, i16) {
+    let valid_u16 = |id: u32| -> Option<u16> {
         let icon = params.get::<EquipParamGoods>(id)?.icon_id();
-        (icon > 0 && icon <= i16::MAX as u16).then_some(icon)
+        (icon > 0 && icon != u16::MAX).then_some(icon)
     };
-    if let Some(def) = erdtree_tower::possess_rewards::lookup(form.id)
-        && let Some(icon) = valid(def.icon_item & 0x0fff_ffff)
-    {
-        return icon;
-    }
-    for &cand in icon_candidates(form) {
-        if let Some(icon) = valid(cand) {
-            return icon;
+    let valid_i16 = |id: u32| -> Option<i16> {
+        let icon = super::weapon_bg::appearance_icon(params.get::<EquipParamGoods>(id)?.icon_id());
+        (icon > 0 && icon <= i16::MAX as u16).then_some(icon as i16)
+    };
+
+    let goods_icon = erdtree_tower::possess_rewards::lookup(form.id)
+        .and_then(|def| valid_u16(def.icon_item & 0x0fff_ffff))
+        .or_else(|| icon_candidates(form).iter().copied().find_map(valid_u16))
+        .or_else(|| {
+            erdtree_tower::rewards::spirit_for_model(form.model)
+                .and_then(|ash| valid_u16(ash & 0x0fff_ffff))
+        })
+        .unwrap_or(fallback_goods);
+
+    let magic_icon = if goods_icon > 0 && goods_icon <= i16::MAX as u16 {
+        goods_icon as i16
+    } else {
+        let unwrapped = super::weapon_bg::appearance_icon(goods_icon);
+        if unwrapped > 0 && unwrapped <= i16::MAX as u16 {
+            unwrapped as i16
+        } else {
+            icon_candidates(form)
+                .iter()
+                .copied()
+                .find_map(valid_i16)
+                .unwrap_or(fallback_magic)
         }
-    }
-    if let Some(ash_item) = erdtree_tower::rewards::spirit_for_model(form.model)
-        && let Some(icon) = valid(ash_item & 0x0fff_ffff)
-    {
-        return icon;
-    }
-    fallback.min(i16::MAX as u16)
+    };
+
+    (goods_icon, magic_icon)
 }
 
 #[derive(Clone, Copy)]
@@ -654,19 +686,23 @@ pub fn open(data: &mut PlayerGameData) -> Result<(), String> {
     let mut form_to_spell = HashMap::with_capacity(available_forms.len());
 
     // 先解析全部目标图标（仅借用不可变引用），避免可变借用冲突。
-    let resolved_icons: Vec<u16> = available_forms
+    let resolved_icons: Vec<(u16, i16)> = available_forms
         .iter()
         .zip(&spell_ids)
         .map(|(&form_idx, &spell_id)| {
-            let fallback = params
+            let fallback_goods = params
                 .get::<EquipParamGoods>(spell_id)
                 .map(|g| g.icon_id())
                 .unwrap_or(0);
-            resolve_icon_id(params, &FORMS[form_idx], fallback)
+            let fallback_magic = params
+                .get::<Magic>(spell_id)
+                .map(|m| m.icon_id())
+                .unwrap_or(-1);
+            resolve_icon_ids(params, &FORMS[form_idx], fallback_goods, fallback_magic)
         })
         .collect();
 
-    for (pos, ((&form_idx, &spell_id), &icon_id)) in available_forms
+    for (pos, ((&form_idx, &spell_id), &(goods_icon_id, magic_icon_id))) in available_forms
         .iter()
         .zip(&spell_ids)
         .zip(&resolved_icons)
@@ -690,7 +726,7 @@ pub fn open(data: &mut PlayerGameData) -> Result<(), String> {
                 req_arc: 0,
                 mp: form.skills[0].fp_cost.clamp(0, i16::MAX as i32) as i16,
                 stamina: form.light_stamina.clamp(0, i16::MAX as i32) as i16,
-                icon_id: icon_id.min(i16::MAX as u16) as i16,
+                icon_id: magic_icon_id,
                 sort_id: sort_val as i16,
                 ez_behavior: if elite { 1 } else { 0 },
             },
@@ -705,7 +741,7 @@ pub fn open(data: &mut PlayerGameData) -> Result<(), String> {
             goods_row,
             GoodsFields {
                 goods_type: if elite { incant_type } else { sorcery_type },
-                icon_id,
+                icon_id: goods_icon_id,
                 sort_id: sort_val as i32,
                 sort_group_id: if elite { 20 } else { 10 },
                 rarity: if elite { 2 } else { 3 },
@@ -818,6 +854,13 @@ pub fn open(data: &mut PlayerGameData) -> Result<(), String> {
     }
     ACTIVE.store(true, Ordering::Release);
 
+    super::log(format!(
+        "FOOL_MEMORY opened native Memorize UI: forms={} available={:?} hidden_real_spells={} loadout={:?}",
+        spell_ids.len(),
+        available_forms,
+        hidden_indices.len(),
+        current_loadout
+    ));
     let session = Session {
         player_addr,
         available_forms,
@@ -841,12 +884,6 @@ pub fn open(data: &mut PlayerGameData) -> Result<(), String> {
     if let Ok(mut slot) = SESSION.lock() {
         *slot = Some(session);
     }
-    super::log(format!(
-        "FOOL_MEMORY opened native Memorize UI: forms={} hidden_real_spells={} loadout={:?}",
-        spell_ids.len(),
-        hidden_indices.len(),
-        current_loadout
-    ));
     Ok(())
 }
 

@@ -33,7 +33,9 @@ const MAX_DECK: usize = 6;
 const PHANTOM_DURATION: Duration = Duration::from_secs(15);
 const SUMMON_COOLDOWN: Duration = Duration::from_secs(6);
 const VEIL_DURATION: Duration = Duration::from_secs(4);
-const SPAWN_BIND_TIMEOUT: Duration = Duration::from_secs(4);
+const SPAWN_BIND_TIMEOUT: Duration = Duration::from_secs(12);
+/// 愚者唤影替身专属实体标签：每帧清扫超时或切场后延迟落地的孤儿幻影怪。
+pub const PHANTOM_ENTITY_TAG: i32 = 959_999_779;
 const TOAST_DURATION: Duration = Duration::from_secs(4);
 const HUD_SHOW_DURATION: Duration = Duration::from_secs(4);
 const HUD_FADE_SECS: f32 = 0.55;
@@ -734,13 +736,62 @@ impl Manager {
         self.veil_last_hp = None;
     }
 
+    fn sweep_orphan_phantoms(&self, world: &mut WorldChrMan) {
+        let mut orphans: Vec<(FieldInsHandle, usize)> = Vec::new();
+        for chr in world
+            .chr_sets
+            .iter()
+            .flatten()
+            .flat_map(|set| set.characters())
+        {
+            if chr.event_entity_id != PHANTOM_ENTITY_TAG as u32 {
+                continue;
+            }
+            let handle = chr.field_ins_handle;
+            let addr = std::ptr::from_ref(chr) as usize;
+            let tracked = self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.handle == handle && a.address == addr);
+            if !tracked {
+                orphans.push((handle, addr));
+            }
+        }
+        for (handle, addr) in orphans {
+            if let Some(chr) = world
+                .chr_ins_by_handle_mut(&handle)
+                .filter(|c| std::ptr::from_ref(&**c) as usize == addr)
+            {
+                chr.team_type = 47;
+                chr.event_entity_id = 0;
+            }
+            dismiss_chr(world, &handle, addr);
+            crate::log(format!("FOOL_SUMMON swept orphan phantom handle={handle}"));
+        }
+    }
+
     pub fn clear(&mut self, world: &mut WorldChrMan) {
         if let Some(a) = self.active.take() {
+            if let Some(chr) = world
+                .chr_ins_by_handle_mut(&a.handle)
+                .filter(|c| std::ptr::from_ref(&**c) as usize == a.address)
+            {
+                chr.event_entity_id = 0;
+            }
             dismiss_chr(world, &a.handle, a.address);
         }
+        if let Some(p) = self.pending.take() {
+            if world.debug_chr_creator.spawn
+                && world.debug_chr_creator.init_data.npc_param_id == p.card.npc
+                && world.debug_chr_creator.init_data.event_entity_id == PHANTOM_ENTITY_TAG
+            {
+                world.debug_chr_creator.spawn = false;
+                world.debug_chr_creator.last_created_chr = None;
+            }
+        }
+        self.sweep_orphan_phantoms(world);
         restore_phantom_think(&mut self.saved_think);
         set_active_phantom(None);
-        self.pending = None;
         crate::spawn_guard::set_fool_spawning(false);
         self.cooldown_until = None;
         self.restore_player_veil(world);
@@ -939,7 +990,13 @@ impl Manager {
                 let handle = chr.field_ins_handle;
                 let address = std::ptr::from_ref(chr) as usize;
                 let dup = self.active.as_ref().is_some_and(|a| a.handle == handle);
+                let loaded = matches!(
+                    unsafe { chr.chr_set_entry.as_ref() }.chr_load_status,
+                    eldenring::cs::ChrLoadStatus::Active | eldenring::cs::ChrLoadStatus::ReadyForActivation
+                );
                 if !dup
+                    && loaded
+                    && chr.event_entity_id == PHANTOM_ENTITY_TAG as u32
                     && chr.npc_id == pending.card.model
                     && chr.npc_param_id == pending.card.npc
                     && chr.modules.data.hp > 0
@@ -993,6 +1050,10 @@ impl Manager {
                 world.debug_chr_creator.last_created_chr = None;
             } else if now.duration_since(pending.requested_at) >= SPAWN_BIND_TIMEOUT {
                 let failed_card = self.pending.take().unwrap().card;
+                if world.debug_chr_creator.spawn && world.debug_chr_creator.init_data.npc_param_id == failed_card.npc {
+                    world.debug_chr_creator.spawn = false;
+                    world.debug_chr_creator.last_created_chr = None;
+                }
                 crate::spawn_guard::set_fool_spawning(false);
                 restore_phantom_think(&mut self.saved_think);
                 crate::log(format!("FOOL_SUMMON bind timed out: {}, refunding card", failed_card.name));
@@ -1002,6 +1063,11 @@ impl Manager {
                 }
                 self.set_toast("唤影未能响应，已退回该影牌");
             }
+        }
+
+        // 3.5 无待绑定请求时，每帧清扫任何超时或提前离场后异步落地的孤儿影怪
+        if self.pending.is_none() {
+            self.sweep_orphan_phantoms(world);
         }
 
         // 4. 处理 HUD / 快捷键指令
@@ -1121,7 +1187,7 @@ impl Manager {
                 npc_param_id: card.npc,
                 npc_think_param_id: card.think,
                 chara_init_param_id: card.chara_init,
-                event_entity_id: 0,
+                event_entity_id: PHANTOM_ENTITY_TAG,
                 talk_id: -1,
                 pos_x: pos[0],
                 pos_y: pos[1],
@@ -1235,7 +1301,7 @@ fn draw_pill(
     w
 }
 
-/// 屏幕左下角「愚者牌库」暗金星夜塔罗 HUD（仅选用愚者职业时显示）。
+/// 屏幕左上角血蓝精条下方「愚者牌库」暗金星夜塔罗 HUD（仅选用愚者职业时显示）。
 pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible: bool) {
     TEXT_INPUT_ACTIVE.store(ui.io().want_text_input, Ordering::Release);
     if !visible {
@@ -1263,7 +1329,7 @@ pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible
     let toast_h = 28.0 * s;
     let card_h = 154.0 * s;
     let x = 24.0 * s;
-    let y = (size[1] - 304.0 * s).max(16.0 * s);
+    let y = (148.0 * s).min((size[1] - (toast_h + card_h + 24.0 * s)).max(16.0 * s));
 
     let flags = WindowFlags::NO_TITLE_BAR
         | WindowFlags::NO_RESIZE

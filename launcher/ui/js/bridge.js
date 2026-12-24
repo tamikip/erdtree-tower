@@ -122,7 +122,14 @@
     lobby: {
       list: function (query) { post('lobby', 'list', { query: query || '' }); },
       host: function (room) { post('lobby', 'host', room); },
-      join: function (id, password) { post('lobby', 'join', { id: id, password: password || '' }); },
+      join: function (id, password, opts) {
+        post('lobby', 'join', {
+          id: id,
+          password: password || '',
+          confirmSync: !!(opts && opts.confirmSync),
+          targetPack: opts && typeof opts.targetPack === 'string' ? opts.targetPack : '',
+        });
+      },
       quick: function () { post('lobby', 'quick'); },
       code: function (code) { post('lobby', 'code', { code: code }); },
       close: function () { post('lobby', 'close'); },

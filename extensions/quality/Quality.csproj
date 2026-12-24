@@ -1,1 +1,11 @@
-<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings></PropertyGroup><ItemGroup><Reference Include="$(SFROOT)/SoulsFormats.dll"/><Reference Include="$(SFROOT)/BouncyCastle.Cryptography.dll"/><Reference Include="$(SFROOT)/ZstdNet.dll"/></ItemGroup></Project>
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(SFROOT)/SoulsFormats.dll"/>
+    <Reference Include="$(SFROOT)/BouncyCastle.Cryptography.dll"/>
+    <Reference Include="$(SFROOT)/ZstdNet.dll"/>
+    <EmbeddedResource Include="../../scene-assets/affix-v2-catalog.txt" LogicalName="affix-v2-catalog.txt"/>
+    <EmbeddedResource Include="../../scene-assets/affix-v2-details.tsv" LogicalName="affix-v2-details.tsv"/>
+    <EmbeddedResource Include="../../scene-assets/affix-v2-rarities.tsv" LogicalName="affix-v2-rarities.tsv"/>
+  </ItemGroup>
+</Project>

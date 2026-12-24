@@ -148,6 +148,68 @@ foreach(var name in tables.OrderBy(n=>n=="Magic"?0:1)){
 }
 File.WriteAllLines(dst+"/import-clashes.tsv",clashes);
 Console.WriteLine($"Different rows under the same ID, tower kept: {clashes.Count}");
+if(pack=="convergence"){
+ // 同步法魂对原版 ID 防具新增的专属被动（输出 convergence-armor-passives.tsv 供运行时挂载，不与爬塔 3 随机词条冲突）
+ var gProt=PARAM.Read(FileOf(regs[0],"EquipParamProtector").Bytes);
+ var cProt=PARAM.Read(FileOf(regs[1],"EquipParamProtector").Bytes);
+ var protDef=PARAMDEF.XmlDeserialize(defs+"/EquipParamProtector.xml");
+ gProt.ApplyParamdef(protDef);cProt.ApplyParamdef(protDef);
+ var gProtMap=gProt.Rows.GroupBy(r=>r.ID).ToDictionary(g=>g.Key,g=>g.First());
+ var cProtMap=cProt.Rows.GroupBy(r=>r.ID).ToDictionary(g=>g.Key,g=>g.First());
+ var dstSpFile=FileOf(regs[2],"SpEffectParam");
+ var dstSp=PARAM.Read(dstSpFile.Bytes);var spDef=PARAMDEF.XmlDeserialize(defs+"/SpEffect.xml");dstSp.ApplyParamdef(spDef);
+ var dstSpSet=dstSp.Rows.Select(r=>r.ID).ToHashSet();
+ var srcSp=PARAM.Read(FileOf(regs[1],"SpEffectParam").Bytes);srcSp.ApplyParamdef(spDef);
+ var srcSpMap=srcSp.Rows.GroupBy(r=>r.ID).ToDictionary(g=>g.Key,g=>g.First());
+ var dstVfxFile=FileOf(regs[2],"SpEffectVfxParam");
+ var dstVfx=PARAM.Read(dstVfxFile.Bytes);var vfxDef=PARAMDEF.XmlDeserialize(defs+"/SpEffectVfx.xml");dstVfx.ApplyParamdef(vfxDef);
+ var dstVfxSet=dstVfx.Rows.Select(r=>r.ID).ToHashSet();
+ var srcVfx=PARAM.Read(FileOf(regs[1],"SpEffectVfxParam").Bytes);srcVfx.ApplyParamdef(vfxDef);
+ var srcVfxMap=srcVfx.Rows.GroupBy(r=>r.ID).ToDictionary(g=>g.Key,g=>g.First());
+ var baseCaps=new Dictionary<(string,int),HashSet<string>>();
+ foreach(var lang in new[]{"zhocn","engus"}){
+  var pth=dst+"/msg/"+lang+"/item_dlc02.msgbnd.dcx";
+  if(!File.Exists(pth))continue;
+  foreach(var f in BND4.Read(pth).Files.Where(f=>f.ID is 26 or 315))
+   foreach(var r in FMG.Read(f.Bytes).Entries.Where(e=>!string.IsNullOrWhiteSpace(e.Text))){
+    var paras=r.Text.Replace("\r","").Split("\n\n",StringSplitOptions.RemoveEmptyEntries).Select(s=>s.Trim()).ToHashSet();
+    baseCaps[(lang,r.ID)]=paras;
+   }
+ }
+ string DiffCaption(string lang,int id){
+  string raw=msg.GetValueOrDefault((lang,26,id))??msg.GetValueOrDefault((lang,315,id))??"";
+  if(string.IsNullOrWhiteSpace(raw))return "";
+  var baseSet=baseCaps.GetValueOrDefault((lang,id));
+  var paras=raw.Replace("\r","").Split("\n\n",StringSplitOptions.RemoveEmptyEntries).Select(s=>s.Trim()).Where(s=>s.Length>0).ToList();
+  var addedParas=baseSet==null?new List<string>():paras.Where(s=>!baseSet.Contains(s)).ToList();
+  if(addedParas.Count==0 && paras.Count>=2)addedParas.Add(paras[1]);
+  return string.Join("\n",addedParas).Replace("\n","\\n").Replace('\t',' ').Trim();
+ }
+ var passiveLines=new List<string>();
+ bool spDirty=false,vfxDirty=false;
+ foreach(var (id,gr) in gProtMap.OrderBy(kv=>kv.Key)){
+  if(!cProtMap.TryGetValue(id,out var cr))continue;
+  var ge=new[]{"residentSpEffectId","residentSpEffectId2","residentSpEffectId3"}.Select(k=>Get(gr,k)).Where(v=>v>0).ToHashSet();
+  var ce=new[]{"residentSpEffectId","residentSpEffectId2","residentSpEffectId3"}.Select(k=>Get(cr,k)).Where(v=>v>0 && !ge.Contains(v)).Distinct().ToArray();
+  if(ce.Length==0)continue;
+  foreach(int spId in ce){
+   if(!dstSpSet.Contains(spId) && srcSpMap.TryGetValue(spId,out var spRow)){
+    dstSp.Rows.Add(new PARAM.Row(spRow));dstSpSet.Add(spId);spDirty=true;
+    foreach(var c in spRow.Cells.Where(x=>x.Def.InternalName.StartsWith("vfxId",StringComparison.OrdinalIgnoreCase))){
+     int vid=Convert.ToInt32(c.Value);
+     if(vid>0 && !dstVfxSet.Contains(vid) && srcVfxMap.TryGetValue(vid,out var vr)){dstVfx.Rows.Add(new PARAM.Row(vr));dstVfxSet.Add(vid);vfxDirty=true;}
+    }
+   }
+  }
+  passiveLines.Add($"{id}\t{string.Join(",",ce)}\t{DiffCaption("zhocn",id)}\t{DiffCaption("engus",id)}");
+ }
+ if(spDirty){dstSp.Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));dstSpFile.Bytes=dstSp.Write();}
+ if(vfxDirty){dstVfx.Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));dstVfxFile.Bytes=dstVfx.Write();}
+ if(passiveLines.Count>0){
+  File.WriteAllLines(dst+"/convergence-armor-passives.tsv",passiveLines,new UTF8Encoding(false));
+  Console.WriteLine($"Convergence vanilla armor passives exported: {passiveLines.Count}");
+ }
+}
 RegulationDecryptor.EncryptERRegulation(dst+"/regulation.bin",regs[2]);
 var check=RegulationDecryptor.DecryptERRegulation(dst+"/regulation.bin");
 foreach(var (name,ids) in checkedIds)
@@ -167,7 +229,16 @@ foreach(var lang in languages){
  }
  b.Write(path);
 }
-foreach(var (file,list) in extra)File.AppendAllText(dst+"/"+file,(File.ReadAllText(dst+"/"+file).EndsWith('\n')?"":"\n")+string.Join("\n",list)+"\n");
+foreach(var (file,list) in extra){
+ string targetPath=dst+"/"+file;
+ if(!File.Exists(targetPath)){
+  using var rs=System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(file);
+  if(rs!=null){using var sr=new StreamReader(rs);File.WriteAllText(targetPath,sr.ReadToEnd());}
+  else File.WriteAllText(targetPath,"");
+ }
+ var existingText=File.ReadAllText(targetPath);
+ File.AppendAllText(targetPath,(existingText.Length==0||existingText.EndsWith('\n')?"":"\n")+string.Join("\n",list)+"\n");
+}
 foreach(var group in extra["reward-catalog.txt"].GroupBy(l=>l.Split('|')[0]))Console.WriteLine(group.Key+" "+group.Count());
 void Copy(string path){
  var target=dst+"/"+path;

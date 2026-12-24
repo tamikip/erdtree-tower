@@ -202,6 +202,105 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(guard.get_or_insert_with(State::default))
 }
 
+/// 法魂拓展包原版 ID 防具专属被动表（从 `scene-assets/convergence-armor-passives.tsv` 运行时读取，非拓展包为空）。
+/// 格式：`base_armor_id \t sp1,sp2 \t zh_note \t en_note`（`\n` 以 `\\n` 转义）。
+pub struct ConvergenceArmorPassive {
+    pub effects: Vec<i32>,
+    pub zh: String,
+    pub en: String,
+}
+
+fn parse_convergence_armor_passives(text: &str) -> HashMap<u32, ConvergenceArmorPassive> {
+    let mut map = HashMap::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        let mut parts = line.splitn(4, '\t');
+        let Some(id_s) = parts.next() else { continue };
+        let Some(sp_s) = parts.next() else { continue };
+        let zh_s = parts.next().unwrap_or("");
+        let en_s = parts.next().unwrap_or("");
+        let Ok(base_id) = id_s.trim().parse::<u32>() else { continue };
+        let effects: Vec<i32> = sp_s
+            .split(',')
+            .filter_map(|s| s.trim().parse::<i32>().ok())
+            .filter(|&v| v > 0)
+            .collect();
+        if effects.is_empty() {
+            continue;
+        }
+        map.insert(
+            base_id,
+            ConvergenceArmorPassive {
+                effects,
+                zh: zh_s.replace("\\n", "\n"),
+                en: en_s.replace("\\n", "\n"),
+            },
+        );
+    }
+    map
+}
+
+static CONVERGENCE_ARMOR_PASSIVES: std::sync::LazyLock<HashMap<u32, ConvergenceArmorPassive>> =
+    std::sync::LazyLock::new(|| {
+        let map = parse_convergence_armor_passives(erdtree_tower::assets::scene_text(
+            "convergence-armor-passives.tsv",
+            "",
+        ));
+        if !map.is_empty() {
+            super::log(format!(
+                "CONVERGENCE_ARMOR loaded {} vanilla-armor passive entries",
+                map.len()
+            ));
+        }
+        map
+    });
+
+/// 将任意防具 ID（原版 ID、带 0x10000000 标记的奖励 ID、或 1000万/2000万段词条变体 ID）还原为原版 `EquipParamProtector` 编号。
+pub fn base_armor_id(item_id: u32) -> u32 {
+    let tagged = 0x1000_0000 | (item_id & 0x0FFF_FFFF);
+    erdtree_tower::affixes::base(tagged) & 0x0FFF_FFFF
+}
+
+/// 查询法魂防具专属被动描述（`lang`: 0=简中, 1=繁中, 2=英文）。
+pub fn convergence_armor_note(item_id: u32, lang: usize) -> Option<&'static str> {
+    let entry = CONVERGENCE_ARMOR_PASSIVES.get(&base_armor_id(item_id))?;
+    let text = if lang == 2 {
+        if entry.en.is_empty() { &entry.zh } else { &entry.en }
+    } else if entry.zh.is_empty() {
+        &entry.en
+    } else {
+        &entry.zh
+    };
+    (!text.trim().is_empty()).then_some(text.as_str())
+}
+
+/// 查询法魂防具专属被动对应的 `SpEffectParam` 列表。
+pub fn convergence_armor_effects(item_id: u32) -> &'static [i32] {
+    CONVERGENCE_ARMOR_PASSIVES
+        .get(&base_armor_id(item_id))
+        .map_or(&[], |e| e.effects.as_slice())
+}
+
+fn collect_convergence_armor_effects(player: &PlayerIns, want: &mut HashSet<i32>) {
+    if CONVERGENCE_ARMOR_PASSIVES.is_empty() {
+        return;
+    }
+    let ids = &player.chr_asm.equipment_param_ids;
+    for slot in [
+        ChrAsmSlot::ProtectorHead,
+        ChrAsmSlot::ProtectorChest,
+        ChrAsmSlot::ProtectorHands,
+        ChrAsmSlot::ProtectorLegs,
+    ] {
+        let id = ids[slot];
+        if id <= 0 {
+            continue;
+        }
+        for &sp in convergence_armor_effects(id as u32) {
+            want.insert(sp);
+        }
+    }
+}
+
 /// 身上四件防具的主词条：同一前缀取最高品质；疾风按件数叠加数值
 pub fn equipped(player: &PlayerIns) -> (HashMap<ArmorPrefix, u8>, f32) {
     let ids = &player.chr_asm.equipment_param_ids;
@@ -708,6 +807,9 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
     // 应用：先摘掉不再需要的，再挂上新的
     let repo = unsafe { SoloParamRepository::instance() }.ok();
     let player = world.main_player.as_mut().unwrap();
+    if alive {
+        collect_convergence_armor_effects(player, &mut want);
+    }
     with(|s| {
         let stale: Vec<i32> = s.applied.difference(&want).copied().collect();
         for id in stale {
@@ -1116,5 +1218,16 @@ mod tests {
             count += 1;
         }
         assert!(count > 300, "expected full batch 1+2 manifest, got {count}");
+    }
+
+    #[test]
+    fn convergence_armor_passives_parser_handles_effects_and_newlines() {
+        let table = parse_convergence_armor_passives(
+            "# comment\n40000\t6004000\t提升1点力气。\\n降低1%精力消耗。\tIncreases STR by 1.\\nReduces stamina cost by 1%.\n60000\t6638000,6638001\t提升1点全属性。\tIncreases all stats by 1.\n",
+        );
+        assert_eq!(table.len(), 2);
+        assert_eq!(table[&40000].effects, vec![6004000]);
+        assert_eq!(table[&40000].zh, "提升1点力气。\n降低1%精力消耗。");
+        assert_eq!(table[&60000].effects, vec![6638000, 6638001]);
     }
 }

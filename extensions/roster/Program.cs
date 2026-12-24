@@ -31,7 +31,7 @@ partial class Roster {
   p.actors=File.ReadAllLines(a[6]).Where(l=>l.Length>0&&!l.StartsWith('#')).Select(Actor.Parse).Where(x=>a[0].Split('-').Contains(x.Pack)).ToArray();
   Check(p.actors.Length>0&&p.actors.DistinctBy(x=>x.Model).Count()==p.actors.Length,"Duplicate model");
   var live=p.Placements.Where(x=>x.Slot>0).ToArray();
-  Check(live.All(x=>x.Slot is >=611 and <758)&&live.DistinctBy(x=>x.Slot).Count()==live.Length&&p.actors.All(x=>(x.Slot==0)==(x.Tier=="debug")),"Invalid slots");
+  Check(live.All(x=>x.Slot is >=618 and <760)&&live.DistinctBy(x=>x.Slot).Count()==live.Length&&p.actors.All(x=>(x.Slot==0)==(x.Tier=="debug")),"Invalid slots");
   Check(!Path.GetFullPath(p.dst).Equals(Path.GetFullPath(p.src),StringComparison.OrdinalIgnoreCase),"Separate stage required");
   Directory.CreateDirectory(p.dst);
   Console.WriteLine($"{a[0]}: total {p.actors.Length}, random {p.actors.Count(x=>x.Tier is "boss" or "weak" or "strong" or "elite")}, variants {p.actors.Count(x=>x.Tier=="variant")}, trials {p.actors.Count(x=>x.Tier=="trial")}, linked {p.Placements.Count(x=>x.Tier is "phase" or "add")}, test {p.actors.Count(x=>x.Slot==0)}");
@@ -45,9 +45,10 @@ partial class Roster {
  }
  void Maps(){
   int total=0;
+  Check(PartyEnemyEvents.Request(48040758)==45029850&&PartyEnemyEvents.Ready(48040758)==45029852&&PartyEnemyEvents.Position(48040758)==45029854,"3.0.0 extra flags");
   Check(PartyEnemyEvents.Request(48040750)==45027900&&PartyEnemyEvents.Ready(48040750)==45027908&&PartyEnemyEvents.Position(48040750)==45027916,"New actor flags");
   Check(PartyEnemyEvents.Request(48040700)==45027600&&PartyEnemyEvents.Ready(48040700)==45027650&&PartyEnemyEvents.Position(48040700)==45027700,"New flag range");
-  Check(PartyEnemyEvents.Request(48040611)==45029211&&PartyEnemyEvents.Ready(48040611)==45029311&&PartyEnemyEvents.Position(48040611)==45029444,"Network flag range");
+  Check(PartyEnemyEvents.Request(48040618)==45029218&&PartyEnemyEvents.Ready(48040618)==45029318&&PartyEnemyEvents.Position(48040618)==45029472,"Network flag range");
   foreach(string file in Directory.GetFiles(src+"/map/mapstudio","*.msb.dcx")){
    var map=MSBE.Read(file);
    var add=Placements.Where(x=>x.Slot>0&&map.Parts.Enemies.Any(e=>e.EntityID==48000000+x.Act*10000)).ToList();
@@ -56,7 +57,7 @@ partial class Roster {
    var script=EMEVD.Read(Path.Combine(src,events));
    var init=script.Events.Single(e=>e.ID==0);int prefix=0;
    foreach(var i in script.Events.SelectMany(e=>e.Instructions))for(int k=0;k+4<=i.ArgData.Length;k+=4)
-    Check(BitConverter.ToUInt32(i.ArgData,k) is not (>=45027600 and <45027948),"Reserved flag used in "+name);
+    Check(BitConverter.ToUInt32(i.ArgData,k) is not ((>=45027600 and <45027948) or (>=45029850 and <45029862)),"Reserved flag used in "+name);
    foreach(var x in add){
     var id=x.Entity;
     Check(!map.Parts.GetEntries().Any(e=>e.EntityID==id),"Occupied entity "+id);
@@ -79,6 +80,22 @@ partial class Roster {
    }
    PartyModels.Prepare(map);
    map.Write(Dest($"map/mapstudio/{name}.msb.dcx"));script.Write(Dest(events));
+  }
+  var manifestPath=Path.Combine(src,"arenas-resources.txt");
+  if(File.Exists(manifestPath)){
+   var updated=new List<string>();
+   foreach(var line in File.ReadAllLines(manifestPath)){
+    var parts=line.Split('|');
+    if(parts.Length!=3){updated.Add(line);continue;}
+    var rel=parts[0];
+    var filePath=File.Exists(Path.Combine(dst,rel))?Path.Combine(dst,rel):Path.Combine(src,rel);
+    if(!File.Exists(filePath)){updated.Add(line);continue;}
+    var bytes=File.ReadAllBytes(filePath);
+    ulong h=14695981039346656037UL;
+    foreach(byte b in bytes)h=(h^b)*1099511628211UL;
+    updated.Add($"{rel}|{bytes.Length}|{h:x16}");
+   }
+   File.WriteAllLines(Dest("arenas-resources.txt"),updated,new UTF8Encoding(false));
   }
   Console.WriteLine($"Wrote {total} actors");
  }

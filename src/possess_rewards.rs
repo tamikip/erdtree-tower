@@ -352,6 +352,25 @@ pub fn run_loadout_tag_counts(run: &Run) -> [u8; 5] {
     counts
 }
 
+/// 读取当前旅程已编入上场槽位的变身形态数量（`0..=MAX_LOADOUT_SLOTS`）。
+pub fn run_loadout_count(run: &Run) -> usize {
+    let mut seen = Vec::with_capacity(MAX_LOADOUT_SLOTS);
+    if let Some(raw) = run.extensions.custom_state.get(LOADOUT_STATE_KEY) {
+        for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if seen.len() >= MAX_LOADOUT_SLOTS {
+                break;
+            }
+            if let Ok(model) = token.parse::<i32>()
+                && !seen.contains(&model)
+                && lookup_by_model(model).is_some()
+            {
+                seen.push(model);
+            }
+        }
+    }
+    seen.len()
+}
+
 pub fn is_fool(run: &Run) -> bool {
     run.class == crate::Class::Fool || run.extensions.custom_class.as_deref() == Some(FOOL_CLASS_ID)
 }
@@ -444,12 +463,22 @@ pub fn offer(run: &Run, node: usize) -> Option<&'static str> {
     }
 
     let tier_roll = mix(roll ^ 0x71e7) % 100;
-    let prefer_boss = match kind {
-        NodeKind::Boss => true,
-        NodeKind::Elite => tier_roll < 70,
-        NodeKind::Monster => tier_roll < 30,
-        _ => false,
+    let gold_chance = match kind {
+        NodeKind::Boss => 100,
+        NodeKind::Elite => match run.act {
+            1 => 15,
+            2 => 30,
+            _ => 45,
+        },
+        NodeKind::Monster if owned.is_empty() => 0,
+        NodeKind::Monster => match run.act {
+            1 => 5,
+            2 => 12,
+            _ => 20,
+        },
+        _ => 0,
     };
+    let prefer_boss = tier_roll < gold_chance;
     let preferred: Vec<&PossessFormReward> = pool
         .iter()
         .copied()
@@ -542,10 +571,34 @@ mod tests {
         let offered = offer(&run, first_node).expect("Legacy Fool first battle must offer a form");
         assert!(lookup(offered).is_some());
 
-        // 正式 Class::Fool 职业无需 custom_class 即可稳定产出变身形态卡
+        // 正式 Class::Fool 职业无需 custom_class 即可稳定产出变身形态卡，且首战普通房必出紫色精英形态
         let mut fool_run = Run::new_personal(42, Class::Fool, 99);
         let offered_native = offer(&fool_run, first_node).expect("Class::Fool first battle must offer a form");
-        assert!(lookup(offered_native).is_some());
+        let first_def = lookup(offered_native).expect("valid form");
+        assert!(!first_def.is_boss(), "first monster fight grants an epic elite form before bosses");
+
+        // 精英房出金率随幕数递增（第 1 幕 15% < 第 2 幕 30% < 第 3 幕 45%），Boss 房 100% 出金
+        let mut elite_gold = [0usize; 3];
+        let mut elite_total = [0usize; 3];
+        for act in 1..=3u8 {
+            for seed in 0..400u64 {
+                let mut r = Run::new_personal(seed, Class::Fool, seed + 17);
+                r.act = act;
+                grant(&mut r, "red_wolf").unwrap();
+                if let Some(node) = r.nodes.iter().position(|n| n.kind == NodeKind::Elite) {
+                    let id = offer(&r, node).expect("elite always offers a form");
+                    elite_total[(act - 1) as usize] += 1;
+                    if lookup(id).unwrap().is_boss() {
+                        elite_gold[(act - 1) as usize] += 1;
+                    }
+                }
+            }
+        }
+        assert!(elite_total.iter().all(|&n| n >= 300));
+        let rate = |i: usize| elite_gold[i] * 100 / elite_total[i];
+        assert!((8..=24).contains(&rate(0)), "act 1 elite gold rate ~15%, got {}%", rate(0));
+        assert!((22..=38).contains(&rate(1)), "act 2 elite gold rate ~30%, got {}%", rate(1));
+        assert!((37..=53).contains(&rate(2)), "act 3 elite gold rate ~45%, got {}%", rate(2));
 
         // 全部解锁后不再产出变身卡
         for f in CATALOG {

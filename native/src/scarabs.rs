@@ -43,14 +43,24 @@ impl Hunt {
                         chr.debug_flags.set_character_disabled(true);
                         chr.team_type=6;
                         self.bugs.push((handle,address));
-                        self.requested=None;world.debug_chr_creator.last_created_chr=None;
+                        self.requested=None;
+                        super::spawn_guard::set_misc_spawning(false);
+                        world.debug_chr_creator.last_created_chr=None;
                     }
                 }
             }
-            if self.requested.is_some()&&at.elapsed()>Duration::from_secs(15) {return Err("粪金龟加载失败，未收取卢恩".into());}
+            if self.requested.is_some()&&at.elapsed()>Duration::from_secs(15) {
+                if world.debug_chr_creator.spawn&&world.debug_chr_creator.init_data.npc_param_id==NPC {
+                    world.debug_chr_creator.spawn=false;
+                    world.debug_chr_creator.last_created_chr=None;
+                }
+                self.requested=None;
+                super::spawn_guard::set_misc_spawning(false);
+                return Err("粪金龟加载失败，未收取卢恩".into());
+            }
             return Ok(());
         }
-        if world.debug_chr_creator.spawn {return Ok(());}
+        if super::spawn_guard::busy_for_misc(world) {return Ok(());}
         let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"粪金龟参数未加载")?;
         if params.get::<NpcParam>(NPC as u32).is_none()||params.get::<NpcThinkParam>(THINK as u32).is_none() {return Err("缺少粪金龟事件资源，未收取卢恩".into());}
         let player=world.main_player.as_ref().ok_or("等待角色加载")?;
@@ -65,7 +75,9 @@ impl Hunt {
         }
         world.debug_chr_creator.last_created_chr=None;
         super::spawn_guard::spawn(world,&ChrDebugSpawnRequest {chr_id:4191,npc_param_id:NPC,npc_think_param_id:THINK,chara_init_param_id:0,event_entity_id:self.entity_base.unwrap_or(45011810)+self.bugs.len() as i32,talk_id:-1,pos_x:pos[0],pos_y:pos[1],pos_z:pos[2]});
-        self.requested=Some(Instant::now());Ok(())
+        self.requested=Some(Instant::now());
+        super::spawn_guard::set_misc_spawning(true);
+        Ok(())
     }
     pub fn poll(&mut self,world:&mut WorldChrMan)->Result<(),String> {
         let Some(clock)=self.clock else{return Ok(());};
@@ -93,7 +105,11 @@ impl Hunt {
     pub fn rewarded(&mut self,slot:usize){self.rewarded|=1<<slot;}
     pub fn done(&self)->bool {self.finished&&self.rewards().is_empty()}
     pub fn retire(&self,world:&mut WorldChrMan) {
-        if self.requested.is_some()&&world.debug_chr_creator.init_data.npc_param_id==NPC {world.debug_chr_creator.spawn=false;}
+        if self.requested.is_some()&&world.debug_chr_creator.init_data.npc_param_id==NPC {
+            world.debug_chr_creator.spawn=false;
+            world.debug_chr_creator.last_created_chr=None;
+        }
+        if self.requested.is_some() { super::spawn_guard::set_misc_spawning(false); }
         for &(handle,address) in &self.bugs {
             if let Some(chr)=world.chr_ins_by_handle_mut(&handle).filter(|c|std::ptr::from_ref(*c) as usize==address) {
                 chr.debug_flags.set_character_disabled(true);

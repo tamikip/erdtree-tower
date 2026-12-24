@@ -163,6 +163,7 @@ partial class Roster {
   }
   File.WriteAllLines(Dest("roster-warnings.tsv"),warnings);
   File.WriteAllLines(Dest("roster-links.tsv"),trace);
+  File.WriteAllLines(Dest("roster.tsv"),actors.Select(x=>$"{x.Pack}|{x.Src}|{x.Model}|{x.Source}|{x.Think}|{x.Act}|{x.Tier}|{x.Hp}|{x.Name}|{x.En}|{x.Slot}"),new UTF8Encoding(false));
   target.Save(Dest("regulation.bin"));
   foreach(string lang in new[]{"zhocn","zhotw","engus"}){
    var rel="msg/"+lang+"/item_dlc02.msgbnd.dcx";var b=BND4.Read(src+"/"+rel);

@@ -80,18 +80,30 @@ pub fn chara_init_for(spec: &Enemy) -> i32 {
 }
 
 /// Returns the Tower scaling SpEffect ID for a `c0000` Tarnished enemy.
+/// Aligned with `scene-assets/tower-scaling.txt` (all IDs exist in `SpEffectParam`).
 pub fn scaling_for(spec: &Enemy) -> Option<i32> {
     if spec.model != 0 || !TARNISHED.iter().any(|t| t.npc == spec.npc) {
         return None;
     }
-    Some(match (spec.kind, spec.act) {
-        (NodeKind::Boss, 1) => 9641070,
+    Some(tier_effect(spec.kind, spec.act))
+}
+
+pub const fn tier_effect(kind: NodeKind, act: u8) -> i32 {
+    match (kind, act) {
+        (NodeKind::Boss, 1) => 9641030,
         (NodeKind::Boss, 2) => 9641100,
         (NodeKind::Boss, _) => 9641160,
-        (_, 1) => 9641060,
+        (_, 1) => 9641020,
         (_, 2) => 9641090,
         _ => 9641120,
-    })
+    }
+}
+
+pub fn default_scaling_for(npc: i32) -> Option<i32> {
+    TARNISHED
+        .iter()
+        .find(|t| t.npc == npc)
+        .map(|t| tier_effect(t.kind, t.act))
 }
 
 pub fn elites_for(act: u8, dlc: bool) -> impl Iterator<Item = Enemy> {
@@ -123,6 +135,7 @@ mod tests {
 
     #[test]
     fn tarnished_roster_has_unique_params_and_valid_scaling() {
+        let valid_tiers = [9641020, 9641030, 9641070, 9641090, 9641100, 9641120, 9641140, 9641160];
         let mut npcs = std::collections::HashSet::new();
         let mut charas = std::collections::HashSet::new();
         for t in TARNISHED {
@@ -131,7 +144,9 @@ mod tests {
             let e = t.to_enemy();
             assert_eq!(e.model, 0);
             assert_eq!(chara_init_for(&e), t.chara_init);
-            assert!(scaling_for(&e).is_some());
+            let sp = scaling_for(&e).expect("tarnished scaling");
+            assert!(valid_tiers.contains(&sp), "tier {sp} for {} must exist in SpEffectParam", t.name);
+            assert_eq!(default_scaling_for(t.npc), Some(sp));
         }
         assert_eq!(TARNISHED.len(), 22);
     }

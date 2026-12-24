@@ -1,4 +1,4 @@
-use eldenring::cs::{CSSessionManager,ChrInsExt,FieldInsHandle,LobbyState,NpcParam,SoloParamRepository,SpEffectParam,WorldChrMan};
+use eldenring::cs::{CSSessionManager,ChrInsExt,FieldInsHandle,LobbyState,NpcParam,NpcThinkParam,SoloParamRepository,SpEffectParam,WorldChrMan};
 use fromsoftware_shared::FromStatic;
 pub const GROWTH_FIRST:i32=9640000;
 /// 无尽模式第 4 幕起动态写入生命/攻击倍率的常驻敌人效果行（TowerScalingAssets 写入 regulation.bin）
@@ -39,11 +39,43 @@ fn balance_fire_immunity_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bo
     row.set_fire_damage_cut_rate(FIRE_IMMUNE_CUT_RATE);
     true
 }
+/// 夜王/污秽尸体 NpcThinkParam 脱战或视野过窄修补（同时覆盖基础版与拓展包）：
+/// - 利普拉（75600020）原表 backhomeDist=30/backhomeBattleDist=12 导致玩家稍远就强制脱战回位；
+/// - 卡莉果（49000002）原表 eye_ang=20/20、backhome=60/70；
+/// - 艾德雷（75110001）原表 backhome=60/70；
+/// - 污秽尸体（76500000/76510000/76600000）原表 eye_dist=11~30、backhome=30/12~20。
+const NIGHTLORD_THINKS:[u32;6]=[49000002,75110001,75600020,76500000,76510000,76600000];
+fn balance_nightlord_think_row(row:&mut eldenring::param::NPC_THINK_PARAM_ST)->bool {
+    let mut changed=false;
+    if row.eye_dist()<100 {row.set_eye_dist(100);changed=true;}
+    if row.eye_ang_x()<90 {row.set_eye_ang_x(90);changed=true;}
+    if row.eye_ang_y()<120 {row.set_eye_ang_y(120);changed=true;}
+    if row.backhome_dist()<9999 {row.set_backhome_dist(9999);changed=true;}
+    if row.backhome_battle_dist()<9999 {row.set_backhome_battle_dist(9999);changed=true;}
+    if row.max_backhome_dist()<9999 {row.set_max_backhome_dist(9999);changed=true;}
+    if row.sight_target_forget_time()<60.0 {row.set_sight_target_forget_time(60.0);changed=true;}
+    changed
+}
+fn balance_tarnished_row(row:&mut eldenring::param::NPC_PARAM_ST,tower_tier:i32)->bool {
+    // 褪色者 NPC 直接复用原版 NpcParam 行，其中 17 人的 spEffectID3 带有原版区域加成（19356~19370 最高 3.16x 攻、
+    // DLC 20007240~20007330 最高 15.34x 血 / 3.84x 攻），若叠加爬塔 9641xxx 会导致最高 81x 血 / 8.56x 攻。
+    // 启动时直接在参数表层把 spEffectID3 替换为对应幕的爬塔档位，同时覆盖单人/联机（房主+客机）及全部拓展包。
+    let cur=row.sp_effect_id3();
+    if cur==tower_tier {return false;}
+    if cur<=0 || area_effect(cur) {
+        row.set_sp_effect_id3(tower_tier);
+        return true;
+    }
+    false
+}
 fn balance_nightlord_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
-    let Some(&(_,old,new))=NIGHTLORD_TIERS.iter().find(|&&(npc,_,_)|npc==id) else{return false};
-    if row.sp_effect_id3()!=old {return false;}
-    row.set_sp_effect_id3(new);
-    true
+    let mut changed=false;
+    if id==75610000 && row.team_type()==6 {row.set_team_type(33);changed=true;}
+    if let Some(&(_,old,new))=NIGHTLORD_TIERS.iter().find(|&&(npc,_,_)|npc==id) && row.sp_effect_id3()==old {
+        row.set_sp_effect_id3(new);
+        changed=true;
+    }
+    changed
 }
 fn balance_pool_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
     match id {
@@ -83,8 +115,29 @@ pub fn apply_pool_balance() {
             fire_fixed+=usize::from(balance_fire_immunity_row(id,row));
         }
     }
+    let mut think_fixed=0;
+    for id in NIGHTLORD_THINKS {
+        if let Some(row)=repo.get_mut::<NpcThinkParam>(id) {
+            think_fixed+=usize::from(balance_nightlord_think_row(row));
+        }
+    }
+    let mut tarnished_fixed=0;
+    for foe in super::tarnished_foes::TARNISHED {
+        let tier=super::tarnished_foes::tier_effect(foe.kind,foe.act);
+        if let Some(row)=repo.get_mut::<NpcParam>(foe.npc as u32) {
+            tarnished_fixed+=usize::from(balance_tarnished_row(row,tier));
+        }
+    }
+    // 腐败女神玛莲妮亚联机预置实体（48040609）引用了 NpcThinkParam 21201010（battleGoalID=212010，在塔内不会自主行动），
+    // 运行时统一改指向主战斗 AI 212000 并同步扩大索敌距离，兼顾主包与全部拓展包。
+    if let Some(row)=repo.get_mut::<NpcThinkParam>(21201010) {
+        let mut fixed=false;
+        if row.battle_goal_id()!=212000 {row.set_battle_goal_id(212000);fixed=true;}
+        if row.eye_dist()<200 {row.set_eye_dist(200);fixed=true;}
+        if fixed {think_fixed+=1;}
+    }
     DONE.store(true,Ordering::Relaxed);
-    super::log(format!("TOWER_POOL balanced {changed} enemy rows, {nightlords} nightlord rows, {fire_fixed} fire-immune rows"));
+    super::log(format!("TOWER_POOL balanced {changed} enemy rows, {nightlords} nightlord rows, {tarnished_fixed} tarnished rows, {think_fixed} nightlord thinks, {fire_fixed} fire-immune rows"));
 }
 /// 无尽模式第 4 幕起将抽到的 1/2 幕敌人基准档位提升到第 3 幕同定位档位，确保所有池子敌人都有后期强度
 fn promoted_act3_tier(current_tier:i32,npc_id:i32)->Option<i32> {
@@ -133,7 +186,7 @@ const SEAMLESS_SCALE_END:i32=2_147_204_000;
 const SEAMLESS_BOSS_DUNGEON:i32=2_147_202_000;
 const SEAMLESS_BOSS_FIELD:i32=2_147_203_000;
 const MULTIPLAY_STATE_INFO:u16=282;
-fn area_effect(id:i32)->bool {(7000..=7280).contains(&id)||(20007000..=20007350).contains(&id)||(TIER_FIRST..TIER_FIRST+300).contains(&id)}
+fn area_effect(id:i32)->bool {(7000..=7280).contains(&id)||(19350..=19380).contains(&id)||(20007000..=20007350).contains(&id)||(TIER_FIRST..TIER_FIRST+300).contains(&id)}
 fn has_coop_scaling(ids:impl IntoIterator<Item=i32>)->bool {
     ids.into_iter().any(|id|(SEAMLESS_SCALE_FIRST..SEAMLESS_SCALE_END).contains(&id)||(7800..=7882).contains(&id))
 }
@@ -323,6 +376,13 @@ mod tests {
         }
         row.set_fire_damage_cut_rate(0.0);
         assert!(!balance_fire_immunity_row(939500000,&mut row));
+        // 褪色者 NPC 原版区域加成（19356~19370 / 20007240~20007330）或空槽会被直接替换为爬塔档位，且不会重复修改
+        for old in [-1, 0, 19356, 19370, 20007270, 20007330] {
+            row.set_sp_effect_id3(old);
+            assert!(balance_tarnished_row(&mut row, 9641090), "old={old}");
+            assert_eq!(row.sp_effect_id3(), 9641090);
+            assert!(!balance_tarnished_row(&mut row, 9641090));
+        }
     }
     #[test]
     fn merchant_uses_current_act_boss_tier_and_shop_layer() {

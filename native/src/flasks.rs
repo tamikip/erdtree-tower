@@ -80,8 +80,11 @@ impl Flasks {
     pub fn restore(&mut self,data:&mut PlayerGameData,total:u8,blue:Option<u8>)->Result<(),String>{
         self.remaining=split_total(total,blue,self.capacity);self.write(data)
     }
-    /// 把当前瓶数写回旅程：总数与其中的蓝瓶数
-    pub fn stamp(&self,run:&mut erdtree_tower::Run) {run.flasks=self.total();run.flask_blue=Some(self.remaining[1]);}
+    /// 把当前瓶数写回旅程：总数与其中的蓝瓶数（始终钳制到 flask_limit，避免伪金天平等减上限信物导致存档校验失败）
+    pub fn stamp(&self,run:&mut erdtree_tower::Run) {
+        run.flasks=self.total().min(run.flask_limit);
+        run.flask_blue=Some(self.remaining[1].min(run.flasks));
+    }
 
     pub fn observe(&mut self, data: &mut PlayerGameData, loading: bool) -> Result<(), String> {
         if loading {

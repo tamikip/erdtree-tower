@@ -488,17 +488,49 @@ fn legacy_affix_text(id: u32) -> bool {
     (10_000_000..40_000_000).contains(&id) || (100_000_000..160_000_000).contains(&id)
 }
 
-/// 防具主词条：名字里的类型换成主词条名；简介 / 说明里的「防具类型」两行换成主词条说明（只认带类型的文字）
+/// 防具主词条 + 法魂防具专属被动：
+/// - 名字里的类型换成主词条名；
+/// - 简介 / 说明里的「防具类型」两行换成主词条说明，并附加法魂专属防具被动说明（如有）。
 fn armor_text(text: &str, id: u32) -> Option<String> {
-    let (prefix, tier) = erdtree_tower::armor_prefix::for_item(id)?;
     let lang = if text.contains("防具類型") { 1 } else if text.contains("Armor Type") { 2 } else if text.contains("防具类型") { 0 } else { detect_name_lang(text) };
-    if let Some(out) = erdtree_tower::armor_prefix::replace_type_lines(text, &prefix.text(tier, lang)) {
-        return Some(out);
+    let mut out = if let Some((prefix, tier)) = erdtree_tower::armor_prefix::for_item(id) {
+        if let Some(replaced) = erdtree_tower::armor_prefix::replace_type_lines(text, &prefix.text(tier, lang)) {
+            Some(replaced)
+        } else if is_weapon_name_text(text) {
+            return erdtree_tower::armor_prefix::replace_name(text, prefix, lang);
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if !is_weapon_name_text(text)
+        && let Some(conv) = super::armor_mechanics::convergence_armor_note(id, lang)
+    {
+        let current = out.as_deref().unwrap_or(text);
+        if !current.contains(conv) {
+            let header = match lang {
+                1 => "【法魂防具效果】",
+                2 => "[Convergence Effect]",
+                _ => "【法魂防具效果】",
+            };
+            out = Some(format!("{current}\n\n{header}\n{conv}"));
+        }
     }
-    if is_weapon_name_text(text) {
-        return erdtree_tower::armor_prefix::replace_name(text, prefix, lang);
+    out
+}
+
+/// 识别原版防具说明/简介表（ProtectorInfo/ProtectorCaption），避免误把法魂防具描述拼到同名武器/护符/物品表上。
+fn protector_desc_table(sample: &str) -> Option<usize> {
+    if sample.contains("铁制头盔") || sample.contains("遍布锈痕") {
+        Some(0)
+    } else if sample.contains("鐵製頭盔") || sample.contains("遍佈鏽痕") {
+        Some(1)
+    } else if sample.contains("iron helmet") || sample.contains("Iron helmet") {
+        Some(2)
+    } else {
+        None
     }
-    None
 }
 
 /// 减伤小词条 2026-12-01 放宽后，文本包里的旧数字在这里换成新数字（Windows 上重新生成文本前的过渡）
@@ -808,6 +840,35 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     let is_weapon = erdtree_tower::weapon_rolls::slot_count(id / 10000 * 10000).is_some();
     if !is_weapon && legacy_affix_text(id) {
         return legacy_defense(raw, id);
+    }
+    if !is_weapon
+        && super::armor_mechanics::convergence_armor_note(id, 0).is_some()
+        && let Some(sample) = (unsafe { fmg_string(original(table, 40000)) })
+        && let Some(lang) = protector_desc_table(&sample)
+    {
+        let key = (raw as usize, 0xC0A0_0000 | lang as u32, id, 0);
+        let Ok(mut cache) = TEXT.lock() else { return raw };
+        if let Some(cached) = cache.get(&key) {
+            return if cached.is_empty() { raw } else { cached.as_ptr() };
+        }
+        if cache.len() < 8192
+            && let Some(text) = (unsafe { fmg_string(raw) })
+            && let Some(conv) = super::armor_mechanics::convergence_armor_note(id, lang)
+            && !text.contains(conv)
+        {
+            let header = match lang {
+                1 => "【法魂防具效果】",
+                2 => "[Convergence Effect]",
+                _ => "【法魂防具效果】",
+            };
+            let value = format!("{text}\n\n{header}\n{conv}");
+            return cache
+                .entry(key)
+                .or_insert_with(|| value.encode_utf16().chain([0]).collect())
+                .as_ptr();
+        }
+        cache.insert(key, Box::new([]));
+        return raw;
     }
     if !is_weapon && erdtree_tower::talisman_passives::variant(id | 0x20000000).is_none() {
         return raw;

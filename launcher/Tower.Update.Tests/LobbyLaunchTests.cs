@@ -70,4 +70,78 @@ public class LobbyLaunchTests
         Assert.Equal("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", LobbyLaunch.Fingerprint("abc"));
         Assert.NotEqual(LobbyLaunch.Fingerprint("abc"), LobbyLaunch.Fingerprint("Abc"));
     }
+
+    [Theory]
+    [InlineData("3.0.0-beta.2", "")]
+    [InlineData("v149", "")]
+    [InlineData("149-E-EA2D9C32AB630CE1", "erte")]
+    [InlineData("149-C-B27B4C45442BD836", "convergence")]
+    [InlineData("149-S-0123456789ABCDEF", "shs")]
+    [InlineData("149-EC-0123456789ABCDEF", "erte-convergence")]
+    [InlineData("149-ES-0123456789ABCDEF", "erte-shs")]
+    [InlineData("149-CS-0123456789ABCDEF", "convergence-shs")]
+    [InlineData("149-ECS-0123456789ABCDEF", "erte-convergence-shs")]
+    [InlineData("149-X-0123456789ABCDEF", null)]
+    public void Expansion_version_codes_parse_cleanly(string version, string? expectedPack)
+        => Assert.Equal(expectedPack, LobbyLaunch.ParseExpansionId(version));
+
+    [Fact]
+    public void Expansion_sync_evaluation_handles_all_states_strictly()
+    {
+        var ready = new HashSet<string> { "erte", "convergence" };
+        var versions = new Dictionary<string, string>
+        {
+            [""] = "3.0.0-beta.2",
+            ["erte"] = "149-E-EA2D9C32AB630CE1",
+            ["convergence"] = "149-C-B27B4C45442BD836",
+        };
+        RoomExpansionSync Eval(string roomVer, string activePack, string activeVer) =>
+            LobbyLaunch.EvaluateExpansionSync(
+                new LobbyRoom { Id = 1, Name = "r", Version = roomVer, Players = 1, Max = 4, Open = true },
+                activePack, activeVer,
+                id => ready.Contains(id),
+                id => id == "erte-convergence" && ready.Contains("erte") && ready.Contains("convergence"),
+                id => versions.TryGetValue(id, out var v) ? v : null,
+                ready);
+
+        // 1. Same pack & hash -> synced
+        var synced = Eval("149-E-EA2D9C32AB630CE1", "erte", "149-E-EA2D9C32AB630CE1");
+        Assert.Equal("synced", synced.State);
+        Assert.True(synced.CanJoin);
+
+        // 2. Active is base, room is erte, local erte ready & hash matches -> switchable
+        var toErte = Eval("149-E-EA2D9C32AB630CE1", "", "3.0.0-beta.2");
+        Assert.Equal("switchable", toErte.State);
+        Assert.Equal("erte", toErte.RoomPack);
+        Assert.True(toErte.CanJoin);
+
+        // 3. Active is erte, room is base, base version matches -> switchable to ""
+        var toBase = Eval("3.0.0-beta.2", "erte", "149-E-EA2D9C32AB630CE1");
+        Assert.Equal("switchable", toBase.State);
+        Assert.Equal("", toBase.RoomPack);
+        Assert.True(toBase.CanJoin);
+
+        // 4. Combo pack whose singles are ready -> combinable (cannot join yet)
+        var combo = Eval("149-EC-AAAAAAAAAAAAAAAA", "", "3.0.0-beta.2");
+        Assert.Equal("combinable", combo.State);
+        Assert.Equal("erte-convergence", combo.RoomPack);
+        Assert.False(combo.CanJoin);
+
+        // 5. Missing pack (shs not installed) -> missing (reports shs)
+        var missing = Eval("149-ES-BBBBBBBBBBBBBBBB", "", "3.0.0-beta.2");
+        Assert.Equal("missing", missing.State);
+        Assert.Equal(new[] { "shs" }, missing.MissingSingles);
+        Assert.False(missing.CanJoin);
+
+        // 6. Same pack installed but hash differs -> mismatch (blocked)
+        var mismatch = Eval("149-C-FFFFFFFFFFFFFFFF", "", "3.0.0-beta.2");
+        Assert.Equal("mismatch", mismatch.State);
+        Assert.Equal("convergence", mismatch.RoomPack);
+        Assert.False(mismatch.CanJoin);
+
+        // 7. Unknown custom pack code not installed locally -> unknown (blocked)
+        var unknown = Eval("149-Z-1111111111111111", "", "3.0.0-beta.2");
+        Assert.Equal("unknown", unknown.State);
+        Assert.False(unknown.CanJoin);
+    }
 }

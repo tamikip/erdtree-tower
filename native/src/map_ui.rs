@@ -748,7 +748,7 @@ fn route_mode(ui:&Ui,run:&Run,ready:bool,ballots:&[erdtree_tower::party_vote::Ba
                 } else if is_vanguard {
                     format!("先锋夜王 · {}",crate::enemies::node_roster(run,id).first().map_or("夜王",|enemy|enemy.name))
                 } else if is_corrupted {
-                    "黑夜侵蚀 · 强化精英（击败全队得《污秽骸印》）".to_owned()
+                    "黑夜侵蚀 · 强化精英".to_owned()
                 } else {node.kind.label().to_owned()};
                 let affixes=erdtree_tower::boss_affixes::roll(run,id);
                 let size=ui.current_font_size();

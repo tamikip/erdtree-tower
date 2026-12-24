@@ -81,11 +81,29 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     let revival=super::spirits::revival::ACTIVE.load(Ordering::Acquire);
     let possess=super::possess::active();
     let phantom=super::fool::phantom_active();
+    let puppet=super::fool_puppet::active();
     let ending_debuff=super::ending_relics::damage_active();
-    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!deathflame&&!convergence&&!shield_parry&&!revival&&!possess&&!phantom&&!ending_debuff&&!*TRACE&&!super::charms::filtering() {return;}
+    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!deathflame&&!convergence&&!shield_parry&&!revival&&!possess&&!phantom&&!puppet&&!ending_debuff&&!*TRACE&&!super::charms::filtering() {return;}
     let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
     let Some(chr)=(unsafe {target.as_ref()}) else{return;};
     let value=unsafe {((packet+0x228) as *const i32).read_unaligned()};
+    if attacker!=0 && value>0 {
+        let by=unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()};
+        let attacker_entity=unsafe {(*(attacker as *const ChrIns)).event_entity_id};
+        // 联机变身零友伤保护：
+        // 1) 远程视觉镜像（fool_puppet，含尚未绑定/待清扫的 PUPPET_ENTITY_TAG）纯展示，绝不对队友或敌人造成任何伤害；
+        // 2) 本地附身容器与愚者幻影对玩家/队友/友方灵体（team_type 0/1/2/3/4/5/19/26/47）一律零友伤（兜底 HitAll 招式与爆炸子弹）。
+        if attacker_entity == super::fool_puppet::PUPPET_ENTITY_TAG as u32 || (puppet && super::fool_puppet::is_puppet(by)) {
+            unsafe {((packet+0x228) as *mut i32).write_unaligned(0)};
+            return;
+        }
+        let from_friendly_summon = (possess && super::possess::active_vessel_handle() == Some(by))
+            || (phantom && super::fool::active_phantom_handle() == Some(by));
+        if from_friendly_summon && matches!(chr.team_type, 0 | 1 | 2 | 3 | 4 | 5 | 19 | 26 | 47) {
+            unsafe {((packet+0x228) as *mut i32).write_unaligned(0)};
+            return;
+        }
+    }
     if shield_parry&&attacker!=0 {
         let by=unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()};
         if std::panic::catch_unwind(||super::dark_mechanics::intercept_shield_parry(target as usize,by,value)).unwrap_or(false) {

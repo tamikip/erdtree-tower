@@ -187,8 +187,9 @@ try {
     Write-Output 'PACK_STEP verify'
     Invoke-Converter @('verify-pools', $Pack, $stage, (Join-Path $PSScriptRoot 'pools')) '组合池子校验失败'
     Invoke-Converter @('verify-combo', $inputs, $Pack, $stage) '组合包完整性校验失败'
-    & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
-    if ($LASTEXITCODE -ne 0) { throw '启动前自检未通过' }
+    $global:LASTEXITCODE = 0
+    $checkResult = & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
+    if (!$checkResult -or !$checkResult.PackageDirectory) { throw '启动前自检未通过' }
 
     [IO.File]::WriteAllText((Join-Path $stage 'pack.id'), $Pack, $utf)
     [IO.Directory]::Move($stage, $final)

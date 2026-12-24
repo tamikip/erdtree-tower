@@ -72,6 +72,7 @@ namespace Tower.Launcher
             workshopHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
             workshopHttp.DefaultRequestHeaders.UserAgent.ParseAdd($"ErdtreeTowerLauncher/{typeof(TowerHost).Assembly.GetName().Version}");
             source = CreateSource();
+            if (!GameRunning()) Expansion.SyncCoreRuntime(paths.InstallDir, Log.Write);
         }
 
         /// <summary>
@@ -174,6 +175,9 @@ namespace Tower.Launcher
         static string Text(JsonElement element, string name) =>
             element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
 
+        static bool Flag(JsonElement element, string name) =>
+            element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+
         void Change(string key, JsonElement value)
         {
             // 调试与改键写进模组目录的 tower-options.ini（游戏读它），不进启动器自己的设置
@@ -182,7 +186,7 @@ namespace Tower.Launcher
                 ChangeSeamless(key.Substring(5), value);
                 return;
             }
-            if (key == "debug" || key == "dlc" || key == "renderer" || key == "prompts" || key == "language" || key.StartsWith("key.", StringComparison.Ordinal))
+            if (key == "debug" || key == "dlc" || key == "renderer" || key == "prompts" || key == "language" || key == "wipeout" || key.StartsWith("key.", StringComparison.Ordinal))
             {
                 ChangeOption(key, value);
                 return;
@@ -475,9 +479,9 @@ namespace Tower.Launcher
         void ChangeOption(string key, JsonElement value)
         {
             var hotkey = TowerOptions.Hotkeys.FirstOrDefault(h => "key." + h.Id == key);
-            if (key != "debug" && key != "dlc" && key != "renderer" && key != "prompts" && key != "language" && hotkey.Id == null) return;
+            if (key != "debug" && key != "dlc" && key != "renderer" && key != "prompts" && key != "language" && key != "wipeout" && hotkey.Id == null) return;
             var label = value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
-            var text = key == "debug" ? (value.ValueKind == JsonValueKind.True ? "1" : "0")
+            var text = (key == "debug" || key == "wipeout") ? (value.ValueKind == JsonValueKind.True ? "1" : "0")
                 : key == "dlc" ? TowerOptions.DlcModes.FirstOrDefault(m => m.Label == label).Id ?? ""
                 : key == "renderer" ? TowerOptions.Renderers.FirstOrDefault(m => m.Label == label).Id ?? ""
                 : key == "prompts" ? TowerOptions.PromptModes.FirstOrDefault(m => m.Label == label).Id ?? ""
@@ -600,6 +604,7 @@ namespace Tower.Launcher
                 ["dlc"] = TowerOptions.DlcLabel(options),
                 ["prompts"] = TowerOptions.PromptLabel(options),
                 ["renderer"] = TowerOptions.RendererLabel(options),
+                ["wipeout"] = TowerOptions.Wipeout(options),
                 ["language"] = TowerOptions.LanguageLabel(options),
                 ["launcherLanguage"] = settings.LauncherLanguage,
                 ["plugins"] = workshop.PluginList().Select(p => new { path = p.Path, name = p.Name, repo = p.Repo,
@@ -794,6 +799,7 @@ namespace Tower.Launcher
                 var reporter = new Reporter(this, kind, sessionTotal - plan.DownloadBytes, sessionTotal, cancel.Token);
                 Log.Write($"{(verify ? "校验" : "更新")}到 {Label(target)}（{lines.Chosen}）：写入 {plan.Writes.Count} 个文件，删除 {plan.Deletes.Count} 个，下载 {Size(plan.DownloadBytes)}");
                 await Task.Run(() => new Updater(paths.InstallDir, lines).ApplyAsync(plan, reporter, cancel.Token), cancel.Token);
+                Expansion.SyncCoreRuntime(paths.InstallDir, Log.Write);
                 sessionTotal = -1;
                 Progress(kind, "finished", 100);
                 SetStatus($"当前版本：{Label(target)}（{lines.Chosen}）");
@@ -936,6 +942,12 @@ namespace Tower.Launcher
         int lobbyGeneration;
         string LobbyDir => string.IsNullOrEmpty(settings.ExpansionId) ? paths.InstallDir : Expansion.Folder(paths.InstallDir,settings.ExpansionId);
         string LobbyFile => Path.Combine(LobbyDir, "tower-lobby.json");
+        string BaseLobbyVersion()
+        {
+            var state = InstallState.Load(paths.InstallDir);
+            if (state == null) return "dev";
+            return state.DisplayVersion.Length > 0 ? state.DisplayVersion : "v" + state.Version;
+        }
         string LobbyVersion()
         {
             if (!string.IsNullOrEmpty(settings.ExpansionId)) {
@@ -944,9 +956,39 @@ namespace Tower.Launcher
                     throw new InvalidOperationException("拓展包联机文件缺失或无法读取，请重新生成。",e);
                 }
             }
-            var state = InstallState.Load(paths.InstallDir);
-            if (state == null) return "dev";
-            return state.DisplayVersion.Length > 0 ? state.DisplayVersion : "v" + state.Version;
+            return BaseLobbyVersion();
+        }
+        (string[] ReadyPacks, Func<string, string?> VersionForPack) BuildLobbyPackCache()
+        {
+            var readyPacks = Expansion.DiscoverReady(paths.InstallDir);
+            var readySet = new HashSet<string>(readyPacks, StringComparer.Ordinal);
+            var cache = new Dictionary<string, string?>(StringComparer.Ordinal);
+            string? VersionForPack(string packId)
+            {
+                packId = packId ?? "";
+                if (cache.TryGetValue(packId, out var cached)) return cached;
+                string? result = null;
+                if (packId.Length == 0) result = BaseLobbyVersion();
+                else if (readySet.Contains(packId)) {
+                    try { result = Expansion.NetworkVersion(paths.InstallDir, packId); }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { result = null; }
+                }
+                cache[packId] = result;
+                return result;
+            }
+            return (readyPacks, VersionForPack);
+        }
+        RoomExpansionSync EvaluateRoomSync(LobbyRoom room, string activeVersion, string[] readyPacks, Func<string, string?> versionForPack)
+        {
+            var readySet = new HashSet<string>(readyPacks, StringComparer.Ordinal);
+            return LobbyLaunch.EvaluateExpansionSync(
+                room,
+                settings.ExpansionId ?? "",
+                activeVersion,
+                id => readySet.Contains(id),
+                id => Expansion.CanCombine(paths.InstallDir, id),
+                versionForPack,
+                readyPacks);
         }
         void CloseLobby()
         {
@@ -972,12 +1014,14 @@ namespace Tower.Launcher
                 rooms = await steam.ListAsync(query);
                 if (generation != lobbyGeneration) return;
                 var version = LobbyVersion();
+                var (readyPacks, versionForPack) = BuildLobbyPackCache();
                 form.Post("lobby", "rooms", new
                 {
                     version,
+                    activePack = settings.ExpansionId ?? "",
                     limited = steam.ListLimited,
                     mine = OwnRoom(),
-                    rooms = rooms.Select(r => RoomView(r, version)).ToArray(),
+                    rooms = rooms.Select(r => RoomView(r, version, EvaluateRoomSync(r, version, readyPacks, versionForPack))).ToArray(),
                 });
             }
             catch (Exception e) when (e is InvalidOperationException || e is TimeoutException || e is DllNotFoundException || e is EntryPointNotFoundException || e is BadImageFormatException)
@@ -992,10 +1036,14 @@ namespace Tower.Launcher
                 if (queuedLobbyQuery != null) { var next = queuedLobbyQuery; queuedLobbyQuery = null; _ = LobbyListAsync(next); }
             }
         }
-        object RoomView(LobbyRoom r, string version) => new {
+        object RoomView(LobbyRoom r, string version, RoomExpansionSync sync) => new {
             id = r.Id.ToString(), name = r.Name, host = r.Host, players = r.Players, max = r.Max, state = r.State, code = r.Code,
             locked = r.Locked, open = r.Open, started = r.Started, version = r.Version, sameVersion = r.Version == version,
             full = r.Max > 0 && r.Players >= r.Max, joinError = LobbyLaunch.JoinError(r, version),
+            roomError = LobbyLaunch.RoomAvailabilityError(r),
+            roomPack = sync.RoomPack, roomPackCode = sync.RoomPackCode,
+            syncState = sync.State, syncMessage = sync.Message, canSyncJoin = sync.CanJoin,
+            missingSingles = sync.MissingSingles, localPackVersion = sync.LocalVersion,
         };
         /// <summary>
         /// 自己开的房间（模组目录里的 tower-lobby.json 与 DLL 写的 tower-lobby-status.txt）：Steam 的大厅查询不一定列出自己开的房间，
@@ -1039,10 +1087,24 @@ namespace Tower.Launcher
             try {
             var name = Text(payload, "name").Trim();
             var roomPassword = Text(payload, "password");
+            var confirmedExpansion = Flag(payload, "confirmedExpansion");
+            var expectedExpansion = Text(payload, "expectedExpansion");
             var max = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("max", out var m) && m.TryGetInt32(out var n) ? n : 4;
             if (name.Length == 0 || name.Length > 32) { Toast("房间名请填 1–32 个字", "warn"); return; }
             if (max < 2 || max > 6) { Toast("房间人数为 2–6", "warn"); return; }
             if (roomPassword.Length > 32) { Toast("房间密码最多 32 个字", "warn"); return; }
+            if (!confirmedExpansion) { Toast("请先勾选确认本次开房使用的拓展包后再启动", "warn", 6000); return; }
+            var activePack = settings.ExpansionId ?? "";
+            if (!string.Equals(expectedExpansion, activePack, StringComparison.Ordinal)) {
+                Toast("当前拓展包已变更，请重新确认拓展包后再开房", "warn", 6000);
+                PushExpansion();
+                return;
+            }
+            if (!string.IsNullOrEmpty(activePack) && !Expansion.Ready(paths.InstallDir, activePack)) {
+                Toast("当前拓展包缺失或不完整，请先重新下载或转换后再开房", "error", 6000);
+                PushExpansion();
+                return;
+            }
             var locked = roomPassword.Length > 0;
             var salt = locked ? SteamLobby.RandomSalt() : "";
             var seamlessPassword = locked ? SteamLobby.Derive(salt, roomPassword) : SteamLobby.RandomPassword();
@@ -1053,7 +1115,7 @@ namespace Tower.Launcher
                 File.WriteAllText(LobbyFile, JsonSerializer.Serialize(room), new UTF8Encoding(false));
                 var statusFile = Path.Combine(LobbyDir, "tower-lobby-status.txt");
                 if (File.Exists(statusFile)) File.Delete(statusFile);
-                Log.Write($"大厅开房：{name}，{max} 人，{(locked ? "私密" : "公开")}");
+                Log.Write($"大厅开房：{name}，{max} 人，{(locked ? "私密" : "公开")}，拓展包={(string.IsNullOrEmpty(activePack) ? "base" : activePack)}");
                 form.Post("lobby", "launching", new { });
                 return true;
             });
@@ -1074,8 +1136,10 @@ namespace Tower.Launcher
             if (generation == lobbyGeneration) form.Post("lobby", "idle", new { });
             if (queuedLobbyQuery != null) { var next = queuedLobbyQuery; queuedLobbyQuery = null; _ = LobbyListAsync(next); }
         }
-        Task LobbyJoinAsync(JsonElement payload) => LobbyConnectAsync(Text(payload, "id"), "", Text(payload, "password"), false);
-        async Task LobbyConnectAsync(string? id, string code, string roomPassword, bool quick)
+        Task LobbyJoinAsync(JsonElement payload) => LobbyConnectAsync(
+            Text(payload, "id"), "", Text(payload, "password"), false,
+            Flag(payload, "confirmSync"), Text(payload, "targetPack"));
+        async Task LobbyConnectAsync(string? id, string code, string roomPassword, bool quick, bool confirmSync = false, string targetPack = "")
         {
             if (!BeginLobbyAction()) return;
             var generation = lobbyGeneration;
@@ -1084,9 +1148,10 @@ namespace Tower.Launcher
             if (gameDir == null) throw new InvalidOperationException("请先在设置里选择游戏目录");
             if (steam == null) ValidateNetwork(gameDir);
             steam ??= new LobbyClient(gameDir, settings.Network);
+            var currentVersion = LobbyVersion();
             LobbyRoom? room;
             if (quick) {
-                var candidate = LobbyLaunch.QuickCandidate(await steam.QuickRoomsAsync(LobbyVersion()), LobbyVersion());
+                var candidate = LobbyLaunch.QuickCandidate(await steam.QuickRoomsAsync(currentVersion), currentVersion);
                 if (generation != lobbyGeneration) return;
                 room = candidate == null ? null : await steam.RefreshAsync(candidate);
             } else if (id == null) room = await steam.FindCodeAsync(code);
@@ -1095,13 +1160,51 @@ namespace Tower.Launcher
                 room = previous == null ? null : await steam.RefreshAsync(previous);
             }
             if (generation != lobbyGeneration) return;
-            if (room == null) throw new InvalidOperationException(quick ? "暂时没有可加入的公开队伍，你可以开房等待队友" : "未找到房间，可能已关闭；请确认房间码或刷新列表");
-            var reason = LobbyLaunch.JoinError(room, LobbyVersion());
-            if (reason != null) throw new InvalidOperationException(reason);
+            if (room == null) throw new InvalidOperationException(quick
+                ? "当前拓展包暂无可快速加入的公开队伍，可在房间列表查看其他拓展包房间并同步，或自己开房等待队友"
+                : "未找到房间，可能已关闭；请确认房间码或刷新列表");
+            var availError = LobbyLaunch.RoomAvailabilityError(room);
+            if (availError != null) throw new InvalidOperationException(availError);
             if (quick && room.Locked) throw new InvalidOperationException("房间已改为私密，请重新快速加入");
+
+            var (readyPacks, versionForPack) = BuildLobbyPackCache();
+            var sync = EvaluateRoomSync(room, currentVersion, readyPacks, versionForPack);
+            rooms.RemoveAll(r => r.Id == room.Id);
+            rooms.Add(room);
+
+            // 必须先经过拓展包同步确认弹窗（包含快速加入、房间码、点击加入），未确认前一律不启动游戏
+            if (!confirmSync) {
+                form.Post("lobby", "confirm", new {
+                    room = RoomView(room, currentVersion, sync),
+                    activePack = settings.ExpansionId ?? "",
+                    version = currentVersion,
+                });
+                return;
+            }
+
+            if (!sync.CanJoin) throw new InvalidOperationException(sync.Message);
+            var activePack = settings.ExpansionId ?? "";
+            if (sync.State == "switchable") {
+                if (!string.Equals(targetPack, sync.RoomPack, StringComparison.Ordinal))
+                    throw new InvalidOperationException("房间拓展包已变化，请重新确认同步后再加入");
+                if (!string.IsNullOrEmpty(sync.RoomPack) && !Expansion.Ready(paths.InstallDir, sync.RoomPack))
+                    throw new InvalidOperationException("目标拓展包已不完整，请前往拓展包设置重新安装或转换");
+                settings.ExpansionId = sync.RoomPack;
+                settings.ExpansionRoot = paths.InstallDir;
+                settings.Save(paths.SettingsFile);
+                PushExpansion();
+                PushStatus();
+                Log.Write($"联机大厅同步拓展包：{(string.IsNullOrEmpty(sync.RoomPack) ? "base" : sync.RoomPack)}");
+            } else if (!string.Equals(targetPack, activePack, StringComparison.Ordinal)) {
+                throw new InvalidOperationException("当前拓展包已变更，请重新确认同步后再加入");
+            }
+
+            var finalVersion = LobbyVersion();
+            var reason = LobbyLaunch.JoinError(room, finalVersion);
+            if (reason != null) throw new InvalidOperationException(reason);
+
             if (room.Locked && roomPassword.Length == 0) {
-                rooms.RemoveAll(r => r.Id == room.Id); rooms.Add(room);
-                form.Post("lobby", "resolved", new { room = RoomView(room, LobbyVersion()), version = LobbyVersion() });
+                Toast("请输入房间密码", "warn");
                 return;
             }
             string password;
@@ -1118,7 +1221,7 @@ namespace Tower.Launcher
             {
                 if (generation != lobbyGeneration) return false;
                 if (!UseSeamlessPassword(password)) return false;
-                Log.Write($"大厅加入：{room.Name}（房主 {room.Host}）");
+                Log.Write($"大厅加入：{room.Name}（房主 {room.Host}），已确认同步拓展包={(string.IsNullOrEmpty(settings.ExpansionId) ? "base" : settings.ExpansionId)}");
                 form.Post("lobby", "launching", new { });
                 return true;
             });
@@ -1677,6 +1780,7 @@ namespace Tower.Launcher
             if (!CanPrepareLaunch()) return;
             var pack = settings.ExpansionId;
             var expanded = !string.IsNullOrEmpty(pack);
+            if (expanded) Expansion.SyncCoreRuntime(paths.InstallDir, Log.Write);
             if (expanded && !Expansion.Ready(paths.InstallDir,pack)) { Toast("拓展包缺失或不完整，请重新转换或切回基础版","error"); return; }
             var launchDir = expanded ? Expansion.Folder(paths.InstallDir,pack) : paths.InstallDir;
             launching = true;

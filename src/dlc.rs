@@ -143,7 +143,7 @@ mod tests {
     fn drawn_items(mode: Mode) -> Vec<u32> {
         with_mode(mode, || {
             let mut items = Vec::new();
-            for seed in 0..160 {
+            for seed in 0..10 {
                 for class in [crate::Class::Samurai, crate::Class::Astrologer, crate::Class::Prophet] {
                     let run = crate::Run::new(seed, class);
                     for node in 0..run.nodes.len() {

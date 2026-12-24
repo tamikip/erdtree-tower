@@ -147,8 +147,9 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
         if pressed(&[Key::Enter,Key::GamepadFaceDown]) {wear(archive,archive.title_row,ui.time());}
     } else if archive.tab==4 {
         if pressed(&[Key::Tab,Key::GamepadFaceLeft]) {set_weapon_class(archive,(archive.class+1)%Class::PLAYABLE.len());}
-        if pressed(&[Key::PageUp,Key::GamepadL2]) {set_weapon_group(archive,(archive.weapon_group+7)%8);}
-        if pressed(&[Key::PageDown,Key::GamepadR2]) {set_weapon_group(archive,(archive.weapon_group+1)%8);}
+        let groups=WEAPON_GROUPS.len();
+        if pressed(&[Key::PageUp,Key::GamepadL2]) {set_weapon_group(archive,(archive.weapon_group+groups-1)%groups);}
+        if pressed(&[Key::PageDown,Key::GamepadR2]) {set_weapon_group(archive,(archive.weapon_group+1)%groups);}
         let rows=weapon_rows(archive.weapon_group);let mut index=rows.iter().position(|r|*r==archive.weapon_row).unwrap_or(0);
         if pressed(&[Key::LeftArrow,Key::A,Key::GamepadDpadLeft]) {index=index.saturating_sub(1);}
         if pressed(&[Key::RightArrow,Key::D,Key::GamepadDpadRight]) {index=(index+1).min(rows.len()-1);}
@@ -603,9 +604,7 @@ fn titles(ui:&Ui,archive:&mut Archive,moved:bool,ready:bool,s:f32,ox:f32,oy:f32)
     if let Some((notice,at))=&archive.notice {if ui.time()-at<3.0 {text(800.0,780.0,notice,GOLD,0.9,0.5);}}
 }
 /// 传承页的按键：职业列表上下切换职业，右移进入护符列表，上下选择、A 选用
-use crate::weapon_ui::{WeaponAction,weapon_rows};
-#[cfg(test)]
-use crate::weapon_ui::WEAPON_GROUPS;
+use crate::weapon_ui::{WEAPON_GROUPS,WeaponAction,weapon_rows};
 fn set_weapon_class(archive:&mut Archive,index:usize) {
     archive.class=index;archive.follow=true;archive.notice=None;
 }

@@ -12,35 +12,58 @@ use std::sync::atomic::{AtomicBool,Ordering};
 static ENEMY_SPAWNING:AtomicBool=AtomicBool::new(false);
 static FOOL_SPAWNING:AtomicBool=AtomicBool::new(false);
 static PUPPET_SPAWNING:AtomicBool=AtomicBool::new(false);
+static BOSS_SUMMON_SPAWNING:AtomicBool=AtomicBool::new(false);
+static MISC_SPAWNING:AtomicBool=AtomicBool::new(false);
 
 pub fn set_enemy_spawning(active:bool) {ENEMY_SPAWNING.store(active,Ordering::Release);}
 pub fn enemy_spawning()->bool {ENEMY_SPAWNING.load(Ordering::Acquire)}
+
+/// 敌人队列中是否真有正在占用 `debug_chr_creator` 的刷怪请求（`(requested, bound)`）：
+/// - 任意敌人已发出请求且尚未绑定 → 正在占用生成器；
+/// - 整组尚无任何敌人绑定（刚开战第一波尚未出第一只）→ 等待首波起刷；
+/// - 首波已绑定、后续波次/精英成双/Boss 援军仅处于待机等待（`requested=false, bound=false`）→ 不占用生成器，
+///   允许愚者正常变身与唤影。
+pub fn enemy_spawner_active(foes:&[(bool,bool)])->bool {
+    !foes.is_empty()
+        && (foes.iter().any(|&(requested,bound)|requested&&!bound)
+            || foes.iter().all(|&(_,bound)|!bound))
+}
 pub fn set_fool_spawning(active:bool) {FOOL_SPAWNING.store(active,Ordering::Release);}
 pub fn fool_spawning()->bool {FOOL_SPAWNING.load(Ordering::Acquire)}
 pub fn set_puppet_spawning(active:bool) {PUPPET_SPAWNING.store(active,Ordering::Release);}
 pub fn puppet_spawning()->bool {PUPPET_SPAWNING.load(Ordering::Acquire)}
+pub fn set_boss_summon_spawning(active:bool) {BOSS_SUMMON_SPAWNING.store(active,Ordering::Release);}
+pub fn boss_summon_spawning()->bool {BOSS_SUMMON_SPAWNING.load(Ordering::Acquire)}
+pub fn set_misc_spawning(active:bool) {MISC_SPAWNING.store(active,Ordering::Release);}
+pub fn misc_spawning()->bool {MISC_SPAWNING.load(Ordering::Acquire)}
 
 /// 调试刷怪互斥判定（纯函数，便于单测）：
-/// `debug_chr_creator` 与 `last_created_chr` 全局唯一，任一子系统（主线敌人、愚者附身、影牌唤怪、联机镜像）
+/// `debug_chr_creator` 与 `last_created_chr` 全局唯一，任一子系统（主线敌人、愚者附身、影牌唤怪、联机镜像、Boss 召唤小弟、服务 NPC/粪金龟/假人）
 /// 挂起刷怪期间，其余子系统必须等待其完成绑定，禁止清空 `last_created_chr` 抢占生成器。
-fn spawner_occupied(creator_busy:bool,enemy:bool,possess:bool,fool:bool,puppet:bool)->bool {
-    creator_busy||enemy||possess||fool||puppet
+fn spawner_occupied(creator_busy:bool,enemy:bool,possess:bool,fool:bool,puppet:bool,boss_summon:bool,misc:bool)->bool {
+    creator_busy||enemy||possess||fool||puppet||boss_summon||misc
 }
 
 pub fn busy_for_enemy(world:&WorldChrMan)->bool {
-    spawner_occupied(world.debug_chr_creator.spawn,false,super::possess::spawning_busy(),fool_spawning(),puppet_spawning())
+    spawner_occupied(world.debug_chr_creator.spawn,false,super::possess::spawning_busy(),fool_spawning(),puppet_spawning(),boss_summon_spawning(),misc_spawning())
 }
 pub fn busy_for_possess(world:&WorldChrMan)->bool {
-    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),false,fool_spawning(),puppet_spawning())
+    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),false,fool_spawning(),puppet_spawning(),boss_summon_spawning(),misc_spawning())
 }
 pub fn busy_for_fool(world:&WorldChrMan)->bool {
-    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),super::possess::spawning_busy(),false,puppet_spawning())
+    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),super::possess::spawning_busy(),false,puppet_spawning(),boss_summon_spawning(),misc_spawning())
 }
 pub fn busy_for_puppet(world:&WorldChrMan)->bool {
-    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),super::possess::spawning_busy(),fool_spawning(),false)
+    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),super::possess::spawning_busy(),fool_spawning(),false,boss_summon_spawning(),misc_spawning())
+}
+pub fn busy_for_boss_summon(world:&WorldChrMan)->bool {
+    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),super::possess::spawning_busy(),fool_spawning(),puppet_spawning(),false,misc_spawning())
+}
+pub fn busy_for_misc(world:&WorldChrMan)->bool {
+    spawner_occupied(world.debug_chr_creator.spawn,enemy_spawning(),super::possess::spawning_busy(),fool_spawning(),puppet_spawning(),boss_summon_spawning(),false)
 }
 pub fn any_secondary_spawning()->bool {
-    super::possess::spawning_busy()||fool_spawning()||puppet_spawning()
+    super::possess::spawning_busy()||fool_spawning()||puppet_spawning()||boss_summon_spawning()||misc_spawning()
 }
 
 #[derive(Clone,Copy,Debug,PartialEq)]
@@ -100,7 +123,19 @@ pub fn tick(world:&mut WorldChrMan,game:&GameMan) {
 
 #[cfg(test)]
 mod tests {
-    use super::{spawner_occupied,stale};
+    use super::{enemy_spawner_active,spawner_occupied,stale};
+    #[test]
+    fn enemy_spawner_releases_between_waves_when_first_wave_is_bound() {
+        // 刚开战首波尚未绑定
+        assert!(enemy_spawner_active(&[(false,false),(false,false),(false,false),(false,false)]));
+        // 首波第 1 只已绑定，第 2 只正在加载
+        assert!(enemy_spawner_active(&[(true,true),(true,false),(false,false),(false,false)]));
+        // 首波 2 只全部就位，第二波 2 只还在等触发 -> 释放生成器给变身与愚者唤影
+        assert!(!enemy_spawner_active(&[(true,true),(true,true),(false,false),(false,false)]));
+        // 第二波开始刷第 3 只 -> 短暂占用直到绑定
+        assert!(enemy_spawner_active(&[(true,true),(true,true),(true,false),(false,false)]));
+        assert!(!enemy_spawner_active(&[]));
+    }
     #[test]
     fn pending_spawns_are_dropped_once_the_scene_is_gone() {
         assert_eq!(stale(0x2d010000,false,Some(0x2d010000)),None,"same map: keep waiting for the model");
@@ -110,13 +145,15 @@ mod tests {
     }
     #[test]
     fn spawner_mutex_blocks_cross_system_preemption() {
-        assert!(!spawner_occupied(false,false,false,false,false));
-        // 战斗刷怪尚未绑定完（即使引擎刚把 creator.spawn 置 false）时，附身/唤影/镜像必须等待
-        assert!(spawner_occupied(false,true,false,false,false));
-        // 附身/唤影/镜像尚未绑定完时，战斗刷怪与彼此之间同样必须等待
-        assert!(spawner_occupied(false,false,true,false,false));
-        assert!(spawner_occupied(false,false,false,true,false));
-        assert!(spawner_occupied(false,false,false,false,true));
-        assert!(spawner_occupied(true,false,false,false,false));
+        assert!(!spawner_occupied(false,false,false,false,false,false,false));
+        // 战斗刷怪尚未绑定完（即使引擎刚把 creator.spawn 置 false）时，附身/唤影/镜像/Boss 召唤/服务 NPC 必须等待
+        assert!(spawner_occupied(false,true,false,false,false,false,false));
+        // 附身/唤影/镜像/Boss 召唤/服务 NPC 尚未绑定完时，战斗刷怪与彼此之间同样必须等待
+        assert!(spawner_occupied(false,false,true,false,false,false,false));
+        assert!(spawner_occupied(false,false,false,true,false,false,false));
+        assert!(spawner_occupied(false,false,false,false,true,false,false));
+        assert!(spawner_occupied(false,false,false,false,false,true,false));
+        assert!(spawner_occupied(false,false,false,false,false,false,true));
+        assert!(spawner_occupied(true,false,false,false,false,false,false));
     }
 }

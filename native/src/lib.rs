@@ -161,6 +161,7 @@ mod shadow_archery;
 mod deadeye_lab;
 mod deadeye;
 mod deadeye_mark;
+mod hit_source;
 mod deadeye_embers;
 mod deadeye_ids;
 mod deadeye_rune;

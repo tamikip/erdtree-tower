@@ -14,7 +14,7 @@ use std::{
 };
 
 use eldenring::cs::{
-    ChrDebugSpawnRequest, ChrIns, ChrInsExt, FieldInsHandle, WorldChrMan,
+    ChrDebugSpawnRequest, ChrIns, ChrInsExt, ChrLoadStatus, FieldInsHandle, WorldChrMan,
 };
 use fromsoftware_shared::F32Vector4;
 
@@ -24,8 +24,10 @@ const NIALL_NPCS: [i32; 2] = [950_000_318, 950_000_319];
 const ONEIL_NPCS: [i32; 2] = [950_000_336, 950_000_337];
 
 const RENNALA_LIFETIME: Duration = Duration::from_secs(18);
+const FRIENDLY_RENNALA_LIFETIME: Duration = Duration::from_secs(25);
 const RENNALA_COOLDOWN: Duration = Duration::from_secs(6);
-const SPAWN_BIND_TIMEOUT: Duration = Duration::from_secs(4);
+const FRIENDLY_RENNALA_COOLDOWN: Duration = Duration::from_secs(4);
+const SPAWN_BIND_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MinionSpec {
@@ -42,12 +44,14 @@ struct QueuedMinion {
     spec: MinionSpec,
     pos: [f32; 3],
     yaw: f32,
+    friendly: bool,
 }
 
 struct PendingSpawn {
     owner: FieldInsHandle,
     spec: MinionSpec,
     requested_at: Instant,
+    friendly: bool,
 }
 
 struct ActiveMinion {
@@ -61,6 +65,7 @@ struct OwnerState {
     handle: FieldInsHandle,
     first_seen: Option<Instant>,
     last_rennala_sp: Option<(i32, Instant)>,
+    rennala_cycle: usize,
     wave1_done: bool,
     wave2_done: bool,
 }
@@ -78,6 +83,34 @@ fn has_any_speffect(chr: &ChrIns, ids: &[i32]) -> Option<i32> {
         .entries()
         .map(|e| e.param_id)
         .find(|id| ids.contains(id))
+}
+
+fn current_anim(chr: &ChrIns) -> (i32, f32) {
+    let ta = &chr.modules.time_act;
+    ta.anim_queue
+        .get(ta.read_idx as usize)
+        .map_or((-1, 0.0), |a| (a.anim_id, a.play_time))
+}
+
+/// Detect Rennala's summon cast via either vanilla `SpEffect 14351..=14354` OR her summon-bell
+/// animations `3030..=3033` (needed for player-possessed Rennala & expansions whose c2031 TAE
+/// remapped the SpEffect IDs). Returns `(summon_sp_id, from_cycle)`.
+fn rennala_trigger(chr: &ChrIns, cycle_on_3030: bool, cycle: usize) -> Option<(i32, bool)> {
+    if let Some(sp) = has_any_speffect(chr, &[14351, 14352, 14353, 14354]) {
+        return Some((sp, false));
+    }
+    let (anim, play_time) = current_anim(chr);
+    if play_time < 0.75 {
+        return None;
+    }
+    match anim {
+        3030 if cycle_on_3030 => Some(([14351, 14352, 14353, 14354][cycle % 4], true)),
+        3030 => Some((14351, false)),
+        3031 => Some((14352, false)),
+        3032 => Some((14353, false)),
+        3033 => Some((14354, false)),
+        _ => None,
+    }
 }
 
 fn rennala_specs(sp: i32) -> &'static [MinionSpec] {
@@ -199,18 +232,34 @@ fn dismiss_chr(world: &mut WorldChrMan, handle: &FieldInsHandle, address: usize)
     }
 }
 
+fn cancel_creator_if_ours(world: &mut WorldChrMan, npc: i32) {
+    if world.debug_chr_creator.spawn && world.debug_chr_creator.init_data.npc_param_id == npc {
+        world.debug_chr_creator.spawn = false;
+        world.debug_chr_creator.last_created_chr = None;
+    }
+}
+
 impl Manager {
     pub fn clear(&mut self, world: &mut WorldChrMan) {
+        if let Some(pending) = self.pending.take() {
+            cancel_creator_if_ours(world, pending.spec.npc);
+        }
+        super::spawn_guard::set_boss_summon_spawning(false);
         for m in self.active.drain(..) {
             dismiss_chr(world, &m.handle, m.address);
         }
         self.queue.clear();
-        self.pending = None;
         self.owners.clear();
     }
 
     fn dismiss_owner(&mut self, world: &mut WorldChrMan, owner: FieldInsHandle) {
         self.queue.retain(|q| q.owner != owner);
+        if self.pending.as_ref().is_some_and(|p| p.owner == owner)
+            && let Some(pending) = self.pending.take()
+        {
+            cancel_creator_if_ours(world, pending.spec.npc);
+            super::spawn_guard::set_boss_summon_spawning(false);
+        }
         let mut i = 0;
         while i < self.active.len() {
             if self.active[i].owner == owner {
@@ -226,35 +275,42 @@ impl Manager {
         &mut self,
         owner: FieldInsHandle,
         boss_pos: [f32; 3],
-        player_pos: [f32; 3],
+        target_pos: [f32; 3],
         specs: &[MinionSpec],
         radius: f32,
+        friendly: bool,
         label: &str,
     ) {
-        let spots = ring_positions(boss_pos, player_pos, specs.len(), radius);
+        let spots = ring_positions(boss_pos, target_pos, specs.len(), radius);
         for (&spec, (pos, yaw)) in specs.iter().zip(spots) {
             self.queue.push_back(QueuedMinion {
                 owner,
                 spec,
                 pos,
                 yaw,
+                friendly,
             });
         }
-        crate::log(format!("BOSS_SUMMON queued {label} x{}", specs.len()));
+        crate::log(format!("BOSS_SUMMON queued {label} x{} friendly={friendly}", specs.len()));
     }
 
     /// Called once per combat frame with the handles of active foes.
     /// Uses `debug_chr_creator` (solo-only so multiplayer clients never desync).
+    /// Waits for `main_spawns_ready` so boss add spawns never preempt or starve the main encounter's
+    /// remaining enemies (e.g. Act 3 dual bosses) in `debug_chr_creator`.
     pub fn tick(
         &mut self,
         world: &mut WorldChrMan,
         foes: &[(FieldInsHandle, i32, i32)],
         authority: bool,
         solo: bool,
+        main_spawns_ready: bool,
     ) {
         if !authority || !solo {
+            super::spawn_guard::set_boss_summon_spawning(false);
             return;
         }
+        super::spawn_guard::set_boss_summon_spawning(self.pending.is_some());
         let now = Instant::now();
         let Some(player_pos) = world.main_player.as_ref().map(|p| {
             let h = &p.chr_ins.modules.physics.position;
@@ -290,18 +346,23 @@ impl Manager {
                 let handle = chr.field_ins_handle;
                 let address = std::ptr::from_ref(chr) as usize;
                 let dup = self.active.iter().any(|m| m.handle == handle);
+                let loaded = matches!(
+                    unsafe { chr.chr_set_entry.as_ref() }.chr_load_status,
+                    ChrLoadStatus::Active | ChrLoadStatus::ReadyForActivation
+                );
                 if !dup
+                    && loaded
                     && chr.npc_id == pending.spec.model
                     && chr.npc_param_id == pending.spec.npc
                     && chr.modules.data.hp > 0
                     && !chr.chr_flags1c5.death_flag()
                 {
-                    bound = Some((handle, address, pending.owner, pending.spec));
+                    bound = Some((handle, address, pending.owner, pending.spec, pending.friendly));
                 }
             }
-            if let Some((handle, address, owner, spec)) = bound {
+            if let Some((handle, address, owner, spec, friendly)) = bound {
                 if let Some(chr) = world.chr_ins_by_handle_mut(&handle) {
-                    chr.team_type = 6;
+                    chr.team_type = if friendly { 47 } else { 6 };
                     if spec.remove_sp != 0 {
                         chr.remove_speffect(spec.remove_sp);
                     }
@@ -310,26 +371,74 @@ impl Manager {
                     }
                 }
                 world.debug_chr_creator.last_created_chr = None;
+                let lifetime = if friendly {
+                    Some(FRIENDLY_RENNALA_LIFETIME)
+                } else {
+                    spec.lifetime
+                };
                 self.active.push(ActiveMinion {
                     owner,
                     handle,
                     address,
-                    expires: spec.lifetime.map(|d| now + d),
+                    expires: lifetime.map(|d| now + d),
                 });
                 self.pending = None;
+                super::spawn_guard::set_boss_summon_spawning(false);
             } else if pending.requested_at.elapsed() >= SPAWN_BIND_TIMEOUT {
+                let npc = pending.spec.npc;
+                let model = pending.spec.model;
+                cancel_creator_if_ours(world, npc);
                 self.pending = None;
+                super::spawn_guard::set_boss_summon_spawning(false);
+                crate::log(format!("BOSS_SUMMON bind timed out c{model:04} npc={npc}; cancelled debug_chr_creator"));
             }
         }
 
-        // 3. Check each boss foe for summon triggers or death
-        let mut to_dismiss = Vec::new();
-        let mut to_enqueue: Vec<(FieldInsHandle, [f32; 3], &'static [MinionSpec], f32, &'static str)> = Vec::new();
+        // Wait until all active main-encounter enemies have finished binding before triggering or
+        // dispatching boss minions, preventing debug_chr_creator contention during dual-boss spawns.
+        if !main_spawns_ready {
+            return;
+        }
 
-        for &(handle, model, npc) in foes {
+        // 3. Check each boss foe AND friendly possessed / Fool-summoned Rennala for summon triggers
+        let mut to_dismiss = Vec::new();
+        let mut to_enqueue: Vec<(FieldInsHandle, [f32; 3], [f32; 3], &'static [MinionSpec], f32, bool, &'static str)> = Vec::new();
+
+        // Collect living enemy positions so friendly Rennala summons face & spawn toward the nearest foe.
+        let mut enemy_positions: Vec<[f32; 3]> = Vec::new();
+        for &(h, _, _) in foes {
+            if let Some(c) = world.chr_ins_by_handle(&h)
+                && c.modules.data.hp > 0
+                && !c.chr_flags1c5.death_flag()
+            {
+                let p = c.modules.physics.position;
+                enemy_positions.push([p.0, p.1, p.2]);
+            }
+        }
+
+        // Build unified summoner list: (handle, model, npc, friendly, cycle_on_3030)
+        let mut summoners: Vec<(FieldInsHandle, i32, i32, bool, bool)> = foes
+            .iter()
+            .map(|&(h, m, n)| (h, m, n, false, false))
+            .collect();
+        if let Some(h) = super::possess::active_vessel_handle()
+            && let Some(c) = world.chr_ins_by_handle(&h)
+            && c.npc_id == RENNALA_MODEL
+        {
+            summoners.push((h, c.npc_id, c.npc_param_id, true, true));
+        }
+        if let Some(h) = super::fool::active_phantom_handle()
+            && let Some(c) = world.chr_ins_by_handle(&h)
+            && c.npc_id == RENNALA_MODEL
+            && !summoners.iter().any(|s| s.0 == h)
+        {
+            summoners.push((h, c.npc_id, c.npc_param_id, true, false));
+        }
+
+        for (handle, model, npc, friendly, cycle_on_3030) in summoners {
             let is_rennala = model == RENNALA_MODEL;
-            let is_oneil = model == COMMANDER_MODEL && ONEIL_NPCS.contains(&npc);
-            let is_niall = model == COMMANDER_MODEL && NIALL_NPCS.contains(&npc);
+            let is_oneil = !friendly && model == COMMANDER_MODEL && ONEIL_NPCS.contains(&npc);
+            let is_niall = !friendly && model == COMMANDER_MODEL && NIALL_NPCS.contains(&npc);
             if !is_rennala && !is_oneil && !is_niall {
                 continue;
             }
@@ -344,6 +453,19 @@ impl Manager {
             }
             let p = chr.modules.physics.position;
             let boss_pos = [p.0, p.1, p.2];
+            let target_pos = if friendly {
+                enemy_positions
+                    .iter()
+                    .copied()
+                    .min_by(|a, b| {
+                        let da = (a[0] - boss_pos[0]).powi(2) + (a[2] - boss_pos[2]).powi(2);
+                        let db = (b[0] - boss_pos[0]).powi(2) + (b[2] - boss_pos[2]).powi(2);
+                        da.total_cmp(&db)
+                    })
+                    .unwrap_or([boss_pos[0], boss_pos[1], boss_pos[2] + 6.0])
+            } else {
+                player_pos
+            };
 
             let state = if let Some(s) = self.owners.iter_mut().find(|o| o.handle == handle) {
                 s
@@ -352,6 +474,7 @@ impl Manager {
                     handle,
                     first_seen: Some(now),
                     last_rennala_sp: None,
+                    rennala_cycle: 0,
                     wave1_done: false,
                     wave2_done: false,
                 });
@@ -359,16 +482,26 @@ impl Manager {
             };
 
             if is_rennala {
-                if let Some(sp) = has_any_speffect(chr, &[14351, 14352, 14353, 14354]) {
-                    let cooled = state
-                        .last_rennala_sp
-                        .is_none_or(|(prev, at)| prev != sp || now.saturating_duration_since(at) >= RENNALA_COOLDOWN);
+                if let Some((sp, from_cycle)) = rennala_trigger(chr, cycle_on_3030, state.rennala_cycle) {
+                    let cd = if friendly { FRIENDLY_RENNALA_COOLDOWN } else { RENNALA_COOLDOWN };
+                    let cooled = if from_cycle {
+                        state.last_rennala_sp.is_none_or(|(_, at)| now.saturating_duration_since(at) >= cd)
+                    } else {
+                        state
+                            .last_rennala_sp
+                            .is_none_or(|(prev, at)| prev != sp || now.saturating_duration_since(at) >= cd)
+                    };
                     if cooled {
                         state.last_rennala_sp = Some((sp, now));
+                        if from_cycle {
+                            state.rennala_cycle = state.rennala_cycle.wrapping_add(1);
+                        }
                         to_dismiss.push(handle);
                         let specs = rennala_specs(sp);
                         if !specs.is_empty() {
-                            to_enqueue.push((handle, boss_pos, specs, 4.5, "Rennala spirit"));
+                            let label = if friendly { "Friendly Rennala spirit" } else { "Rennala spirit" };
+                            let radius = if friendly { 3.5 } else { 4.5 };
+                            to_enqueue.push((handle, boss_pos, target_pos, specs, radius, friendly, label));
                         }
                     }
                 }
@@ -377,17 +510,17 @@ impl Manager {
                 let elapsed = state.first_seen.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
                 if !state.wave1_done && (horn || elapsed >= Duration::from_millis(2500)) {
                     state.wave1_done = true;
-                    to_enqueue.push((handle, boss_pos, oneil_wave1(), 4.2, "O'Neil wave 1"));
+                    to_enqueue.push((handle, boss_pos, target_pos, oneil_wave1(), 4.2, false, "O'Neil wave 1"));
                 } else if state.wave1_done && !state.wave2_done && max_hp > 0 && hp * 100 <= max_hp * 55 {
                     state.wave2_done = true;
-                    to_enqueue.push((handle, boss_pos, oneil_wave2(), 4.5, "O'Neil wave 2"));
+                    to_enqueue.push((handle, boss_pos, target_pos, oneil_wave2(), 4.5, false, "O'Neil wave 2"));
                 }
             } else if is_niall {
                 let standard = has_any_speffect(chr, &[11110, 11111, 11112, 11113, 11114, 11120, 11121, 11122, 11123]).is_some();
                 let elapsed = state.first_seen.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
                 if !state.wave1_done && (standard || elapsed >= Duration::from_secs(2)) {
                     state.wave1_done = true;
-                    to_enqueue.push((handle, boss_pos, niall_knights(), 4.2, "Niall Banished Knights"));
+                    to_enqueue.push((handle, boss_pos, target_pos, niall_knights(), 4.2, false, "Niall Banished Knights"));
                 }
             }
         }
@@ -395,12 +528,13 @@ impl Manager {
         for owner in to_dismiss {
             self.dismiss_owner(world, owner);
         }
-        for (owner, boss_pos, specs, radius, label) in to_enqueue {
-            self.enqueue_wave(owner, boss_pos, player_pos, specs, radius, label);
+        for (owner, boss_pos, target_pos, specs, radius, friendly, label) in to_enqueue {
+            self.enqueue_wave(owner, boss_pos, target_pos, specs, radius, friendly, label);
         }
 
-        // 4. Dispatch one queued minion per frame when debug_chr_creator is free
-        if self.pending.is_none() && !world.debug_chr_creator.spawn
+        // 4. Dispatch one queued minion per frame when debug_chr_creator is free across all subsystems
+        if self.pending.is_none()
+            && !super::spawn_guard::busy_for_boss_summon(world)
             && let Some(next) = self.queue.pop_front()
         {
             let init = &mut world.debug_chr_creator.init_data;
@@ -428,7 +562,9 @@ impl Manager {
                 owner: next.owner,
                 spec: next.spec,
                 requested_at: now,
+                friendly: next.friendly,
             });
+            super::spawn_guard::set_boss_summon_spawning(true);
         }
     }
 }

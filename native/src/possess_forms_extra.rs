@@ -339,7 +339,7 @@ pub const RENNALA_LIGHT: &[MoveSpec] = &[
     mv(3009, "辉石流星阵 III", 0.73, 1.55, 1.66, 1.82, 2.52, 1.34, 1.05, 1.46, true, 1.05, false, 3),
 ];
 pub const RENNALA_RIGHT: &[MoveSpec] = &[
-    mv(3033, "旋杖魔波 I", 0.94, 1.18, 1.28, 1.42, 2.02, 1.36, 1.05, 1.48, false, 0.78, false, 6),
+    mv(3013, "旋杖魔波 I", 0.90, 2.60, 2.74, 2.90, 3.60, 1.36, 1.05, 1.48, false, 0.85, true, 6),
     mv(3018, "女王旋杖三连 II", 0.77, 2.42, 2.54, 2.70, 3.38, 1.34, 1.06, 1.46, true, 1.10, true, 7),
 ];
 pub const RENNALA_HEAVY: &[MoveSpec] = &[
@@ -354,22 +354,22 @@ pub const RENNALA_SKILLS: [SkillSlot; 4] = [
         moves: &[mv(3000, "爆碎魔力弹", 1.42, 1.70, 1.82, 1.98, 2.68, 1.38, 1.05, 1.46, true, 1.20, false, 21)],
     },
     SkillSlot {
-        short_name: "旋杖护舞",
-        stamina_cost: 24,
-        fp_cost: 20,
-        moves: &[mv(3014, "旋转辉石杖舞", 1.03, 2.92, 3.06, 3.24, 4.00, 1.36, 1.06, 1.46, true, 1.30, true, 31)],
-    },
-    SkillSlot {
         short_name: "蕾娜菈满月",
-        stamina_cost: 32,
-        fp_cost: 30,
-        moves: &[mv(3006, "蕾娜菈的满月", 3.08, 3.32, 3.46, 3.66, 4.50, 1.44, 1.05, 1.46, true, 2.40, false, 41)],
+        stamina_cost: 30,
+        fp_cost: 28,
+        moves: &[mv(3005, "蕾娜菈的满月", 5.73, 6.20, 6.45, 6.75, 7.80, 1.44, 1.05, 1.46, true, 2.40, false, 31)],
     },
     SkillSlot {
         short_name: "彗星亚兹勒",
-        stamina_cost: 38,
-        fp_cost: 38,
-        moves: &[mv(3030, "彗星亚兹勒", 0.97, 4.65, 4.80, 5.02, 5.85, 1.36, 1.05, 1.45, true, 2.80, false, 51)],
+        stamina_cost: 36,
+        fp_cost: 34,
+        moves: &[mv(3006, "彗星亚兹勒", 3.10, 5.15, 5.35, 5.60, 6.50, 1.40, 1.05, 1.46, true, 2.60, false, 41)],
+    },
+    SkillSlot {
+        short_name: "满月招魂",
+        stamina_cost: 24,
+        fp_cost: 26,
+        moves: &[mv(3030, "满月招魂", 0.97, 2.40, 2.60, 2.85, 3.60, 1.36, 1.05, 1.45, true, 1.80, false, 51)],
     },
 ];
 

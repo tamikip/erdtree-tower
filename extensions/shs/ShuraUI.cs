@@ -5,7 +5,8 @@ using SoulsFormats;
 using SoulsFormats.Cryptography;
 
 static class ShuraUI{
- static readonly int[] Icons=Enumerable.Range(45001,9).ToArray();
+ static readonly int[] CandidateIcons=Enumerable.Range(45001,9).ToArray();
+ static int[] Icons=CandidateIcons;
  static readonly string[] Hud={"SB_FE","SB_FE_01","SB_FE_02"};
  static string Name(int id)=>$"MENU_ItemIcon_{id:00000}.png";
  static string Status(int id)=>$"MENU_StatusIcon_{id:00000}.png";
@@ -77,7 +78,7 @@ static class ShuraUI{
  string big(int i)=>$"MENU_Knowledge_{i}.tpf.dcx";
  var names=Icons.Select(big).ToHashSet();
  var pieces=BXF4.Read(src+"00_solo.tpfbhd",src+"00_solo.tpfbdt").Files.Where(f=>names.Contains(Path.GetFileName(f.Name))).ToArray();
- Check(pieces.Length==9,"Expected nine large images");
+ Check(pieces.Length==Icons.Length,$"Expected {Icons.Length} large images, got {pieces.Length}");
  var h=target+"00_solo.tpfbhd";var d=target+"00_solo.tpfbdt";
  var b=BXF4.Read(h,d);
  Check(!b.Files.Any(f=>names.Contains(Path.GetFileName(f.Name))),"Large icon collision");
@@ -85,12 +86,13 @@ static class ShuraUI{
  foreach(var part in pieces){part.ID=++id;b.Files.Add(part);}
  b.Write(h,d);
  var verify=BXF4.Read(h,d);
- Check(verify.Files.Count==count+9&&verify.Files.Zip(b.Files).All(p=>p.First.Name==p.Second.Name&&p.First.Bytes.SequenceEqual(p.Second.Bytes)),"Large icon readback");
- Console.WriteLine(target+" large images "+count+" +9");
+ Check(verify.Files.Count==count+Icons.Length&&verify.Files.Zip(b.Files).All(p=>p.First.Name==p.Second.Name&&p.First.Bytes.SequenceEqual(p.Second.Bytes)),"Large icon readback");
+ Console.WriteLine($"{target} large images {count} +{Icons.Length}");
  }
- static HashSet<int> CheckParams(string s,string t,string defs,string game){
+ static (HashSet<int> status,int[] icons) CheckParams(string s,string t,string defs,string game){
  var regs=new[]{s,t,game}.Select(p=>RegulationDecryptor.DecryptERRegulation(p+"/regulation.bin")).ToList();
  var status=new HashSet<int>();
+ var foundIcons=new SortedSet<int>();
  foreach(var n in new[]{"EquipParamWeapon","EquipParamAccessory","EquipParamProtector","SpEffectParam"}){
  var def=PARAMDEF.XmlDeserialize(defs+"/"+(n=="SpEffectParam"?"SpEffect":n)+".xml");
  var tables=regs.Select(b=>PARAM.Read(b.Files.Single(f=>Path.GetFileNameWithoutExtension(f.Name)==n).Bytes)).ToArray();
@@ -103,14 +105,17 @@ static class ShuraUI{
  if(n=="SpEffectParam"){
  if(icon<=0||vanilla.TryGetValue(row.ID,out var old)&&Equals(old[k].Value,row[k].Value))continue;
  status.Add(icon);
- }else if(!Icons.Contains(icon))continue;
+ }else if(!CandidateIcons.Contains(icon))continue;
+ else foundIcons.Add(icon);
  Check(Convert.ToInt32(rows[row.ID][k].Value)==icon,n+" "+row.ID);
  }
  }
- return status;
+ Check(foundIcons.Count>=3&&foundIcons.Count<=CandidateIcons.Length,"Unexpected SHS icon count: "+foundIcons.Count);
+ return (status,foundIcons.ToArray());
  }
  public static void Build(string s,string t,string defs,string game){
- var status=CheckParams(s,t,defs,game);
+ var (status,icons)=CheckParams(s,t,defs,game);
+ Icons=icons;
  var temp=Directory.CreateTempSubdirectory("tower-shs-");
  string src=s+"/menu/hi/";
  foreach(var file in new[]{"01_000_fe.gfx","01_001_fe_soul.gfx"})File.Copy(s+"/menu/"+file,t+"/menu/"+file,true);
@@ -134,8 +139,15 @@ static class ShuraUI{
  Check(old.IsSubsetOf(current)&&Icons.All(i=>current.Contains(Name(i)))&&status.All(i=>current.Contains(Status(i))),"Locale icon loss");
  }
  }
- var start=new ProcessStartInfo("python"){UseShellExecute=false};
+ var converter=Path.Combine(AppContext.BaseDirectory,"TowerConverter.exe");
+ ProcessStartInfo start;
+ if(File.Exists(converter)){
+ start=new ProcessStartInfo(converter){UseShellExecute=false};
+ foreach(var arg in new[]{"crop-shs-icons",temp.FullName,t+"/reward-icons"})start.ArgumentList.Add(arg);
+ }else{
+ start=new ProcessStartInfo("python"){UseShellExecute=false};
  foreach(var arg in new[]{AppContext.BaseDirectory+"Icons.py",temp.FullName,t+"/reward-icons"})start.ArgumentList.Add(arg);
+ }
  using var proc=Process.Start(start);proc.WaitForExit();Check(proc.ExitCode==0,"Reward icons");
  temp.Delete(true);
  }

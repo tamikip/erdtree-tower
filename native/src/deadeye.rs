@@ -153,6 +153,8 @@ fn set_y(physics:&mut eldenring::cs::CSChrPhysicsModule,y:f32) {
 
 pub fn tick(world:&mut WorldChrMan,run:Option<&Run>)->Vec<(eldenring::cs::FieldInsHandle,i32)> {
     let (on,dashing)=tick_player(world.main_player.as_mut().map(|p|&mut **p),run);
+    let active=run.is_some_and(|r|!matches!(r.phase,Phase::Dead|Phase::Won));
+    super::hit_source::sync(world.main_player.as_ref().filter(|_|active).map(|p|&**p),on);
     let mut fallback=Vec::new();
     super::deadeye_mark::tick(world,on,dashing,&mut fallback);
     super::deadeye_mark::set_hud_eyes(on.then(||eyes(run)));
@@ -346,10 +348,19 @@ fn dash(state:&mut State,chr:&mut eldenring::cs::ChrIns,allowed:bool,now:Instant
 /// - 其余（含弩箭）：持有鹰隼跃射、在跳射时换成跳射副本
 pub fn rewrite_spawn(data:&mut [u8;0x110])->bool {
     use super::deadeye_ids as ids;
-    if !ACTIVE.load(Ordering::Relaxed) {return false;}
+    let deadeye=ACTIVE.load(Ordering::Relaxed);
+    if !deadeye&&!super::hit_source::watching() {return false;}
     let owner=u64::from_le_bytes(data[0..8].try_into().unwrap());
-    if owner!=LOCAL.load(Ordering::Relaxed) {return false;}
+    if deadeye&&owner!=LOCAL.load(Ordering::Relaxed) {return false;}
     let behavior=i32::from_le_bytes(data[8..12].try_into().unwrap());
+    if !ids::SHOTS.contains(&behavior) {return false;}
+    let changed=deadeye&&rewrite_shot(data,behavior);
+    super::hit_source::fire(owner,i32::from_le_bytes(data[8..12].try_into().unwrap()));
+    changed
+}
+
+fn rewrite_shot(data:&mut [u8;0x110],behavior:i32)->bool {
+    use super::deadeye_ids as ids;
     // 只拿箭的生成数据当死瞳标记的模板：投掷物、战技等别的弹体的数据拿来生成接触伤害会打不中；
     // 弩箭发射同样触发 SHOT 结算阶段消耗（专注值、精力与第二阶段的瞳）
     if ids::ARROWS.contains(&behavior) {
@@ -542,7 +553,7 @@ fn sync_status_boost(state:&mut State,bow:Option<u32>) {
     }
     super::log(format!("DEADEYE light bow {bow}: status buildup x{LIGHT_BOW_STATUS} on {} effects",state.status_boost.len()));
 }
-fn status_of(r:&eldenring::param::SP_EFFECT_PARAM_ST)->[i32;7] {
+pub(super) fn status_of(r:&eldenring::param::SP_EFFECT_PARAM_ST)->[i32;7] {
     [r.poizon_attack_power(),r.disease_attack_power(),r.blood_attack_power(),r.curse_attack_power(),r.freeze_attack_power(),r.sleep_attack_power(),r.madness_attack_power()]
 }
 fn set_status(r:&mut eldenring::param::SP_EFFECT_PARAM_ST,v:[i32;7]) {

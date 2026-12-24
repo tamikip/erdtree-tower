@@ -1,3 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings></PropertyGroup><ItemGroup><Reference Include="$(SFROOT)/SoulsFormats.dll"/><Reference Include="$(SFROOT)/BouncyCastle.Cryptography.dll"/><Reference Include="$(SFROOT)/ZstdNet.dll"/></ItemGroup>
-  <ItemGroup><EmbeddedResource Include="ErteChinese.tsv" LogicalName="ErteChinese.tsv" /></ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="ErteChinese.tsv" LogicalName="ErteChinese.tsv" />
+    <EmbeddedResource Include="../../scene-assets/random-ash-details.tsv" LogicalName="random-ash-details.tsv" />
+  </ItemGroup>
 </Project>

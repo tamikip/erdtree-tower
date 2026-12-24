@@ -492,8 +492,8 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     result.extend(select(catalog.iter().filter(|s|s.kind==4).cloned().collect(),2,run.seed,visit));
     let pool=CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:talisman_price(super::reward_ui::item_quality(s.id)),quantity:1}).collect();
     result.extend(select(pool,2,run.seed,visit));
-    // 召唤师优先供骨灰；露滴出现时占用同一商品栏。
-    if !run.law.lone_wolf()&&(run.summoner()||hash(run.seed ^ visit as u64 ^ 0xa549)%4==0) {
+    // 召唤师或启用骨灰偏好时优先供骨灰；露滴出现时占用同一商品栏。
+    if !run.law.lone_wolf()&&(run.summoner()||erdtree_tower::weapon_training::has_category_preference(run.preferences(),ItemKind::Spirit)||hash(run.seed ^ visit as u64 ^ 0xa549)%4==0) {
         result.extend(select(CATALOG.iter().filter(|s|s.kind==ItemKind::Spirit&&erdtree_tower::dlc::item_allowed(s.id)&&!erdtree_tower::rewards::capture_only(s.id)).map(|s|Stock{kind:3,id:(s.id&0x0fffffff) as i32,price:2000,quantity:1}).collect(),1,run.seed,visit));
     } else {
         let pool=extras("food").into_iter().filter(|s|!result.iter().any(|r|r.kind==s.kind&&r.id==s.id)).collect();
@@ -744,7 +744,11 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
             None=>live.weapon_peak=Some(super::smith::inventory_peak(data,params).clamp(0,i32::from(erdtree_tower::contracts::MAX_PEAK)) as u8),
         }
         let mut stock = stock_capped(run,erdtree_tower::rewards::spirit_cap(&live));
-        filter_spells(&mut stock,tools,run.reward_seed());
+        let effective_tools=[
+            tools[0]||erdtree_tower::weapon_training::has_category_preference(run.preferences(),erdtree_tower::rewards::ItemKind::Sorcery),
+            tools[1]||erdtree_tower::weapon_training::has_category_preference(run.preferences(),erdtree_tower::rewards::ItemKind::Incantation),
+        ];
+        filter_spells(&mut stock,effective_tools,run.reward_seed());
         affix_stock(run,run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count(),&mut stock);
         for item in &mut stock {
             let rarity=if item.kind==0&&(item.id<50000000||erdtree_tower::affixes::tier(item.id as u32).is_some()) {
