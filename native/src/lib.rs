@@ -104,6 +104,7 @@ mod law_ui;
 mod dance_ui;
 mod custom_event_ui;
 mod dance_camera;
+mod stage_view;
 mod wipeout;
 mod wipeout_gpu;
 mod slowmo;

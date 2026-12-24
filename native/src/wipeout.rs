@@ -1,7 +1,8 @@
 //! 击杀结算演出：最后一个敌人倒下时，世界几乎停住，画面换成全屏的 WIPEOUT 演出。
 //!
-//! 屏幕上看到的全是照片：幕布盖住之后，游戏在后面依次切到四个机位，每个机位拍三张（正常、人物染色、人物隐藏），
-//! 由三张算出人物的遮罩，大字才能夹在背景与人物之间。所以分成两头：
+//! 屏幕上看到的全是照片：幕布盖住之后，游戏在后面依次切到四个机位，每个机位拍三张：正常（不画特效）、
+//! 人物染色、人物隐藏，后两张连场景也不画（stage_view）。由三张算出人物的遮罩，大字才能夹在背景与人物之间。
+//! 所以分成两头：
 //! - 游戏侧 `tick`（CameraStep 任务）：冻结、摆机位、染色 / 隐藏、最后全部还原；
 //! - 呈现侧 `present`（每次 Present，在界面之前）：等画面稳定后拍照、推进时间轴、合成、放音效。
 //!
@@ -11,15 +12,18 @@ use eldenring::{cs::{CSCam,CSCamera,CSFeManHudState,CSFeManImp,CSFlipper,CSHavok
 use erdtree_tower::wipeout::{self as timeline,Body,Shot};
 use fromsoftware_shared::{F32ViewMatrix,FromStatic};
 use hudhook::windows::{Win32::Graphics::Dxgi::Common::DXGI_FORMAT,core::Interface};
-use crate::wipeout_gpu::{Gpu,Job,Shaders,Slot};
+use crate::{stage_view::{self,View},wipeout_gpu::{Gpu,Job,Shaders,Slot}};
 
 /// 四个机位 × 三张
 const STEPS:usize=12;
 /// 摆好之后等几帧再拍：渲染本身晚两三帧，抗锯齿还要几帧才没有残影。
 /// 游戏帧和 Present 都要数够：插帧会让一个游戏帧出好几次 Present，只数 Present 会拍早
 const SETTLE:[u32;3]=[9,6,6];
-/// 击杀瞬间先等两帧，让游戏的 HUD 收起来
-const KILL_WAIT:u32=3;
+/// 第二个机位起，正常那张多等几帧：前两张关掉了场景，自动曝光要一点时间调回来。那时演出还在放上一个机位，不耽误
+const RECOVER:u32=7;
+fn settle(done:usize)->u32 {SETTLE[done%3]+if done>0&&done%3==0 {RECOVER}else{0}}
+/// 击杀瞬间先等几帧，让游戏的 HUD 收起来（画面本身晚两三帧）
+const KILL_WAIT:u32=5;
 const DONE:&str="done";
 /// 调试菜单的试播：没有指定敌人，找最近的一个
 pub const DEMO:&str="debug menu";
@@ -27,9 +31,11 @@ const LIMIT:Duration=Duration::from_secs(15);
 /// 借来染色的两行 PhantomParam（敌人红、自己人蓝）；演出期间改写，结束写回原值
 const RED:u32=831;const BLUE:u32=841;
 
-/// 调试菜单里可调：冻结时的游戏速度（千分之几）、每一步多等几帧
+/// 调试菜单里可调：冻结时的游戏速度（千分之几）、每一步多等几帧、染色的亮度（百分之几）
 pub static SPEED:AtomicU32=AtomicU32::new(20);
 pub static PATIENCE:AtomicU32=AtomicU32::new(0);
+/// 太亮会溢出一大圈光，把旁边的天空和水面也染上颜色；只画人物时背景是暗的，不用亮
+pub static GLOW:AtomicU32=AtomicU32::new(50);
 
 struct Request {foes:Vec<FieldInsHandle>,lead:Option<FieldInsHandle>,demo:bool,why:&'static str,at:Instant}
 static REQUEST:Mutex<Option<Request>>=Mutex::new(None);
@@ -56,6 +62,8 @@ struct Show {
     /// 自备音轨：上次看到的机位、这一段什么时候开始放、从第几秒放起
     track:Option<(usize,Instant,f32)>,
     shots:[Shot;4],boxes:[([f32;4],[f32;4]);4],burst:[f32;2],fov:f32,
+    /// 标记与隐藏两张能不能只画人物
+    alone:bool,
 }
 static SHOW:Mutex<Option<Show>>=Mutex::new(None);
 
@@ -69,9 +77,9 @@ impl Show {
             job.capture=Some(Slot::Shot(0));self.kill=true;
         } else if self.done<STEPS&&self.applied==Some(self.done) {
             self.settled+=1;let (shot,kind)=(self.done/3+1,self.done%3);
-            if self.settled.min(self.ticks)>=SETTLE[kind]+PATIENCE.load(Ordering::Relaxed) {
+            if self.settled.min(self.ticks)>=settle(self.done)+PATIENCE.load(Ordering::Relaxed) {
                 job.capture=Some([Slot::Shot(shot),Slot::Marker,Slot::Hidden][kind]);
-                if kind==2 {let (foe,player)=self.boxes[shot-1];job.mask=Some((shot,foe,player));}
+                if kind==2 {let (foe,player)=self.boxes[shot-1];job.mask=Some((shot,foe,player));job.alone=self.alone;}
                 self.done+=1;self.settled=0;self.applied=None;
             }
         }
@@ -169,7 +177,9 @@ fn dress(world:&mut WorldChrMan,stage:&mut Stage,kind:usize) {
     });
 }
 /// 把两行染色参数改成纯红 / 纯蓝，返回原值
-fn paint()->Vec<(u32,PHANTOM_PARAM_ST)> {
+fn paint(alone:bool)->Vec<(u32,PHANTOM_PARAM_ST)> {
+    // 场景也在画面里时要亮一些，才压得过白天的天空
+    let glow=GLOW.load(Ordering::Relaxed) as f32/100.0*if alone {1.0}else{2.0};
     let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return Vec::new()};
     let mut rows=Vec::new();
     for (id,(r,b)) in [(RED,(255,0)),(BLUE,(0,255))] {
@@ -182,7 +192,7 @@ fn paint()->Vec<(u32,PHANTOM_PARAM_ST)> {
         row.set_spec_mul_color_r(0);row.set_spec_mul_color_g(0);row.set_spec_mul_color_b(0);
         row.set_light_color_r(0);row.set_light_color_g(0);row.set_light_color_b(0);
         row.set_alpha(1.0);row.set_blend_rate(1.0);row.set_blend_type(0);row.set_is_edge_subtract(0);row.set_is_front_subtract(0);row.set_is_no2_pass(0);
-        row.set_edge_power(1.0);row.set_glow_scale(2.0);
+        row.set_edge_power(1.0);row.set_glow_scale(glow);
     }
     rows
 }
@@ -255,16 +265,22 @@ fn begin(world:&mut WorldChrMan,request:Request)->Result<(Stage,Show),String> {
         shots.map(|s|(s.horizon*100.0).round()/100.0)));
     if !shots.iter().all(|s|s.eye.iter().chain(&s.forward).all(|v|v.is_finite())) {return Err("camera is not finite".into());}
     let boxes=shots.map(|s|(timeline::frame_of(&s,&foe,fov,aspect),timeline::frame_of(&s,&hero,fov,aspect)));
-    let now=Instant::now();
+    let (now,alone)=(Instant::now(),stage_view::ready());
     let stage=Stage{why:request.why,began:now,owner:std::ptr::from_ref(&player.chr_ins) as usize,block:i32::from(player.current_block_id),camera:std::ptr::from_ref(camera) as usize,
         matrix:camera.pers_cam.matrix,locked:camera.is_movement_locked,
         speed:unsafe {CSFlipper::instance()}.map_or(1.0,|f|f.game_speed),hud:unsafe {CSFeManImp::instance()}.ok().map(|f|f.hud_state),
-        foes,kept:HashMap::new(),rows:paint(),home:false,lead,pose};
-    Ok((stage,Show{kill:false,done:0,applied:None,settled:0,presents:0,ticks:0,frame:0.0,clock:None,began:now,cue:0,over:false,abort:None,track:None,shots,boxes,burst,fov}))
+        foes,kept:HashMap::new(),rows:paint(alone),home:false,lead,pose};
+    Ok((stage,Show{kill:false,done:0,applied:None,settled:0,presents:0,ticks:0,frame:0.0,clock:None,began:now,cue:0,over:false,abort:None,track:None,shots,boxes,burst,fov,alone}))
 }
 fn set_speed(speed:f32) {if let Ok(flipper)=unsafe {CSFlipper::instance_mut()} {flipper.game_speed=speed;}}
 /// 游戏每帧会按菜单状态重写 HUD 的显示方式，所以演出期间在几个阶段都盖一遍
-pub fn hide_hud(_:&eldenring::fd4::FD4TaskData) {if covering()&&let Ok(fe)=unsafe {CSFeManImp::instance_mut()} {fe.hud_state=CSFeManHudState::HideAll;}}
+fn fade_hud() {if let Ok(fe)=unsafe {CSFeManImp::instance_mut()} {fe.hud_state=CSFeManHudState::HideAll;}}
+/// 每帧，界面更新之后、绘制之前。淡出动画在演出里走不动，所以直接藏掉 HUD 的根节点；
+/// 演出断在读取画面里时相机步骤不再运行，也由这里把开关还回去
+pub fn hide_hud(_:&eldenring::fd4::FD4TaskData) {
+    let on=covering();if on {fade_hud();}else{stage_view::set(View::All);}
+    stage_view::hud(!on);
+}
 
 /// 相机步骤：在游戏自己的镜头算完之后接管
 pub fn tick(data:&eldenring::fd4::FD4TaskData) {
@@ -299,12 +315,12 @@ pub fn tick(data:&eldenring::fd4::FD4TaskData) {
     };
     if let Some(why)=stop {let stage=slot.take().unwrap();finish(Some(world),stage,&why);return;}
     let Some((kill,done,..))=state else{return};
-    set_speed(SPEED.load(Ordering::Relaxed) as f32/1000.0);hide_hud(data);
+    set_speed(SPEED.load(Ordering::Relaxed) as f32/1000.0);fade_hud();
     if !kill {return;}
     let camera=unsafe {world.chr_cam.unwrap().as_mut()};
     if done>=STEPS {
         if !stage.home {
-            stage.home=true;dress(world,stage,0);unpaint(&stage.rows);stage.rows.clear();
+            stage.home=true;stage_view::set(View::All);dress(world,stage,0);unpaint(&stage.rows);stage.rows.clear();
             camera.pers_cam.matrix=stage.matrix;camera.is_movement_locked=stage.locked;
             crate::log(format!("WIPEOUT photos taken in {:.2} s; pose {:?} -> {:?}",stage.began.elapsed().as_secs_f32(),stage.pose,pose(world,&stage.lead)));
         }
@@ -313,12 +329,13 @@ pub fn tick(data:&eldenring::fd4::FD4TaskData) {
     let shot=SHOW.lock().ok().and_then(|s|s.as_ref().map(|s|s.shots[done/3]));let Some(shot)=shot else{return};
     let matrix=aim(&shot);camera.is_movement_locked=true;camera.pers_cam.matrix=matrix;
     if let Ok(render)=unsafe {CSCamera::instance_mut()} {render.pers_cam_1.matrix=matrix;}
+    stage_view::set(if done%3==0 {View::NoEffects}else{View::PeopleOnly});
     dress(world,stage,done%3);
     if let Ok(mut s)=SHOW.lock()&&let Some(s)=s.as_mut()&&s.done==done&&s.applied!=Some(done) {s.applied=Some(done);s.settled=0;s.ticks=0;}
 }
 /// 全部还原。world 为空表示已经在读取画面，人物不在了，只还原全局的几样
 fn finish(world:Option<&mut WorldChrMan>,mut stage:Stage,why:&str) {
-    set_speed(stage.speed);unpaint(&stage.rows);
+    set_speed(stage.speed);unpaint(&stage.rows);stage_view::set(View::All);
     if let Some(world)=world {
         let after=pose(world,&stage.lead);
         dress(world,&mut stage,0);
@@ -352,7 +369,7 @@ static RENDER:Mutex<Option<Render>>=Mutex::new(None);
 /// 启动时调用一次：后台编译着色器、画大字
 pub fn install() {
     std::thread::spawn(||{
-        crate::sfx::preload();
+        crate::sfx::preload();stage_view::resolve();
         let at=Instant::now();
         match Shaders::compile() {
             Ok(shaders)=>{let _=KIT.set(Kit{shaders,word:timeline::word_texture()});crate::log(format!("WIPEOUT shaders ready in {:.2} s",at.elapsed().as_secs_f32()));},
@@ -442,7 +459,7 @@ fn png(w:u32,h:u32,rgb:&[u8])->Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn show()->Show {Show{kill:false,done:0,applied:None,settled:0,presents:0,ticks:0,frame:0.0,clock:None,began:Instant::now(),cue:0,over:false,abort:None,track:None,shots:[Shot::default();4],boxes:[([0.5;4],[0.5;4]);4],burst:[0.5,0.4],fov:0.8}}
+    fn show()->Show {Show{kill:false,done:0,applied:None,settled:0,presents:0,ticks:0,frame:0.0,clock:None,began:Instant::now(),cue:0,over:false,abort:None,track:None,shots:[Shot::default();4],boxes:[([0.5;4],[0.5;4]);4],burst:[0.5,0.4],fov:0.8,alone:true}}
     #[test]
     fn photos_come_in_order_and_the_picture_never_runs_ahead() {
         // 插帧时一个游戏帧会出好几次 Present，照片仍要等够游戏帧
@@ -453,10 +470,10 @@ mod tests {
                     s.ticks+=1;
                     if s.kill&&s.done<STEPS&&s.applied.is_none() {s.applied=Some(s.done);s.settled=0;s.ticks=0;}
                 }
-                let (step,waited)=(s.done%3,s.ticks);
+                let (step,waited)=(s.done,s.ticks);
                 let job=s.step(now,(1920,1080),1.0);now+=Duration::from_millis(16);assert_eq!(job.signal,1.0);
-                if let Some(slot)=job.capture {assert!(taken.is_empty()||waited>=SETTLE[step],"{per_frame} {slot:?} {waited}");taken.push(slot);}
-                if let Some((shot,..))=job.mask {masks.push(shot);}
+                if let Some(slot)=job.capture {assert!(taken.is_empty()||waited>=settle(step),"{per_frame} {slot:?} {waited}");taken.push(slot);}
+                if let Some((shot,..))=job.mask {assert!(job.alone);masks.push(shot);}
                 if let Some((shot,_))=job.show {assert!(shot==0||masks.contains(&shot),"{shot} {masks:?}");}
                 if s.over {break;}
             }

@@ -35,6 +35,8 @@ pub struct Job {
     pub capture:Option<Slot>,
     /// 给第几个机位算遮罩：（机位，敌人的框，角色的框），框 = 中心与半宽高（占屏）
     pub mask:Option<(usize,[f32;4],[f32;4])>,
+    /// 标记与隐藏两张是不是只画了人物、没有场景
+    pub alone:bool,
     /// 画第几个机位、画面参数（与 wipeout::Look 相同的 32 个数）
     pub show:Option<(usize,[f32;32])>,
     /// 后台缓冲的信号（hudhook::Signal::code）
@@ -182,7 +184,7 @@ impl Gpu {
             if sheet&&slot==Slot::Shot(0) {self.draw_into(list,&self.copy,T_ONE,SHEET,Some(cell(0,4)),&none);}
         }
         if let Some((shot,foe,player))=job.mask {
-            let mut c=none;c[2]=self.work.0 as f32/self.work.1 as f32;c[16..20].copy_from_slice(&foe);c[24..28].copy_from_slice(&player);
+            let mut c=none;c[2]=self.work.0 as f32/self.work.1 as f32;c[15]=f32::from(u8::from(job.alone));c[16..20].copy_from_slice(&foe);c[24..28].copy_from_slice(&player);
             self.draw_into(list,&self.mask,T_MASK+shot-1,MASK+shot-1,None,&c);
             self.draw_into(list,&self.glow,T_GLOW+shot-1,GLOW+shot-1,None,&c);
             if sheet {for (column,item) in [shot,MARKER,HIDDEN,MASK+shot-1].into_iter().enumerate() {self.draw_into(list,&self.copy,T_ONE+item,SHEET,Some(cell(column,shot-1)),&none);}}

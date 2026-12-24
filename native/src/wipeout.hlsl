@@ -30,42 +30,67 @@ float4 ps_copy(Vary i):SV_Target {return float4(signal_to_plain(signal_in(t0.Sam
 float3 finish(float3 c) {return signal_out(plain_to_signal(saturate(c),signal),signal);}
 
 // ───── 遮罩：t0 正常，t1 染色标记（敌人红、角色蓝），t2 隐藏两人 ─────
-// 染色后“偏红 / 偏蓝”增加了多少
+// solid = 1：t1、t2 只画了人物，没有场景与特效；0：开关没找到，场景还在画面里
+float3 bare(float2 uv) {return solid>0.5?t2.SampleLevel(smp,uv,0).rgb:t0.SampleLevel(smp,uv,0).rgb;}
+// 有多蓝、多红。人自己发光，只剩一种颜色；被光晕照到的天空和地面还留着原来的颜色，不算
 float2 marked(float2 uv) {
-    float3 a=t0.SampleLevel(smp,uv,0).rgb;float3 b=t1.SampleLevel(smp,uv,0).rgb;
-    float red=(b.r-max(b.g,b.b))-(a.r-max(a.g,a.b));
-    float blue=(b.b-max(b.r,b.g))-(a.b-max(a.r,a.g));
-    return float2(blue,red);
+    float3 a=bare(uv);float3 b=t1.SampleLevel(smp,uv,0).rgb;
+    float2 rest=float2(max(b.r,b.g),max(b.g,b.b));float2 main=b.br;
+    float2 before=max(a.br-float2(max(a.r,a.g),max(a.g,a.b)),0.0);
+    return max(main-rest-before,0.0)*smoothstep(solid>0.5?0.75:0.95,solid>0.5?0.50:0.75,rest/max(main,0.02));
 }
-// 顶点着色器里在整张图上取样，找出标记最强有多强：发光的强弱随场景曝光变化，阈值跟着它走
+// 顶点着色器里在整张图上取样，找出标记最强有多强（随场景曝光变化），再给阈值找位置：
+// 人身上的亮度很接近，光晕是从亮到暗连续的，两者之间那一段的点最少
 Vary vs_mask(uint id:SV_VertexID) {
     Vary o;o.uv=corner(id);o.pos=place(o.uv);
-    float2 top=float2(0,0);
-    [loop] for(int y=0;y<40;y++) {
-        [loop] for(int x=0;x<72;x++) {top=max(top,marked(float2((x+0.5)/72.0,(y+0.5)/40.0)));}
-    }
-    o.stat=float4(top,0,0);return o;
+    float2 top=float2(0,0);int x;int y;
+    [loop] for(y=0;y<40;y++) {[loop] for(x=0;x<72;x++) top=max(top,marked(float2((x+0.5)/72.0,(y+0.5)/40.0)));}
+    float4 blue=float4(0,0,0,0);float4 red=float4(0,0,0,0);
+    const float4 low=float4(0.46,0.56,0.66,0.76);
+    [loop] for(y=0;y<40;y++) {[loop] for(x=0;x<72;x++) {
+        float2 v=marked(float2((x+0.5)/72.0,(y+0.5)/40.0))/max(top,0.02);
+        blue+=step(low,v.x)*step(v.x,low+0.10);red+=step(low,v.y)*step(v.y,low+0.10);
+    }}
+    // 差不多少时选中间
+    const float4 bias=float4(3.0,0.5,0.0,2.0);blue+=bias;red+=bias;
+    float2 cut=float2(0.51,0.51);float2 least=float2(blue.x,red.x);
+    if(blue.y<least.x) {least.x=blue.y;cut.x=0.61;} if(blue.z<least.x) {least.x=blue.z;cut.x=0.71;} if(blue.w<least.x) cut.x=0.81;
+    if(red.y<least.y) {least.y=red.y;cut.y=0.61;} if(red.z<least.y) {least.y=red.z;cut.y=0.71;} if(red.w<least.y) cut.y=0.81;
+    o.stat=float4(top,cut);return o;
 }
-// 隐藏法备用：两张图差多少。waves = 敌人的框（中心、半宽高），burst = 角色的框
+// waves = 敌人的框（中心、半宽高），burst = 角色的框
 float inside(float2 uv,float4 box) {float2 d=abs(uv-box.xy)/max(box.zw,0.001);return max(d.x,d.y);}
 float4 ps_mask(Vary i):SV_Target {
-    float2 m=marked(i.uv);
-    float2 limit=max(i.stat.xy*0.42,0.07);
-    m=smoothstep(limit*0.75,limit*1.25,m);
-    // 与背景同色的地方会漏掉：看周围一小圈，多数变了就算人物
+    float2 top=i.stat.xy;float2 limit=max(top*i.stat.zw,0.05);float2 soft=max(top*0.10,0.02);
+    float2 here=smoothstep(limit-soft,limit+soft,marked(i.uv));
+    // 周围一小圈里多数是人就算人（补针眼大的洞），几乎没有就不算（去掉零星的点）
+    float2 around=float2(0,0);float2 wide=float2(0,0);
+    // 没染上色的地方（头发、眼睛）：与隐藏后的画面相比，光晕改不了的颜色也变了
     float gone=0;float self=0;
     [loop] for(int k=0;k<33;k++) {
-        float r=sqrt(k/33.0)*0.011;float a=k*2.399963;
-        float2 at=i.uv+float2(cos(a)/aspect,sin(a))*r;
-        float3 d=abs(t0.SampleLevel(smp,at,0).rgb-t2.SampleLevel(smp,at,0).rgb);
-        float hit=smoothstep(0.016,0.055,max(d.r,max(d.g,d.b)));
+        float r=sqrt(k/33.0);float a=k*2.399963;float2 way=float2(cos(a)/aspect,sin(a))*r;
+        around+=smoothstep(limit-soft,limit+soft,marked(i.uv+way*0.006))/33.0;
+        wide+=smoothstep(limit-soft,limit+soft,marked(i.uv+way*0.075))/33.0;
+        float2 at=i.uv+way*0.011;
+        float3 d=abs((solid>0.5?t1.SampleLevel(smp,at,0).rgb:t0.SampleLevel(smp,at,0).rgb)-t2.SampleLevel(smp,at,0).rgb);
+        // 只画人物时比较的是染过色的那张：红、蓝光晕几乎不动绿色，只看绿色的变化
+        float most=max(d.r,max(d.g,d.b));
+        float hit=solid>0.5?smoothstep(0.045,0.11,d.g-max(d.r,d.b)*0.25):smoothstep(0.016,0.055,most);
         gone+=hit/33.0;if(k==0) self=hit;
     }
-    gone=max(smoothstep(0.34,0.52,gone),self*smoothstep(0.10,0.30,gone));
+    float2 m=max(here,smoothstep(0.55,0.75,around))*smoothstep(0.03,0.12,around);
+    gone=max(solid>0.5?smoothstep(0.52,0.70,gone):smoothstep(0.34,0.52,gone),self*smoothstep(0.10,0.30,gone));
     float2 near=float2(inside(i.uv,burst),inside(i.uv,waves));
-    // 标记完全没出现（最强也不到 0.12）才用隐藏法
-    if(i.stat.x<0.12) m.x=near.x<1.25&&near.x<=near.y?gone:0.0;
-    if(i.stat.y<0.12) m.y=near.y<1.25&&near.y<near.x?gone:0.0;
+    if(solid>0.5) {
+        // 没染色的部分归给旁边更多的那一个人；附近没有人就看在谁的框里，都不在就不要
+        float free=gone*(1.0-max(m.x,m.y));float some=max(wide.x,wide.y);
+        float2 whose=some>0.01?wide:1.0-near;
+        m+=free*max(smoothstep(0.01,0.05,some),step(min(near.x,near.y),1.1))*(whose.x>=whose.y?float2(1,0):float2(0,1));
+    }
+    // 标记完全没出现才全靠隐藏法，按框分给两人
+    if(top.x<0.10&&near.x<1.25&&near.x<=near.y) m.x=max(m.x,gone);
+    if(top.y<0.10&&near.y<1.25&&near.y<near.x) m.y=max(m.y,gone);
+    m=saturate(m);
     return float4(m.x*(1.0-m.y),m.y,0,1);
 }
 // 光晕：小图上做一次大范围模糊；r = 角色，g = 敌人（近），b = 敌人（远）
