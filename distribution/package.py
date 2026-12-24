@@ -77,10 +77,17 @@ stage = dist / f'ErdtreeTower-v{version}'
 if stage.exists():
     raise SystemExit('Staging directory already exists; preserve it or choose a new release directory.')
 restore_atlases(project)
+has_sf_src = (project.parent.parent / 'work' / 'SoulsFormats' / 'SoulsFormats' / 'SoulsFormats.csproj').is_file()
+prebuilt_sb = project / 'scene-builder' / 'bin' / 'Release' / 'net10.0' / 'SceneBuilder.dll'
 if args.slim_game:
-    subprocess.run(['dotnet', 'run', '--project', str(project / 'scene-builder'), '--',
-                    str(args.slim_game), str(dist / f'audit-v{version}'),
-                    str(project / 'scene-assets'), 'spirit-resource-verify'], cwd=project, check=True)
+    if has_sf_src:
+        sb_cmd = ['dotnet', 'run', '--project', str(project / 'scene-builder'), '--']
+    elif prebuilt_sb.is_file():
+        sb_cmd = ['dotnet', str(prebuilt_sb)]
+    else:
+        raise SystemExit('Missing work/SoulsFormats and prebuilt scene-builder/bin/Release/net10.0/SceneBuilder.dll')
+    subprocess.run(sb_cmd + [str(args.slim_game), str(dist / f'audit-v{version}'),
+                             str(project / 'scene-assets'), 'spirit-resource-verify'], cwd=project, check=True)
 built_native = build_native(project)
 # Launcher: exe and its config at the package root, every other build output under launcher/ (App.config probes there)
 launcher_build = Path(tempfile.mkdtemp(prefix='tower-launcher-'))
@@ -130,9 +137,18 @@ for name in ['Start-Tower.ps1', 'Launch-Logged.ps1', 'Tower-Loader.ps1', 'Tower-
     copy_file(Path(__file__).parent / name, name)
 copy_file(Path(__file__).parent / '安装教程.md', 'docs/安装教程.md')
 # 合并其他 MOD 的 regulation：自带运行时的单文件工具（合并逻辑与 scene-builder regulation-merge 同源）和两个拖放脚本
-merge_build = Path(tempfile.mkdtemp(prefix='tower-regulation-merge-'))
-subprocess.run(['dotnet', 'publish', str(project / 'distribution' / 'RegulationMerge'), '-c', 'Release', '-r', 'win-x64', '-o', str(merge_build)], check=True)
-copy_file(merge_build / 'Tower.RegulationMerge.exe', 'tools/regulation-merge/Tower.RegulationMerge.exe')
+if has_sf_src:
+    merge_build = Path(tempfile.mkdtemp(prefix='tower-regulation-merge-'))
+    subprocess.run(['dotnet', 'publish', str(project / 'distribution' / 'RegulationMerge'), '-c', 'Release', '-r', 'win-x64', '-o', str(merge_build)], check=True)
+    copy_file(merge_build / 'Tower.RegulationMerge.exe', 'tools/regulation-merge/Tower.RegulationMerge.exe')
+else:
+    candidates = [p for p in sorted(dist.glob('ErdtreeTower-v*/tools/regulation-merge/Tower.RegulationMerge.exe'))
+                  if p.is_file() and p.stat().st_size > 20 * 1024 * 1024]
+    if not candidates:
+        raise SystemExit('Missing work/SoulsFormats and no prebuilt Tower.RegulationMerge.exe (>20 MB) found under dist/')
+    preferred = dist / 'ErdtreeTower-v151' / 'tools' / 'regulation-merge' / 'Tower.RegulationMerge.exe'
+    chosen = preferred if preferred.is_file() and preferred.stat().st_size > 20 * 1024 * 1024 else candidates[-1]
+    copy_file(chosen, 'tools/regulation-merge/Tower.RegulationMerge.exe')
 for name in ['合并其他MOD的regulation.cmd', '停用regulation合并.cmd']:
     copy_file(Path(__file__).parent / name, name)
 # 拓展包一键导入/组合转换工具（零依赖：法魂 v3.0.4.1 / 剑心修罗 v0.4.6 及多包组合）

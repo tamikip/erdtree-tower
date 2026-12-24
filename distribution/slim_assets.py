@@ -43,14 +43,22 @@ def prepare(project, stage, game):
     validation.mkdir(parents=True)
     codec = build_icon_codec(project, validation / 'helper')
     environment = dict(os.environ, TOWER_ICON_CODEC=str(codec))
-    subprocess.run(['dotnet', 'run', '--project', str(project / 'scene-builder/SceneBuilder.csproj'),
-                    '-c', 'Release', '--', str(game), str(patches), str(stage / 'scene-assets'), 'slim-assets'],
+    has_sf_src = (project.parent.parent / 'work' / 'SoulsFormats' / 'SoulsFormats' / 'SoulsFormats.csproj').is_file()
+    prebuilt_sb = project / 'scene-builder' / 'bin' / 'Release' / 'net10.0' / 'SceneBuilder.dll'
+    if has_sf_src:
+        sb_cmd = ['dotnet', 'run', '--project', str(project / 'scene-builder/SceneBuilder.csproj'), '-c', 'Release', '--']
+        sb_cmd_nobuild = ['dotnet', 'run', '--project', str(project / 'scene-builder/SceneBuilder.csproj'), '-c', 'Release', '--no-build', '--']
+    elif prebuilt_sb.is_file():
+        sb_cmd = ['dotnet', str(prebuilt_sb)]
+        sb_cmd_nobuild = ['dotnet', str(prebuilt_sb)]
+    else:
+        raise RuntimeError('Missing work/SoulsFormats and prebuilt scene-builder/bin/Release/net10.0/SceneBuilder.dll')
+    subprocess.run(sb_cmd + [str(game), str(patches), str(stage / 'scene-assets'), 'slim-assets'],
                    cwd=project, env=environment, check=True)
     subprocess.run(['dotnet', 'build', str(project / 'distribution/AssetRestore'), '-c', 'Release',
                     '-o', str(validation / 'helper')], check=True)
     details = validation / 'detail-icons'
-    subprocess.run(['dotnet', 'run', '--project', str(project / 'scene-builder/SceneBuilder.csproj'),
-                    '-c', 'Release', '--no-build', '--', str(game), str(details), str(stage / 'scene-assets'),
+    subprocess.run(sb_cmd_nobuild + [str(game), str(details), str(stage / 'scene-assets'),
                     'ember-detail-recipes'], cwd=project, env=environment, check=True)
     for quality in ('hi', 'low'):
         for suffix in ('dt', 'hd'):
