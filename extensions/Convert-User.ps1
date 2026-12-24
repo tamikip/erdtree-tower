@@ -240,7 +240,20 @@ try {
         & (Join-Path $PSScriptRoot 'InstallGoals.ps1') -Stage $stage -Pack 'convergence'
 
         Write-Output 'PACK_STEP verify'
-        Invoke-Converter @('verify-pools', 'convergence', $stage, (Join-Path $PSScriptRoot 'pools')) '法魂池子校验失败'
+        $legacyDllAlias = Join-Path $stage 'erdtree_tower_preview_v146.dll'
+        $addedLegacyAlias = $false
+        if ($BaseDllName -ne 'erdtree_tower_preview_v146.dll' -and !(Test-Path -LiteralPath $legacyDllAlias -PathType Leaf)) {
+            Copy-Item -LiteralPath (Join-Path $stage $BaseDllName) -Destination $legacyDllAlias -Force
+            $addedLegacyAlias = $true
+        }
+        try {
+            Invoke-Converter @('verify-pools', 'convergence', $stage, (Join-Path $PSScriptRoot 'pools')) '法魂池子校验失败'
+        }
+        finally {
+            if ($addedLegacyAlias -and (Test-Path -LiteralPath $legacyDllAlias -PathType Leaf)) {
+                Remove-Item -LiteralPath $legacyDllAlias -Force -ErrorAction SilentlyContinue
+            }
+        }
         $global:LASTEXITCODE = 0
         $checkResult = & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
         if (!$checkResult -or !$checkResult.PackageDirectory) { throw '启动前自检未通过' }

@@ -8,6 +8,10 @@ if(args.Length==3 && args[0]=="hound"){
  HoundAssault.Apply(args[1],args[2]);
  return;
 }
+if(args.Length==2 && args[0]=="delta-batch"){
+ DeltaRestore.RunBatch(args[1]);
+ return;
+}
 string main=args[0], src=args[1], dst=args[2], defs=args[3];
 var audit=Path.Combine(dst,"../merge-report.txt");
 void Report(string line){Console.WriteLine(line);File.AppendAllText(audit,line+"\n");}

@@ -79,7 +79,12 @@ if ('convergence' -in $packs) {
         $convSource = [IO.File]::ReadAllText($saved).Trim()
     }
     if (!$convSource -or !(Test-Path -LiteralPath (Join-Path $convSource 'regulation.bin') -PathType Leaf)) {
-        throw '合并含法魂的组合包需要保留法魂原包路径（请重新导入一次法魂或保持原 mod 目录未被移动）。'
+        $installedConvAssets = Join-Path $inputs 'convergence\scene-assets'
+        if (Test-Path -LiteralPath (Join-Path $installedConvAssets 'regulation.bin') -PathType Leaf) {
+            $convSource = $installedConvAssets
+        } else {
+            throw '合并含法魂的组合包需要保留法魂原包路径（请重新导入一次法魂或保持原 mod 目录未被移动）。'
+        }
     }
 }
 
@@ -215,7 +220,20 @@ try {
     & (Join-Path $PSScriptRoot 'InstallGoals.ps1') -Stage $stage -Pack $Pack
 
     Write-Output 'PACK_STEP verify'
-    Invoke-Converter @('verify-pools', $Pack, $stage, (Join-Path $PSScriptRoot 'pools')) '组合池子校验失败'
+    $legacyDllAlias = Join-Path $stage 'erdtree_tower_preview_v146.dll'
+    $addedLegacyAlias = $false
+    if ($BaseDllName -ne 'erdtree_tower_preview_v146.dll' -and !(Test-Path -LiteralPath $legacyDllAlias -PathType Leaf)) {
+        Copy-Item -LiteralPath (Join-Path $stage $BaseDllName) -Destination $legacyDllAlias -Force
+        $addedLegacyAlias = $true
+    }
+    try {
+        Invoke-Converter @('verify-pools', $Pack, $stage, (Join-Path $PSScriptRoot 'pools')) '组合池子校验失败'
+    }
+    finally {
+        if ($addedLegacyAlias -and (Test-Path -LiteralPath $legacyDllAlias -PathType Leaf)) {
+            Remove-Item -LiteralPath $legacyDllAlias -Force -ErrorAction SilentlyContinue
+        }
+    }
     Invoke-Converter @('verify-combo', $inputs, $Pack, $stage) '组合包完整性校验失败'
     $global:LASTEXITCODE = 0
     $checkResult = & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly

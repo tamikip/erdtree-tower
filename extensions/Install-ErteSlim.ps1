@@ -199,19 +199,46 @@ try {
     Write-Host "  已链接 $lodCount 个远景 LOD 模型。"
 
     Write-Host 'PACK_STEP icons'
-    Write-Host '[4/5] 正在还原菜单图集与公共特效差分（约 20~40 秒）...' -ForegroundColor Cyan
-    function Run-Delta([string[]]$cmdArgs, [string]$label) {
-        & $Converter @cmdArgs
-        if ($LASTEXITCODE -ne 0) { throw "$label 失败（退出码 $LASTEXITCODE）" }
+    Write-Host '[4/5] 正在并行还原菜单图集与公共特效差分...' -ForegroundColor Cyan
+    $combineDll = Join-Path $RuntimeDir 'Combine.dll'
+    $erteDeltaSpecs = @(
+        @{ Kind = 'tpf'; Base = 'menu\hi\01_common.tpf.dcx'; Delta = 'hi_01_common.tpf'; Out = 'menu\hi\01_common.tpf.dcx'; Label = '高配菜单图集还原' },
+        @{ Kind = 'tpf'; Base = 'menu\low\01_common.tpf.dcx'; Delta = 'low_01_common.tpf'; Out = 'menu\low\01_common.tpf.dcx'; Label = '低配菜单图集还原' },
+        @{ Kind = 'tpf'; Base = 'locales\en-US\menu\hi\01_common.tpf.dcx'; Delta = 'en_hi_01_common.tpf'; Out = 'locales\en-US\menu\hi\01_common.tpf.dcx'; Label = '英文菜单图集还原' },
+        @{ Kind = 'bnd'; Base = 'sfx\sfxbnd_commoneffects.ffxbnd.dcx'; Delta = 'sfxbnd_commoneffects.bnd'; Out = 'sfx\sfxbnd_commoneffects.ffxbnd.dcx'; Label = '公共特效包还原' },
+        @{ Kind = 'bnd'; Base = 'sfx\sfxbnd_commoneffects_dlc02.ffxbnd.dcx'; Delta = 'sfxbnd_commoneffects_dlc02.bnd'; Out = 'sfx\sfxbnd_commoneffects_dlc02.ffxbnd.dcx'; Label = 'DLC 公共特效包还原' }
+    )
+    $deltaJobs = New-Object 'System.Collections.Generic.List[string]'
+    $deltaJobItems = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($spec in $erteDeltaSpecs) {
+        $baseFile = Join-Path $BaseAssets $spec.Base
+        $deltaFile = Join-Path $DeltaDir $spec.Delta
+        $outFile = Join-Path $stageAssets $spec.Out
+        if (!(Test-Path -LiteralPath $baseFile -PathType Leaf) -or !(Test-Path -LiteralPath $deltaFile -PathType Leaf)) {
+            continue
+        }
+        $outDir = Split-Path -Parent $outFile
+        if (!(Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
+        $deltaJobs.Add("$($spec.Kind)|$baseFile|$deltaFile|$outFile")
+        $deltaJobItems.Add([PSCustomObject]@{ Kind = $spec.Kind; BaseFile = $baseFile; DeltaFile = $deltaFile; OutFile = $outFile; Label = $spec.Label })
     }
-    Run-Delta @('apply-tpf-delta', (Join-Path $BaseAssets 'menu\hi\01_common.tpf.dcx'), (Join-Path $DeltaDir 'hi_01_common.tpf'), (Join-Path $stageAssets 'menu\hi\01_common.tpf.dcx')) '高配菜单图集还原'
-    Run-Delta @('apply-tpf-delta', (Join-Path $BaseAssets 'menu\low\01_common.tpf.dcx'), (Join-Path $DeltaDir 'low_01_common.tpf'), (Join-Path $stageAssets 'menu\low\01_common.tpf.dcx')) '低配菜单图集还原'
-    if ((Test-Path -LiteralPath (Join-Path $BaseAssets 'locales\en-US\menu\hi\01_common.tpf.dcx')) -and (Test-Path -LiteralPath (Join-Path $DeltaDir 'en_hi_01_common.tpf'))) {
-        Run-Delta @('apply-tpf-delta', (Join-Path $BaseAssets 'locales\en-US\menu\hi\01_common.tpf.dcx'), (Join-Path $DeltaDir 'en_hi_01_common.tpf'), (Join-Path $stageAssets 'locales\en-US\menu\hi\01_common.tpf.dcx')) '英文菜单图集还原'
-    }
-    Run-Delta @('apply-bnd-delta', (Join-Path $BaseAssets 'sfx\sfxbnd_commoneffects.ffxbnd.dcx'), (Join-Path $DeltaDir 'sfxbnd_commoneffects.bnd'), (Join-Path $stageAssets 'sfx\sfxbnd_commoneffects.ffxbnd.dcx')) '公共特效包还原'
-    if ((Test-Path -LiteralPath (Join-Path $BaseAssets 'sfx\sfxbnd_commoneffects_dlc02.ffxbnd.dcx')) -and (Test-Path -LiteralPath (Join-Path $DeltaDir 'sfxbnd_commoneffects_dlc02.bnd'))) {
-        Run-Delta @('apply-bnd-delta', (Join-Path $BaseAssets 'sfx\sfxbnd_commoneffects_dlc02.ffxbnd.dcx'), (Join-Path $DeltaDir 'sfxbnd_commoneffects_dlc02.bnd'), (Join-Path $stageAssets 'sfx\sfxbnd_commoneffects_dlc02.ffxbnd.dcx')) 'DLC 公共特效包还原'
+    if ($deltaJobs.Count -gt 0) {
+        if (Test-Path -LiteralPath $combineDll -PathType Leaf) {
+            $jobsFile = Join-Path $stage '.delta-jobs.tsv'
+            try {
+                [IO.File]::WriteAllLines($jobsFile, [string[]]$deltaJobs.ToArray(), (New-Object System.Text.UTF8Encoding($false)))
+                & $Converter run 'Combine.dll' delta-batch $jobsFile
+                if ($LASTEXITCODE -ne 0) { throw "并行还原差分失败（退出码 $LASTEXITCODE）" }
+            } finally {
+                Remove-Item -LiteralPath $jobsFile -Force -ErrorAction SilentlyContinue
+            }
+        } else {
+            foreach ($item in $deltaJobItems) {
+                $cmd = if ($item.Kind -eq 'tpf') { 'apply-tpf-delta' } else { 'apply-bnd-delta' }
+                & $Converter $cmd $item.BaseFile $item.DeltaFile $item.OutFile
+                if ($LASTEXITCODE -ne 0) { throw "$($item.Label) 失败（退出码 $LASTEXITCODE）" }
+            }
+        }
     }
 
     Write-Host 'PACK_STEP verify'

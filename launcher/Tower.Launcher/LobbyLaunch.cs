@@ -28,6 +28,51 @@ namespace Tower.Launcher
 
     internal static class LobbyLaunch
     {
+        public static readonly string[] AllowedTags = {
+            "微光", "余烬", "暗月", "星辉", "薄雾", "流萤", "霜降", "绯红",
+            "幽蓝", "苍白", "残响", "孤影", "晨曦", "暮色", "沉眠", "破晓"
+        };
+        public static readonly string[] AllowedPlaces = {
+            "宁姆格福", "史东薇尔", "啜泣半岛", "利耶尼亚", "雷亚卢卡利亚", "卡利亚城寨",
+            "盖利德", "红狮子城", "亚坛高原", "火山官邸", "王城罗德尔", "巨人山顶",
+            "化圣雪原", "米凯拉圣树", "法姆亚兹拉", "灰城罗德尔", "希芙拉河", "永恒之城",
+            "腐败湖", "深根底层", "圆桌厅堂", "幽影之地", "幽影城", "黑夜裂隙"
+        };
+        static readonly HashSet<string> AllowedTagSet = new HashSet<string>(AllowedTags, StringComparer.Ordinal);
+        static readonly HashSet<string> AllowedPlaceSet = new HashSet<string>(AllowedPlaces, StringComparer.Ordinal);
+        static readonly Regex SafeRoomNamePattern = new Regex(@"^(.+) · (.+) #(\d{4})$", RegexOptions.Compiled);
+        static readonly Regex FourDigitsPattern = new Regex(@"^\d{4}$", RegexOptions.Compiled);
+
+        public static bool IsSafeRoomName(string? name)
+        {
+            var trimmed = (name ?? "").Trim();
+            var m = SafeRoomNamePattern.Match(trimmed);
+            return m.Success && AllowedTagSet.Contains(m.Groups[1].Value) && AllowedPlaceSet.Contains(m.Groups[2].Value);
+        }
+
+        public static string? BuildSafeRoomName(string? tag, string? place, string? num)
+        {
+            tag = (tag ?? "").Trim();
+            place = (place ?? "").Trim();
+            num = (num ?? "").Trim();
+            if (!AllowedTagSet.Contains(tag) || !AllowedPlaceSet.Contains(place) || !FourDigitsPattern.IsMatch(num))
+                return null;
+            return $"{tag} · {place} #{num}";
+        }
+
+        static string ShortRoomSuffix(string? code, ulong lobbyId)
+        {
+            var norm = NormalizeRoomCode(code ?? "");
+            if (norm != null && norm.Length >= 4) return norm.Substring(norm.Length - 4);
+            return (lobbyId % 10000).ToString("D4");
+        }
+
+        public static string SanitizeRoomName(string? rawName, string? code, ulong lobbyId)
+            => IsSafeRoomName(rawName) ? rawName!.Trim() : "联机房间 · #" + ShortRoomSuffix(code, lobbyId);
+
+        public static string SanitizeHostName(string? code, ulong lobbyId)
+            => "褪色者 #" + ShortRoomSuffix(code, lobbyId);
+
         static readonly Regex ExpansionVersionPattern = new Regex(@"^(\d+)-([A-Z]+)-([0-9A-F]{16})$", RegexOptions.Compiled);
         static readonly Dictionary<string, string> ExpansionCodeMap = new Dictionary<string, string>(StringComparer.Ordinal)
         {

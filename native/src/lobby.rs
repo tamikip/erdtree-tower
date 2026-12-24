@@ -25,8 +25,12 @@ const LOBBY_CREATED:i32=513;
 struct LobbyCreated {result:i32,lobby:u64}
 
 struct Api {
-    matchmaking:*mut c_void,utils:*mut c_void,friends:*mut c_void,
-    create:CreateLobby,set:SetLobbyData,completed:IsCompleted,result:CallResult,persona:PersonaName,
+    matchmaking:*mut c_void,utils:*mut c_void,
+    #[allow(dead_code)]
+    friends:*mut c_void,
+    create:CreateLobby,set:SetLobbyData,completed:IsCompleted,result:CallResult,
+    #[allow(dead_code)]
+    persona:PersonaName,
 }
 impl Api {
     fn load()->Result<Self,String> {
@@ -56,6 +60,7 @@ impl Api {
             })
         }
     }
+    #[allow(dead_code)]
     fn persona(&self)->String {
         let p=unsafe {(self.persona)(self.friends)};
         if p.is_null(){return "褪色者".into();}
@@ -162,7 +167,10 @@ pub fn tick(state:&str,started:bool) {
             });
             // 状态文件第二段：房主是否已用无缝联机的道具开启联机（启动器据此提示房主）
             status(&format!("open {}",u8::from(open)));
-            let data=room.data(&api.persona(),players,state,open,started);
+            // 大厅元数据不发布玩家 Steam 原生昵称，统一使用基于房间码末 4 位的中性代称防止敏感昵称外露
+            let suffix = if room.code.len() >= 4 { &room.code[room.code.len() - 4..] } else { "0000" };
+            let safe_host = format!("褪色者 #{suffix}");
+            let data=room.data(&safe_host,players,state,open,started);
             for (key,value) in &data {
                 if sent.iter().any(|(k,v)|k==key&&v==value) {continue;}
                 if !api.set(lobby,key,value) {super::log_repeating(format!("LOBBY SetLobbyData failed: {key}"));return;}

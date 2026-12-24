@@ -55,7 +55,7 @@ foreach(var (n,xml) in tables){
  icons[r.ID]=Get(r,"iconId");types[r.ID]=Get(r,"wepType");arts[r.ID]=Get(r,"swordArtsParamId");
  }
  if(n=="EquipParamAccessory")icons[r.ID]=Get(r,"iconId");
- if(n=="EquipParamProtector")icons[r.ID]=Get(r,"iconIdM");
+ if(n=="EquipParamProtector"&&r.ID>=5480000&&r.ID<=5480300)icons[r.ID]=Get(r,"iconIdM");
  ps[2].Rows.Add(new PARAM.Row(r));added++;
  }
  ps[2].Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));

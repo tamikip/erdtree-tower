@@ -240,6 +240,16 @@ pub fn check_reward(data:&eldenring::cs::PlayerGameData,id:u32)->Result<u64,Stri
     } else if item.category()==eldenring::cs::ItemCategory::Goods&&before>0 {return Err(format!("已拥有{name}，请选择其他奖励"));}
     Ok(before)
 }
+pub fn check_stack_reward(data:&eldenring::cs::PlayerGameData,param_id:u32,name:&str)->Result<u64,String> {
+    let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"奖励物品参数未就绪")?;
+    let goods=params.get::<EquipParamGoods>(param_id).ok_or_else(||format!("{name}参数不存在，请更新完整启动包"))?;
+    let before=stack_count(data,param_id);
+    let limit=i32::from(goods.max_num())+i32::from(goods.max_repository_num());
+    if limit>0 && before>=limit as u64 {
+        return Err(format!("{name}的背包和仓库数量已满，请选择其他奖励"));
+    }
+    Ok(before)
+}
 pub fn give_reward(data:&mut eldenring::cs::PlayerGameData,id:u32)->Result<(),String> {
     super::card_affixes::grant(data,id,None,|data|give_reward_with_ash(data,id,-1))
 }

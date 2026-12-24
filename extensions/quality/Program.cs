@@ -38,19 +38,67 @@ if(args.Length==2){
  if(eligible.Any(i=>variants[i].Count()<4))throw new Exception($"Missing quality for {eligible.Count(i=>variants[i].Count()<4)} weapons");
  return;
 }
-var dst=args[2];
+const int MaxSafeWeaponRows = 59250;
+bool repair = args.Length >= 3 && args[2] == "--repair";
+if (repair && weapons.Rows.Count <= MaxSafeWeaponRows) {
+ Console.WriteLine($"OK: {weapons.Rows.Count} <= {MaxSafeWeaponRows}");
+ return;
+}
+var removeIds = new HashSet<int>();
+if (repair) {
+ var addedSet = added.ToHashSet();
+ foreach (var line in ReadLinesOrEmbedded("affix-v2-catalog.txt")) {
+  if (!line.StartsWith("weapon|")) continue;
+  var p = line.Split('|');
+  if (p.Length >= 3 && int.TryParse(p[1], out int vid) && int.TryParse(p[2], out int orig) && vid >= 200000000 && addedSet.Contains(orig))
+   removeIds.Add(vid);
+ }
+ if (weapons.Rows.Count - removeIds.Count > MaxSafeWeaponRows) {
+  foreach (var row in weapons.Rows.Where(r => r.ID >= 200000000 && !removeIds.Contains(r.ID)).OrderByDescending(r => r.ID)) {
+   removeIds.Add(row.ID);
+   if (weapons.Rows.Count - removeIds.Count <= MaxSafeWeaponRows) break;
+  }
+ }
+ if (removeIds.Count == 0) {
+  throw new Exception($"Cannot reduce EquipParamWeapon rows ({weapons.Rows.Count}) below {MaxSafeWeaponRows}: no removable variant rows found");
+ }
+ weapons.Rows.RemoveAll(r => removeIds.Contains(r.ID));
+ by = weapons.Rows.ToDictionary(r => r.ID);
+ groups = by.Keys.ToLookup(i => i / 10000 * 10000);
+ Console.WriteLine($"Repairing {Path.GetFileName(pack)}: stripped {removeIds.Count} old variant rows -> base={by.Count}");
+}
+var dst = repair ? Path.Combine(pack, ".quality-repair") : args[2];
+if (repair && Directory.Exists(dst)) Directory.Delete(dst, true);
 Directory.CreateDirectory(dst);
 if(Path.GetFullPath(dst)==Path.GetFullPath(dir))throw new Exception("Use a staging directory");
 string[] quality={"普通","稀有","史诗","传说"};
 var colors=File.ReadLines(dir+"/equipment-colors.txt").Select(l=>l.Split('|')[1]).ToArray();
-var current=ReadLinesOrEmbedded("affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>int.Parse(l.Split('|')[2])).ToHashSet();
+var removeIdStrings = removeIds.Select(i => i.ToString()).ToHashSet();
+List<string> ReadBaseLines(string name) {
+ var lines = ReadLinesOrEmbedded(name);
+ if (!repair || removeIdStrings.Count == 0) return lines;
+ int col = name == "affix-v2-catalog.txt" ? 1 : 0;
+ char sep = name == "affix-v2-catalog.txt" ? '|' : '\t';
+ return lines.Where(l => {
+  if (string.IsNullOrWhiteSpace(l)) return false;
+  var cols = l.Split(sep);
+  return cols.Length <= col || !removeIdStrings.Contains(cols[col]);
+ }).ToList();
+}
+var current=ReadBaseLines("affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>int.Parse(l.Split('|')[2])).ToHashSet();
 var pending=eligible.Where(id=>!current.Contains(id)).ToArray();
-if(pending.Length==0){Console.WriteLine($"{Path.GetFileName(pack)} already has quality variants for all {eligible.Length} weapons");return;}
+if(!repair && pending.Length==0){Console.WriteLine($"{Path.GetFileName(pack)} already has quality variants for all {eligible.Length} weapons");return;}
 var created=new List<(int id,int origin,int tier,int slots)>();
 var output=new Dictionary<string,List<string>>();
 void Add(string name,string text){
- if(!output.TryGetValue(name,out var lines))output[name]=lines=ReadLinesOrEmbedded(name);
+ if(!output.TryGetValue(name,out var lines))output[name]=lines=ReadBaseLines(name);
  lines.Add(text);
+}
+if (repair) {
+ foreach (var name in new[] { "affix-v2-catalog.txt", "affix-v2-audit.tsv", "affix-v2-rarities.tsv", "affix-v2-details.tsv" })
+  output[name] = ReadBaseLines(name);
+ if (File.Exists(dir + "/weapon-instance-ice.tsv"))
+  output["weapon-instance-ice.tsv"] = ReadBaseLines("weapon-instance-ice.tsv");
 }
 void Set(PARAM.Row r,string k,double value)=>r[k].Value=Convert.ChangeType(value,r[k].Value.GetType());
 string[] damage={"Physics","Magic","Fire","Thunder","Dark"};
@@ -60,7 +108,19 @@ var validEffects=PARAM.Read(reg.Files.Single(f=>Path.GetFileName(f.Name)=="SpEff
 var ice=File.Exists(dir+"/weapon-instance-ice.tsv")?File.ReadLines(dir+"/weapon-instance-ice.tsv").Where(l=>!string.IsNullOrWhiteSpace(l)).Select(int.Parse).ToHashSet():new HashSet<int>();
 int ordinal=0;
 while(by.Keys.Any(k=>k>=200000000+ordinal*10000))ordinal=(by.Keys.Where(k=>k>=200000000).Max()-200000000)/10000+1;
-int profiles = by.Count + 8 * pending.Length <= 65000 ? 2 : 1;
+int budget = Math.Max(0, MaxSafeWeaponRows - by.Count);
+if (!repair && budget < 4) {
+ Console.WriteLine($"{Path.GetFileName(pack)} weapon row budget reached ({by.Count}/{MaxSafeWeaponRows}); keeping base weapon rows for {pending.Length} pending weapons");
+ return;
+}
+int profiles = (8 * pending.Length <= budget && by.Count + 8 * pending.Length <= 59000) ? 2 : 1;
+if (budget < 4) {
+ pending = Array.Empty<int>();
+} else if (4 * pending.Length > budget) {
+ int origPending = pending.Length;
+ pending = pending.Take(budget / 4).ToArray();
+ Console.WriteLine($"Capped quality variants to {pending.Length}/{origPending} weapons to stay within engine param limit ({MaxSafeWeaponRows} rows)");
+}
 foreach(var origin in pending){
  var src=by[origin];var d=details[origin];
  if(I(src,"throwAtkRate")>=100)Set(src,"throwAtkRate",Math.Clamp(I(src,"throwAtkRate")-100,0,45));
@@ -95,7 +155,7 @@ foreach(var origin in pending){
  if(ice.Contains(origin))Add("weapon-instance-ice.tsv",id.ToString());
  }
 }
-if(created.Count==0||weapons.Rows.Count>65535)throw new Exception("Invalid weapon row count: "+weapons.Rows.Count);
+if((!repair && created.Count==0)||weapons.Rows.Count>MaxSafeWeaponRows)throw new Exception("Invalid weapon row count: "+weapons.Rows.Count);
 weapons.Rows.Sort((x,y)=>x.ID.CompareTo(y.ID));
 file.Bytes=weapons.Write();
 RegulationDecryptor.EncryptERRegulation(dst+"/regulation.bin",reg);
@@ -118,6 +178,7 @@ foreach(string lang in new[]{"zhocn","zhotw","engus"}){
  foreach(int f in new[]{11,21,25}){
  var part=b.Files.Single(a=>a.ID==f);
  var fm=FMG.Read(part.Bytes);
+ if (repair && removeIds.Count > 0) fm.Entries.RemoveAll(e => removeIds.Contains(e.ID));
  var texts=fm.Entries.GroupBy(e=>e.ID).ToDictionary(g=>g.Key,g=>g.First().Text);
  foreach(var (id,origin,tier,count) in created){
  if(texts.ContainsKey(id))throw new Exception("FMG collision "+id);
@@ -138,4 +199,16 @@ foreach(string lang in new[]{"zhocn","zhotw","engus"}){
  }
 }
 foreach(var (fileName,lines) in output)File.WriteAllLines(dst+"/"+fileName,lines);
-Console.WriteLine($"{Path.GetFileName(pack)} weapons={eligible.Length} tiers={created.Count} total={after.Count} slots0={created.Count(v=>v.slots==0)}");
+if (repair) {
+ foreach (var srcFile in Directory.GetFiles(dst, "*", SearchOption.AllDirectories)) {
+  var relPath = Path.GetRelativePath(dst, srcFile);
+  var dstFile = Path.Combine(dir, relPath);
+  var parent = Path.GetDirectoryName(dstFile);
+  if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+  File.Move(srcFile, dstFile, true);
+ }
+ try { Directory.Delete(dst, true); } catch { }
+ Console.WriteLine($"REPAIRED: {Path.GetFileName(pack)} removed={removeIds.Count} created={created.Count} total={after.Count}");
+} else {
+ Console.WriteLine($"{Path.GetFileName(pack)} weapons={eligible.Length} tiers={created.Count} total={after.Count} slots0={created.Count(v=>v.slots==0)}");
+}

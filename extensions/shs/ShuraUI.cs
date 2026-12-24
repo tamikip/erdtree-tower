@@ -65,7 +65,7 @@ static class ShuraUI{
  b.Files.Add(new BinderFile(part.Flags,b.Files.Max(f=>f.ID)+1,part.Name.Replace(key,label),Encoding.UTF8.GetBytes(obj.ToString())));
  if(export){File.WriteAllBytes(temp+"/"+label+".dds",extra.Bytes);new XElement("icons",tiles).Save(temp+"/"+label+".layout");}
  }
- b.Write(layout);tex.Write(image);
+ b.Write(layout);tex.Compression=new DCX.DcxKrakCompressionInfo(1);tex.Write(image);
  var after=Names(BND4.Read(layout));
  Check(before.IsSubsetOf(after)&&Icons.All(i=>after.Contains(Name(i))),"Missing layout entries "+target);
  var missing=status.Where(i=>!after.Contains(Status(i))).ToList();

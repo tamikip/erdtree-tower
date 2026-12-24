@@ -5,7 +5,12 @@ sealed partial class Pools
 {
     void ImportConvergence(Table npcs,Table ai){
         string reg=Path.Combine(conv,"regulation.bin");
-        Require(File.Exists(reg)&&Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(reg)))=="548BF324D608FB7B48F28B3657FCD2AD41B08B251858847D6CE89663676DD226","Expected Convergence 3.0.4.1 mod folder");
+        bool isRawConv=File.Exists(reg)&&Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(reg)))=="548BF324D608FB7B48F28B3657FCD2AD41B08B251858847D6CE89663676DD226";
+        var convParent=Path.GetDirectoryName(Path.GetFullPath(conv).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar));
+        var convPackId=convParent!=null?Path.Combine(convParent,"pack.id"):"";
+        bool isInstalledConv=File.Exists(reg)&&File.Exists(Path.Combine(conv,"expansion-encounters.tsv"))
+            &&File.Exists(convPackId)&&File.ReadAllText(convPackId).Trim()=="convergence";
+        Require(isRawConv||isInstalledConv,"Expected Convergence 3.0.4.1 mod folder");
         var data=new Tables(conv,defs);
         var selected=Additions.Where(x=>x.Pack=="convergence").ToArray();
         var source=data.Get("NpcParam",selected.Select(x=>x.Source).ToHashSet());

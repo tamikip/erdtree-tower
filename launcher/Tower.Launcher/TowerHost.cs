@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -1049,7 +1050,7 @@ namespace Tower.Launcher
             }
         }
         object RoomView(LobbyRoom r, string version, RoomExpansionSync sync) => new {
-            id = r.Id.ToString(), name = r.Name, host = r.Host, players = r.Players, max = r.Max, state = r.State, code = r.Code,
+            id = r.Id.ToString(), name = LobbyLaunch.SanitizeRoomName(r.Name, r.Code, r.Id), host = LobbyLaunch.SanitizeHostName(r.Code, r.Id), players = r.Players, max = r.Max, state = r.State, code = r.Code,
             locked = r.Locked, open = r.Open, started = r.Started, version = r.Version, sameVersion = r.Version == version,
             full = r.Max > 0 && r.Players >= r.Max, joinError = LobbyLaunch.JoinError(r, version),
             roomError = LobbyLaunch.RoomAvailabilityError(r),
@@ -1074,7 +1075,7 @@ namespace Tower.Launcher
             var detail = space > 0 ? line.Substring(space + 1) : "";
             return new
             {
-                name, code,
+                name = LobbyLaunch.SanitizeRoomName(name, code, 0), code,
                 state = state.Length == 0 ? "missing" : state,
                 detail = state == "open"
                     ? (detail == "1" ? "已在 Steam 上线，队友可以加入" : "已在 Steam 上线，但你还没用无缝联机的道具开启联机，队友暂时连不上")
@@ -1097,12 +1098,17 @@ namespace Tower.Launcher
             if (!BeginLobbyAction()) return;
             var generation = lobbyGeneration;
             try {
-            var name = Text(payload, "name").Trim();
+            var tag = Text(payload, "tag").Trim();
+            var place = Text(payload, "place").Trim();
+            var num = Text(payload, "num").Trim();
+            var name = !string.IsNullOrEmpty(tag) || !string.IsNullOrEmpty(place)
+                ? (LobbyLaunch.BuildSafeRoomName(tag, place, num) ?? "")
+                : Text(payload, "name").Trim();
             var roomPassword = Text(payload, "password");
             var confirmedExpansion = Flag(payload, "confirmedExpansion");
             var expectedExpansion = Text(payload, "expectedExpansion");
             var max = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("max", out var m) && m.TryGetInt32(out var n) ? n : 4;
-            if (name.Length == 0 || name.Length > 32) { Toast("房间名请填 1–32 个字", "warn"); return; }
+            if (!LobbyLaunch.IsSafeRoomName(name)) { Toast("请从预设标签和主题代号中选择房间名", "warn"); return; }
             if (max < 2 || max > 6) { Toast("房间人数为 2–6", "warn"); return; }
             if (roomPassword.Length > 32) { Toast("房间密码最多 32 个字", "warn"); return; }
             if (!confirmedExpansion) { Toast("请先勾选确认本次开房使用的拓展包后再启动", "warn", 6000); return; }
@@ -1238,7 +1244,7 @@ namespace Tower.Launcher
             {
                 if (generation != lobbyGeneration) return false;
                 if (!UseSeamlessPassword(password)) return false;
-                Log.Write($"大厅加入：{room.Name}（房主 {room.Host}），已确认同步拓展包={(string.IsNullOrEmpty(settings.ExpansionId) ? "base" : settings.ExpansionId)}");
+                Log.Write($"大厅加入：{LobbyLaunch.SanitizeRoomName(room.Name, room.Code, room.Id)}（房主 {LobbyLaunch.SanitizeHostName(room.Code, room.Id)}），已确认同步拓展包={(string.IsNullOrEmpty(settings.ExpansionId) ? "base" : settings.ExpansionId)}");
                 form.Post("lobby", "launching", new { });
                 return true;
             });
@@ -1287,8 +1293,69 @@ namespace Tower.Launcher
         string combining = "";
         string packStep = "";
         string packDetail = "";
+        int packProgress = -1;
+        long packStartedAt = 0;
         bool packCanCancel;
         CancellationTokenSource? packDownloadCts;
+
+        static int StepProgress(string step) => step switch
+        {
+            "download" => 10,
+            "extract" => 75,
+            "restore_base" => 88,
+            "copy" => 12,
+            "params" => 28,
+            "icons" => 40,
+            "motions" => 45,
+            "routing" => 82,
+            "pools" => 88,
+            "compile" => 92,
+            "verify" => 96,
+            _ => 10
+        };
+
+        void ApplyPackLogLine(string line)
+        {
+            if (line.StartsWith("PACK_STEP ", StringComparison.Ordinal))
+            {
+                packStep = line.Substring(10).Trim();
+                packDetail = "";
+                packProgress = Math.Max(packProgress, StepProgress(packStep));
+                PushExpansion();
+                return;
+            }
+            if (line.StartsWith("PACK_PROGRESS ", StringComparison.Ordinal))
+            {
+                var rest = line.Substring(14).Trim();
+                var space = rest.IndexOf(' ');
+                var ratio = space > 0 ? rest.Substring(0, space) : rest;
+                var slash = ratio.IndexOf('/');
+                if (slash > 0
+                    && int.TryParse(ratio.Substring(0, slash), out var done)
+                    && int.TryParse(ratio.Substring(slash + 1), out var total)
+                    && total > 0)
+                {
+                    if (string.Equals(packStep, "motions", StringComparison.OrdinalIgnoreCase))
+                    {
+                        packProgress = Math.Max(packProgress, 45 + (int)Math.Round(35.0 * Math.Min(done, total) / total));
+                        packDetail = LauncherLanguage.Pick(
+                            $"合并动作与特效 ({done}/{total})",
+                            $"合併動作與特效 ({done}/{total})",
+                            $"Merging animations & effects ({done}/{total})");
+                        PushExpansion();
+                    }
+                    else if (string.Equals(packStep, "icons", StringComparison.OrdinalIgnoreCase))
+                    {
+                        packProgress = Math.Max(packProgress, 40 + (int)Math.Round(42.0 * Math.Min(done, total) / total));
+                        packDetail = LauncherLanguage.Pick(
+                            $"还原图集与差分 ({done}/{total})",
+                            $"還原圖集與差分 ({done}/{total})",
+                            $"Restoring atlases & diffs ({done}/{total})");
+                        PushExpansion();
+                    }
+                }
+            }
+        }
 
         void PushExpansion()
         {
@@ -1302,6 +1369,8 @@ namespace Tower.Launcher
                 combining,
                 packStep,
                 packDetail,
+                packProgress,
+                packStartedAt,
                 packCanCancel,
                 singles,
                 labels = Expansion.DiscoverLabels(paths.InstallDir, singles),
@@ -1420,6 +1489,8 @@ namespace Tower.Launcher
             combining = id;
             packStep = "download";
             packDetail = "正在连接国内下载线路并获取分卷清单…";
+            packProgress = 5;
+            packStartedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             packCanCancel = true;
             var cts = new CancellationTokenSource();
             packDownloadCts = cts;
@@ -1468,97 +1539,189 @@ namespace Tower.Launcher
                 if (parts.Count == 0)
                     throw new InvalidOperationException("分卷校验清单为空或格式异常");
 
-                // 2. 逐卷下载并校验 SHA-256（已存在且校验通过的分卷自动跳过，支持断点续传）
+                // 2. 并发下载分卷并校验 SHA-256（最多 3 卷并发，已存在且校验通过的分卷自动跳过，支持断点续传）
+                ServicePointManager.DefaultConnectionLimit = Math.Max(ServicePointManager.DefaultConnectionLimit, 8);
                 using var cdn = CreateDirectCdnClient(useProxy);
-                for (int i = 0; i < parts.Count; i++)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var (expectedSha, fileName) = parts[i];
-                    var destPath = Path.Combine(dlRoot, fileName);
-                    var partPath = destPath + ".part";
-                    if (File.Exists(destPath))
-                    {
-                        packDetail = $"校验已下载分卷 {i + 1}/{parts.Count}…";
-                        PushExpansion();
-                        var existingSha = await ComputeFileSha256Async(destPath, ct);
-                        if (string.Equals(existingSha, expectedSha, StringComparison.OrdinalIgnoreCase))
-                            continue;
-                        try { File.Delete(destPath); } catch { }
-                    }
+                const int maxConcurrency = 3;
+                using var sem = new SemaphoreSlim(maxConcurrency);
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var partReceived = new long[parts.Count];
+                var partTotal = new long[parts.Count];
+                var partDone = new bool[parts.Count];
+                int completedParts = 0;
+                long sessionBytes = 0;
+                long lastTickMs = 0;
+                long lastSessionBytes = 0;
+                double smoothBps = 0;
+                var speedSw = Stopwatch.StartNew();
+                var progressLock = new object();
 
-                    Exception? lastErr = null;
-                    bool ok = false;
-                    for (int attempt = 1; attempt <= 3 && !ok; attempt++)
+                void ReportDownloadProgress(bool force = false)
+                {
+                    bool shouldPush = false;
+                    lock (progressLock)
                     {
-                        ct.ThrowIfCancellationRequested();
+                        var nowMs = speedSw.ElapsedMilliseconds;
+                        if (force || nowMs - lastTickMs >= 400)
+                        {
+                            var dtMs = nowMs - lastTickMs;
+                            if (dtMs >= 200)
+                            {
+                                var instBps = (sessionBytes - lastSessionBytes) / Math.Max(0.05, dtMs / 1000.0);
+                                smoothBps = smoothBps <= 0 ? instBps : smoothBps * 0.65 + instBps * 0.35;
+                                lastTickMs = nowMs;
+                                lastSessionBytes = sessionBytes;
+                            }
+                            long sumRecv = 0;
+                            double sumFrac = 0;
+                            for (int k = 0; k < parts.Count; k++)
+                            {
+                                sumRecv += partReceived[k];
+                                if (partDone[k]) sumFrac += 1.0;
+                                else if (partTotal[k] > 0) sumFrac += Math.Max(0.0, Math.Min(1.0, (double)partReceived[k] / partTotal[k]));
+                            }
+                            var speedText = smoothBps >= 1048576
+                                ? $"{smoothBps / 1048576.0:0.1} MB/s"
+                                : $"{smoothBps / 1024.0:0} KB/s";
+                            packDetail = smoothBps > 0 && completedParts < parts.Count
+                                ? $"并发下载中（已完成 {completedParts}/{parts.Count} 卷）· {Size(sumRecv)} · {speedText}"
+                                : $"并发下载中（已完成 {completedParts}/{parts.Count} 卷）· {Size(sumRecv)}";
+                            if (parts.Count > 0)
+                                packProgress = Math.Max(packProgress, 5 + (int)Math.Round(65.0 * sumFrac / parts.Count));
+                            shouldPush = true;
+                        }
+                    }
+                    if (shouldPush && !form.IsDisposed && form.IsHandleCreated)
+                        form.BeginInvoke((Action)(() => { if (!form.IsDisposed) PushExpansion(); }));
+                }
+
+                var downloadTasks = new List<Task>(parts.Count);
+                for (int partIdx = 0; partIdx < parts.Count; partIdx++)
+                {
+                    int idx = partIdx;
+                    var (expectedSha, fileName) = parts[idx];
+                    downloadTasks.Add(Task.Run(async () =>
+                    {
+                        var lct = linkedCts.Token;
+                        await sem.WaitAsync(lct).ConfigureAwait(false);
                         try
                         {
-                            if (File.Exists(partPath)) File.Delete(partPath);
-                            using var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + fileName);
-                            using var resp = await cdn.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-                            resp.EnsureSuccessStatusCode();
-                            long totalBytes = resp.Content.Headers.ContentLength ?? -1;
-                            using (var netStream = await resp.Content.ReadAsStreamAsync())
-                            using (var fs = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 131072, useAsync: true))
+                            lct.ThrowIfCancellationRequested();
+                            var destPath = Path.Combine(dlRoot, fileName);
+                            var partPath = destPath + ".part";
+                            if (File.Exists(destPath))
                             {
-                                var buf = new byte[131072];
-                                long received = 0;
-                                var sw = Stopwatch.StartNew();
-                                long lastTickMs = 0;
-                                long lastBytes = 0;
-                                double smoothBps = 0;
-                                int n;
-                                while ((n = await netStream.ReadAsync(buf, 0, buf.Length, ct)) > 0)
+                                var existingSha = await ComputeFileSha256Async(destPath, lct).ConfigureAwait(false);
+                                if (string.Equals(existingSha, expectedSha, StringComparison.OrdinalIgnoreCase))
                                 {
-                                    await fs.WriteAsync(buf, 0, n, ct);
-                                    received += n;
-                                    var nowMs = sw.ElapsedMilliseconds;
-                                    if (nowMs - lastTickMs >= 400)
+                                    long len = 0;
+                                    try { len = new FileInfo(destPath).Length; } catch { }
+                                    lock (progressLock)
                                     {
-                                        var dtSec = Math.Max(0.05, (nowMs - lastTickMs) / 1000.0);
-                                        var instBps = (received - lastBytes) / dtSec;
-                                        smoothBps = smoothBps <= 0 ? instBps : smoothBps * 0.65 + instBps * 0.35;
-                                        lastTickMs = nowMs;
-                                        lastBytes = received;
-                                        var speedText = smoothBps >= 1048576
-                                            ? $"{smoothBps / 1048576.0:0.1} MB/s"
-                                            : $"{smoothBps / 1024.0:0} KB/s";
-                                        var sizeText = totalBytes > 0
-                                            ? $"{Size(received)} / {Size(totalBytes)}"
-                                            : Size(received);
-                                        packDetail = $"下载中 {i + 1}/{parts.Count} · {sizeText} · {speedText}";
-                                        if (!form.IsDisposed) PushExpansion();
+                                        partTotal[idx] = len;
+                                        partReceived[idx] = len;
+                                        partDone[idx] = true;
+                                        completedParts++;
+                                    }
+                                    ReportDownloadProgress(true);
+                                    return;
+                                }
+                                try { File.Delete(destPath); } catch { }
+                            }
+
+                            Exception? lastErr = null;
+                            bool ok = false;
+                            for (int attempt = 1; attempt <= 3 && !ok; attempt++)
+                            {
+                                lct.ThrowIfCancellationRequested();
+                                try
+                                {
+                                    if (File.Exists(partPath)) File.Delete(partPath);
+                                    lock (progressLock)
+                                    {
+                                        partReceived[idx] = 0;
+                                        partTotal[idx] = 0;
+                                    }
+                                    using var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + fileName);
+                                    using var resp = await cdn.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, lct).ConfigureAwait(false);
+                                    resp.EnsureSuccessStatusCode();
+                                    long totalBytes = resp.Content.Headers.ContentLength ?? -1;
+                                    lock (progressLock)
+                                    {
+                                        partTotal[idx] = totalBytes > 0 ? totalBytes : 0;
+                                    }
+                                    using (var netStream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                                    using (var fs = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 131072, useAsync: true))
+                                    {
+                                        var buf = new byte[131072];
+                                        int n;
+                                        while ((n = await netStream.ReadAsync(buf, 0, buf.Length, lct).ConfigureAwait(false)) > 0)
+                                        {
+                                            await fs.WriteAsync(buf, 0, n, lct).ConfigureAwait(false);
+                                            lock (progressLock)
+                                            {
+                                                partReceived[idx] += n;
+                                                sessionBytes += n;
+                                            }
+                                            ReportDownloadProgress(false);
+                                        }
+                                    }
+                                    var gotSha = await ComputeFileSha256Async(partPath, lct).ConfigureAwait(false);
+                                    if (!string.Equals(gotSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidOperationException($"分卷 {fileName} SHA-256 校验不匹配");
+                                    if (File.Exists(destPath)) File.Delete(destPath);
+                                    File.Move(partPath, destPath);
+                                    lock (progressLock)
+                                    {
+                                        if (partTotal[idx] < partReceived[idx]) partTotal[idx] = partReceived[idx];
+                                        partDone[idx] = true;
+                                        completedParts++;
+                                    }
+                                    ReportDownloadProgress(true);
+                                    ok = true;
+                                }
+                                catch (OperationCanceledException) { throw; }
+                                catch (Exception ex)
+                                {
+                                    lastErr = ex;
+                                    Log.Write($"下载 {fileName} 第 {attempt} 次失败：{ex.Message}");
+                                    if (attempt < 3)
+                                    {
+                                        await Task.Delay(1500 * attempt, lct).ConfigureAwait(false);
                                     }
                                 }
                             }
-                            packDetail = $"校验分卷 {i + 1}/{parts.Count} 完整性…";
-                            if (!form.IsDisposed) PushExpansion();
-                            var gotSha = await ComputeFileSha256Async(partPath, ct);
-                            if (!string.Equals(gotSha, expectedSha, StringComparison.OrdinalIgnoreCase))
-                                throw new InvalidOperationException($"分卷 {fileName} SHA-256 校验不匹配");
-                            if (File.Exists(destPath)) File.Delete(destPath);
-                            File.Move(partPath, destPath);
-                            ok = true;
-                        }
-                        catch (OperationCanceledException) { throw; }
-                        catch (Exception ex)
-                        {
-                            lastErr = ex;
-                            Log.Write($"下载 {fileName} 第 {attempt} 次失败：{ex.Message}");
-                            if (attempt < 3)
+                            if (!ok)
                             {
-                                packDetail = $"分卷 {i + 1}/{parts.Count} 重试中（{attempt}/3）…";
-                                if (!form.IsDisposed) PushExpansion();
-                                await Task.Delay(1500 * attempt, ct);
+                                var err = lastErr ?? new InvalidOperationException($"下载 {fileName} 失败");
+                                try { linkedCts.Cancel(); } catch { }
+                                throw err;
                             }
                         }
-                    }
-                    if (!ok) throw lastErr ?? new InvalidOperationException($"下载 {fileName} 失败");
+                        finally
+                        {
+                            sem.Release();
+                        }
+                    }, linkedCts.Token));
+                }
+                try
+                {
+                    await Task.WhenAll(downloadTasks);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    var realErr = downloadTasks
+                        .Where(t => t.IsFaulted && t.Exception != null)
+                        .SelectMany(t => t.Exception!.InnerExceptions)
+                        .FirstOrDefault(e => !(e is OperationCanceledException));
+                    if (realErr != null) throw realErr;
+                    throw;
                 }
 
                 // 3. 使用内置 7z.exe 解压分卷归档
                 packCanCancel = false;
                 packStep = "extract";
+                packProgress = Math.Max(packProgress, StepProgress("extract"));
                 packDetail = "正在解压精简包（约 20~60 秒）…";
                 if (!form.IsDisposed) PushExpansion();
 
@@ -1584,6 +1747,7 @@ namespace Tower.Launcher
                 // 4. 运行内置还原脚本安装拓展包（自动兼容当前基础包 DLL 版本）
                 packStep = "copy";
                 packDetail = "";
+                packProgress = Math.Max(packProgress, StepProgress("restore_base"));
                 PushExpansion();
                 var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
                 var script = Path.Combine(paths.InstallDir, "extensions", scriptName);
@@ -1597,9 +1761,8 @@ namespace Tower.Launcher
                     await Task.WhenAny(proc.Completion, Task.Delay(800));
                     foreach (var line in reader.Read())
                     {
-                        if (!line.StartsWith("PACK_STEP ", StringComparison.Ordinal) || form.IsDisposed) continue;
-                        packStep = line.Substring(10).Trim();
-                        PushExpansion();
+                        if (form.IsDisposed) break;
+                        ApplyPackLogLine(line);
                     }
                 }
                 await proc.Completion;
@@ -1640,6 +1803,8 @@ namespace Tower.Launcher
                 combining = "";
                 packStep = "";
                 packDetail = "";
+                packProgress = -1;
+                packStartedAt = 0;
                 packCanCancel = false;
                 if (!form.IsDisposed) PushExpansion();
             }
@@ -1692,6 +1857,9 @@ namespace Tower.Launcher
 
             combining = id;
             packStep = "copy";
+            packDetail = "";
+            packProgress = StepProgress("copy");
+            packStartedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             PushExpansion();
             var logs = Path.Combine(paths.LaunchLogs, "convert-" + id + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
             try
@@ -1707,9 +1875,8 @@ namespace Tower.Launcher
                     await Task.WhenAny(proc.Completion, Task.Delay(800));
                     foreach (var line in reader.Read())
                     {
-                        if (!line.StartsWith("PACK_STEP ", StringComparison.Ordinal) || form.IsDisposed) continue;
-                        packStep = line.Substring(10).Trim();
-                        PushExpansion();
+                        if (form.IsDisposed) break;
+                        ApplyPackLogLine(line);
                     }
                 }
                 await proc.Completion;
@@ -1739,6 +1906,9 @@ namespace Tower.Launcher
             {
                 combining = "";
                 packStep = "";
+                packDetail = "";
+                packProgress = -1;
+                packStartedAt = 0;
                 if (!form.IsDisposed) PushExpansion();
             }
         }
@@ -1760,6 +1930,9 @@ namespace Tower.Launcher
             if (build) {
                 combining = id;
                 packStep = "copy";
+                packDetail = "";
+                packProgress = StepProgress("copy");
+                packStartedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 PushExpansion();
                 var logs = Path.Combine(paths.LaunchLogs,"combine-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
                 try {
@@ -1777,9 +1950,8 @@ namespace Tower.Launcher
                     while (!proc.Completion.IsCompleted && !form.IsDisposed) {
                         await Task.WhenAny(proc.Completion,Task.Delay(1000));
                         foreach (var line in reader.Read()) {
-                            if (!line.StartsWith("PACK_STEP ",StringComparison.Ordinal) || form.IsDisposed) continue;
-                            packStep = line.Substring(10).Trim();
-                            PushExpansion();
+                            if (form.IsDisposed) break;
+                            ApplyPackLogLine(line);
                         }
                     }
                     await proc.Completion;
@@ -1792,6 +1964,9 @@ namespace Tower.Launcher
                 } finally {
                     combining = "";
                     packStep = "";
+                    packDetail = "";
+                    packProgress = -1;
+                    packStartedAt = 0;
                     if (!form.IsDisposed) PushExpansion();
                 }
             }
@@ -1819,6 +1994,64 @@ namespace Tower.Launcher
             if (!File.Exists(script)) { Toast("缺少 Start-Tower.ps1：请在设置 → 更新里「校验并修复文件」", "error", 6000); return; }
             var gameDir = GameDir() ?? FindGameDir() ?? ChooseGameDir(true);
             if (gameDir == null) return;
+                if (expanded && Expansion.NeedsQualityRowRepair(launchDir))
+                {
+                    var rtDir = Path.Combine(paths.InstallDir, "extensions", "runtime");
+                    var converter = Path.Combine(rtDir, "TowerConverter.exe");
+                    var qualityDll = Path.Combine(rtDir, "Quality.dll");
+                    var defsDir = Path.Combine(paths.InstallDir, "extensions", "defs");
+                    var weaponDef = Path.Combine(defsDir, "EquipParamWeapon.xml");
+                    if (File.Exists(converter) && File.Exists(qualityDll) && File.Exists(weaponDef))
+                    {
+                        Toast(LauncherLanguage.Pick(
+                            "检测到旧版拓展包武器变体超限，正在自动原地修复（约 30 秒，无需重下）…",
+                            "檢測到舊版拓展包武器變體超限，正在自動原地修復（約 30 秒，無需重下）…",
+                            "Detected oversized weapon variants in legacy pack; repairing in place (~30s, no re-download)…"),
+                            "info", 8000);
+                        var repairLogs = Path.Combine(paths.LaunchLogs, "repair-quality-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+                        Directory.CreateDirectory(repairLogs);
+                        var oldPath = Environment.GetEnvironmentVariable("PATH") ?? "";
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = converter,
+                            Arguments = $"run \"Quality.dll\" {Quote(launchDir)} {Quote(defsDir)} --repair",
+                            WorkingDirectory = paths.InstallDir,
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            RedirectStandardOutput = true,
+                            RedirectStandardError = true,
+                        };
+                        psi.EnvironmentVariables["PATH"] = $"{gameDir};{rtDir};{oldPath}";
+                        using var repairProc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 Quality.dll 修复工具");
+                        var outTask = repairProc.StandardOutput.ReadToEndAsync();
+                        var errTask = repairProc.StandardError.ReadToEndAsync();
+                        await Task.Run(() => repairProc.WaitForExit());
+                        var outText = await outTask;
+                        var errText = await errTask;
+                        try
+                        {
+                            File.WriteAllText(Path.Combine(repairLogs, "stdout.log"), outText, Encoding.UTF8);
+                            File.WriteAllText(Path.Combine(repairLogs, "stderr.log"), errText, Encoding.UTF8);
+                        }
+                        catch (IOException) { }
+                        if (repairProc.ExitCode != 0)
+                        {
+                            Log.Write($"拓展包原地修复失败（退出码 {repairProc.ExitCode}）：{errText.Trim()}（日志：{repairLogs}）");
+                            Toast(LauncherLanguage.Pick(
+                                $"拓展包自动修复失败（日志：{repairLogs}）",
+                                $"拓展包自動修復失敗（日誌：{repairLogs}）",
+                                $"Expansion auto-repair failed (log: {repairLogs})"),
+                                "error", 9500);
+                            return;
+                        }
+                        Log.Write($"拓展包原地修复完成：{pack} -> {outText.Trim().Replace("\r\n", " | ").Replace("\n", " | ")}");
+                        Toast(LauncherLanguage.Pick(
+                            "拓展包修复完成，正在启动游戏…",
+                            "拓展包修復完成，正在啟動遊戲…",
+                            "Expansion repaired, launching game…"),
+                            "success", 5000);
+                    }
+                }
                 if (prepare != null && !prepare()) return;
                 CloseLobby();
                 ValidateNetwork(gameDir);

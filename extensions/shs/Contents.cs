@@ -20,6 +20,7 @@ public static void Build(string s,string t,Dictionary<int,int> icons,Dictionary<
  var motion=tower.Files.Single(f=>f.Name.EndsWith("a000_080720.hkx"));
  b.Files.Single(f=>f.Name.EndsWith("a000_080720.hkx")).Bytes=motion.Bytes;
  }else throw new Exception(n);
+ b.Compression=new DCX.DcxKrakCompressionInfo(1);
  b.Write(path);
  if(BND4.Read(path).Files.Count!=b.Files.Count)throw new Exception(n);
  }
@@ -36,7 +37,9 @@ public static void Build(string s,string t,Dictionary<int,int> icons,Dictionary<
  while(!ids.Add(f.ID))f.ID=checked(f.ID+20000);
  src.Files.Add(f);
  }
- src.Files.Sort((a,b)=>a.ID.CompareTo(b.ID));src.Write(t+fx);
+ src.Files.Sort((a,b)=>a.ID.CompareTo(b.ID));
+ if(src.Files.Sum(f=>(long)f.Bytes.Length)<512L*1024*1024)src.Compression=new DCX.DcxKrakCompressionInfo(1);
+ src.Write(t+fx);
  if(BND4.Read(t+fx).Files.Count!=src.Files.Count)throw new Exception("SFX");
  var text=new Dictionary<(int,int),string>();
  bool keep(int f,int id)=>f switch{
@@ -57,6 +60,7 @@ public static void Build(string s,string t,Dictionary<int,int> icons,Dictionary<
  foreach(var kv in text.Where(k=>k.Key.Item1==f.ID))fm.Entries.Add(new FMG.Entry(kv.Key.Item2,kv.Value));
  fm.Entries.Sort((a,b)=>a.ID.CompareTo(b.ID));f.Bytes=fm.Write();
  }
+ b.Compression=new DCX.DcxKrakCompressionInfo(1);
  b.Write(path);
  var visible=BND4.Read(path).Files.Where(f=>f.ID is 11 or 12 or 13).SelectMany(f=>FMG.Read(f.Bytes).Entries).Select(e=>e.ID).ToHashSet();
  if(!icons.Keys.All(visible.Contains))throw new Exception("Item names "+lang);

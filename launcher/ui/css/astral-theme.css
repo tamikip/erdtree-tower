@@ -1973,6 +1973,43 @@ dialog.update-announcement h2 {
   appearance: textfield;
 }
 
+/* 原生下拉框：启用深色配色并统一弹窗选项背景与文字 */
+#app select,
+#app .sky-page select.inp {
+  color-scheme: dark;
+  height: 34px;
+  padding: 0 28px 0 10px;
+  background-color: #141926;
+  border: 1px solid #d6ba8059;
+  border-radius: 4px;
+  color: #efe3c8;
+  font: 400 15px/20px var(--er-face);
+}
+
+#app .sky-page select.inp:hover {
+  background-color: #202536;
+  border-color: #e8ca8ca6;
+}
+
+#app .sky-page select.inp:focus {
+  border-color: #ecce90;
+  outline: none;
+}
+
+#app select option,
+#app select optgroup,
+#app .sky-page select.inp option,
+#app .sky-page select.inp optgroup {
+  background-color: #141926;
+  color: #efe3c8;
+}
+
+#app select option:checked,
+#app .sky-page select.inp option:checked {
+  background-color: #2b2416;
+  color: #ffe1a3;
+}
+
 #app .sky-page input[type="number"]::-webkit-inner-spin-button { display: none; }
 /* 单位写在框里 */
 #app .sky-page .unit { width: 14px; margin-left: -34px; margin-right: 12px; font-size: 15px; color: var(--er-dim); pointer-events: none; }
@@ -2407,6 +2444,27 @@ dialog.update-announcement h2 {
 .lobby-pack-tag.sync { color: #f5d896; border-color: rgba(235, 198, 118, 0.48); background: rgba(214, 167, 89, 0.16); }
 .lobby-pack-tag.err { color: #e5a395; border-color: rgba(220, 122, 104, 0.4); background: rgba(220, 122, 104, 0.12); }
 
+/* 预设房间名选择器与预览 */
+.lobby-preset-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lobby-preset-ctrl select.inp { flex: 1; min-width: 0; }
+.lobby-preset-ctrl .btn-ghost { flex: none; height: 34px; padding: 0 12px !important; }
+.lobby-name-preview {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid rgba(214, 186, 128, 0.35);
+  border-radius: 3px;
+  background: rgba(34, 28, 22, 0.65);
+  color: #f5d896;
+  font-size: 14px;
+  letter-spacing: 0.4px;
+}
+
 /* 开房拓展包强制确认 */
 .lobby-host-confirm {
   display: flex;
@@ -2696,10 +2754,73 @@ ol.lobby-steps li::before { content: counter(step); color: #d9bd7c; font: 600 16
 
 #app .sky-page #packList .pack-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 28px;
+  gap: 10px 28px;
   padding-top: 12px;
+}
+
+#app .sky-page #packList .pack-progress {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+#app .sky-page #packList .pack-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: #e6d5b2;
+}
+
+#app .sky-page #packList .pack-progress-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+  color: #f0cf89;
+}
+
+#app .sky-page #packList .pack-elapsed {
+  color: var(--er-dim);
+}
+
+#app .sky-page #packList .pack-progress-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(18, 22, 34, 0.72);
+  border: 1px solid rgba(226, 198, 142, 0.28);
+}
+
+#app .sky-page #packList .pack-progress-fill {
+  position: relative;
+  height: 100%;
+  width: 0%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #9d6f2c 0%, #d8a64e 55%, #f5d896 100%);
+  box-shadow: 0 0 10px rgba(240, 200, 120, 0.35);
+  transition: width 0.35s ease;
+}
+
+#app .sky-page #packList .pack-progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 248, 224, 0.35) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: packProgressShimmer 1.8s ease-in-out infinite;
+}
+
+@keyframes packProgressShimmer {
+  to { transform: translateX(100%); }
 }
 
 #app .sky-page #packList .pack-actions { flex: none; gap: 8px; }

@@ -144,4 +144,37 @@ public class LobbyLaunchTests
         Assert.Equal("unknown", unknown.State);
         Assert.False(unknown.CanJoin);
     }
+
+    [Fact]
+    public void Preset_room_names_and_host_sanitization_block_free_text()
+    {
+        foreach (var tag in LobbyLaunch.AllowedTags)
+        {
+            foreach (var place in LobbyLaunch.AllowedPlaces)
+            {
+                var built = LobbyLaunch.BuildSafeRoomName(tag, place, "4829");
+                Assert.Equal($"{tag} · {place} #4829", built);
+                Assert.True(LobbyLaunch.IsSafeRoomName(built));
+                Assert.Equal(built, LobbyLaunch.SanitizeRoomName(built, "T0123456789ABCDEF", 99));
+            }
+        }
+
+        var validTag = LobbyLaunch.AllowedTags[0];
+        Assert.Null(LobbyLaunch.BuildSafeRoomName("自定义标签", "宁姆格福", "4829"));
+        Assert.Null(LobbyLaunch.BuildSafeRoomName(validTag, "自定义地点", "4829"));
+        Assert.Null(LobbyLaunch.BuildSafeRoomName(validTag, "宁姆格福", "123"));
+        Assert.Null(LobbyLaunch.BuildSafeRoomName(validTag, "宁姆格福", "12A4"));
+
+        foreach (var bad in new[] { "", "任意敏感文本", $"{validTag} · 自定义 #4829", "自定义 · 宁姆格福 #4829", $"{validTag} · 宁姆格福 #4829 ", $"{validTag} · 宁姆格福 #4829 extra", $"{validTag}·宁姆格福#4829" })
+        {
+            var trimmedBad = bad.Trim();
+            if (trimmedBad == $"{validTag} · 宁姆格福 #4829") continue;
+            Assert.False(LobbyLaunch.IsSafeRoomName(bad), $"should reject: {bad}");
+            Assert.Equal("联机房间 · #CDEF", LobbyLaunch.SanitizeRoomName(bad, "T0123456789ABCDEF", 42));
+        }
+
+        Assert.Equal("联机房间 · #0042", LobbyLaunch.SanitizeRoomName("任意文本", "", 10042));
+        Assert.Equal("褪色者 #CDEF", LobbyLaunch.SanitizeHostName("T0123456789ABCDEF", 99));
+        Assert.Equal("褪色者 #0042", LobbyLaunch.SanitizeHostName("", 10042));
+    }
 }

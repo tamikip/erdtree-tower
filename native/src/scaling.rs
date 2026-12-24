@@ -84,6 +84,23 @@ fn balance_nightlord_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
         row.set_sp_effect_id3(new);
         changed=true;
     }
+    // “腐败女神”玛莲妮亚（21202056）原表误用分身遮罩（仅 bit20=1）且缺少蝴蝶翼/女神态 VFX（18001/18002），对齐原版 21201000。
+    if id==21202056 {
+        if !row.model_disp_mask0() || row.model_disp_mask10() || !row.model_disp_mask11()
+            || row.model_disp_mask12() || !row.model_disp_mask13()
+            || row.model_disp_mask20() || !row.model_disp_mask21() {
+            row.set_model_disp_mask0(true);
+            row.set_model_disp_mask10(false);
+            row.set_model_disp_mask11(true);
+            row.set_model_disp_mask12(false);
+            row.set_model_disp_mask13(true);
+            row.set_model_disp_mask20(false);
+            row.set_model_disp_mask21(true);
+            changed=true;
+        }
+        if row.sp_effect_id19()<=0 {row.set_sp_effect_id19(18001);changed=true;}
+        if row.sp_effect_id20()<=0 {row.set_sp_effect_id20(18002);changed=true;}
+    }
     changed
 }
 fn balance_pool_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
@@ -392,6 +409,24 @@ mod tests {
             assert_eq!(row.sp_effect_id3(), 9641090);
             assert!(!balance_tarnished_row(&mut row, 9641090));
         }
+        // “腐败女神”玛莲妮亚二阶段模型遮罩与蝴蝶翼/女神态 VFX 修正（且可幂等重复调用）
+        let mut p2=unsafe {std::mem::zeroed::<eldenring::param::NPC_PARAM_ST>()};
+        p2.set_sp_effect_id3(7200);
+        p2.set_model_disp_mask10(true);
+        p2.set_model_disp_mask12(true);
+        p2.set_model_disp_mask20(true);
+        assert!(balance_nightlord_row(21202056,&mut p2));
+        assert!(p2.model_disp_mask0());
+        assert!(!p2.model_disp_mask10());
+        assert!(p2.model_disp_mask11());
+        assert!(!p2.model_disp_mask12());
+        assert!(p2.model_disp_mask13());
+        assert!(!p2.model_disp_mask20());
+        assert!(p2.model_disp_mask21());
+        assert_eq!(p2.sp_effect_id3(),ACT3_BOSS_TIER);
+        assert_eq!(p2.sp_effect_id19(),18001);
+        assert_eq!(p2.sp_effect_id20(),18002);
+        assert!(!balance_nightlord_row(21202056,&mut p2));
     }
     #[test]
     fn merchant_uses_current_act_boss_tier_and_shop_layer() {

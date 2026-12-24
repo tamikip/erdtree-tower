@@ -11,7 +11,7 @@ enum Kind {#[default] Standard,Fixed}
 const IMMUNITIES:[i32;6]=[90000,90010,90020,90030,90040,90060];
 const FIXED_HP:i32=500_000;
 impl Kind {
-    fn model(self)->i32 {match self {Self::Standard=>4311,Self::Fixed=>2140}}
+    fn model(self)->i32 {match self {Self::Standard=>3850,Self::Fixed=>4470}}
     fn think(self)->i32 {self.model()*10000}
     fn npc(self)->i32 {900000000+self.think()}
     fn health(self,act:u8)->i32 {match self {Self::Standard=>health(act),Self::Fixed=>FIXED_HP}}
@@ -393,7 +393,7 @@ fn draw_meter(ui:&hudhook::imgui::Ui,view:&View,round:Round,y:f32)->f32 {
     let (gold,white,dim,warn)=([232,196,120],[236,228,212],[160,150,132],[232,140,96]);
     let number=|v:u64|{let s=v.to_string();let mut out=String::new();for (i,c) in s.chars().enumerate(){if i>0&&(s.len()-i)%3==0{out.push(',');}out.push(c);}out};
     let fixed=view.health==FIXED_HP;
-    let title=if fixed {"测伤假人 · 恶兆之子"}else{"测伤假人 · 葛瑞克士兵"};
+    let title=if fixed {"测伤假人 · 铁少女人偶"}else{"测伤假人 · 人偶兵"};
     let mut lines:Vec<(String,[u8;3],f32)>=vec![(title.into(),gold,26.0)];
             lines.push((format!("DPS  {:.1}",round.dps()),white,30.0));
             lines.push((format!("本轮 {} 伤害 · {} 击 · {:.1} 秒",number(round.total),round.hits,round.seconds),white,19.0));

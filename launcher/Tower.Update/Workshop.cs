@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -76,8 +77,33 @@ namespace Tower.Update
             public List<string> Paths { get; set; } = new List<string>();
         }
 
+        static readonly string[] KnownSeedRepos =
+        {
+            "tamikip/erdtree-tower-mod-template",
+            "tyh050828/erdtree-tower-gambler",
+        };
+
+        static readonly HashSet<string> NonRepoOwners = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "topics", "login", "signup", "search", "sponsors", "features", "orgs",
+            "users", "marketplace", "settings", "explore", "collections", "events",
+            "pricing", "about", "site", "enterprise", "customer-stories", "security",
+            "notifications", "pulls", "issues", "codespaces", "discussions", "new",
+        };
+
+        static readonly Regex TopicRepoLinkRegex = new Regex(
+            @"<h3[^>]*>[\s\S]*?href=""/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)""",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        static readonly Regex ReleaseAssetLinkRegex = new Regex(
+            @"href=""(/[^""]+/releases/download/[^""]+)""",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
         readonly string installDir;
         readonly Plugins plugins;
+        List<ModInfo>? memCache;
+        DateTime memCacheAt = DateTime.MinValue;
+        static readonly TimeSpan MemCacheTtl = TimeSpan.FromMinutes(5);
 
         public Workshop(string installDir)
         {
@@ -181,6 +207,66 @@ namespace Tower.Update
             return (tag, chosen.name, chosen.url);
         }
 
+        public static List<ModInfo> ParseTopicHtml(string html)
+        {
+            var result = new List<ModInfo>();
+            if (string.IsNullOrWhiteSpace(html)) return result;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in TopicRepoLinkRegex.Matches(html))
+            {
+                var repo = m.Groups[1].Value.Trim();
+                var slash = repo.IndexOf('/');
+                if (slash <= 0 || slash >= repo.Length - 1) continue;
+                var owner = repo.Substring(0, slash);
+                var name = repo.Substring(slash + 1);
+                if (NonRepoOwners.Contains(owner)) continue;
+                if (name.Equals("stargazers", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("forks", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("issues", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!seen.Add(repo)) continue;
+                result.Add(new ModInfo
+                {
+                    Repo = repo,
+                    Name = name,
+                    Author = owner,
+                    DefaultBranch = "main",
+                    HtmlUrl = "https://github.com/" + repo,
+                });
+            }
+            return result;
+        }
+
+        public static (string tag, string assetName, string downloadUrl) PickReleaseAssetFromHtml(string html, string tag, string? preferredAsset = null)
+        {
+            if (string.IsNullOrWhiteSpace(html)) return (tag, "", "");
+            var candidates = new List<(string name, string url)>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in ReleaseAssetLinkRegex.Matches(html))
+            {
+                var rawPath = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value);
+                var url = "https://github.com" + rawPath;
+                if (!IsAllowedDownloadUrl(url)) continue;
+                var name = rawPath;
+                var qIdx = name.IndexOf('?');
+                if (qIdx >= 0) name = name.Substring(0, qIdx);
+                var slash = name.LastIndexOf('/');
+                if (slash >= 0) name = name.Substring(slash + 1);
+                name = Uri.UnescapeDataString(name);
+                if (!name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (seen.Add(url)) candidates.Add((name, url));
+            }
+            if (candidates.Count == 0) return (tag, "", "");
+            if (!string.IsNullOrWhiteSpace(preferredAsset))
+            {
+                var exact = candidates.FirstOrDefault(c => c.name.Equals(preferredAsset, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrEmpty(exact.url)) return (tag, exact.name, exact.url);
+            }
+            var firstZip = candidates.FirstOrDefault(c => c.name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
+            var chosen = !string.IsNullOrEmpty(firstZip.url) ? firstZip : candidates[0];
+            return (tag, chosen.name, chosen.url);
+        }
+
         static string LegacyName(string repo) => repo.ToLowerInvariant() switch
         {
             "tamikip/erdtree-tower-mod-template" => "黄金火花示例扩展",
@@ -266,21 +352,57 @@ namespace Tower.Update
         public async Task<List<ModInfo>> FetchAsync(HttpClient http, string? query, CancellationToken ct)
         {
             var installed = LoadInstalled();
+            if (!string.IsNullOrWhiteSpace(query) && memCache != null && memCache.Count > 0 && DateTime.UtcNow - memCacheAt < MemCacheTtl)
+            {
+                return FilterAndApplyInstalled(memCache, query, installed);
+            }
             var q = $"topic:{Topic}+archived:false";
             if (!string.IsNullOrWhiteSpace(query)) q += "+" + Uri.EscapeDataString(query!.Trim());
             var searchUrl = $"https://api.github.com/search/repositories?q={q}&sort=stars&order=desc&per_page=40";
-            string searchJson;
+            List<ModInfo>? mods = null;
+            bool allowApiFallback = true;
+            Exception? searchError = null;
             try
             {
-                searchJson = await GetStringAsync(http, searchUrl, ct).ConfigureAwait(false);
+                var searchJson = await GetStringAsync(http, searchUrl, ct).ConfigureAwait(false);
+                mods = ParseSearchResponse(searchJson);
             }
             catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
             {
+                searchError = ex;
+                allowApiFallback = false;
                 var cached = LoadCatalogCache(query, installed);
                 if (cached != null) return cached;
-                throw;
+                var topicHtml = await TryGetWebStringAsync(http, $"https://github.com/topics/{Topic}", ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(topicHtml))
+                {
+                    var scraped = ParseTopicHtml(topicHtml!);
+                    if (scraped.Count > 0) mods = scraped;
+                }
+                if (mods == null || mods.Count == 0)
+                {
+                    mods = KnownSeedRepos.Select(repo =>
+                    {
+                        var slash = repo.IndexOf('/');
+                        var owner = slash > 0 ? repo.Substring(0, slash) : "";
+                        var name = slash > 0 ? repo.Substring(slash + 1) : repo;
+                        return new ModInfo
+                        {
+                            Repo = repo,
+                            Name = name,
+                            Author = owner,
+                            DefaultBranch = "main",
+                            HtmlUrl = "https://github.com/" + repo,
+                        };
+                    }).ToList();
+                }
             }
-            var mods = ParseSearchResponse(searchJson);
+
+            if (mods == null || mods.Count == 0)
+            {
+                if (searchError != null) throw searchError;
+                return new List<ModInfo>();
+            }
 
             using var gate = new SemaphoreSlim(6);
             var tasks = mods.Select(async mod =>
@@ -288,13 +410,51 @@ namespace Tower.Update
                 await gate.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    await EnrichAsync(http, mod, installed, ct).ConfigureAwait(false);
+                    await EnrichAsync(http, mod, installed, ct, allowApiFallback).ConfigureAwait(false);
                 }
                 finally { gate.Release(); }
             });
             await Task.WhenAll(tasks).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(query) && mods.Count > 0) SaveCatalogCache(mods);
-            return mods;
+            if (allowApiFallback ? string.IsNullOrWhiteSpace(query) : mods.Count > 0)
+            {
+                memCache = mods;
+                memCacheAt = DateTime.UtcNow;
+                SaveCatalogCache(mods);
+            }
+            return FilterAndApplyInstalled(mods, allowApiFallback ? null : query, installed);
+        }
+
+        static List<ModInfo> FilterAndApplyInstalled(List<ModInfo> source, string? query, Dictionary<string, InstalledRecord> installed)
+        {
+            IEnumerable<ModInfo> items = source;
+            if (!string.IsNullOrWhiteSpace(query))
+            {
+                var needle = query!.Trim();
+                items = items.Where(m =>
+                    (m.Name?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (m.Repo?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (m.Description?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (m.Author?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0));
+            }
+            var list = items.ToList();
+            foreach (var mod in list)
+            {
+                if (installed.TryGetValue(mod.Repo, out var rec))
+                {
+                    mod.Installed = true;
+                    mod.InstalledVersion = rec.Version;
+                    mod.InstalledPaths = new List<string>(rec.Paths);
+                    mod.UpdateAvailable = !string.IsNullOrWhiteSpace(mod.Version) && !string.Equals(mod.Version, rec.Version, StringComparison.OrdinalIgnoreCase);
+                }
+                else
+                {
+                    mod.Installed = false;
+                    mod.InstalledVersion = "";
+                    mod.InstalledPaths = new List<string>();
+                    mod.UpdateAvailable = false;
+                }
+            }
+            return list;
         }
 
         void SaveCatalogCache(List<ModInfo> mods)
@@ -315,49 +475,34 @@ namespace Tower.Update
             {
                 var mods = JsonSerializer.Deserialize<List<ModInfo>>(File.ReadAllText(CatalogCacheFile));
                 if (mods == null || mods.Count == 0) return null;
-                if (!string.IsNullOrWhiteSpace(query))
-                {
-                    var needle = query!.Trim();
-                    mods = mods.Where(m =>
-                        (m.Name?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) ||
-                        (m.Repo?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) ||
-                        (m.Description?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) ||
-                        (m.Author?.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
-                }
-                foreach (var mod in mods)
-                {
-                    if (installed.TryGetValue(mod.Repo, out var rec))
-                    {
-                        mod.Installed = true;
-                        mod.InstalledVersion = rec.Version;
-                        mod.InstalledPaths = new List<string>(rec.Paths);
-                        mod.UpdateAvailable = !string.IsNullOrWhiteSpace(mod.Version) && !string.Equals(mod.Version, rec.Version, StringComparison.OrdinalIgnoreCase);
-                    }
-                    else
-                    {
-                        mod.Installed = false;
-                        mod.InstalledVersion = "";
-                        mod.InstalledPaths = new List<string>();
-                        mod.UpdateAvailable = false;
-                    }
-                }
-                return mods;
+                return FilterAndApplyInstalled(mods, query, installed);
             }
             catch { return null; }
         }
 
-        async Task EnrichAsync(HttpClient http, ModInfo mod, Dictionary<string, InstalledRecord> installed, CancellationToken ct)
+        async Task EnrichAsync(HttpClient http, ModInfo mod, Dictionary<string, InstalledRecord> installed, CancellationToken ct, bool allowApiFallback = true)
         {
             string? preferredAsset = null;
             var manifestUrl = $"https://raw.githubusercontent.com/{mod.Repo}/{Uri.EscapeDataString(mod.DefaultBranch)}/{ManifestFile}";
             var manifestJson = await TryGetStringAsync(http, manifestUrl, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(manifestJson) && mod.DefaultBranch.Equals("main", StringComparison.OrdinalIgnoreCase))
+            {
+                var masterUrl = $"https://raw.githubusercontent.com/{mod.Repo}/master/{ManifestFile}";
+                var masterJson = await TryGetStringAsync(http, masterUrl, ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(masterJson))
+                {
+                    mod.DefaultBranch = "master";
+                    manifestUrl = masterUrl;
+                    manifestJson = masterJson;
+                }
+            }
             if (!string.IsNullOrWhiteSpace(manifestJson))
             {
                 var m = ParseManifest(manifestJson!);
                 if (m != null)
                 {
                     mod.HasManifest = true;
-                    if (System.Text.RegularExpressions.Regex.IsMatch(m.Icon, @"\A(?:[\w-]+/)*[\w-]+\.(?:png|webp|jpe?g)\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    if (Regex.IsMatch(m.Icon, @"\A(?:[\w-]+/)*[\w-]+\.(?:png|webp|jpe?g)\z", RegexOptions.IgnoreCase))
                         mod.IconUrl = manifestUrl.Substring(0, manifestUrl.LastIndexOf('/') + 1) + m.Icon;
                     if (!string.IsNullOrWhiteSpace(m.Id)) mod.ModId = m.Id;
                     if (!string.IsNullOrWhiteSpace(m.Name)) mod.Name = m.Name;
@@ -370,14 +515,32 @@ namespace Tower.Update
                 }
             }
 
-            var releaseUrl = $"https://api.github.com/repos/{mod.Repo}/releases/latest";
-            var releaseJson = await TryGetStringAsync(http, releaseUrl, ct).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(releaseJson))
+            // 优先走网页端重定向 + expanded_assets，不消耗 GitHub API 60 次/小时未登录配额
+            var latestTag = await TryResolveLatestTagAsync(http, mod.Repo, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(latestTag))
             {
-                var (tag, assetName, downloadUrl) = PickReleaseAsset(releaseJson!, preferredAsset);
-                if (string.IsNullOrWhiteSpace(mod.Version) && !string.IsNullOrWhiteSpace(tag)) mod.Version = tag.TrimStart('v', 'V');
-                mod.AssetName = assetName;
-                mod.DownloadUrl = downloadUrl;
+                var assetsUrl = $"https://github.com/{mod.Repo}/releases/expanded_assets/{Uri.EscapeDataString(latestTag!)}";
+                var assetsHtml = await TryGetWebStringAsync(http, assetsUrl, ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(assetsHtml))
+                {
+                    var (tag, assetName, downloadUrl) = PickReleaseAssetFromHtml(assetsHtml!, latestTag!, preferredAsset);
+                    if (string.IsNullOrWhiteSpace(mod.Version) && !string.IsNullOrWhiteSpace(tag)) mod.Version = tag.TrimStart('v', 'V');
+                    mod.AssetName = assetName;
+                    mod.DownloadUrl = downloadUrl;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(mod.DownloadUrl) && allowApiFallback)
+            {
+                var releaseUrl = $"https://api.github.com/repos/{mod.Repo}/releases/latest";
+                var releaseJson = await TryGetStringAsync(http, releaseUrl, ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(releaseJson))
+                {
+                    var (tag, assetName, downloadUrl) = PickReleaseAsset(releaseJson!, preferredAsset);
+                    if (string.IsNullOrWhiteSpace(mod.Version) && !string.IsNullOrWhiteSpace(tag)) mod.Version = tag.TrimStart('v', 'V');
+                    mod.AssetName = assetName;
+                    mod.DownloadUrl = downloadUrl;
+                }
             }
 
             if (installed.TryGetValue(mod.Repo, out var rec))
@@ -509,6 +672,38 @@ namespace Tower.Update
         static async Task<string?> TryGetStringAsync(HttpClient http, string url, CancellationToken ct)
         {
             try { return await GetStringAsync(http, url, ct).ConfigureAwait(false); }
+            catch { return null; }
+        }
+
+        static async Task<string?> TryGetWebStringAsync(HttpClient http, string url, CancellationToken ct)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.UserAgent.ParseAdd("ErdtreeTowerLauncher/1.0");
+                req.Headers.Accept.ParseAdd("text/html,application/xhtml+xml");
+                using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) return null;
+                return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            }
+            catch { return null; }
+        }
+
+        static async Task<string?> TryResolveLatestTagAsync(HttpClient http, string repo, CancellationToken ct)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"https://github.com/{repo}/releases/latest");
+                req.Headers.UserAgent.ParseAdd("ErdtreeTowerLauncher/1.0");
+                using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) return null;
+                var path = resp.RequestMessage?.RequestUri?.AbsolutePath ?? "";
+                const string marker = "/releases/tag/";
+                var idx = path.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+                if (idx < 0) return null;
+                var tag = path.Substring(idx + marker.Length).Trim('/');
+                return string.IsNullOrWhiteSpace(tag) ? null : Uri.UnescapeDataString(tag);
+            }
             catch { return null; }
         }
 

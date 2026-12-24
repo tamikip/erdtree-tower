@@ -432,6 +432,35 @@ namespace Tower.Launcher
             return sha.ComputeHash(sa).SequenceEqual(sha.ComputeHash(sb));
         }
 
+        /// <summary>
+        /// 快速预检旧版拓展包是否包含超限的武器品质变体（旧版 profiles=2 会产生 984+ 行导致 EquipParamWeapon 越界闪退）。
+        /// 仅扫描 scene-assets\affix-v2-catalog.txt，不解密 regulation.bin，耗时 &lt; 5ms。
+        /// </summary>
+        internal static bool NeedsQualityRowRepair(string packDir)
+        {
+            if (string.IsNullOrWhiteSpace(packDir)) return false;
+            try
+            {
+                var catalog = Path.Combine(packDir, "scene-assets", "affix-v2-catalog.txt");
+                if (!File.Exists(catalog)) return false;
+                int count = 0;
+                foreach (var line in File.ReadLines(catalog))
+                {
+                    if (!line.StartsWith("weapon|", StringComparison.Ordinal)) continue;
+                    var sep = line.IndexOf('|', 7);
+                    if (sep <= 7) continue;
+                    if (int.TryParse(line.Substring(7, sep - 7), out var id) && id >= 200000000)
+                    {
+                        count++;
+                        if (count >= 700) return true;
+                    }
+                }
+                return false;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
         internal static bool Ready(string root, string id)
         {
             if (!IsValidId(id)) return false;

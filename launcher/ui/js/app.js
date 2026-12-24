@@ -937,6 +937,118 @@
     return Array.isArray(packs.downloadable) && packs.downloadable.indexOf(key) >= 0;
   }
   var packDraft = null;
+  var packTimer = null;
+  var PACK_STEP_PCT = { download: 10, extract: 75, restore_base: 88, copy: 12, params: 28, icons: 40, motions: 45, routing: 82, pools: 88, compile: 92, verify: 96 };
+  var packVirtual = { startedAt: 0, step: '', basePct: 0, stepAt: 0, shownPct: 0 };
+  function resetPackVirtual() {
+    packVirtual = { startedAt: 0, step: '', basePct: 0, stepAt: 0, shownPct: 0 };
+  }
+  function packStepProfile(step, isCombo) {
+    if (step === 'download') return null;
+    if (step === 'icons') return isCombo ? { cap: 44, tau: 14 } : { cap: 86, tau: 45 };
+    var profiles = {
+      copy: { cap: 27, tau: 20 },
+      params: { cap: 39, tau: 65 },
+      motions: { cap: 81, tau: 22 },
+      routing: { cap: 87, tau: 18 },
+      extract: { cap: 87, tau: 28 },
+      restore_base: { cap: 95, tau: 25 },
+      pools: { cap: 95, tau: 35 },
+      compile: { cap: 95, tau: 15 },
+      verify: { cap: 99, tau: 12 }
+    };
+    return profiles[step] || null;
+  }
+  function realPackPct() {
+    if (typeof packs.packProgress === 'number' && packs.packProgress >= 0) {
+      return Math.min(100, Math.max(0, Math.round(packs.packProgress)));
+    }
+    return PACK_STEP_PCT[packs.packStep] || 10;
+  }
+  function computePackPct(realPct) {
+    var now = Date.now();
+    var startedAt = packs.packStartedAt || 0;
+    var step = packs.packStep || '';
+    if (packVirtual.startedAt !== startedAt) {
+      packVirtual = { startedAt: startedAt, step: step, basePct: realPct, stepAt: now, shownPct: realPct };
+    }
+    var isCombo = String(packs.combining || '').indexOf('-') >= 0;
+    var prof = packStepProfile(step, isCombo);
+    if (!prof) {
+      packVirtual.step = step;
+      packVirtual.basePct = Math.max(packVirtual.shownPct, realPct);
+      packVirtual.stepAt = now;
+      packVirtual.shownPct = packVirtual.basePct;
+      return Math.min(100, Math.max(0, Math.round(packVirtual.shownPct)));
+    }
+    if (step !== packVirtual.step || realPct > packVirtual.shownPct) {
+      packVirtual.step = step;
+      packVirtual.basePct = Math.max(packVirtual.shownPct, realPct);
+      packVirtual.stepAt = now;
+    }
+    var next = Math.max(packVirtual.shownPct, realPct);
+    if (prof.cap > packVirtual.basePct) {
+      var elapsedSec = Math.max(0, (now - packVirtual.stepAt) / 1000);
+      var curved = packVirtual.basePct + (prof.cap - packVirtual.basePct) * (1 - Math.exp(-elapsedSec / prof.tau));
+      if (curved > next) next = curved;
+    }
+    packVirtual.shownPct = Math.min(99, next);
+    return Math.min(99, Math.max(0, Math.round(packVirtual.shownPct)));
+  }
+  function formatPackElapsed(startedAt) {
+    if (!startedAt || startedAt <= 0) return '';
+    var sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    var m = Math.floor(sec / 60), s = sec % 60;
+    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+  }
+  function stopPackTimer() {
+    if (packTimer) { clearInterval(packTimer); packTimer = null; }
+  }
+  function ensurePackTimer() {
+    if (packTimer) return;
+    packTimer = setInterval(function () {
+      var box = document.querySelector('#packList .pack-progress');
+      if (!box || !packs.combining || !packs.packStartedAt) { stopPackTimer(); return; }
+      var el = box.querySelector('.pack-elapsed');
+      if (el) el.textContent = formatPackElapsed(packs.packStartedAt);
+      var pct = computePackPct(realPackPct());
+      var pctEl = box.querySelector('.pack-pct');
+      var trackEl = box.querySelector('.pack-progress-track');
+      var fillEl = box.querySelector('.pack-progress-fill');
+      if (pctEl) pctEl.textContent = pct + '%';
+      if (trackEl) trackEl.setAttribute('aria-valuenow', String(pct));
+      if (fillEl) fillEl.style.width = pct + '%';
+    }, 500);
+  }
+  function syncPackProgress(foot, busy, busyText, en) {
+    if (!foot) return;
+    var box = foot.querySelector('.pack-progress');
+    if (!busy) {
+      if (box) box.remove();
+      resetPackVirtual();
+      stopPackTimer();
+      return;
+    }
+    var pct = computePackPct(realPackPct());
+    var elapsed = formatPackElapsed(packs.packStartedAt);
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'pack-progress';
+      box.innerHTML = '<div class="pack-progress-head"><span class="pack-progress-label"></span><span class="pack-progress-meta"><span class="pack-pct"></span><span class="pack-elapsed"></span></span></div><div class="pack-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="pack-progress-fill"></div></div>';
+      foot.appendChild(box);
+    }
+    var labelEl = box.querySelector('.pack-progress-label');
+    var pctEl = box.querySelector('.pack-pct');
+    var elapsedEl = box.querySelector('.pack-elapsed');
+    var trackEl = box.querySelector('.pack-progress-track');
+    var fillEl = box.querySelector('.pack-progress-fill');
+    if (labelEl) labelEl.textContent = busyText;
+    if (pctEl) pctEl.textContent = pct + '%';
+    if (elapsedEl) elapsedEl.textContent = elapsed || '00:00';
+    if (trackEl) trackEl.setAttribute('aria-valuenow', String(pct));
+    if (fillEl) fillEl.style.width = pct + '%';
+    if (packs.packStartedAt > 0) ensurePackTimer();
+  }
   function renderPackList(container, draft) {
     if (!container) return;
     if (typeof draft === 'string') packDraft = draft;
@@ -991,6 +1103,7 @@
       var sumSmall = existing.querySelector('.pack-summary small');
       if (sumStrong) sumStrong.textContent = packName(id, en);
       if (sumSmall) sumSmall.textContent = hint;
+      syncPackProgress(existing.querySelector('.pack-foot'), busy, busyText, en);
       var offBtn = existing.querySelector('#packOff');
       var applyBtn = existing.querySelector('#packApply');
       if (offBtn) {
@@ -1096,6 +1209,7 @@
       packDraft = null;
       if (packs.active) bridge.expansion.select(''); else renderPackList(container, '');
     };
+    syncPackProgress(container.querySelector('#packList .pack-foot'), busy, busyText, en);
   }
   function showPacks(draft) {
     packDraft = typeof draft === 'string' ? draft : null;
@@ -1888,18 +2002,60 @@
     go.disabled = !found;
   }
 
+  var LOBBY_TAGS = [
+    '微光', '余烬', '暗月', '星辉', '薄雾', '流萤', '霜降', '绯红',
+    '幽蓝', '苍白', '残响', '孤影', '晨曦', '暮色', '沉眠', '破晓'
+  ];
+  var LOBBY_PLACES = [
+    '宁姆格福', '史东薇尔', '啜泣半岛', '利耶尼亚', '雷亚卢卡利亚', '卡利亚城寨',
+    '盖利德', '红狮子城', '亚坛高原', '火山官邸', '王城罗德尔', '巨人山顶',
+    '化圣雪原', '米凯拉圣树', '法姆亚兹拉', '灰城罗德尔', '希芙拉河', '永恒之城',
+    '腐败湖', '深根底层', '圆桌厅堂', '幽影之地', '幽影城', '黑夜裂隙'
+  ];
+  function randomLobbyNum() {
+    return String(Math.floor(Math.random() * 10000)).padStart(4, '0');
+  }
+  function randomLobbyPlace(exclude) {
+    var pool = exclude && LOBBY_PLACES.length > 1 ? LOBBY_PLACES.filter(function (p) { return p !== exclude; }) : LOBBY_PLACES;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+  function buildLobbyPresetName(tag, place, num) {
+    var t = LOBBY_TAGS.indexOf(tag) >= 0 ? tag : LOBBY_TAGS[0];
+    var p = LOBBY_PLACES.indexOf(place) >= 0 ? place : LOBBY_PLACES[0];
+    var n = /^\d{4}$/.test(String(num || '')) ? String(num) : randomLobbyNum();
+    return t + ' · ' + p + ' #' + n;
+  }
+
   function renderLobby() {
     var dlg = document.getElementById('lobbyDialog');
     if (!dlg) return;
     var searchFocused = document.activeElement && document.activeElement.id === 'lobbySearch';
     var searchSelection = searchFocused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
     var L = lobbyState;
-    var draftName = dlg.querySelector('#lobbyName');
-    if (draftName) L.draft = { name: draftName.value, max: dlg.querySelector('#lobbyMax').value, password: dlg.querySelector('#lobbyPassword').value };
+    var draftTag = dlg.querySelector('#lobbyTag');
+    if (draftTag) {
+      L.draft = {
+        tag: draftTag.value,
+        place: dlg.querySelector('#lobbyPlace').value,
+        num: dlg.querySelector('#lobbyNum').value,
+        max: dlg.querySelector('#lobbyMax').value,
+        password: dlg.querySelector('#lobbyPassword').value
+      };
+    }
     var draftCode = dlg.querySelector('#lobbyCode');
     if (draftCode) L.code = draftCode.value;
     var last = loadStore().lobbyHost || {};
-    var draft = L.draft || { name: last.name || '', max: last.max || 4, password: '' };
+    var draft = L.draft || {
+      tag: LOBBY_TAGS.indexOf(last.tag) >= 0 ? last.tag : LOBBY_TAGS[0],
+      place: LOBBY_PLACES.indexOf(last.place) >= 0 ? last.place : randomLobbyPlace(),
+      num: randomLobbyNum(),
+      max: last.max || 4,
+      password: ''
+    };
+    if (LOBBY_TAGS.indexOf(draft.tag) < 0) draft.tag = LOBBY_TAGS[0];
+    if (LOBBY_PLACES.indexOf(draft.place) < 0) draft.place = randomLobbyPlace();
+    if (!/^\d{4}$/.test(String(draft.num || ''))) draft.num = randomLobbyNum();
+    L.draft = draft;
     var fresh = L.fresh; L.fresh = false;
     var html = skyHeader(L.view === 'host' ? '开房邀请好友' : L.view === 'code' ? '输入房间码' : '联机大厅') +
       '<div class="sky-body lobby-body">';
@@ -1909,15 +2065,20 @@
     html += lobbyPackBar(L);
     if (L.view === 'host') {
       if (L.mine) html += ownRoom(L.mine);
-      html += '<label class="set-row"><div class="label">房间名</div><div class="ctrl"><input class="inp" id="lobbyName" maxlength="32" placeholder="例如：一起爬塔" value="' + esc(draft.name) + '"></div></label>' +
+      var previewName = buildLobbyPresetName(draft.tag, draft.place, draft.num);
+      html += '<label class="set-row"><div class="label">房间词缀</div><div class="ctrl"><select class="inp" id="lobbyTag">' +
+        LOBBY_TAGS.map(function (t) { return '<option value="' + esc(t) + '"' + (t === draft.tag ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') +
+        '</select></div></label>' +
+        '<div class="set-row"><div class="label">主题代号</div><div class="ctrl lobby-preset-ctrl"><select class="inp" id="lobbyPlace" aria-label="主题代号">' +
+        LOBBY_PLACES.map(function (p) { return '<option value="' + esc(p) + '"' + (p === draft.place ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('') +
+        '</select><button type="button" class="btn-ghost" data-lobby="rerollName">随机</button></div></div>' +
+        '<div class="set-row"><div class="label">房间名预览</div><div class="ctrl"><div class="lobby-name-preview" id="lobbyNamePreview">' + esc(previewName) + '</div><input type="hidden" id="lobbyNum" value="' + esc(draft.num) + '"></div></div>' +
         '<div class="set-row"><div class="label">人数上限</div><div class="ctrl"><div class="seg" role="radiogroup" aria-label="人数上限">' +
         [2, 3, 4, 5, 6].map(function (n) { return '<button type="button" role="radio" aria-checked="' + (n === Number(draft.max)) + '" class="' + (n === Number(draft.max) ? 'on' : '') + '" data-lobby="max" data-value="' + n + '" aria-label="' + n + ' 人">' + n + '</button>'; }).join('') +
         '</div><input type="hidden" id="lobbyMax" value="' + esc(String(Number(draft.max) || 4)) + '"></div></div>' +
         '<label class="set-row"><div class="label">房间口令<span class="hint">填写后不参与快速加入，好友输入口令后才能加入</span></div>' +
         '<div class="ctrl"><input class="inp" id="lobbyPassword" maxlength="32" type="password" placeholder="留空则无需口令" value="' + esc(draft.password) + '"></div></label>' +
-        '<label class="lobby-host-confirm"><input type="checkbox" id="lobbyHostConfirm" data-lobby="toggleHostConfirm"' + (L.hostConfirmed ? ' checked' : '') + '>' +
-        '<span>我已确认本次开房使用「' + esc(activePackName) + '」，队友必须同步相同拓展包及版本才能加入</span></label>' +
-        '<div class="lobby-actions"><button class="btn-ghost primary" data-lobby="create"' + (L.hostConfirmed ? '' : ' disabled') + '>开房并启动游戏</button></div>' +
+        '<div class="lobby-actions"><button class="btn-ghost primary" data-lobby="create">开房并启动游戏</button></div>' +
         '<div class="set-group-title">好友怎么进来</div>' +
         '<ol class="lobby-steps"><li>点「开房并启动游戏」，等游戏进到大赐福</li>' +
         '<li>在游戏里用联机道具开放世界，这之前好友连不上</li>' +
@@ -1935,7 +2096,7 @@
       var off = L.loading ? ' disabled' : '', remote = L.remoteQuery || '';
       if (L.mine) html += ownRoom(L.mine);
       html += '<div class="sky-tools"><span class="sky-search">' + lobbyIcon('search') +
-        '<input class="inp" id="lobbySearch" maxlength="80" aria-label="搜索房间" placeholder="搜索房间名、房主或房间码" value="' + esc(L.query || '') + '">' +
+        '<input class="inp" id="lobbySearch" maxlength="80" aria-label="搜索房间" placeholder="搜索标签、房间名或房间码" value="' + esc(L.query || '') + '">' +
         '<button class="lobby-clear" data-lobby="clearSearch" aria-label="清空搜索" title="清空"' + off + '>' + lobbyIcon('close') + '</button></span>' +
         '<button class="btn-ghost sky-square' + (L.loading ? ' spin' : '') + '" data-lobby="refresh" aria-label="刷新" title="刷新"' + off + '>' + lobbyIcon('refresh') + '</button>' +
         '<button class="btn-ghost primary lobby-quick" data-lobby="quick" title="自动匹配当前拓展包下未开局的公开队伍"' + off + '>快速加入</button></div>' +
@@ -1993,21 +2154,29 @@
       tab.disabled = !!L.busy || !!L.confirmRoom || (tab.getAttribute('data-tab-key') === 'host' && L.loading);
     });
     skySelect(dlg, L.view);
-    if (L.busy) content.querySelectorAll('button, input').forEach(function (node) { node.disabled = true; });
+    if (L.busy) content.querySelectorAll('button, input, select').forEach(function (node) { node.disabled = true; });
     filterLobby();
     var codeInput = dlg.querySelector('#lobbyCode');
     if (codeInput && !L.busy && !L.confirmRoom) typeLobbyCode(codeInput);
-    var focus = (L.confirmRoom && dlg.querySelector('#lobbyConfirmPass')) || (searchFocused && !L.confirmRoom && dlg.querySelector('#lobbySearch')) || (!L.confirmRoom && dlg.querySelector('#lobbyName')) || (!L.confirmRoom && dlg.querySelector('#lobbyCode'));
+    var focus = (L.confirmRoom && dlg.querySelector('#lobbyConfirmPass')) || (searchFocused && !L.confirmRoom && dlg.querySelector('#lobbySearch')) || (!L.confirmRoom && dlg.querySelector('#lobbyCode'));
     if (focus) focus.focus();
     if (focus && focus.id === 'lobbySearch' && searchSelection) focus.setSelectionRange(searchSelection[0], searchSelection[1]);
   }
 
   document.addEventListener('change', function (e) {
     if (!document.getElementById('lobbyDialog')) return;
-    if (e.target.id === 'lobbyHostConfirm') {
-      lobbyState.hostConfirmed = !!e.target.checked;
-      var createBtn = document.querySelector('#lobbyDialog [data-lobby="create"]');
-      if (createBtn) createBtn.disabled = !lobbyState.hostConfirmed;
+    if (e.target.id === 'lobbyTag' || e.target.id === 'lobbyPlace') {
+      var tagEl = document.getElementById('lobbyTag');
+      var placeEl = document.getElementById('lobbyPlace');
+      var numEl = document.getElementById('lobbyNum');
+      var previewEl = document.getElementById('lobbyNamePreview');
+      if (tagEl && placeEl && numEl && previewEl) {
+        lobbyState.draft = lobbyState.draft || {};
+        lobbyState.draft.tag = tagEl.value;
+        lobbyState.draft.place = placeEl.value;
+        lobbyState.draft.num = numEl.value;
+        previewEl.textContent = buildLobbyPresetName(tagEl.value, placeEl.value, numEl.value);
+      }
     } else if (e.target.id === 'lobbyConfirmCheck') {
       lobbyState.confirmChecked = !!e.target.checked;
       var commitBtn = document.querySelector('#lobbyDialog [data-lobby="commitJoin"]');
@@ -2020,7 +2189,7 @@
     if (!b || !document.getElementById('lobbyDialog')) return;
     var act = b.getAttribute('data-lobby');
     var L = lobbyState;
-    if (act === 'toggleHostConfirm' || act === 'toggleConfirm') return;
+    if (act === 'toggleConfirm') return;
     if (act === 'close') { closeModal(); return; }
     if (L.busy || b.disabled) return;
     if (act === 'openPacks') {
@@ -2108,14 +2277,36 @@
     if (act === 'refresh') { if (L.loading) return; L.loading = true; L.error = ''; renderLobby(); bridge.lobby.list(L.remoteQuery || ''); return; }
     if (act === 'host') { L.view = 'host'; renderLobby(); return; }
     if (act === 'list') { L.view = 'list'; renderLobby(); return; }
+    if (act === 'rerollName') {
+      var curTagEl = document.getElementById('lobbyTag');
+      var curPlaceEl = document.getElementById('lobbyPlace');
+      var curNumEl = document.getElementById('lobbyNum');
+      var curPreviewEl = document.getElementById('lobbyNamePreview');
+      var nextTag = curTagEl ? curTagEl.value : LOBBY_TAGS[0];
+      var nextPlace = randomLobbyPlace(curPlaceEl ? curPlaceEl.value : '');
+      var nextNum = randomLobbyNum();
+      L.draft = L.draft || {};
+      L.draft.tag = nextTag; L.draft.place = nextPlace; L.draft.num = nextNum;
+      if (curPlaceEl) curPlaceEl.value = nextPlace;
+      if (curNumEl) curNumEl.value = nextNum;
+      if (curPreviewEl) curPreviewEl.textContent = buildLobbyPresetName(nextTag, nextPlace, nextNum);
+      return;
+    }
     if (act === 'create') {
-      var name = (document.getElementById('lobbyName').value || '').trim();
-      if (!name) { toast('请填写房间名', 'warn'); return; }
-      if (!L.hostConfirmed) { toast('请先勾选确认本次开房使用的拓展包', 'warn'); return; }
+      var tag = (document.getElementById('lobbyTag') || {}).value || '';
+      var place = (document.getElementById('lobbyPlace') || {}).value || '';
+      var num = (document.getElementById('lobbyNum') || {}).value || '';
+      var name = buildLobbyPresetName(tag, place, num);
+      if (LOBBY_TAGS.indexOf(tag) < 0 || LOBBY_PLACES.indexOf(place) < 0 || !/^\d{4}$/.test(num)) {
+        toast('请从预设标签和主题代号中选择房间名', 'warn'); return;
+      }
       var max = parseInt(document.getElementById('lobbyMax').value, 10) || 4;
-      saveStore({ lobbyHost: { name: name, max: max } });   /* 下次开房不用重填；口令不记 */
+      saveStore({ lobbyHost: { tag: tag, place: place, max: max } });   /* 下次开房记住标签和代号；口令不记 */
       bridge.lobby.host({
         name: name,
+        tag: tag,
+        place: place,
+        num: num,
         max: max,
         password: document.getElementById('lobbyPassword').value || '',
         confirmedExpansion: true,

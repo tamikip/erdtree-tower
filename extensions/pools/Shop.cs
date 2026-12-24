@@ -29,6 +29,13 @@ sealed partial class Pools
             yield return (id,name,type switch{57=>"staff",61=>"seal",81=>"arrow",83=>"greatarrow",85=>"bolt",_=>""});
         }
     }
+    static int SkillType(PARAM.Row row)
+    {
+        var cell = row.Cells.FirstOrDefault(c => c.Def.InternalName == "swordArtsTypeDlc")
+                ?? row.Cells.FirstOrDefault(c => c.Def.InternalName == "swordArtsTypeNew")
+                ?? row.Cells.First(c => c.Def.InternalName == "swordArtsType");
+        return Convert.ToInt32(cell.Value);
+    }
     IEnumerable<(int id,string name)> ShopGems()
     {
         var old=new Tables(baseline,defs).IDs("EquipParamGem");
@@ -37,10 +44,10 @@ sealed partial class Pools
         foreach(var (id,row) in target.Get("EquipParamGem").Rows.OrderBy(v=>v.Key)){
             if(old.Contains(id))continue;
             int skill=Number(row,"swordArtsParamId");
-            Require(skills.Rows.ContainsKey(skill)&&Number(skills[skill],"swordArtsTypeNew")!=255&&
+            Require(skills.Rows.ContainsKey(skill)&&SkillType(skills[skill])!=255&&
                 row.Cells.Any(c=>c.Def.InternalName.StartsWith("canMountWep_")&&Convert.ToInt32(c.Value)==1),"Unusable ash: "+id);
             if(id==Map("EquipParamGem",80600)&&hasConv){
-                Require(skill==Map("SwordArtsParam",831)&&Number(skills[skill],"swordArtsTypeNew")==291,"Unexpected Flame Sweep");
+                Require(skill==Map("SwordArtsParam",831)&&SkillType(skills[skill])==291,"Unexpected Flame Sweep");
                 yield return (id,AshLabel("zhocn"));
             }else{
                 Require(labels.TryGetValue(id,out var text)&&!string.IsNullOrWhiteSpace(text)&&!text.Contains("[ERROR]"),"Unlabelled ash: "+id);

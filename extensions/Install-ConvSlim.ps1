@@ -216,7 +216,10 @@ try {
     Write-Host "  已链接 $dupCount 个去重资源文件。"
 
     Write-Host 'PACK_STEP icons'
-    Write-Host '[4/5] 正在还原菜单图集、动作与公共特效差分（约 30~60 秒）...' -ForegroundColor Cyan
+    Write-Host '[4/5] 正在并行还原菜单图集、动作与公共特效差分...' -ForegroundColor Cyan
+    $combineDll = Join-Path $RuntimeDir 'Combine.dll'
+    $deltaJobs = New-Object 'System.Collections.Generic.List[string]'
+    $deltaJobItems = New-Object 'System.Collections.Generic.List[object]'
     foreach ($entry in $deltaEntries) {
         $baseFile = Join-Path $BaseAssets ($entry.Rel.Replace('/', '\'))
         $deltaFile = Join-Path $DeltaDir $entry.File
@@ -226,9 +229,26 @@ try {
         }
         $outDir = Split-Path -Parent $outFile
         if (!(Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
-        $cmd = if ($entry.Kind -eq 'tpf') { 'apply-tpf-delta' } else { 'apply-bnd-delta' }
-        & $Converter $cmd $baseFile $deltaFile $outFile
-        if ($LASTEXITCODE -ne 0) { throw "还原差分 $($entry.Rel) 失败（退出码 $LASTEXITCODE）" }
+        $deltaJobs.Add("$($entry.Kind)|$baseFile|$deltaFile|$outFile")
+        $deltaJobItems.Add([PSCustomObject]@{ Kind = $entry.Kind; Rel = $entry.Rel; BaseFile = $baseFile; DeltaFile = $deltaFile; OutFile = $outFile })
+    }
+    if ($deltaJobs.Count -gt 0) {
+        if (Test-Path -LiteralPath $combineDll -PathType Leaf) {
+            $jobsFile = Join-Path $stage '.delta-jobs.tsv'
+            try {
+                [IO.File]::WriteAllLines($jobsFile, [string[]]$deltaJobs.ToArray(), (New-Object System.Text.UTF8Encoding($false)))
+                & $Converter run 'Combine.dll' delta-batch $jobsFile
+                if ($LASTEXITCODE -ne 0) { throw "并行还原差分失败（退出码 $LASTEXITCODE）" }
+            } finally {
+                Remove-Item -LiteralPath $jobsFile -Force -ErrorAction SilentlyContinue
+            }
+        } else {
+            foreach ($item in $deltaJobItems) {
+                $cmd = if ($item.Kind -eq 'tpf') { 'apply-tpf-delta' } else { 'apply-bnd-delta' }
+                & $Converter $cmd $item.BaseFile $item.DeltaFile $item.OutFile
+                if ($LASTEXITCODE -ne 0) { throw "还原差分 $($item.Rel) 失败（退出码 $LASTEXITCODE）" }
+            }
+        }
     }
 
     Write-Host 'PACK_STEP verify'

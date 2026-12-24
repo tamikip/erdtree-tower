@@ -5262,11 +5262,12 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
         Some(super::weapons::furnace_target(unsafe {player.player_game_data.as_ref()},&old,node,effect.furnace_uses)?)
     }else{None};
     if (sacred_tear||upgrade_stone||arc_claim)&&!material_ready {
-        let item=if arc_claim{erdtree_tower::rewards::RUNE_ARC&0x0fff_ffff}else if upgrade_stone{super::smith::VOUCHER}else{erdtree_tower::elite::TEAR};
+        let (item,name)=if arc_claim{(erdtree_tower::rewards::RUNE_ARC&0x0fff_ffff,"卢恩弯弧")}
+            else if upgrade_stone{(super::smith::VOUCHER,"强化石")}
+            else{(erdtree_tower::elite::TEAR,"圣杯露滴")};
         let data=unsafe {player.player_game_data.as_ref()};
-        super::items::check_reward(data,0x40000000|item)?;
+        let before=super::items::check_stack_reward(data,item,name)?;
         let owner=state.identity.ok_or("角色存档尚未绑定")?;
-        let before=super::items::stack_count(data,item);
         let path=if state.party.is_some() {
             let p=award_path()?;
             write_award_journal(&p,&old)?;
