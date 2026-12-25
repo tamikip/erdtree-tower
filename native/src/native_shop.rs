@@ -490,7 +490,9 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
         result.push(Stock{kind:3,id,price:6000,quantity:1});
     } else {result.extend(select(knives,1,run.seed^0x6b6e_6966,visit));}
     result.extend(select(catalog.iter().filter(|s|s.kind==4).cloned().collect(),2,run.seed,visit));
-    let pool=CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:talisman_price(super::reward_ui::item_quality(s.id)),quantity:1}).collect();
+    let allow_jewel=erdtree_tower::talisman_passives::allow_jewel(run,run.seed^visit as u64^0x4a65_0001);
+    let mut pool:Vec<_>=CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()&&(allow_jewel||!erdtree_tower::talisman_passives::is_jewel(s.id))).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:talisman_price(super::reward_ui::item_quality(s.id)),quantity:1}).collect();
+    if pool.is_empty() {pool=CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:talisman_price(super::reward_ui::item_quality(s.id)),quantity:1}).collect();}
     result.extend(select(pool,2,run.seed,visit));
     // 召唤师或启用骨灰偏好时优先供骨灰；露滴出现时占用同一商品栏。
     if !run.law.lone_wolf()&&(run.summoner()||erdtree_tower::weapon_training::has_category_preference(run.preferences(),ItemKind::Spirit)||hash(run.seed ^ visit as u64 ^ 0xa549)%4==0) {
@@ -542,7 +544,11 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
         let pool:Vec<Stock>=match kind {
             0=>catalog.iter().filter(|s|s.kind==0).cloned().collect(),
             1=>CATALOG.iter().filter(|s|s.kind==ItemKind::Armor&&erdtree_tower::dlc::item_allowed(s.id)).map(|s|Stock{kind:1,id:(s.id&0x0fffffff) as i32,price:1500,quantity:1}).collect(),
-            _=>CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:2000,quantity:1}).collect(),
+            _=>{
+                let allow_bell_jewel=erdtree_tower::talisman_passives::allow_jewel(run,run.seed^visit as u64^0x4a65_0002);
+                let list:Vec<Stock>=CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()&&(allow_bell_jewel||!erdtree_tower::talisman_passives::is_jewel(s.id))).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:2000,quantity:1}).collect();
+                if list.is_empty() {CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:2000,quantity:1}).collect()} else {list}
+            },
         };
         for batch in 0..usize::from(*count) {
             if kind==0&&run.class==Class::DeadEye {
@@ -651,17 +657,33 @@ fn migrate_shop_spells(run:&Run,stock:&mut [Stock]) {
         if affix_spell(run,visit,slot,item){item.price=final_price(run,weapon_price(super::reward_ui::item_quality(0x40000000|item.id as u32)));}
     }
 }
-/// 已经拿到过的魔法 / 祷告、武器、防具、护符、骨灰（不论前缀、品质、等级）在商店里标为售罄
+/// 已经拿到过的魔法 / 祷告 / 骨灰（`kind == 3` 道具类，游戏本身不可重复持有同类法术）在商店里标为售罄；
+/// 护符（`kind == 2`）、武器（`kind == 0`）、防具（`kind == 1`）带随机品质与词条，且联机可能借看后还给队友，不再因为历史持有过而被标为 0。
 fn withdraw_owned_spells(stock:&mut [Stock],run:&Run) {
-    for item in stock.iter_mut().filter(|item|item.quantity!=0) {
-        let id=match item.kind {0=>item.id as u32,1=>0x10000000|item.id as u32,2=>0x20000000|item.id as u32,_=>0x40000000|item.id as u32};
+    for item in stock.iter_mut().filter(|item|item.quantity!=0&&item.kind==3) {
+        let id=0x40000000|item.id as u32;
         if erdtree_tower::rewards::owned_family(run,id){item.quantity=0;}
     }
 }
+#[cfg(test)]
 fn withdraw_owned_ruby(stock:&mut [Stock],run:&Run) {
     for item in stock.iter_mut().filter(|item|item.kind==2) {
         if erdtree_tower::talismans::owned_family(run,0x20000000|item.id as u32){item.quantity=0;}
     }
+}
+#[test]
+fn shop_keeps_higher_quality_talismans_and_weapons_buyable_when_family_was_claimed() {
+    let mut run=Run::new(42,erdtree_tower::Class::Astrologer);
+    run.start_talisman=2010; // 魔力对蝎
+    run.claimed_items.push(0x20000000|2010);
+    run.claimed_items.push(0x40000000|4000); // 辉石魔砾
+    let mut rows=vec![
+        Stock{kind:2,id:2010,price:8000,quantity:1},
+        Stock{kind:3,id:4000,price:1800,quantity:1},
+    ];
+    withdraw_owned_spells(&mut rows,&run);
+    assert_eq!(rows[0].quantity,1,"护符不应因曾持有同族而被商店标为 0");
+    assert_eq!(rows[1].quantity,0,"已持有法术应仍标为售罄");
 }
 #[test]
 fn owned_ruby_stock_is_withdrawn_without_rerolling_or_refilling() {
@@ -783,7 +805,6 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
     migrate_shop_spells(run,&mut stock);
     withdraw_goods(&mut stock);
     withdraw_owned_whetblades(&mut stock,run);
-    withdraw_owned_ruby(&mut stock,run);
     withdraw_owned_spells(&mut stock,run);
     refresh_special_prices(&mut stock,run);
     // regulation.bin 里还没有这枚余烬的显示物品或商店收据（新余烬要在 Windows 上跑 ember-pickup-patch 与 shop-ember-receipts）：

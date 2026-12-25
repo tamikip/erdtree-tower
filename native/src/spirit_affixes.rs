@@ -40,10 +40,13 @@ fn buddy_to_spirit_map() -> &'static HashMap<i32, u32> {
         let mut trigger_to_base: HashMap<i32, u32> = HashMap::new();
         for item in CATALOG.iter().filter(|i| i.kind == ItemKind::Spirit) {
             let pid = item.id & 0x0fffffff;
-            if let Some(goods) = repo.get::<EquipParamGoods>(pid) {
-                let trigger = goods.ref_id_default();
-                if trigger > 0 {
-                    trigger_to_base.insert(trigger, item.id);
+            // 同时录入 +0..=+25 强化等级的骨灰触发特效，避免强化骨灰未命中映射而回退到最后召唤的 active_goods
+            for level in 0..=25u32 {
+                if let Some(goods) = repo.get::<EquipParamGoods>(pid + level) {
+                    let trigger = goods.ref_id_default();
+                    if trigger > 0 {
+                        trigger_to_base.entry(trigger).or_insert(item.id);
+                    }
                 }
             }
         }

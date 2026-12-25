@@ -125,8 +125,10 @@ fn observe_normal_attack(until:&mut Option<Instant>,now:Instant,light_attack:boo
     if non_normal {*until=None;}
     else if light_attack {*until=Some(now+NORMAL_ATTACK_WINDOW);}
 }
-fn is_normal_melee_hit(attack_active:bool,attacker_is_spirit:bool,near_player_bullet:bool,dist:f32)->bool {
-    attack_active&&!attacker_is_spirit&&!near_player_bullet&&dist<=MELEE_REACH
+fn is_normal_melee_hit(attack_active:bool,attacker_is_spirit:bool,_near_player_bullet:bool,dist:f32)->bool {
+    // 施法/战技/重击输入已由 observe_normal_attack 立刻清空 attack_active；
+    // 普攻窗口内不再因附近存在魔力辉剑/剑阵/剑气弹体而误杀近战普攻命中。
+    attack_active&&!attacker_is_spirit&&dist<=MELEE_REACH
 }
 fn next_roll(seed:&mut u64,modulus:u32)->u32 {
     if *seed==0 {*seed=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x9e37_79b9,|d|d.as_nanos() as u64)|1;}
@@ -1627,9 +1629,9 @@ mod tests {
         observe_normal_attack(&mut window,now,true,true);
         assert!(window.is_none(),"spell/AoW/heavy input clears light-attack window");
         assert!(is_normal_melee_hit(true,false,false,2.5));
+        assert!(is_normal_melee_hit(true,false,true,2.5),"active melee R1 still counts with glintblade/phalanx bullets nearby");
         assert!(!is_normal_melee_hit(false,false,false,2.5));
         assert!(!is_normal_melee_hit(true,true,false,2.5),"spirit hits do not trigger phalanx");
-        assert!(!is_normal_melee_hit(true,false,true,2.5),"player bullet hits do not loop phalanx");
         assert!(!is_normal_melee_hit(true,false,false,MELEE_REACH+0.1));
     }
     #[test]

@@ -139,20 +139,44 @@ pub fn is_corrupted_elite(run: &Run, node: usize) -> bool {
         && erdtree_tower::ending::corrupted_elite_node(run.seed, run.act, &run.nodes) == Some(node)
 }
 
-/// 背包中当前持有的结局信物列表（同时扫描贵重物品栏与普通道具栏）
+const MAX_GIVE_ATTEMPTS: u8 = 2;
+
+/// 背包与收纳箱中当前持有的结局信物列表（同时扫描普通道具栏、单人贵重物品栏与联机贵重物品栏）
 fn held_relics(data: &PlayerGameData) -> Vec<EndingRelic> {
     let mut held = Vec::new();
-    for entry in data.equipment.equip_inventory_data.items_data.items() {
-        if entry.quantity == 0 || entry.item_id.category() != ItemCategory::Goods {
-            continue;
-        }
-        if let Some(relic) = EndingRelic::from_goods_id(entry.item_id.param_id())
-            && !held.contains(&relic)
+    for inv in std::iter::once(&data.equipment.equip_inventory_data)
+        .chain(data.storage.iter().map(|s| &**s))
+    {
+        for entry in inv
+            .items_data
+            .normal_entries()
+            .iter()
+            .chain(inv.items_data.key_entries().iter())
+            .chain(inv.items_data.multiplay_key_entries().iter())
+            .filter_map(|e| e.as_option())
         {
-            held.push(relic);
+            if entry.quantity == 0 || entry.item_id.category() != ItemCategory::Goods {
+                continue;
+            }
+            if let Some(relic) = EndingRelic::from_goods_id(entry.item_id.param_id())
+                && !held.contains(&relic)
+            {
+                held.push(relic);
+            }
         }
     }
     held
+}
+
+fn pending_give_relics(
+    want: &[EndingRelic],
+    have: &[EndingRelic],
+    attempts: &HashMap<EndingRelic, u8>,
+) -> Vec<EndingRelic> {
+    want.iter()
+        .copied()
+        .filter(|r| !have.contains(r) && attempts.get(r).copied().unwrap_or(0) < MAX_GIVE_ATTEMPTS)
+        .collect()
 }
 
 /// 背包中应当持有的结局信物列表：旅程进行中与 `run.ending_relics` 对齐；大赐福/结束时清空
@@ -170,17 +194,27 @@ pub struct Sync {
     giving: Option<Instant>,
     checked: Option<Instant>,
     missing_param_logged: bool,
+    run_key: Option<(u64, u8)>,
+    attempts: HashMap<EndingRelic, u8>,
 }
 
 impl Sync {
-    /// 每帧调用；每 0.5 秒将背包里的 7500200..=7500209 真实贵重物品与 `run.ending_relics` 同步
+    /// 每帧调用；每 0.5 秒将背包/收纳箱里的 7500200..=7500209 真实贵重物品与 `run.ending_relics` 同步
     pub fn tick(&mut self, data: &mut PlayerGameData, run: Option<&Run>, in_active_run: bool) {
         if self.checked.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return;
         }
         self.checked = Some(Instant::now());
+        let key = run.filter(|_| in_active_run).map(|r| (r.seed, r.act));
+        if self.run_key != key {
+            self.run_key = key;
+            self.giving = None;
+            self.attempts.clear();
+        }
         let have = held_relics(data);
         let want = target_relics(run, in_active_run);
+        self.attempts
+            .retain(|r, _| want.contains(r) && !have.contains(r));
 
         // 先回收不属于当前旅程的信物（返回大赐福/旅程结束/新开一局）
         let extras: Vec<EndingRelic> = have
@@ -204,12 +238,8 @@ impl Sync {
             return;
         }
 
-        // 发放缺失的信物（每次最多 2 个，匹配 MapItemMan::give 上限）
-        let missing: Vec<EndingRelic> = want
-            .iter()
-            .copied()
-            .filter(|r| !have.contains(r))
-            .collect();
+        // 发放缺失的信物（每次最多 2 个，匹配 MapItemMan::give 上限；每枚最多重试 MAX_GIVE_ATTEMPTS 次以防弹窗死循环）
+        let missing = pending_give_relics(&want, &have, &self.attempts);
         if missing.is_empty() {
             self.giving = None;
             return;
@@ -220,11 +250,13 @@ impl Sync {
         let Ok(params) = (unsafe { SoloParamRepository::instance() }) else {
             return;
         };
-        let batch: Vec<(i32, i32, i32)> = missing
-            .iter()
-            .copied()
+        let picked: Vec<EndingRelic> = missing
+            .into_iter()
             .filter(|r| params.get::<EquipParamGoods>(r.goods_id()).is_some())
             .take(2)
+            .collect();
+        let batch: Vec<(i32, i32, i32)> = picked
+            .iter()
             .map(|r| (r.item_id() as i32, 1, -1))
             .collect();
         if batch.is_empty() {
@@ -239,6 +271,17 @@ impl Sync {
         match super::items::give(&batch) {
             Ok(()) => {
                 self.giving = Some(Instant::now());
+                for relic in picked {
+                    let count = self.attempts.entry(relic).or_insert(0);
+                    *count = count.saturating_add(1);
+                    if *count >= MAX_GIVE_ATTEMPTS {
+                        super::log(format!(
+                            "ENDING_RELIC give retry cap reached for {:?} ({}); stopping retries (debuffs still active)",
+                            relic,
+                            relic.goods_id()
+                        ));
+                    }
+                }
                 super::log(format!("ENDING_RELIC granted batch={batch:?}"));
             }
             Err(err) => {
@@ -259,15 +302,44 @@ fn remove_relic(data: &mut PlayerGameData, relic: EndingRelic) -> Result<(), Str
     let remove: unsafe extern "C" fn(*mut EquipInventoryData, u32, i32) -> usize =
         unsafe { std::mem::transmute(function) };
     let item = ItemId::new(ItemCategory::Goods, relic.goods_id()).map_err(|e| e.to_string())?;
-    let inventory = &mut data.equipment.equip_inventory_data;
-    while let Some(index) = inventory.items_data.find_item_idx(item) {
-        let qty = inventory
-            .items_data
-            .get_entry(item)
-            .map_or(1, |e| e.quantity.max(1) as i32);
-        unsafe {
-            remove(inventory, index, qty);
+    let remove_from = |inventory: &mut EquipInventoryData| {
+        for _ in 0..8 {
+            let Some(index) = inventory.items_data.find_item_idx(item) else {
+                break;
+            };
+            let qty = inventory
+                .items_data
+                .get_entry(item)
+                .map_or(1, |e| e.quantity.max(1) as i32);
+            unsafe {
+                remove(inventory, index, qty);
+            }
         }
+        // 联机切换 world_type 后，旧列表里的贵重物品 find_item_idx 可能不可见，补清两张 key 表防残留
+        for entry in inventory
+            .items_data
+            .key_entries_mut()
+            .iter_mut()
+            .filter_map(|e| e.as_option_mut())
+        {
+            if entry.item_id == item {
+                entry.quantity = 0;
+            }
+        }
+        for entry in inventory
+            .items_data
+            .multiplay_key_entries_mut()
+            .iter_mut()
+            .filter_map(|e| e.as_option_mut())
+        {
+            if entry.item_id == item {
+                entry.quantity = 0;
+            }
+        }
+    };
+    remove_from(&mut data.equipment.equip_inventory_data);
+    if let Some(storage) = data.storage.as_mut() {
+        remove_from(storage);
     }
     Ok(())
 }
@@ -408,5 +480,27 @@ mod tests {
         assert_eq!(scale_bonus_runes(&run, 2500), 1250);
         assert_eq!(scale_bonus_runes(&run, 1), 1);
         assert_eq!(scale_bonus_runes(&run, 0), 0);
+    }
+
+    #[test]
+    fn give_retry_cap_stops_after_two_attempts_and_resets_when_held() {
+        let want = vec![EndingRelic::DregMark, EndingRelic::NightCrown];
+        let mut attempts = HashMap::new();
+        assert_eq!(pending_give_relics(&want, &[], &attempts), want);
+
+        attempts.insert(EndingRelic::DregMark, 1);
+        assert_eq!(pending_give_relics(&want, &[], &attempts), want);
+
+        attempts.insert(EndingRelic::DregMark, MAX_GIVE_ATTEMPTS);
+        assert_eq!(
+            pending_give_relics(&want, &[], &attempts),
+            vec![EndingRelic::NightCrown]
+        );
+
+        assert!(pending_give_relics(&want, &[EndingRelic::NightCrown], &attempts).is_empty());
+        assert_eq!(
+            pending_give_relics(&[EndingRelic::DregMark], &[EndingRelic::DregMark], &HashMap::new()),
+            Vec::<EndingRelic>::new()
+        );
     }
 }

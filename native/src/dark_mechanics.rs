@@ -1134,12 +1134,295 @@ const REMAPPED_EXPANSION_SPELL_BASES: &[u32] = &[
     2007811,
 ];
 
+/// 是否运行在包含法魂拓展包的环境中（由 `Magic 4940` 占用 `a401` 检测）
+static IN_CONVERGENCE: AtomicBool = AtomicBool::new(false);
+
+/// 法魂拓展包 `common.emevd` 9006050/9006051/9006058/9006059 常驻增益法术切换表：
+/// `(buff_sp, trigger_sp, greater_sp)` — 施法挂上 `trigger_sp` 时清除 `trigger_sp`，
+/// 若玩家已有 `buff_sp` 则关闭它，否则（在未持有 `greater_sp` 时）开启 `buff_sp`。
+const CONVERGENCE_PERMABUFFS: &[(i32, i32, i32)] = &[
+    (1_414_000, 1_414_010, 0), // Starlight
+    (1_479_000, 1_479_010, 0), // Astral Alignment
+    (1_458_000, 1_458_010, 0), // Strength of the Underworld（地底力量）
+    (1_458_100, 1_458_110, 0), // Wisdom of the Makers
+    (1_485_210, 1_485_220, 0), // Embrace the Devourer
+    (1_467_100, 1_467_110, 0), // Oath of Darkness
+    (1_467_200, 1_467_210, 0), // Attune to the Black Moon（暗月调和）
+    (1_509_000, 1_509_010, 0), // Godwyn's Vengeance
+    (1_509_100, 1_509_110, 0), // Phoenix of Death
+    (1_528_000, 1_528_010, 0), // Stormcaller's Sublimity
+    (1_528_100, 1_528_110, 0), // Tempest Form
+    (1_441_400, 1_441_410, 0), // Snow Witch's Cunning（雪魔女的狡黠）
+    (1_499_000, 1_499_010, 0), // Aberrant Ascension
+    (1_499_100, 1_499_110, 0), // Blood Revelry
+    (1_496_001, 1_496_010, 0), // Blood Star
+    (1_685_100, 1_685_110, 0), // Bestial Fervor
+    (1_685_200, 1_685_210, 0), // Source of Creation
+    (1_626_100, 1_626_110, 0), // Godslayer's Devotion
+    (1_626_200, 1_626_210, 0), // Wrath of the Queen
+    (1_738_000, 1_738_020, 0), // Heart of Chaos
+    (1_738_100, 1_738_130, 0), // Three Finger's Embrace
+    (1_729_000, 1_729_020, 0), // Aspect of the Scorpion
+    (1_729_100, 1_729_120, 0), // Blessing of the Sealed God
+    (1_637_000, 1_637_020, 0), // Blood Pact
+    (1_637_100, 1_637_110, 0), // Hidden Mother's Blessing
+    (1_748_000, 1_748_010, 0), // Spirit Weaving
+    (1_748_100, 1_748_110, 0), // Dream Meld
+    (1_413_010, 1_413_020, 0), // Anima Magica
+    (1_679_400, 1_679_410, 0), // Elden Benediction
+    (1_416_000, 1_416_010, 0), // Energy Shell
+    (1_479_100, 1_479_110, 0), // Meteoric Alignment
+    (1_413_110, 1_413_120, 0), // Corpa Magica
+    (1_485_400, 1_485_410, 0), // Living Forge
+    (1_441_500, 1_441_510, 0), // Ice Guardian's Reckoning
+    (1_508_000, 1_508_010, 0), // Accursed Binding
+    (1_741_300, 1_741_310, 0), // Spirit Link
+    (1_679_000, 1_679_010, 1_679_005), // Blessing of Grace
+    (1_679_100, 1_679_110, 1_679_105), // Blessing of Protection
+    (1_679_200, 1_679_210, 1_679_205), // Blessing of Wisdom
+    (1_679_300, 1_679_310, 1_679_305), // Blessing of Power
+];
+
+const RECKLESS_EQUIP_SP: i32 = 390_300;
+const RECKLESS_DEF_SP: i32 = 390_320;
+const RECKLESS_ATK_SP: i32 = 390_330;
+const RECKLESS_COOLDOWN: Duration = Duration::from_secs(7);
+
+const RESOLUTE_EQUIP_SP: i32 = 390_000;
+const RESOLUTE_HIT_SP: i32 = 390_010;
+const VALOROUS_EQUIP_SP: i32 = 390_100;
+const VALOROUS_HIT_SP: i32 = 390_110;
+const VALOROUS_HURT_SP: i32 = 390_120;
+const DARKNESS_EQUIP_SP: i32 = 391_200;
+const DARKNESS_STEALTH_SP: i32 = 391_220;
+const PRINCE_EQUIP_SP: i32 = 391_300;
+const PRINCE_PASSIVE_SP: i32 = 1_508_000;
+const ANCESTORS_EQUIP_SP: i32 = 392_400;
+const ANCESTORS_PASSIVE_SP: i32 = 1_741_300;
+
+const DEVIOUS_EQUIP_SP: i32 = 390_600;
+const DEVIOUS_MIMIC_SP: i32 = 390_620;
+const DEVIOUS_CROUCH_HOLD: Duration = Duration::from_secs(3);
+
+static RECKLESS_PLAYER_HANDLE: AtomicU64 = AtomicU64::new(0);
+static RECKLESS_WEAPON_HIT: AtomicBool = AtomicBool::new(false);
+static RECKLESS_TOOK_HIT: AtomicBool = AtomicBool::new(false);
+static RECKLESS_NEXT_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static DEVIOUS_STILL: Mutex<Option<(Instant, [f32; 3])>> = Mutex::new(None);
+
+/// 供 `damage::after_hp` 回调：在法魂拓展包下装备「蛮勇秘宝」（`SpEffect 390300`）时，
+/// 捕捉玩家命中敌人与受击事件，驱动原 `common.emevd` 9006032/9006033 的 35% 减伤与反击增伤循环。
+pub fn observe_reckless_hit(attacker: Option<FieldInsHandle>, target: FieldInsHandle) {
+    if !IN_CONVERGENCE.load(Ordering::Relaxed) {
+        return;
+    }
+    let raw = RECKLESS_PLAYER_HANDLE.load(Ordering::Relaxed);
+    if raw == 0 {
+        return;
+    }
+    let target_raw = unsafe { std::mem::transmute::<FieldInsHandle, u64>(target) };
+    let attacker_raw = attacker.map(|h| unsafe { std::mem::transmute::<FieldInsHandle, u64>(h) });
+    if attacker_raw == Some(raw) && target_raw != raw {
+        RECKLESS_WEAPON_HIT.store(true, Ordering::Release);
+    } else if target_raw == raw && attacker_raw != Some(raw) {
+        RECKLESS_TOOK_HIT.store(true, Ordering::Release);
+    }
+}
+
+/// 在法魂拓展包下，驱动 `common.emevd` 原本负责的常驻增益法术开关（因拓展包未打包法魂 `common.emevd`）
+/// 以及「蛮勇秘宝」（9006032/9006033）受击反击特效。
+fn sync_convergence_permabuffs(world: &mut WorldChrMan) {
+    if !IN_CONVERGENCE.load(Ordering::Relaxed) {
+        RECKLESS_PLAYER_HANDLE.store(0, Ordering::Relaxed);
+        return;
+    }
+    let Some(player) = world.main_player.as_mut() else {
+        RECKLESS_PLAYER_HANDLE.store(0, Ordering::Relaxed);
+        return;
+    };
+    if player.chr_ins.modules.data.hp <= 0 || player.chr_ins.chr_flags1c5.death_flag() {
+        RECKLESS_PLAYER_HANDLE.store(0, Ordering::Relaxed);
+        RECKLESS_WEAPON_HIT.store(false, Ordering::Relaxed);
+        RECKLESS_TOOK_HIT.store(false, Ordering::Relaxed);
+        return;
+    }
+    let player_raw = unsafe { std::mem::transmute::<FieldInsHandle, u64>(player.chr_ins.field_ins_handle) };
+    let mut actions: Vec<(i32, i32, bool)> = Vec::new();
+    let (
+        has_reckless,
+        has_reckless_def,
+        has_reckless_atk,
+        has_devious,
+        has_devious_mimic,
+        has_resolute,
+        has_valorous,
+        has_darkness,
+        has_darkness_stealth,
+        has_prince,
+        has_prince_passive,
+        has_ancestors,
+        has_ancestors_passive,
+    );
+    {
+        let mut active: Vec<i32> = Vec::new();
+        for e in player.chr_ins.special_effect.entries() {
+            active.push(e.param_id);
+        }
+        for &(buff_sp, trigger_sp, greater_sp) in CONVERGENCE_PERMABUFFS {
+            if active.contains(&trigger_sp) {
+                if active.contains(&buff_sp) {
+                    actions.push((trigger_sp, buff_sp, false));
+                } else if greater_sp == 0 || !active.contains(&greater_sp) {
+                    actions.push((trigger_sp, buff_sp, true));
+                } else {
+                    actions.push((trigger_sp, 0, false));
+                }
+            }
+        }
+        has_reckless = active.contains(&RECKLESS_EQUIP_SP);
+        has_reckless_def = active.contains(&RECKLESS_DEF_SP);
+        has_reckless_atk = active.contains(&RECKLESS_ATK_SP);
+        has_devious = active.contains(&DEVIOUS_EQUIP_SP);
+        has_devious_mimic = active.contains(&DEVIOUS_MIMIC_SP);
+        has_resolute = active.contains(&RESOLUTE_EQUIP_SP);
+        has_valorous = active.contains(&VALOROUS_EQUIP_SP);
+        has_darkness = active.contains(&DARKNESS_EQUIP_SP);
+        has_darkness_stealth = active.contains(&DARKNESS_STEALTH_SP);
+        has_prince = active.contains(&PRINCE_EQUIP_SP);
+        has_prince_passive = active.contains(&PRINCE_PASSIVE_SP);
+        has_ancestors = active.contains(&ANCESTORS_EQUIP_SP);
+        has_ancestors_passive = active.contains(&ANCESTORS_PASSIVE_SP);
+    }
+    for (trigger_sp, buff_sp, enable) in actions {
+        player.chr_ins.remove_speffect(trigger_sp);
+        if buff_sp != 0 {
+            if enable {
+                player.chr_ins.apply_speffect(buff_sp, false);
+            } else {
+                player.chr_ins.remove_speffect(buff_sp);
+            }
+        }
+    }
+    let watch_hits = has_reckless || has_resolute || has_valorous;
+    let (hit_enemy, took_hit) = if watch_hits {
+        RECKLESS_PLAYER_HANDLE.store(player_raw, Ordering::Relaxed);
+        (
+            RECKLESS_WEAPON_HIT.swap(false, Ordering::AcqRel),
+            RECKLESS_TOOK_HIT.swap(false, Ordering::AcqRel),
+        )
+    } else {
+        RECKLESS_PLAYER_HANDLE.store(0, Ordering::Relaxed);
+        RECKLESS_WEAPON_HIT.store(false, Ordering::Relaxed);
+        RECKLESS_TOOK_HIT.store(false, Ordering::Relaxed);
+        (false, false)
+    };
+    if !has_reckless {
+        if has_reckless_def {
+            player.chr_ins.remove_speffect(RECKLESS_DEF_SP);
+        }
+        if has_reckless_atk {
+            player.chr_ins.remove_speffect(RECKLESS_ATK_SP);
+        }
+    } else {
+        if hit_enemy {
+            if has_reckless_atk {
+                player.chr_ins.remove_speffect(RECKLESS_ATK_SP);
+            }
+            if !has_reckless_def {
+                let now = Instant::now();
+                if let Ok(mut next_at) = RECKLESS_NEXT_AT.lock()
+                    && next_at.is_none_or(|t| now >= t)
+                {
+                    player.chr_ins.apply_speffect(RECKLESS_DEF_SP, false);
+                    *next_at = Some(now + RECKLESS_COOLDOWN);
+                }
+            }
+        }
+        if took_hit && has_reckless_def {
+            player.chr_ins.remove_speffect(RECKLESS_DEF_SP);
+            player.chr_ins.apply_speffect(RECKLESS_ATK_SP, false);
+        }
+    }
+    // 果决秘宝（390000，9006034）：单手武器命中触发 4 秒回血（390010）
+    if has_resolute && hit_enemy && player.chr_asm.equipment.arm_style == eldenring::cs::ChrAsmArmStyle::OneHanded {
+        player.chr_ins.apply_speffect(RESOLUTE_HIT_SP, false);
+    }
+    // 英勇秘宝（390100，9007114/9007115）：命中触发 390110、受击触发 390120
+    if has_valorous {
+        if hit_enemy {
+            player.chr_ins.apply_speffect(VALOROUS_HIT_SP, false);
+        }
+        if took_hit {
+            player.chr_ins.apply_speffect(VALOROUS_HURT_SP, false);
+        }
+    }
+    // 黑暗秘宝（391200，9007131）：潜行状态下常驻增伤 391220
+    let ta_anim = {
+        let ta = &player.chr_ins.modules.time_act;
+        ta.anim_queue.get(ta.read_idx as usize).map_or(-1, |a| a.anim_id)
+    };
+    let in_stealth = (300_000..=399_999).contains(&ta_anim) || ta_anim == 66_002;
+    if has_darkness && in_stealth {
+        if !has_darkness_stealth {
+            player.chr_ins.apply_speffect(DARKNESS_STEALTH_SP, false);
+        }
+    } else if has_darkness_stealth {
+        player.chr_ins.remove_speffect(DARKNESS_STEALTH_SP);
+    }
+    // 王子秘宝（391300，9007121）与先祖秘宝（392400，9007123）：装备时自动激活配套常驻增益
+    if has_prince && !has_prince_passive {
+        player.chr_ins.apply_speffect(PRINCE_PASSIVE_SP, false);
+    }
+    if has_ancestors && !has_ancestors_passive {
+        player.chr_ins.apply_speffect(ANCESTORS_PASSIVE_SP, false);
+    }
+    // 狡诈秘宝（390600，common.emevd 9007112）：蹲伏并静止 3 秒后施加拟态（390620）
+    if !has_devious || has_devious_mimic {
+        if let Ok(mut s) = DEVIOUS_STILL.lock() {
+            *s = None;
+        }
+    } else {
+        let ta = &player.chr_ins.modules.time_act;
+        let anim = ta.anim_queue.get(ta.read_idx as usize).map_or(-1, |a| a.anim_id);
+        let p = &player.chr_ins.modules.physics.position;
+        let pos = [p.0, p.1, p.2];
+        // c0000 蹲伏待机动画（300000..=300999 潜行待机区间，排除翻滚/攻击）
+        let crouch_idle = (300_000..=300_999).contains(&anim) || anim == 66_002;
+        let mut trigger_mimic = false;
+        if let Ok(mut slot) = DEVIOUS_STILL.lock() {
+            if crouch_idle {
+                let now = Instant::now();
+                match *slot {
+                    Some((since, origin)) => {
+                        let dsq = (pos[0] - origin[0]).powi(2)
+                            + (pos[1] - origin[1]).powi(2)
+                            + (pos[2] - origin[2]).powi(2);
+                        if dsq > 0.05 * 0.05 {
+                            *slot = Some((now, pos));
+                        } else if now.saturating_duration_since(since) >= DEVIOUS_CROUCH_HOLD {
+                            trigger_mimic = true;
+                            *slot = None;
+                        }
+                    }
+                    None => *slot = Some((now, pos)),
+                }
+            } else {
+                *slot = None;
+            }
+        }
+        if trigger_mimic {
+            player.chr_ins.apply_speffect(DEVIOUS_MIMIC_SP, false);
+        }
+    }
+}
+
 /// 修复主包与拓展包中已核实失效/半失效的新法术与祷告（返回是否修改、以及需要附加到弹体的施法者自身增益）
 fn repair_broken_magic_slots(
     base_id: u32,
     ref_type: &mut u8,
     slots: &mut [(u8, i32); 10],
     in_expansion: bool,
+    in_convergence: bool,
 ) -> (bool, Option<(u32, i32)>) {
     let orig_rt = *ref_type;
     let orig_slots = *slots;
@@ -1190,6 +1473,15 @@ fn repair_broken_magic_slots(
                 slots[1] = slots[4];
             }
         }
+        // 无休癫火（原 refType=100 是熔炉百相之喉囊 a500，且 r1/r2 为无伤害占位弹体；切到难耐癫火 a488=refType 88，并把真实癫火伤害弹体 r4=210731000 映射到 r1/r2/r3）
+        2007301 => {
+            *ref_type = 88;
+            if slots[3].1 > 0 {
+                slots[0] = slots[3];
+                slots[1] = slots[3];
+                slots[2] = slots[3];
+            }
+        }
         // 熔炉巨人涡流（a547：45010 蓄力触发 r2/r3，45011 不蓄力触发 r1 为空）
         6032 => {
             if slots[0].1 <= 0 && slots[2].1 > 0 {
@@ -1208,20 +1500,20 @@ fn repair_broken_magic_slots(
                 slots[0] = slots[2];
             }
         }
-        // 猎龙誓言（a460 只触发 r1 空白弹体；切到全包通用的双槽位增益动作 a487，同时触发 r2/r3 双 60s 增益）
+        // 猎龙誓言（原 a460/a487 为纠死圣律且 1706400/1706401 同 spCategory=20 互相顶掉；
+        // 切到黄金树立誓动作 a438=refType 38，r1 放 10706400 视觉特效并给自身挂 1706400，r2 放 10706401 给自身挂 1706401）
         7064 => {
-            if slots[1].0 == 2 && slots[1].1 > 0 && slots[2].0 == 2 && slots[2].1 > 0 {
-                *ref_type = 87;
-                slots[0] = slots[1];
-                slots[1] = slots[2];
-            }
+            *ref_type = 38;
+            slots[0] = (1, 10706400);
+            slots[1] = (1, 10706401);
+            shooter_sp = Some((10706400, 1706400));
         }
-        // 刺客黑幕（a544 未触发 r3/r4；切到双槽位增益动作 a487，同时触发 20s 隐身与视觉增益）
+        // 刺客黑幕（a544 未触发 r3/r4；切到双槽位动作 a487，r2/r3 均在 t=0.70 施法释放帧同时触发 20s 隐身与视觉增益，避免 r1 在 t=0.00 漏发）
         6511 => {
             if slots[2].0 == 2 && slots[2].1 > 0 && slots[3].0 == 2 && slots[3].1 > 0 {
                 *ref_type = 87;
-                slots[0] = slots[2];
-                slots[1] = slots[3];
+                slots[1] = slots[2];
+                slots[2] = slots[3];
             }
         }
         // 熔炉百相之树（a491 只触发 r1；把攻击弹体 r3 移到 r1，并通过 spEffectIDForShooter 同步赋予 r2 的 80s 强韧减伤）
@@ -1290,21 +1582,30 @@ fn repair_broken_magic_slots(
                 slots[1] = slots[5];
             }
         }
+        // 苍穹之歌（a487 的 r1 在 t=0.00 起手帧易漏发，r2/r3 均在 t=0.70 释放帧同步触发；把 30s 雷暴弹体 r6 放 r2、视觉光束 r7 放 r3）
         6922 if in_expansion => {
-            if slots[0].1 <= 0 && slots[5].1 > 0 {
-                slots[0] = slots[5];
-            }
-            if slots[6].1 > 0 {
+            if slots[5].1 > 0 {
                 *ref_type = 87;
-                slots[1] = slots[6];
+                slots[1] = slots[5];
+                if slots[6].1 > 0 {
+                    slots[2] = slots[6];
+                }
             }
         }
+        // 母亲的苦痛连祷 / 丰饶殿堂（a487 释放帧同时触发 r2/r3，把原 r6/r7 映射到 r2/r3）
         2007504 | 2006760 if in_expansion => {
-            if slots[0].1 <= 0 && slots[5].1 > 0 {
-                slots[0] = slots[5];
+            if slots[1].1 <= 0 && slots[5].1 > 0 {
+                slots[1] = slots[5];
             }
-            if slots[1].1 <= 0 && slots[6].1 > 0 {
-                slots[1] = slots[6];
+            if slots[2].1 <= 0 && slots[6].1 > 0 {
+                slots[2] = slots[6];
+            }
+        }
+        // 法魂拓展包将 a401.tae（refType=1）改作 4940「Telekinetic Assault（铃珠御剑 + 自身出血 1494000）」，
+        // 原版 4000 辉石魔砾 / 4001 大块辉石魔砾 / 4400 辉石冰块及其词条变体需切到法魂原配的 a479（refType=79）。
+        4000 | 4001 | 4400 if in_convergence => {
+            if *ref_type == 1 {
+                *ref_type = 79;
             }
         }
         _ => {}
@@ -1403,8 +1704,57 @@ pub fn ensure_vanilla_weapon_scaling() {
                 think_fixed += 1;
             }
         }
+        // 服务 NPC 梅琳娜（523200079 / 523200000）与罗德莉卡（523180079）在原版参数里带有战斗 AI/受击阵营，
+        // 联机未绑定或房间停轮询时会出现梅琳娜挨打并满场乱跑；启动时直接把阵营与梅琳娜专属 AI 锁死为和平静止。
+        for npc_id in [523_200_079u32, 523_180_079] {
+            if let Some(row) = repo.get_mut::<eldenring::cs::NpcParam>(npc_id) {
+                row.set_team_type(0);
+            }
+        }
+        if let Some(row) = repo.get_mut::<NpcThinkParam>(523_200_000) {
+            row.set_logic_id(-1);
+            row.set_battle_goal_id(-1);
+            row.set_eye_dist(0);
+        }
         // 检测当前是否运行在拓展包（主包卢恩大剑 6713 使用自定义动作 a565，拓展包均重映射为 a409）
         let in_expansion = repo.get::<Magic>(6713).is_some_and(|r| r.ref_type() != 165);
+        // 检测是否包含法魂拓展包（4940 Telekinetic Assault 占用 refType=1 / a401.tae）
+        let in_convergence = repo.get::<Magic>(4940).is_some_and(|r| r.ref_type() == 1);
+        IN_CONVERGENCE.store(in_convergence, Ordering::Relaxed);
+        // 法魂拓展包未打包 SB_Status_01 / SB_Status_02（iconId 20500..20518、>=20526 缺失会变空白或绿块，iconId=0 也会变绿块），
+        // 启动时将缺失图标安全映射为原版 SB_Status_00 中语义对应的有效图标，免重传 191MB 贴图包。
+        if in_convergence {
+            let mut icon_fixed = 0usize;
+            for (_, row) in repo.rows_mut::<SpEffectParam>() {
+                let ic = row.icon_id();
+                if ic == 0 {
+                    row.set_icon_id(-1);
+                    icon_fixed += 1;
+                } else if (20_500..=20_518).contains(&ic) || ic >= 20_526 {
+                    let mapped = if row.change_mp_point() < 0 {
+                        20_412 // 星光碎片：回蓝
+                    } else if row.def_enemy_dmg_correct_rate_physics() > 0.0
+                        && row.def_enemy_dmg_correct_rate_physics() < 0.95
+                    {
+                        20_430 // 忍耐：减伤/霸体
+                    } else if row.physics_attack_rate() > 1.02
+                        || row.magic_attack_rate() > 1.02
+                        || row.fire_attack_rate() > 1.02
+                        || row.thunder_attack_rate() > 1.02
+                        || row.dark_attack_rate() > 1.02
+                    {
+                        20_406 // 军旗：增伤
+                    } else {
+                        20_291 // 黄金树恩惠：通用增益
+                    };
+                    row.set_icon_id(mapped);
+                    icon_fixed += 1;
+                }
+            }
+            if icon_fixed > 0 {
+                super::log(format!("CONVERGENCE_ICONS remapped {icon_fixed} missing status icons to vanilla SB_Status_00"));
+            }
+        }
 
         // 2. 拓展包法术词条施法动作同步：
         //    拓展包构建阶段（Pools/Motions.cs）把 66 个主包自定义动作法术的基准行重映射到原版动作，
@@ -1439,8 +1789,13 @@ pub fn ensure_vanilla_weapon_scaling() {
             let base_id = erdtree_tower::spell_affixes::base(0x4000_0000 | id) & 0x0fff_ffff;
             let mut rt = row.ref_type();
             let mut slots = read_magic_refs(row);
-            let (changed, sp_patch) =
-                repair_broken_magic_slots(base_id, &mut rt, &mut slots, in_expansion);
+            let (changed, sp_patch) = repair_broken_magic_slots(
+                base_id,
+                &mut rt,
+                &mut slots,
+                in_expansion,
+                in_convergence,
+            );
             if changed {
                 row.set_ref_type(rt);
                 write_magic_refs(row, &slots);
@@ -1458,6 +1813,15 @@ pub fn ensure_vanilla_weapon_scaling() {
                 bullet_fixed += 1;
             }
         }
+        // 猎龙誓言（7064）与玛格尼桑克斯的祷告（6905）双增益防互相顶掉：同属 spCategory=20 的第二段改为 0
+        for dup_sp in [1_706_401u32, 1_695_001] {
+            if let Some(sp) = repo.get_mut::<SpEffectParam>(dup_sp)
+                && sp.sp_category() == 20
+            {
+                sp.set_sp_category(0);
+            }
+        }
+        shooter_sp_patches.push((10706401, 1706401));
         for (bid, sp_id) in shooter_sp_patches {
             if let Some(bul) = repo.get_mut::<Bullet>(bid)
                 && bul.sp_effect_id_for_shooter() <= 0
@@ -1468,7 +1832,7 @@ pub fn ensure_vanilla_weapon_scaling() {
         }
         RUNTIME_PARAM_FIXES_PATCHED.store(true, Ordering::Relaxed);
         crate::log(format!(
-            "RUNTIME_PARAM_FIXES applied: tarnished_think={think_fixed}, affix_motions={affix_motion_fixed}, magic_repairs={magic_fixed}, bullet_repairs={bullet_fixed}, expansion={in_expansion}"
+            "RUNTIME_PARAM_FIXES applied: tarnished_think={think_fixed}, affix_motions={affix_motion_fixed}, magic_repairs={magic_fixed}, bullet_repairs={bullet_fixed}, expansion={in_expansion}, convergence={in_convergence}"
         ));
     }
     if !crit_done {
@@ -1711,6 +2075,7 @@ pub fn sync_player(
     party_plague: bool,
 ) {
     let now = Instant::now();
+    sync_convergence_permabuffs(world);
     with_engine(|eng| {
         let has = |e: Ember| in_active_run && held_embers.contains(&e);
         eng.unseen.sync(has(Ember::Unseen), now);
@@ -2197,29 +2562,30 @@ mod tests {
         let mut tree = [(0, -1); 10];
         tree[1] = (2, 1752100);
         tree[2] = (1, 80013960);
-        let (changed, sp) = repair_broken_magic_slots(7521, &mut rt, &mut tree, false);
+        let (changed, sp) = repair_broken_magic_slots(7521, &mut rt, &mut tree, false, false);
         assert!(changed);
         assert_eq!(tree[0], (1, 80013960));
         assert_eq!(sp, Some((80013960, 1752100)));
 
-        // 猎龙誓言（7064）：切换双槽位 a487，r1/r2 同时挂双 60s 增益
+        // 猎龙誓言（7064）：切换黄金树立誓 a438(38)，r1=10706400(挂 1706400)、r2=10706401(挂 1706401)
         let mut rt = 60u8;
         let mut vow = [(0, -1); 10];
         vow[0] = (1, 10706401);
         vow[1] = (2, 1706400);
         vow[2] = (2, 1706401);
-        let (changed, _) = repair_broken_magic_slots(7064, &mut rt, &mut vow, false);
+        let (changed, sp_patch) = repair_broken_magic_slots(7064, &mut rt, &mut vow, false, false);
         assert!(changed);
-        assert_eq!(rt, 87);
-        assert_eq!(vow[0], (2, 1706400));
-        assert_eq!(vow[1], (2, 1706401));
+        assert_eq!(rt, 38);
+        assert_eq!(vow[0], (1, 10706400));
+        assert_eq!(vow[1], (1, 10706401));
+        assert_eq!(sp_patch, Some((10706400, 1706400)));
 
         // 拓展包 a424 蓄力补齐（7535 无拘绽放）：r4/r5 补齐自 r1/r2
         let mut rt = 24u8;
         let mut bloom = [(0, -1); 10];
         bloom[0] = (1, 10753500);
         bloom[1] = (1, 10753505);
-        let (changed, _) = repair_broken_magic_slots(7535, &mut rt, &mut bloom, true);
+        let (changed, _) = repair_broken_magic_slots(7535, &mut rt, &mut bloom, true, false);
         assert!(changed);
         assert_eq!(bloom[3], (1, 10753500));
         assert_eq!(bloom[4], (1, 10753505));
@@ -2229,10 +2595,33 @@ mod tests {
         let mut spear = [(0, -1); 10];
         spear[8] = (1, 10671100);
         spear[9] = (1, 10671150);
-        assert!(!repair_broken_magic_slots(6711, &mut rt, &mut spear, false).0);
-        assert!(repair_broken_magic_slots(6711, &mut rt, &mut spear, true).0);
+        assert!(!repair_broken_magic_slots(6711, &mut rt, &mut spear, false, false).0);
+        assert!(repair_broken_magic_slots(6711, &mut rt, &mut spear, true, false).0);
         assert_eq!(spear[0], (1, 10671100));
         assert_eq!(spear[1], (1, 10671150));
+
+        // 无休癫火（2007301）：切到难耐癫火动作 refType=88，把真实伤害弹体 r4=210731000 映射到 r1/r2/r3
+        let mut rt = 100u8;
+        let mut frenzy = [(0, -1); 10];
+        frenzy[0] = (1, 210731002);
+        frenzy[1] = (1, 210731001);
+        frenzy[2] = (1, 10999999);
+        frenzy[3] = (1, 210731000);
+        assert!(repair_broken_magic_slots(2007301, &mut rt, &mut frenzy, false, false).0);
+        assert_eq!(rt, 88);
+        assert_eq!(frenzy[0], (1, 210731000));
+        assert_eq!(frenzy[1], (1, 210731000));
+        assert_eq!(frenzy[2], (1, 210731000));
+
+        // 法魂拓展包 a401 冲突：非收敛包不动，法魂包下 4000/4001/4400 从 rt=1 切到 rt=79
+        for id in [4000u32, 4001, 4400] {
+            let mut rt = 1u8;
+            let mut slots = [(0, -1); 10];
+            assert!(!repair_broken_magic_slots(id, &mut rt, &mut slots, true, false).0);
+            assert_eq!(rt, 1);
+            assert!(repair_broken_magic_slots(id, &mut rt, &mut slots, true, true).0);
+            assert_eq!(rt, 79);
+        }
     }
 
     #[test]

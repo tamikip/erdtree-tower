@@ -47,12 +47,20 @@ fn trace_custom_spirits(world:&eldenring::cs::WorldChrMan) {
             physics.adjust_to_hi_collision,physics.chr_proxy_pos_update_requested,chr.special_effect.entries().map(|e|e.param_id).collect::<Vec<_>>()));
     }
 }
-fn new_spirits(level:u32)->Vec<(u32,&'static str)> {
-    if ![0,10,39].contains(&level){return Vec::new();}
-    erdtree_tower::rewards::CATALOG.iter().filter(|i|erdtree_tower::rewards::custom_spirit(i.id)).map(|i|(i.id+level,i.name)).collect()
+fn all_spirits()->Vec<(u32,&'static str,bool,bool,bool)> {
+    erdtree_tower::rewards::CATALOG.iter()
+        .filter(|i|i.kind==erdtree_tower::rewards::ItemKind::Spirit)
+        .map(|i|(i.id,i.name,erdtree_tower::rewards::custom_spirit(i.id),erdtree_tower::rewards::capture_only(i.id),erdtree_tower::rewards::IMPORTED.contains(&i.id)))
+        .collect()
+}
+fn all_spells()->Vec<(u32,&'static str,erdtree_tower::rewards::ItemKind,bool)> {
+    erdtree_tower::rewards::CATALOG.iter()
+        .filter(|i|matches!(i.kind,erdtree_tower::rewards::ItemKind::Sorcery|erdtree_tower::rewards::ItemKind::Incantation))
+        .map(|i|(i.id,i.name,i.kind,erdtree_tower::rewards::IMPORTED.contains(&i.id)))
+        .collect()
 }
 pub fn valid_spirit_test_item(id:u32)->bool {
-    erdtree_tower::rewards::custom_spirit(id)&&erdtree_tower::rewards::lookup(id).is_some()
+    erdtree_tower::rewards::spirit_level(id).is_some()&&erdtree_tower::rewards::lookup(id).is_some()
 }
 fn custom_buddy_item(param:i32)->Option<u32> {
     static COUNTS:std::sync::LazyLock<Vec<i32>>=std::sync::LazyLock::new(||include_str!("../../scene-assets/custom-spirit-definitions.tsv").lines()
@@ -169,7 +177,7 @@ fn send(command:Command) {
     if let Ok(mut queue)=QUEUE.lock() && role().allows(&command) {queue.push_back(command);}
 }
 /// HansFix：获得物品、加卢恩、回满、复制战技测试武器这几类不改旅程进度的命令，营地、准备区、测伤人偶房里也立刻执行（不必等开战）
-pub fn take_item()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|matches!(c,Command::Item(_)|Command::Weapon(_)|Command::Runes(_)|Command::Heal|Command::AshProbe|Command::GrantEndingRelics))?;queue.remove(index)}
+pub fn take_item()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|matches!(c,Command::Item(_)|Command::Weapon(_)|Command::SpiritItem(_)|Command::Runes(_)|Command::Heal|Command::AshProbe|Command::GrantEndingRelics))?;queue.remove(index)}
 pub fn take()->Option<Command> {let mut queue=QUEUE.lock().ok()?;let index=queue.iter().position(|c|!matches!(c,Command::EventTest(_)|Command::MausoleumTest|Command::BossTest(_)|Command::RadahnTest|Command::EndBossTest|Command::ChainTest(_)))?;queue.remove(index)}
 pub fn take_test()->Option<Command> {
     let mut queue=QUEUE.lock().ok()?;
@@ -279,7 +287,7 @@ impl Bout {
 #[derive(Default,Clone,Copy,PartialEq,Eq)]
 enum Page {
     #[default]
-    Overview, Boss, Events, Monsters, Route, Items, Spirits, Build, Tools,
+    Overview, Boss, Events, Monsters, Route, Items, Spells, Spirits, Build, Tools,
 }
 impl Page {
     fn visible(self,role:Role)->bool {
@@ -289,7 +297,7 @@ impl Page {
 #[derive(Default)]
 pub struct Menu {
     weapon:weapon::Editor,
-    page:Page, tool:usize, build_tab:usize, spirit_filter:String, ember_filter:String,
+    page:Page, tool:usize, build_tab:usize, spirit_filter:String, spirit_kind:usize, spell_filter:String, spell_kind:usize, ember_filter:String,
     enemy_filter:String,boss_filter:String,enemy_act:usize,enemy_tier:usize,
     item_query:String,items:Vec<(u32,String)>,searched:String,count:i32,
 }
@@ -347,7 +355,7 @@ impl Menu {
             ui.separator();
             ui.child_window("##debug-nav").size([unit*5.7,0.0]).build(|| {
                 for (page,label) in [(Page::Overview,"概览"),(Page::Boss,"Boss"),(Page::Events,"事件"),
-                    (Page::Monsters,"怪物"),(Page::Route,"路线"),(Page::Items,"物品"),(Page::Spirits,"骨灰"),
+                    (Page::Monsters,"怪物"),(Page::Route,"路线"),(Page::Items,"物品"),(Page::Spells,"法术"),(Page::Spirits,"骨灰"),
                     (Page::Build,"构筑"),(Page::Tools,"工具")] {
                     if !page.visible(role) {continue;}
                     if matches!(page,Page::Boss|Page::Items|Page::Tools) {ui.separator();}
@@ -367,6 +375,7 @@ impl Menu {
                     Page::Monsters=>self.monsters(ui),
                     Page::Route=>self.combat(ui,run),
                     Page::Items=>self.items(ui),
+                    Page::Spells=>self.spell_tests(ui,view,run),
                     Page::Spirits=>self.spirit_tests(ui,view,run),
                     Page::Build=>self.build(ui,run),
                     Page::Tools=>self.tools(ui,run),
@@ -472,21 +481,87 @@ impl Menu {
             }
         }
     }
+    fn spell_tests(&mut self,ui:&Ui,view:&crate::runtime::View,run:&Run) {
+        let blocked=view.travelling||!view.ready||matches!(run.phase,erdtree_tower::Phase::Reward{..});
+        if blocked {ui.text_wrapped("请在传送和领奖结束后领取法术或祷告。");}
+        let spells=all_spells();
+        let has_imported=spells.iter().any(|&(_,_,_,imp)|imp);
+        let tabs:&[&str]=if has_imported {&["全部","魔法","祷告","仅拓展包"]} else {&["全部","魔法","祷告"]};
+        if self.spell_kind>=tabs.len() {self.spell_kind=0;}
+        for (i,label) in tabs.iter().enumerate() {
+            if i>0 {ui.same_line();}
+            if ui.selectable_config(crate::i18n::t(*label)).selected(self.spell_kind==i).size([ui.current_font_size()*5.2,ui.current_font_size()*1.45]).build() {
+                self.spell_kind=i;
+            }
+        }
+        ui.set_next_item_width(-1.0);
+        ui.input_text("##spell-filter",&mut self.spell_filter).hint("搜索魔法/祷告名称或编号").build();ime_here(ui);
+        let q=self.spell_filter.trim();
+        let filtered:Vec<_>=spells.into_iter().filter(|&(id,name,kind,imp)| {
+            let kind_ok=match self.spell_kind {
+                1=>kind==erdtree_tower::rewards::ItemKind::Sorcery,
+                2=>kind==erdtree_tower::rewards::ItemKind::Incantation,
+                3=>imp,
+                _=>true,
+            };
+            let raw=id&0x0fffffff;
+            kind_ok && (q.is_empty() || crate::i18n::matches(name,q) || raw.to_string().contains(q))
+        }).collect();
+        ui.text_disabled(crate::i18n::t(format!("共 {} 项（含拓展包全部法术与祷告）",filtered.len())));
+        ui.separator();
+        ui.child_window("##all-spell-list").size([0.0,0.0]).build(|| {
+            let _disabled=ui.begin_disabled(blocked);
+            for (id,name,kind,imp) in filtered {
+                if ui.small_button(crate::i18n::t(format!("获得##spell-{id}"))) {send(Command::Item(id));}
+                ui.same_line();
+                let tag=match (kind,imp) {
+                    (erdtree_tower::rewards::ItemKind::Sorcery,true)=>"[魔法·拓展]",
+                    (erdtree_tower::rewards::ItemKind::Sorcery,false)=>"[魔法]",
+                    (_,true)=>"[祷告·拓展]",
+                    (_,false)=>"[祷告]",
+                };
+                ui.text_wrapped(crate::i18n::t(format!("{tag} {name}  ({})",id&0x0fffffff)));
+            }
+        });
+    }
     fn spirit_tests(&mut self,ui:&Ui,view:&crate::runtime::View,run:&Run) {
         let blocked=view.travelling||!view.ready||matches!(run.phase,erdtree_tower::Phase::Reward{..});
         if blocked {ui.text_wrapped("请在传送和领奖结束后领取骨灰。");}
+        let spirits=all_spirits();
+        let has_imported=spirits.iter().any(|&(_,_,_,_,imp)|imp);
+        let tabs:&[&str]=if has_imported {&["全部","原版/DLC","自制/捕灵","仅拓展包"]} else {&["全部","原版/DLC","自制/捕灵"]};
+        if self.spirit_kind>=tabs.len() {self.spirit_kind=0;}
+        for (i,label) in tabs.iter().enumerate() {
+            if i>0 {ui.same_line();}
+            if ui.selectable_config(crate::i18n::t(*label)).selected(self.spirit_kind==i).size([ui.current_font_size()*5.4,ui.current_font_size()*1.45]).build() {
+                self.spirit_kind=i;
+            }
+        }
         ui.set_next_item_width(-1.0);
-        ui.input_text("##spirit-filter",&mut self.spirit_filter).hint("搜索骨灰").build();ime_here(ui);
+        ui.input_text("##spirit-filter",&mut self.spirit_filter).hint("搜索骨灰名称或编号").build();ime_here(ui);
+        let q=self.spirit_filter.trim();
+        let filtered:Vec<_>=spirits.into_iter().filter(|&(base,name,custom,capture,imp)| {
+            let kind_ok=match self.spirit_kind {
+                1=>!custom&&!imp,
+                2=>custom||capture,
+                3=>imp,
+                _=>true,
+            };
+            let raw=base&0x0fffffff;
+            kind_ok && (q.is_empty() || crate::i18n::matches(name,q) || raw.to_string().contains(q))
+        }).collect();
+        ui.text_disabled(crate::i18n::t(format!("共 {} 种骨灰（含原版、DLC、自制与拓展包）",filtered.len())));
         ui.separator();
-        ui.child_window("##new-spirit-list").size([0.0,0.0]).build(|| {
+        ui.child_window("##all-spirit-list").size([0.0,0.0]).build(|| {
             let _disabled=ui.begin_disabled(blocked);
-            for (base,name) in new_spirits(0) {
-                if !crate::i18n::matches(name,&self.spirit_filter) {continue;}
+            for (base,name,custom,capture,imp) in filtered {
                 for level in [0,10,39] {
                     if level!=0 {ui.same_line();}
                     if ui.small_button(crate::i18n::t(format!("+{level}##spirit-{base}-{level}"))) {send(Command::SpiritItem(base+level));}
                 }
-                ui.same_line();ui.text_wrapped(crate::i18n::t(name));
+                ui.same_line();
+                let tag=if imp {"[拓展] "} else if capture {"[捕灵] "} else if custom {"[自制] "} else {""};
+                ui.text_wrapped(crate::i18n::t(format!("{tag}{name}")));
             }
         });
     }
@@ -760,20 +835,27 @@ mod tests {
     }
     #[test]
     fn custom_spirit_test_lists_all_presets_and_matches_live_buddy_ids() {
+        let all=super::all_spirits();
+        let custom:Vec<_>=all.iter().filter(|s|s.2).collect();
+        assert_eq!(custom.len(),erdtree_tower::rewards::CUSTOM_SPIRITS.len());
+        assert!(all.len()>custom.len());
         for level in [0,10,39] {
-            let items=super::new_spirits(level);assert_eq!(items.len(),erdtree_tower::rewards::CUSTOM_SPIRITS.len());
-            for (index,(id,_)) in items.iter().enumerate() {
-                assert!(super::valid_spirit_test_item(*id));
-                assert_eq!(super::custom_buddy_item(1600000000+index as i32*40000+level as i32*1000),Some(*id));
+            assert!(super::valid_spirit_test_item((0x40000000|200000)+level));
+            for (index,&&(base,_,_,_,_)) in custom.iter().enumerate() {
+                let id=base+level;
+                assert!(super::valid_spirit_test_item(id));
+                assert_eq!(super::custom_buddy_item(1600000000+index as i32*40000+level as i32*1000),Some(id));
                 let count=include_str!("../../scene-assets/custom-spirit-definitions.tsv").lines().nth(index).unwrap().split('|').nth(10).map_or(1,|n|n.parse::<i32>().unwrap());
-                for slot in 0..count {assert_eq!(super::custom_buddy_item(1600000000+index as i32*40000+level as i32*1000+slot),Some(*id));}
+                for slot in 0..count {assert_eq!(super::custom_buddy_item(1600000000+index as i32*40000+level as i32*1000+slot),Some(id));}
                 assert_eq!(super::custom_buddy_item(1600000000+index as i32*40000+level as i32*1000+count),None);
             }
         }
-        assert!(super::new_spirits(40).is_empty());
         let families=erdtree_tower::rewards::CUSTOM_SPIRITS.len() as i32;
-        for id in [0,0x40000000|200000,0x40000000|270040,0x40000000|(270000+families as u32*1000)] {assert!(!super::valid_spirit_test_item(id));}
+        for id in [0,0x40000000|270040,0x40000000|(270000+families as u32*1000)] {assert!(!super::valid_spirit_test_item(id));}
         for param in [0,1599999999,1600000001,1600000000+families*40000] {assert_eq!(super::custom_buddy_item(param),None);}
+        let spells=super::all_spells();
+        assert!(spells.iter().any(|s|s.2==erdtree_tower::rewards::ItemKind::Sorcery));
+        assert!(spells.iter().any(|s|s.2==erdtree_tower::rewards::ItemKind::Incantation));
     }
     #[test]
     fn god_mode_leaves_global_hit_and_enemy_protection_off() {

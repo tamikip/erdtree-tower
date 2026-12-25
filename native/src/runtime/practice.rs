@@ -33,11 +33,13 @@ fn fighting(state:&Runtime)->bool {state.pending.as_ref().is_some_and(|p|!p.comp
 /// 站在场地里、符文还没按：可以随时换对手与强度
 fn waiting(state:&Runtime)->bool {state.travel.as_ref().is_some_and(|(t,..)|t.summon_stone_ready()&&!t.activated)}
 
-/// 面板里领取武器、卢恩与强化石（大赐福与场地里都能用）
+/// 面板里领取武器、护符、法术、骨灰、道具、卢恩与强化石（大赐福与场地里都能用）
 pub(in crate) fn supplies(data:&mut eldenring::cs::PlayerGameData) {
     for supply in training::take_supplies() {
         let result=match supply {
             Supply::Weapon(id,level)=>give_weapon(data,id,level),
+            Supply::Item(id)=>give_item(data,id),
+            Supply::Spirit(id,level)=>give_spirit(data,id,level),
             Supply::Runes=>{data.rune_count=data.rune_count.saturating_add(training::RUNES).min(999_999_999);Ok(format!("卢恩 +{}，在场地里找梅琳娜升级",training::RUNES))},
             Supply::Stone=>crate::smith::prepare(data).map(|_|"已领取强化石 ×1".to_owned()),
         };
@@ -46,6 +48,26 @@ pub(in crate) fn supplies(data:&mut eldenring::cs::PlayerGameData) {
             Err(error)=>{crate::log(format!("PRACTICE supply {supply:?}: {error}"));training::say(error,true);},
         }
     }
+}
+fn give_item(data:&mut eldenring::cs::PlayerGameData,id:u32)->Result<String,String> {
+    if !erdtree_tower::dlc::item_allowed(id) {return Err("该物品需要启用 DLC 资源".into());}
+    let item=erdtree_tower::rewards::lookup(id).ok_or("未知物品")?;
+    crate::items::give_reward(data,id)?;
+    Ok(format!("已获得 {}",item.name))
+}
+fn give_spirit(data:&mut eldenring::cs::PlayerGameData,base_id:u32,level:u8)->Result<String,String> {
+    if !erdtree_tower::dlc::item_allowed(base_id) {return Err("该骨灰需要启用 DLC 资源".into());}
+    let item=erdtree_tower::rewards::lookup(base_id).ok_or("未知骨灰")?;
+    let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"骨灰参数未就绪")?;
+    let candidate=base_id+u32::from(level);
+    let target=if params.get::<eldenring::cs::EquipParamGoods>(candidate&0x0fff_ffff).is_some() {candidate}else{base_id};
+    let goods_id=target&0x0fff_ffff;
+    if params.get::<eldenring::cs::EquipParamGoods>(goods_id).is_none() {
+        return Err("缺少该骨灰参数，请更新配套资源".into());
+    }
+    crate::items::give_stack(data,goods_id)?;
+    let lv=erdtree_tower::rewards::spirit_level(target).unwrap_or(0);
+    Ok(if lv>0 {format!("已获得 {} +{lv}",item.name)}else{format!("已获得 {}",item.name)})
 }
 fn give_weapon(data:&mut eldenring::cs::PlayerGameData,id:u32,level:u8)->Result<String,String> {
     use erdtree_tower::contracts::{reinforcement_level,reinforcement_peak};

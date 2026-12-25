@@ -165,6 +165,15 @@ fn choose_for_run(run:&erdtree_tower::Run,seed:u64,node:usize)->Loot {
             item=Loot{id:picked.id as i32,name:picked.name};
         }
     }
+    if erdtree_tower::talisman_passives::is_jewel(item.id as u32)
+        && !erdtree_tower::talisman_passives::allow_jewel(run,seed^(node as u64))
+    {
+        let non_jewels:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Talisman&&i.random_eligible()&&!erdtree_tower::talisman_passives::is_jewel(i.id)).collect();
+        if !non_jewels.is_empty() {
+            let picked=non_jewels[(seed.wrapping_mul(0x9e3779b97f4a7c15)^node as u64) as usize%non_jewels.len()];
+            item=Loot{id:picked.id as i32,name:picked.name};
+        }
+    }
     if !run.preferences().is_empty()&&(item.id as u32)>>28==0 {
         let ids:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Weapon&&i.random_eligible()).map(|i|i.id).collect();
         let roll=seed.wrapping_mul(0x9e3779b97f4a7c15)^(node as u64).wrapping_mul(7919);

@@ -547,6 +547,12 @@ fn ranked_pool(run:&Run,node:usize,spirits:bool,catalog:&[Item],base_only:bool)-
         if kind==ItemKind::Spirit&&!spirits {continue;}
         let mut pool:Vec<_>=catalog.iter().filter(|item|item.kind==kind&&kind.allowed_for(run)&&!(deduplicated(item.id)&&owned_families.contains(&family(item.id)))&&!crate::spell_affixes::owned(run,item.id)&&crate::dlc::item_allowed(item.id)&&!capture_only(item.id)&&(!base_only||item.random_eligible())).collect();
         if kind==ItemKind::Weapon&&deadeye_ranged&&pool.iter().any(|i|ranged(i.id)) {pool.retain(|i|ranged(i.id));}
+        if kind==ItemKind::Talisman
+            && !crate::talisman_passives::allow_jewel(run,(node as u64).wrapping_mul(131))
+            && pool.iter().any(|i|!crate::talisman_passives::is_jewel(i.id))
+        {
+            pool.retain(|i|!crate::talisman_passives::is_jewel(i.id));
+        }
         if !pool.is_empty() {
             let roll=crate::mix(run.reward_seed()^(node as u64*97+index as u64+1234));
             let choice=if kind==ItemKind::Weapon&&!run.preferences().is_empty() {Some(crate::weapon_training::pick_many(&pool.iter().map(|i|i.id).collect::<Vec<_>>(),roll,run.preferences(),None))}else{None};

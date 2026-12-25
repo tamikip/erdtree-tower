@@ -84,11 +84,39 @@ pub fn inventory_peak(data:&PlayerGameData,params:&SoloParamRepository)->i32 {
 /// 原版强化菜单只认到原版满级（普通 +25、失色 +10）：到了满级就不再生成“强化”这一项，武器从强化列表里消失。
 /// 满级及以上的武器按满级前一级去问原版，拿到原版生成的强化项后再把目标改成真正的下一级；其他项（换战灰、复原等）的等级改回实际等级
 fn vanilla_probe(id:i32,cap:i32)->i32 {if id%100>=cap {id-id%100+cap-1}else{id}}
+const MATERIAL_BASE:i32=700000;
+static WEAPON_MATERIALS_NORMALIZED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+fn should_normalize_weapon_material(shop_category:u8,origin1:i32,material_set:i32,price:i32)->bool {
+    (1..=4).contains(&shop_category)&&origin1>=0&&(material_set!=MATERIAL_BASE||price!=0)
+}
+pub fn normalize_weapon_materials() {
+    use eldenring::cs::{EquipMtrlSetParam,EquipParamWeapon};
+    if WEAPON_MATERIALS_NORMALIZED.load(Ordering::Acquire) {return;}
+    let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return;};
+    if params.get::<EquipMtrlSetParam>(MATERIAL_BASE as u32).is_none() {return;}
+    let mut patched=0usize;
+    for (_,row) in params.rows_mut::<EquipParamWeapon>() {
+        if should_normalize_weapon_material(
+            row.reinforce_shop_category(),
+            row.origin_equip_wep1(),
+            row.material_set_id(),
+            row.reinforce_price(),
+        ) {
+            row.set_material_set_id(MATERIAL_BASE);
+            row.set_reinforce_price(0);
+            patched+=1;
+        }
+    }
+    WEAPON_MATERIALS_NORMALIZED.store(true,Ordering::Release);
+    if patched>0 {
+        super::log(format!("Smith normalize: patched {patched} weapon rows to materialSetId={MATERIAL_BASE}, reinforcePrice=0"));
+    }
+}
 unsafe extern "C" fn build_offers(list:*mut Offers,id:i32)->usize {
     let original:BuildOffers=unsafe {std::mem::transmute(ORIGINAL.load(Ordering::Acquire))};
     let Ok(params)=(unsafe {SoloParamRepository::instance()}) else{log_offer(format!("Smith bypass: id={id} params unavailable"));return unsafe {original(list,id)};};
     let Some(base)=params.get::<eldenring::cs::EquipParamWeapon>((id.max(0)/100*100) as u32) else{log_offer(format!("Smith bypass: id={id} weapon parameter missing"));return unsafe {original(list,id)};};
-    if id<0||base.material_set_id()!=700000||base.origin_equip_wep1()<0 {
+    if id<0||base.material_set_id()!=MATERIAL_BASE||base.origin_equip_wep1()<0 {
         log_offer(format!("Smith bypass: id={id} material={} origin1={}",base.material_set_id(),base.origin_equip_wep1()));
         return unsafe {original(list,id)};
     }
@@ -185,6 +213,7 @@ pub fn upgrade_talisman(data:&mut PlayerGameData,offer:TalismanOffer)->Result<()
     super::log(format!("Talisman upgraded: {} -> {}, one upgrade stone consumed",offer.source,offer.target));Ok(())
 }
 pub fn configure_menu()->Result<(),String> {
+    normalize_weapon_materials();
     if ORIGINAL.load(Ordering::Acquire)==0 {return Err("强化接口未加载，请检查日志".into());}
     if let Ok(mut seen)=OFFER_DIAGNOSTICS.lock(){seen.clear();}
     if let (Ok(player),Ok(params))=(unsafe {eldenring::cs::PlayerIns::local_player()},unsafe {SoloParamRepository::instance()}) {
@@ -477,5 +506,15 @@ mod tests {
         assert!(!super::spent(true,true,0,1));
         assert!(super::spent(true,false,2,3),"any stone used at the camp spends its service");
         assert!(!super::spent(true,false,4,3),"stones gained elsewhere do not");
+    }
+    #[test]
+    fn normalizes_only_upgradeable_weapons_off_tower_material_or_price() {
+        assert!(super::should_normalize_weapon_material(1,100,2200,0));
+        assert!(super::should_normalize_weapon_material(4,100,2200,500));
+        assert!(!super::should_normalize_weapon_material(1,100,super::MATERIAL_BASE,0));
+        assert!(super::should_normalize_weapon_material(1,100,super::MATERIAL_BASE,200));
+        assert!(!super::should_normalize_weapon_material(0,100,2200,0));
+        assert!(!super::should_normalize_weapon_material(5,100,2200,0));
+        assert!(!super::should_normalize_weapon_material(1,-1,2200,0));
     }
 }

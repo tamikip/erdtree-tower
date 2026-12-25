@@ -10,13 +10,28 @@ use crate::enemies::{self,Enemy};
 pub enum Stage {Hub,Ready,Fight,Done,Away}
 /// 要在游戏线程上做的事
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Supply {Weapon(u32,u8),Runes,Stone}
+pub enum Supply {Weapon(u32,u8),Item(u32),Spirit(u32,u8),Runes,Stone}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Control {Start,Leave}
 /// 每次领取的卢恩
 pub const RUNES:u32=100_000;
 /// 打完后隔这么久弹出成绩，让最后一击播完
 const REPORT_DELAY:Duration=Duration::from_millis(1600);
+
+/// 训练场可选对手（支持单敌与双/三 Boss 组合）
+#[derive(Clone,Debug)]
+pub struct Opponent {
+    pub name:String,
+    pub act:u8,
+    pub kind:NodeKind,
+    pub tier:usize,
+    pub dlc:bool,
+    pub expansion:bool,
+    pub group:Vec<Enemy>,
+}
+impl Opponent {
+    pub fn lead(&self)->&Enemy {&self.group[0]}
+}
 
 pub struct Session {
     pub base:Run,
@@ -26,6 +41,8 @@ pub struct Session {
     since:Instant,
     /// 领取武器时的强化等级（按普通武器 0～25，特殊武器折算）
     pub level:u8,
+    /// 领取骨灰时的强化等级（0 / 10 / 39）
+    pub spirit_level:u8,
     pub report:Option<Report>,
     pub previous:Option<Report>,
     /// 界面下方的提示：文字、是否出错、时间
@@ -54,29 +71,75 @@ pub fn text(id:i32)->Option<*const u16> {
     (id==LABEL).then(||TEXT.as_ptr())
 }
 
-/// 可以选的对手：怪池与只有一名敌人的 Boss 组，按幕与类型排好
-pub fn opponents()->&'static [Enemy] {
-    static LIST:LazyLock<Vec<Enemy>>=LazyLock::new(||{
-        let mut list:Vec<Enemy>=Vec::new();
-        let groups=enemies::debug_encounters();
-        for e in enemies::debug_pool().iter().chain(groups.iter().filter(|g|g.len()==1).map(|g|&g[0])) {
-            if !e.retired&&enemies::boss_test_allowed(&[*e],false,true).is_ok()&&!list.contains(e) {list.push(*e);}
+/// 可以选的对手：怪池、全部单人可打的首领（含双/三 Boss）、夜君/ERTE、拓展包怪物与褪色者；
+/// 剔除已降级为精英的旧 Boss 表条目，避免非首领混入「首领」分类。
+pub fn opponents()->&'static [Opponent] {
+    static LIST:LazyLock<Vec<Opponent>>=LazyLock::new(||{
+        let mut list:Vec<Opponent>=Vec::new();
+        let mut seen:Vec<Vec<(i32,i32)>>=Vec::new();
+        let mut push=|group:Vec<Enemy>| {
+            if group.is_empty()||group.iter().any(|e|e.retired||!enemies::enemy_params_present(e)) {return;}
+            if enemies::boss_test_allowed(&group,false,true).is_err() {return;}
+            let sig:Vec<(i32,i32)>=group.iter().map(|e|(e.model,e.npc)).collect();
+            if seen.contains(&sig) {return;}
+            // 同模型单人敌人若已按首领/精英收录，不再因不同参数后缀重复列出
+            if group.len()==1 && list.iter().any(|o|o.group.len()==1&&o.group[0].model==group[0].model&&o.name==group[0].name&&o.tier==enemies::debug_tier(&group[0])) {
+                return;
+            }
+            seen.push(sig);
+            let lead=&group[0];
+            let name=if group.len()==1 {lead.name.to_owned()}else{enemies::debug_group_name(&group)};
+            let act=group.iter().map(|e|e.act).max().unwrap_or(1).clamp(1,3);
+            let kind=if group.iter().any(|e|e.kind==NodeKind::Boss) {NodeKind::Boss}else{lead.kind};
+            let tier=if kind==NodeKind::Boss {4}else{enemies::debug_tier(lead)};
+            let dlc=group.iter().any(|e|e.dlc);
+            let expansion=group.iter().any(enemies::is_expansion_enemy);
+            list.push(Opponent{name,act,kind,tier,dlc,expansion,group});
+        };
+        for &e in enemies::debug_pool() {
+            push(vec![e]);
         }
-        list.sort_by_key(|e|(e.act,enemies::debug_tier(e)));
+        for group in enemies::debug_encounters() {
+            // 仅由已降级精英构成的条目已在 debug_pool() 里以精英收录，不能再混入「首领」
+            if group.iter().all(enemies::is_elite_only_boss) {continue;}
+            push(group);
+        }
+        for group in enemies::training_extra_encounters() {
+            push(group);
+        }
+        list.sort_by(|a,b|(a.act,a.tier,a.expansion).cmp(&(b.act,b.tier,b.expansion)).then_with(||a.name.cmp(&b.name)));
         list
     });
     &LIST
 }
+pub fn has_expansion_opponents()->bool {opponents().iter().any(|o|o.expansion)}
 pub fn weapons()->&'static [&'static Item] {
     static LIST:LazyLock<Vec<&'static Item>>=LazyLock::new(||CATALOG.iter().filter(|i|i.kind==ItemKind::Weapon&&i.id!=180000).collect());
     &LIST
 }
+pub fn talismans()->&'static [&'static Item] {
+    static LIST:LazyLock<Vec<&'static Item>>=LazyLock::new(||CATALOG.iter().filter(|i|i.kind==ItemKind::Talisman).collect());
+    &LIST
+}
+pub fn spells()->&'static [&'static Item] {
+    static LIST:LazyLock<Vec<&'static Item>>=LazyLock::new(||CATALOG.iter().filter(|i|matches!(i.kind,ItemKind::Sorcery|ItemKind::Incantation)).collect());
+    &LIST
+}
+pub fn spirits()->&'static [&'static Item] {
+    static LIST:LazyLock<Vec<&'static Item>>=LazyLock::new(||CATALOG.iter().filter(|i|i.kind==ItemKind::Spirit).collect());
+    &LIST
+}
+pub fn goods()->&'static [&'static Item] {
+    static LIST:LazyLock<Vec<&'static Item>>=LazyLock::new(||CATALOG.iter().filter(|i|matches!(i.kind,ItemKind::Crystal|ItemKind::Tool|ItemKind::Consumable)).collect());
+    &LIST
+}
+pub fn is_imported_item(id:u32)->bool {erdtree_tower::rewards::IMPORTED.contains(&id)}
 pub fn weapon_allowed(id:u32)->bool {erdtree_tower::dlc::item_allowed(id)&&weapons().iter().any(|i|i.id==id)}
 
 /// 职业重置完成、回到大赐福：开始一次训练并打开面板
 pub fn begin(run:Run) {
     let class=run.class;
-    *lock()=Some(Session{base:rules::begin(run),target:None,strength:Strength::Standard,stage:Stage::Hub,since:Instant::now(),level:0,
+    *lock()=Some(Session{base:rules::begin(run),target:None,strength:Strength::Standard,stage:Stage::Hub,since:Instant::now(),level:0,spirit_level:0,
         report:None,previous:None,message:None,meter:Meter::default(),clock:Instant::now(),unseen:false,dirty:false,supplies:vec![],control:None});
     ACTIVE.store(true,Ordering::Relaxed);
     crate::log(format!("PRACTICE begin class={class:?}"));
@@ -91,7 +154,7 @@ pub fn open() {if active() {crate::run_screen::training_panel(false);}}
 
 impl Session {
     pub fn class(&self)->Class {self.base.class}
-    pub fn target(&self)->Option<&'static Enemy> {opponents().get(self.target?)}
+    pub fn target(&self)->Option<&'static Opponent> {opponents().get(self.target?)}
     pub fn target_index(&self)->Option<usize> {self.target}
     /// 读图、正在开战时不能改配置；打的时候只能中止
     pub fn editable(&self)->bool {matches!(self.stage,Stage::Hub|Stage::Ready|Stage::Done)}
@@ -115,14 +178,14 @@ impl Session {
     pub fn say(&mut self,message:impl Into<String>,failed:bool) {self.message=Some((message.into(),failed,Instant::now()));}
     /// 选好的对手与强度排成的一场
     pub fn fight(&self)->Result<(Run,usize),String> {
-        let enemy=self.target().ok_or("请先选择对手")?;
-        enemies::boss_test_allowed(&[*enemy],false,erdtree_tower::dlc::enemies_allowed())?;
-        rules::fight(&self.base,enemy.act,enemy.kind,self.strength)
+        let opp=self.target().ok_or("请先选择对手")?;
+        enemies::boss_test_allowed(&opp.group,false,erdtree_tower::dlc::enemies_allowed())?;
+        rules::fight(&self.base,opp.act,opp.kind,self.strength)
     }
 }
 
 // ── 以下由游戏线程调用 ──
-pub fn opponent()->Option<Enemy> {lock().as_ref().and_then(|s|s.target().copied())}
+pub fn opponent_group()->Option<Vec<Enemy>> {lock().as_ref().and_then(|s|s.target().map(|o|o.group.clone()))}
 pub fn next_fight()->Result<(Run,usize),String> {lock().as_ref().ok_or("训练已经结束")?.fight()}
 pub fn base()->Option<Run> {lock().as_ref().map(|s|s.base.clone())}
 /// 面板上改过对手、强度或余烬（取一次就清掉）
@@ -153,19 +216,38 @@ pub fn finish(won:bool,enemy:Option<(i64,i64)>) {
     let mut session=lock();let Some(s)=session.as_mut() else{return};
     let Some(report)=std::mem::take(&mut s.meter).finish(won,enemy) else{return};
     crate::log(format!("PRACTICE result won={won} seconds={:.1} dealt={} taken={} dps={} left={:?} strength={:?} enemy={}",
-        report.seconds,report.dealt,report.taken,report.dps(),report.left,s.strength,s.target().map_or("",|e|e.name)));
+        report.seconds,report.dealt,report.taken,report.dps(),report.left,s.strength,s.target().map_or("",|e|e.name.as_str())));
     s.previous=s.report.replace(report);s.unseen=true;s.since=Instant::now();
 }
 /// 中途停下的一场不算成绩，也不自动弹出面板
 pub fn cancel() {if let Some(s)=lock().as_mut(){s.meter=Meter::default();s.unseen=false;}}
 
 /// 显示用的类型名
-pub fn tier_name(enemy:&Enemy)->&'static str {
-    match enemies::debug_tier(enemy) {1=>"弱怪",2=>"强敌",3=>"精英",_=>"首领"}
+pub fn tier_name(tier:usize)->&'static str {
+    match tier {1=>"弱怪",2=>"强敌",3=>"精英",_=>"首领"}
 }
 /// 实战强度的说明：第几层、生命与攻击加成、Boss 词条
 pub fn strength_note(run:&Run,node:usize)->(usize,f32,f32,Vec<erdtree_tower::boss_affixes::Affix>) {
     let (hp,attack)=rules::growth(run,node);
     let affixes=if run.nodes[node].kind==NodeKind::Boss {erdtree_tower::boss_affixes::roll(run,node)}else{vec![]};
     (run.nodes[node].layer+1,hp,attack,affixes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn boss_tier_excludes_downgraded_elites_and_includes_real_bosses_and_erte() {
+        let list=opponents();
+        // 不应有降级精英混进首领分类
+        for o in list.iter().filter(|o|o.tier==4) {
+            assert!(!o.group.iter().all(enemies::is_elite_only_boss),"downgraded elite leaked into Boss tier: {}",o.name);
+        }
+        // 包含双 Boss（神皮双人组）与夜君（布德奇冥）与拓展包/褪色者
+        assert!(list.iter().any(|o|o.name=="神皮双人组"&&o.tier==4));
+        assert!(list.iter().any(|o|o.group.iter().any(|e|e.model==7580)&&o.tier==4));
+        assert!(list.iter().any(|o|o.group.iter().any(|e|e.model==7620)&&o.tier==4));
+        assert!(list.iter().any(|o|o.group.len()==3&&o.tier==4));
+        assert!(!talismans().is_empty()&&!spells().is_empty()&&!spirits().is_empty()&&!goods().is_empty());
+    }
 }

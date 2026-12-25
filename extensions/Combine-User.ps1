@@ -240,6 +240,7 @@ try {
     if (!$checkResult -or !$checkResult.PackageDirectory) { throw '启动前自检未通过' }
 
     [ArenaManifestSyncCombine]::Refresh($BaseAssets, $stageAssets)
+    & (Join-Path $PSScriptRoot 'Dedupe-ExpansionAssets.ps1') -BaseAssets $BaseAssets -ExpRoot $ExpRoot -TargetAssets $stageAssets
     [IO.File]::WriteAllText((Join-Path $stage 'pack.id'), $Pack, $utf)
     [IO.Directory]::Move($stage, $final)
     Write-Output "Ready: $final"

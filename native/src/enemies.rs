@@ -182,6 +182,13 @@ pub fn erte_matches(e:&Enemy,query:&str)->bool {
 pub fn erte_text(id:i32)->bool {
     (ERTE_NAME_FIRST..ERTE_NAME_FIRST+10000).contains(&id)&&(ERTE.iter().any(|e|ERTE_NAME_FIRST+e.model==id)||ROSTER.iter().any(|x|ERTE_NAME_FIRST+x.spec.model==id))
 }
+pub fn erte_bar_label(id:i32)->Option<&'static str> {
+    if !(ERTE_NAME_FIRST..ERTE_NAME_FIRST+10000).contains(&id) {return None;}
+    let model=id-ERTE_NAME_FIRST;
+    if let Some(e)=ERTE.iter().find(|e|e.model==model) {return Some(e.name);}
+    if let Some(x)=ROSTER.iter().find(|x|x.spec.model==model) {return Some(x.spec.name);}
+    None
+}
 pub fn bar_text(spec:&Enemy)->Option<i32> {
     if spec.npc==988008500{return Some(ERTE_NAME_FIRST+8500);}
     if roster_extra(spec).is_some()||ERTE.iter().any(|e|e.npc==spec.npc && e.model==spec.model) {return Some(ERTE_NAME_FIRST+spec.model);}
@@ -651,14 +658,25 @@ static MAP_ENTITIES:LazyLock<Vec<(Enemy,Vec<u32>)>>=LazyLock::new(||{
     }).collect();
     for line in include_str!("../../scene-assets/party-dlc-slots.tsv").lines().chain(include_str!("../../scene-assets/party-extra-slots.tsv").lines()).chain(party_pool_slots_text().lines()).filter(|l|!l.trim().is_empty()) {
         let p:Vec<u32>=line.split('|').map(|v|v.parse().unwrap()).collect();
-        let spec=POOLS.iter().find(|e|e.act as u32==p[0]&&e.npc as u32==p[1]).copied().or_else(||POOLS.iter().find(|e|e.npc as u32==p[1]).map(|e|Enemy{act:p[0] as u8,..*e})).unwrap_or_else(|| {
-            let source=BOSSES.iter().find(|(_,e)|e.npc as u32==p[1]||e.npc as u32+1==p[1]).expect("Missing appended boss").1;
+        let spec=if let Some(found)=POOLS.iter().find(|e|e.act as u32==p[0]&&e.npc as u32==p[1]).copied().or_else(||POOLS.iter().find(|e|e.npc as u32==p[1]).map(|e|Enemy{act:p[0] as u8,..*e})) {
+            found
+        } else if let Some(&(_,source))=BOSSES.iter().find(|(_,e)|e.npc as u32==p[1]||e.npc as u32+1==p[1]) {
             let elite=p[1]==source.npc as u32+1;
             Enemy{act:p[0] as u8,npc:p[1] as i32,kind:if elite{NodeKind::Elite}else{NodeKind::Boss},bar:if elite{0}else{source.bar},..source}
-        });
-        assert_eq!((spec.model as u32,spec.think),(p[2],p[3]));
-        if let Some((_,ids))=entries.iter_mut().find(|(e,_)|e.act==spec.act&&e.npc==spec.npc) {assert_eq!(ids.len(),p[4] as usize);ids.push(p[5]);}
-        else {assert_eq!(p[4],0);entries.push((spec,vec![p[5]]));}
+        } else {
+            // 若旧版拓展包 scene-assets 里的 boss-pool/enemy-pools 尚未同步新槽位，记录日志并跳过而非崩溃
+            crate::log(format!("MAP_ENTITIES skipped unknown party slot: {line}"));
+            continue;
+        };
+        if (spec.model as u32,spec.think)!=(p[2],p[3]) {
+            crate::log(format!("MAP_ENTITIES skipped mismatched party slot: {line} (expected {}|{})",spec.model,spec.think));
+            continue;
+        }
+        if let Some((_,ids))=entries.iter_mut().find(|(e,_)|e.act==spec.act&&e.npc==spec.npc) {
+            if ids.len()==p[4] as usize {ids.push(p[5]);}
+        } else if p[4]==0 {
+            entries.push((spec,vec![p[5]]));
+        }
     }
     entries
 });
@@ -706,12 +724,12 @@ fn extra_party_entity(spec:&Enemy,slot:usize)->Option<u32> {
 /// 600–699：请求 45029200+(e-600)、就绪 45029300+(e-600)、站位 45029400+(e-600)×4。
 /// 与 scene-builder/PartyEnemyEvents 和 extensions/partysync 一致
 pub const EXTENDED_FIRST:u32=48040000;
-pub const EXTENDED_SLOTS:u32=760;
+pub const EXTENDED_SLOTS:u32=779;
 pub fn extended_slot(entity:u32)->Option<u32> {entity.checked_sub(EXTENDED_FIRST).filter(|e|*e<EXTENDED_SLOTS)}
-fn extended_position(e:u32)->u32 {match e {0..250=>45028000+e*4,250..450=>45019000+(e-250)*4,450..500=>45029000+(e-450)*4,500..600=>45027200+(e-500)*4,600..700=>45029400+(e-600)*4,700..750=>45027700+(e-700)*4,750..758=>45027916+(e-750)*4,_=>45029854+(e-758)*4}}
+fn extended_position(e:u32)->u32 {match e {0..250=>45028000+e*4,250..450=>45019000+(e-250)*4,450..500=>45029000+(e-450)*4,500..600=>45027200+(e-500)*4,600..700=>45029400+(e-600)*4,700..750=>45027700+(e-700)*4,750..758=>45027916+(e-750)*4,_=>45029892+(e-758)*4}}
 pub fn map_controls(entity:u32)->Option<(u32,u32)> {
     if let Some(e)=extended_slot(entity) {
-        return Some(if e<500 {(45018000+e,45018500+e)}else if e<600 {(45027000+e-500,45027100+e-500)}else if e<700 {(45029200+e-600,45029300+e-600)}else if e<750 {(45027600+e-700,45027650+e-700)}else if e<758 {(45027900+e-750,45027908+e-750)}else{(45029850+e-758,45029852+e-758)});
+        return Some(if e<500 {(45018000+e,45018500+e)}else if e<600 {(45027000+e-500,45027100+e-500)}else if e<700 {(45029200+e-600,45029300+e-600)}else if e<750 {(45027600+e-700,45027650+e-700)}else if e<758 {(45027900+e-750,45027908+e-750)}else{(45029850+e-758,45029871+e-758)});
     }
     let relative=entity.checked_sub(48000000)?;
     let act=relative/10000;let slot=relative%10000;
@@ -959,6 +977,58 @@ pub fn debug_tier(e:&Enemy)->usize {
         NodeKind::Elite=>3,
         _=>4,
     }
+}
+/// 该 Boss 表条目是否已降级为精英（不再属于「首领」分类）
+pub fn is_elite_only_boss(e:&Enemy)->bool {
+    boss_npc(e.npc)&&(elite_only(e)||e.npc==950000202)
+}
+/// 是否为拓展包 / 夜君 / 额外导入敌人
+pub fn is_expansion_enemy(e:&Enemy)->bool {
+    e.extended
+        ||ERTE.iter().any(|x|x.npc==e.npc&&x.model==e.model)
+        ||ROSTER.iter().any(|x|x.spec.npc==e.npc&&x.spec.model==e.model)
+}
+/// 当前运行包的 regulation.bin 是否包含该敌人的 NpcParam 与 NpcThinkParam
+pub fn enemy_params_present(e:&Enemy)->bool {
+    #[cfg(test)] { let _ = e; true }
+    #[cfg(not(test))] {
+        use fromsoftware_shared::FromStatic;
+        let Ok(params)=(unsafe {eldenring::cs::SoloParamRepository::instance()}) else{return true;};
+        params.get::<eldenring::cs::NpcParam>(e.npc as u32).is_some()
+            &&params.get::<eldenring::cs::NpcThinkParam>(e.think as u32).is_some()
+    }
+}
+/// 训练场补齐用的额外对手：夜君 / ERTE（含三人组）、拓展包 ROSTER、褪色者精英与首领；运行时按当前包参数表自动过滤
+pub fn training_extra_encounters()->Vec<Vec<Enemy>> {
+    let mut out:Vec<Vec<Enemy>>=Vec::new();
+    // 1. 永夜降临夜王（含格诺斯塔+弗堤士+亚尼姆斯三人组）及全部 ERTE 敌人
+    for group in nightlord_candidates(false) {
+        if group.iter().all(enemy_params_present) && !out.contains(&group) {
+            out.push(group);
+        }
+    }
+    for &e in ERTE.iter() {
+        let group=vec![e];
+        if enemy_params_present(&e) && !out.contains(&group) {
+            out.push(group);
+        }
+    }
+    // 2. 拓展包额外怪物与首领（ROSTER）
+    for x in ROSTER.iter().filter(|x|!x.spec.retired) {
+        let group=vec![x.spec];
+        if enemy_params_present(&x.spec) && !out.contains(&group) {
+            out.push(group);
+        }
+    }
+    // 3. 褪色者精英与首领
+    for (i,t) in crate::tarnished_foes::TARNISHED.iter().enumerate() {
+        let e=crate::tarnished_foes::enemy_at(i,t.act,t.kind);
+        let group=vec![e];
+        if enemy_params_present(&e) && !out.contains(&group) {
+            out.push(group);
+        }
+    }
+    out
 }
 #[test]
 fn debug_monsters_cover_field_enemies_and_promoted_elites() {

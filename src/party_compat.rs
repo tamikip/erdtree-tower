@@ -15,6 +15,9 @@ pub struct Compatibility {
     /// 通过插件 API 注册的玩法扩展 Mod（`mod_id@version`，按字典序排序）。联机时强校验全队一致；为空时不写入消息，兼容旧版本
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     pub gameplay_mods:Vec<String>,
+    /// 本机轻量环境诊断摘要（如 `pack=convergence;lang=zhocn;me3=1`），仅写入双方日志辅助联机排障，不参与一致性拦截；为空时不写入，兼容旧版本
+    #[serde(default,skip_serializing_if="String::is_empty")]
+    pub diag:String,
 }
 impl Compatibility {
     pub fn validate(&self)->RuleResult<()> {
@@ -22,7 +25,8 @@ impl Compatibility {
             ||self.seamless_version.is_empty()||self.seamless_version.len()>24||!self.seamless_version.bytes().all(|b|b.is_ascii_digit()||b==b'.')
             ||self.rules.iter().zip(RULES).any(|(&v,(_,_,max))|v<0||v>max)
             ||self.plugins.len()>32||self.plugins.iter().any(|p|p.is_empty()||p.chars().count()>96||p.chars().any(char::is_control))
-            ||self.gameplay_mods.len()>64||self.gameplay_mods.iter().any(|m|m.is_empty()||m.chars().count()>96||m.chars().any(char::is_control)){return Err("本机的爬塔联机信息异常。请在启动器里点「校验并修复文件」，然后重启游戏。".into());}
+            ||self.gameplay_mods.len()>64||self.gameplay_mods.iter().any(|m|m.is_empty()||m.chars().count()>96||m.chars().any(char::is_control))
+            ||self.diag.len()>192||self.diag.chars().any(char::is_control){return Err("本机的爬塔联机信息异常。请在启动器里点「校验并修复文件」，然后重启游戏。".into());}
         Ok(())
     }
     pub fn check(&self,other:&Self)->RuleResult<()> {

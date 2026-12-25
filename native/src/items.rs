@@ -217,14 +217,26 @@ pub fn give(entries: &[(i32, i32, i32)]) -> Result<(), String> {
     Ok(())
 }
 
+fn reward_name(id:u32)->Option<&'static str> {
+    if let Some(reward)=erdtree_tower::rewards::lookup(id) {
+        return Some(reward.name);
+    }
+    let base=if id>>28==0 {id/100*100} else {id};
+    if erdtree_tower::new_events::is_naidan_item(base) {
+        return Some(if id>>28==0 {"泰拉瑞亚武器"} else {"泰拉瑞亚护符"});
+    }
+    None
+}
 fn reward_item(id:u32)->Result<(eldenring::cs::ItemId,&'static str),String> {
     use eldenring::cs::{ItemCategory,ItemId};
-    let reward=erdtree_tower::rewards::lookup(id).ok_or("未知奖励物品")?;
+    let name=reward_name(id).ok_or("未知奖励物品")?;
     let category=match id>>28 {0=>ItemCategory::Weapon,1=>ItemCategory::Protector,2=>ItemCategory::Accessory,4=>ItemCategory::Goods,_=>return Err("无效奖励类型".into())};
-    let item=ItemId::new(category,id&0x0fffffff).map_err(|e|e.to_string())?;
+    let param=id&0x0fffffff;
+    let item=ItemId::new(category,param).map_err(|e|e.to_string())?;
+    let check=if category==ItemCategory::Weapon {ItemId::new(category,param/100*100).map_err(|e|e.to_string())?} else {item};
     let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"奖励物品参数未就绪")?;
-    if params.get_equip_param(item).is_none(){return Err("奖励物品参数不存在".into());}
-    Ok((item,reward.name))
+    if params.get_equip_param(check).is_none(){return Err("奖励物品参数不存在".into());}
+    Ok((item,name))
 }
 fn held(data:&eldenring::cs::PlayerGameData,item:eldenring::cs::ItemId)->u64 {super::loot::held(data,|e|same_reward_item(e,item))}
 pub fn same_reward_item(a:eldenring::cs::ItemId,b:eldenring::cs::ItemId)->bool {
@@ -304,4 +316,16 @@ fn find_unique_accepts_only_single_match() {
     assert_eq!(find_unique(hay, b"ZZZZZZZZZZZZ"), None);
     let dup = b"ABCDEFGHIJKL__ABCDEFGHIJKL";
     assert_eq!(find_unique(dup, b"ABCDEFGHIJKL"), None);
+}
+#[test]
+fn reward_name_accepts_naidan_weapons_and_charms() {
+    for weapon in erdtree_tower::new_events::NAIDAN_WEAPONS {
+        assert_eq!(reward_name(weapon), Some("泰拉瑞亚武器"));
+        assert_eq!(reward_name(weapon + 5), Some("泰拉瑞亚武器"));
+    }
+    for charm in erdtree_tower::new_events::NAIDAN_CHARMS {
+        assert_eq!(reward_name(0x2000_0000 | charm), Some("泰拉瑞亚护符"));
+    }
+    assert_eq!(reward_name(0x2000_0000 | 999_999), None);
+    assert_eq!(reward_name(123_456), None);
 }

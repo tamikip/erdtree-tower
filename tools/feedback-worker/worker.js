@@ -108,6 +108,13 @@ export default {
     let envInfo = '';
     let crashPreview = '';
     let bundleBytes = null;
+    let issueNumber = 0;
+
+    const parseIssueNum = (raw) => {
+      const m = String(raw || '').trim().replace(/^#/, '').match(/^(\d{1,6})$/);
+      const n = m ? Number(m[1]) : 0;
+      return Number.isInteger(n) && n > 0 ? n : 0;
+    };
 
     const ct = (request.headers.get('Content-Type') || '').toLowerCase();
     if (ct.includes('application/json')) {
@@ -122,6 +129,7 @@ export default {
       version = String((data && data.version) || 'unknown').trim().slice(0, 80);
       envInfo = redact(String((data && data.env) || '').trim()).slice(0, 2000);
       crashPreview = redact(String((data && data.crashTrace) || '').trim()).slice(0, MAX_TEXT_LEN);
+      issueNumber = parseIssueNum(data && data.issueNumber);
       const b64 = String((data && data.bundleBase64) || '').trim();
       if (b64.length > 0) {
         if (b64.length > Math.ceil(MAX_ZIP_BYTES * 1.4)) {
@@ -147,6 +155,7 @@ export default {
       version = String(form.get('version') || 'unknown').trim().slice(0, 80);
       envInfo = redact(String(form.get('env') || '').trim()).slice(0, 2000);
       crashPreview = redact(String(form.get('crashTrace') || '').trim()).slice(0, MAX_TEXT_LEN);
+      issueNumber = parseIssueNum(form.get('issueNumber'));
       const bundle = form.get('bundle');
       if (bundle && typeof bundle.arrayBuffer === 'function' && bundle.size > 0) {
         if (bundle.size > MAX_ZIP_BYTES) {
@@ -156,7 +165,9 @@ export default {
       }
     }
 
-    if (description.length < 4) {
+    if (issueNumber > 0) {
+      if (!description) description = '联机队友补充日志';
+    } else if (description.length < 4) {
       return json({ ok: false, error: '请填写至少 4 个字的具体问题描述' }, 400);
     }
 
@@ -203,7 +214,7 @@ export default {
     const issueTitle = `[${version}] ${firstLine || '玩家问题反馈'}`;
 
     const sections = [
-      '### 问题描述',
+      issueNumber > 0 ? `### 补充日志（关联 #${issueNumber}）` : '### 问题描述',
       description,
       '',
       '### 联系与环境',
@@ -230,6 +241,28 @@ export default {
       );
     }
 
+    if (issueNumber > 0) {
+      const commentRes = await ghFetch(env, `/repos/${owner}/${repo}/issues/${issueNumber}/comments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          body: sections.join('\n'),
+        }),
+      });
+      if (commentRes.status === 404) {
+        return json({ ok: false, error: `找不到编号 #${issueNumber} 对应的反馈，请核对编号后重试` }, 404);
+      }
+      if (!commentRes.ok) {
+        const detail = await commentRes.text().catch(() => '');
+        return json({ ok: false, error: `补充日志失败 (${commentRes.status})`, detail: detail.slice(0, 200) }, 502);
+      }
+      return json({
+        ok: true,
+        id: `#${issueNumber}`,
+        appended: true,
+      });
+    }
+
     const labels = ['feedback'];
     if (crashPreview) labels.push('crash');
 
@@ -252,6 +285,7 @@ export default {
     return json({
       ok: true,
       id: `#${issue.number}`,
+      appended: false,
     });
   },
 };

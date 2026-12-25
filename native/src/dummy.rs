@@ -11,9 +11,9 @@ enum Kind {#[default] Standard,Fixed}
 const IMMUNITIES:[i32;6]=[90000,90010,90020,90030,90040,90060];
 const FIXED_HP:i32=500_000;
 impl Kind {
-    fn model(self)->i32 {match self {Self::Standard=>3850,Self::Fixed=>4470}}
-    fn think(self)->i32 {self.model()*10000}
-    fn npc(self)->i32 {900000000+self.think()}
+    fn model(self)->i32 {8132}
+    fn think(self)->i32 {81320000}
+    fn npc(self)->i32 {81320000}
     fn health(self,act:u8)->i32 {match self {Self::Standard=>health(act),Self::Fixed=>FIXED_HP}}
     fn spot(self,block:i32,me:[f32;3],yaw:f32)->([f32;3],f32) {
         let (mut at,facing)=camp_spot(block,me,yaw);
@@ -145,10 +145,10 @@ impl CampDummies {
     }
     pub fn tick(&mut self,world:&mut WorldChrMan,now:f64,act:u8) {
         // 两个目标共用一个生成器和 last_created_chr，必须等上一只完成绑定。
-        if let Err(error)=self.standard.tick(world,now,act,self.fixed.requested.is_none()) {
+        if let Err(error)=self.standard.tick(world,now,act,self.fixed.requested.is_none(),self.fixed.bound.map(|(h,_)|h)) {
             super::log_repeating(format!("Damage dummy: {error}"));
         }
-        if let Err(error)=self.fixed.tick(world,now,act,self.standard.requested.is_none()) {
+        if let Err(error)=self.fixed.tick(world,now,act,self.standard.requested.is_none(),self.standard.bound.map(|(h,_)|h)) {
             super::log_repeating(format!("Fixed damage dummy: {error}"));
         }
     }
@@ -255,7 +255,7 @@ impl Dummy {
             physics.interpolated_orientation=physics.orientation;
         }
     }
-    fn tick(&mut self,world:&mut WorldChrMan,now:f64,act:u8,can_spawn:bool)->Result<(),String> {
+    fn tick(&mut self,world:&mut WorldChrMan,now:f64,act:u8,can_spawn:bool,other_bound:Option<FieldInsHandle>)->Result<(),String> {
         self.meter.tick(now);self.act=act;let health=self.kind.health(act);
         let npc=self.kind.npc();
         let Some(player)=world.main_player.as_ref() else{return Ok(());};
@@ -297,7 +297,7 @@ impl Dummy {
             if let Some(created)=world.debug_chr_creator.last_created_chr {
                 let chr=unsafe {created.as_ref()};
                 let (handle,address)=(chr.field_ins_handle,std::ptr::from_ref(chr) as usize);
-                if chr.npc_param_id==npc&&chr.modules.data.hp>0
+                if chr.npc_param_id==npc&&Some(handle)!=other_bound&&chr.modules.data.hp>0
                     &&matches!(unsafe {chr.chr_set_entry.as_ref()}.chr_load_status,ChrLoadStatus::Active|ChrLoadStatus::ReadyForActivation)
                     &&let Some(chr)=world.chr_ins_by_handle_mut(&handle).filter(|c|std::ptr::from_ref(*c) as usize==address) {
                     self.bound_at=Some(Instant::now());
@@ -393,7 +393,7 @@ fn draw_meter(ui:&hudhook::imgui::Ui,view:&View,round:Round,y:f32)->f32 {
     let (gold,white,dim,warn)=([232,196,120],[236,228,212],[160,150,132],[232,140,96]);
     let number=|v:u64|{let s=v.to_string();let mut out=String::new();for (i,c) in s.chars().enumerate(){if i>0&&(s.len()-i)%3==0{out.push(',');}out.push(c);}out};
     let fixed=view.health==FIXED_HP;
-    let title=if fixed {"测伤假人 · 铁少女人偶"}else{"测伤假人 · 人偶兵"};
+    let title=if fixed {"训练假人 · 50万木桩"}else{"训练假人 · 常规"};
     let mut lines:Vec<(String,[u8;3],f32)>=vec![(title.into(),gold,26.0)];
             lines.push((format!("DPS  {:.1}",round.dps()),white,30.0));
             lines.push((format!("本轮 {} 伤害 · {} 击 · {:.1} 秒",number(round.total),round.hits,round.seconds),white,19.0));
@@ -422,7 +422,8 @@ mod tests {
     #[test]
     fn camp_targets_have_distinct_models_health_positions_and_meters() {
         let mut camp=CampDummies::default();
-        assert_ne!(camp.standard.kind.npc(),camp.fixed.kind.npc());
+        assert_eq!((camp.standard.kind.model(),camp.standard.kind.npc(),camp.standard.kind.think()),(8132,81320000,81320000));
+        assert_eq!((camp.fixed.kind.model(),camp.fixed.kind.npc(),camp.fixed.kind.think()),(8132,81320000,81320000));
         for act in 1..=4 {
             assert_eq!(camp.fixed.kind.health(act),500_000);
             assert_eq!(camp.standard.kind.health(act),health(act));

@@ -15,6 +15,50 @@ record Actor(string Pack,int Src,int Model,int Source,int Think,int Act,string T
  }
 }
 partial class Roster {
+ const uint MimicEntity=51040742,MimicCombat=45007997,MimicRequest=45023800,MimicReady=45023801,MimicPosBase=45023802,MimicCapFlag=45023804;
+ const long MimicCreateId=51040742,MimicBattleId=51140742;
+ static EMEVD.Event MimicCreateEvent(){
+  var ev=new EMEVD.Event(MimicCreateId,EMEVD.Event.RestBehaviorType.Restart);
+  PersonalEvents.Local(ev);
+  ev.Instructions.Add(new(2004,1,new object[]{MimicEntity,(byte)0}));
+  ev.Instructions.Add(new(2004,15,new object[]{MimicEntity,(byte)1}));
+  ev.Instructions.Add(new(2004,5,new object[]{MimicEntity,(byte)0}));
+  ev.Instructions.Add(new(2004,29,new object[]{MimicEntity,(byte)1}));
+  ev.Instructions.Add(new(4,7,new object[]{(sbyte)0,MimicEntity,(byte)0,(sbyte)0,1f}));
+  ev.Instructions.Add(new(2003,66,new object[]{(byte)0,MimicReady,(byte)0}));
+  ev.Instructions.Add(new(3,0,new object[]{(sbyte)0,(byte)1,(byte)0,MimicRequest}));
+  ev.Instructions.Add(new(2004,35,new object[]{MimicEntity,(byte)1}));
+  ev.Instructions.Add(new(2004,29,new object[]{MimicEntity,(byte)0}));
+  ev.Instructions.Add(new(2004,5,new object[]{MimicEntity,(byte)1}));
+  ev.Instructions.Add(new(4,7,new object[]{(sbyte)0,MimicEntity,(byte)1,(sbyte)0,1f}));
+  for(uint slot=0;slot<3;slot++){
+   sbyte group=(sbyte)(slot+1);
+   for(uint bit=0;bit<2;bit++)ev.Instructions.Add(new(3,0,new object[]{group,(byte)((slot>>((int)bit))&1),(byte)0,MimicPosBase+bit}));
+   ev.Instructions.Add(new(1000,1,new object[]{(byte)1,(byte)0,group}));
+   ev.Instructions.Add(new(2004,42,new object[]{MimicEntity,(byte)1,45019800u+slot*10u,-1,10000u}));
+  }
+  ev.Instructions.Add(new(2003,66,new object[]{(byte)0,MimicReady,(byte)1}));
+  ev.Instructions.Add(new(3,0,new object[]{(sbyte)0,(byte)0,(byte)0,MimicRequest}));
+  ev.Instructions.Add(new(2004,5,new object[]{MimicEntity,(byte)0}));
+  ev.Instructions.Add(new(1000,4,new object[]{(byte)1}));
+  return ev;
+ }
+ static EMEVD.Event MimicBattleEvent(){
+  var ev=new EMEVD.Event(MimicBattleId,EMEVD.Event.RestBehaviorType.Restart);
+  PersonalEvents.Local(ev);
+  ev.Instructions.Add(new(2004,1,new object[]{MimicEntity,(byte)0}));
+  ev.Instructions.Add(new(2004,15,new object[]{MimicEntity,(byte)1}));
+  ev.Instructions.Add(new(3,0,new object[]{(sbyte)1,(byte)1,(byte)0,MimicRequest}));
+  ev.Instructions.Add(new(3,0,new object[]{(sbyte)1,(byte)1,(byte)0,MimicCombat}));
+  ev.Instructions.Add(new(0,0,new object[]{(sbyte)0,(byte)1,(sbyte)1}));
+  ev.Instructions.Add(new(2004,1,new object[]{MimicEntity,(byte)1}));
+  ev.Instructions.Add(new(2004,15,new object[]{MimicEntity,(byte)0}));
+  ev.Instructions.Add(new(3,0,new object[]{(sbyte)-1,(byte)0,(byte)0,MimicRequest}));
+  ev.Instructions.Add(new(3,0,new object[]{(sbyte)-1,(byte)0,(byte)0,MimicCombat}));
+  ev.Instructions.Add(new(0,0,new object[]{(sbyte)0,(byte)1,(sbyte)-1}));
+  ev.Instructions.Add(new(1000,4,new object[]{(byte)1}));
+  return ev;
+ }
  string root,src,dst,defs;
  Actor[] actors;
  IEnumerable<Actor> Placements=>actors.Concat(actors.Where(x=>x.Model==8500&&x.Tier=="boss").Select(x=>x with {Slot=720,Hp=420,Tier="add"}));
@@ -31,7 +75,7 @@ partial class Roster {
   p.actors=File.ReadAllLines(a[6]).Where(l=>l.Length>0&&!l.StartsWith('#')).Select(Actor.Parse).Where(x=>a[0].Split('-').Contains(x.Pack)).ToArray();
   Check(p.actors.Length>0&&p.actors.DistinctBy(x=>x.Model).Count()==p.actors.Length,"Duplicate model");
   var live=p.Placements.Where(x=>x.Slot>0).ToArray();
-  Check(live.All(x=>x.Slot is >=618 and <760)&&live.DistinctBy(x=>x.Slot).Count()==live.Length&&p.actors.All(x=>(x.Slot==0)==(x.Tier=="debug")),"Invalid slots");
+  Check(live.All(x=>x.Slot is >=618 and <779)&&live.DistinctBy(x=>x.Slot).Count()==live.Length&&p.actors.All(x=>(x.Slot==0)==(x.Tier=="debug")),"Invalid slots");
   Check(!Path.GetFullPath(p.dst).Equals(Path.GetFullPath(p.src),StringComparison.OrdinalIgnoreCase),"Separate stage required");
   Directory.CreateDirectory(p.dst);
   Console.WriteLine($"{a[0]}: total {p.actors.Length}, random {p.actors.Count(x=>x.Tier is "boss" or "weak" or "strong" or "elite")}, variants {p.actors.Count(x=>x.Tier=="variant")}, trials {p.actors.Count(x=>x.Tier=="trial")}, linked {p.Placements.Count(x=>x.Tier is "phase" or "add")}, test {p.actors.Count(x=>x.Slot==0)}");
@@ -45,7 +89,13 @@ partial class Roster {
  }
  void Maps(){
   int total=0;
-  Check(PartyEnemyEvents.Request(48040758)==45029850&&PartyEnemyEvents.Ready(48040758)==45029852&&PartyEnemyEvents.Position(48040758)==45029854,"3.0.0 extra flags");
+  Check(PartyEnemyEvents.Request(48040758)==45029850&&PartyEnemyEvents.Ready(48040758)==45029871&&PartyEnemyEvents.Position(48040758)==45029892,"3.0.0 extra flags");
+  var priorEvents=new HashSet<long>();
+  for(uint eid=48040618;eid<48040779;eid++){
+   priorEvents.Add(PartyEnemyEvents.Create(eid,1).ID);
+   priorEvents.Add(PartyEnemyEvents.Battle(eid).ID);
+  }
+  bool IsPriorRosterFlag(uint f)=>(f>=45029218&&f<45029400)||(f>=45027600&&f<45027948)||(f>=45029850&&f<45029976);
   Check(PartyEnemyEvents.Request(48040750)==45027900&&PartyEnemyEvents.Ready(48040750)==45027908&&PartyEnemyEvents.Position(48040750)==45027916,"New actor flags");
   Check(PartyEnemyEvents.Request(48040700)==45027600&&PartyEnemyEvents.Ready(48040700)==45027650&&PartyEnemyEvents.Position(48040700)==45027700,"New flag range");
   Check(PartyEnemyEvents.Request(48040618)==45029218&&PartyEnemyEvents.Ready(48040618)==45029318&&PartyEnemyEvents.Position(48040618)==45029472,"Network flag range");
@@ -56,8 +106,15 @@ partial class Roster {
    var name=Path.GetFileName(file).Split('.')[0];var events=$"event/{name}.emevd.dcx";
    var script=EMEVD.Read(Path.Combine(src,events));
    var init=script.Events.Single(e=>e.ID==0);int prefix=0;
+   // Idempotent cleanup of any prior roster placements/events (slots 618..778)
+   map.Parts.Enemies.RemoveAll(e=>e.Name!=null&&e.Name.StartsWith("tower_party_actor_")&&e.EntityID>=48040618&&e.EntityID<48040779);
+   script.Events.RemoveAll(e=>priorEvents.Contains(e.ID));
+   init.Instructions.RemoveAll(ins=>
+    (ins.Bank==2004&&ins.ID==5&&ins.ArgData.Length>=4&&BitConverter.ToUInt32(ins.ArgData,0) is >=48040618 and <48040779)
+    ||(ins.Bank==2000&&ins.ID==0&&ins.ArgData.Length>=8&&priorEvents.Contains(BitConverter.ToUInt32(ins.ArgData,4)))
+    ||(ins.Bank==2003&&ins.ID==66&&ins.ArgData.Length>=8&&IsPriorRosterFlag(BitConverter.ToUInt32(ins.ArgData,4))));
    foreach(var i in script.Events.SelectMany(e=>e.Instructions))for(int k=0;k+4<=i.ArgData.Length;k+=4)
-    Check(BitConverter.ToUInt32(i.ArgData,k) is not ((>=45027600 and <45027948) or (>=45029850 and <45029862)),"Reserved flag used in "+name);
+    Check(BitConverter.ToUInt32(i.ArgData,k) is not ((>=45027600 and <45027948) or (>=45029850 and <45029976)),"Reserved flag used in "+name);
    foreach(var x in add){
     var id=x.Entity;
     Check(!map.Parts.GetEntries().Any(e=>e.EntityID==id),"Occupied entity "+id);
@@ -80,6 +137,48 @@ partial class Roster {
    }
    PartyModels.Prepare(map);
    map.Write(Dest($"map/mapstudio/{name}.msb.dcx"));script.Write(Dest(events));
+  }
+  var mimic=Placements.FirstOrDefault(x=>x.Model==8510);
+  var evMapDst=Path.Combine(dst,"map/mapstudio/m45_01_00_00.msb.dcx");
+  var evMapSrc=File.Exists(evMapDst)?evMapDst:Path.Combine(src,"map/mapstudio/m45_01_00_00.msb.dcx");
+  if(mimic!=null&&File.Exists(evMapSrc)){
+   var evMap=MSBE.Read(evMapSrc);
+   var evScriptPath="event/m45_01_00_00.emevd.dcx";
+   var evScriptDst=Path.Combine(dst,evScriptPath);
+   var evScriptSrc=File.Exists(evScriptDst)?evScriptDst:Path.Combine(src,evScriptPath);
+   var evScript=EMEVD.Read(evScriptSrc);
+   var evInit=evScript.Events.Single(e=>e.ID==0);
+   // Idempotent cleanup of prior mimic entity/events/flags
+   evMap.Parts.Enemies.RemoveAll(e=>e.EntityID==MimicEntity);
+   evScript.Events.RemoveAll(e=>e.ID is MimicCreateId or MimicBattleId);
+   evInit.Instructions.RemoveAll(ins=>
+    (ins.Bank==2004&&ins.ID==5&&ins.ArgData.Length>=4&&BitConverter.ToUInt32(ins.ArgData,0)==MimicEntity)
+    ||(ins.Bank==2000&&ins.ID==0&&ins.ArgData.Length>=8&&BitConverter.ToUInt32(ins.ArgData,4) is (uint)MimicCreateId or (uint)MimicBattleId)
+    ||(ins.Bank==2003&&ins.ID==66&&ins.ArgData.Length>=8&&BitConverter.ToUInt32(ins.ArgData,4) is >=45023800 and <=45023804));
+   foreach(var i in evScript.Events.SelectMany(e=>e.Instructions))for(int k=0;k+4<=i.ArgData.Length;k+=4)
+    Check(BitConverter.ToUInt32(i.ArgData,k) is not (>=45023800 and <=45023804),"Reserved mimic flag used in m45_01_00_00");
+   Check(!evMap.Parts.GetEntries().Any(e=>e.EntityID==MimicEntity),"Occupied mimic entity "+MimicEntity);
+   var part=(MSBE.Part.Enemy)evMap.Parts.Enemies.First(e=>e.EntityID==51010000).DeepCopy();
+   part.Name="tower_guard_mimic_51040742";part.EntityID=MimicEntity;part.EntityGroupIDs=new uint[8];
+   part.ModelName=mimic.Label;part.InstanceID=evMap.Parts.Enemies.Where(p=>p.ModelName==mimic.Label).Select(p=>p.InstanceID).DefaultIfEmpty(-1).Max()+1;
+   part.NPCParamID=mimic.Npc;part.ThinkParamID=mimic.Ai;part.TalkID=-1;part.ChrActivateCondParamID=0;
+   part.BackupEventAnimID=-1;part.WalkRouteName=null;part.PlatoonID=-1;Array.Clear(part.SpEffectSetParamID);
+   part.TileLoad=new MSBE.Part.TileLoadConfig{MapID=[255,255,255,255],Unk04=0,Unk0C=-1,Unk10=0,CullingHeightBehavior=-1};
+   part.MapStudioLayer=uint.MaxValue;part.Unk1.DisplayGroups=Enumerable.Repeat(uint.MaxValue,8).ToArray();part.Unk1.DrawGroups=Enumerable.Repeat(uint.MaxValue,8).ToArray();
+   if(!evMap.Models.Enemies.Any(m=>m.Name==mimic.Label))evMap.Models.Enemies.Add(new MSBE.Model.Enemy{Name=mimic.Label});
+   evMap.Parts.Enemies.Add(part);
+   PartyModels.Prepare(evMap);
+   int evPrefix=0;
+   evInit.Instructions.Insert(evPrefix++,new(2004,5,new object[]{MimicEntity,(byte)0}));
+   evInit.Instructions.Insert(evPrefix++,new(2003,66,new object[]{(byte)0,MimicRequest,(byte)0}));
+   evInit.Instructions.Insert(evPrefix++,new(2003,66,new object[]{(byte)0,MimicReady,(byte)0}));
+   evInit.Instructions.Insert(evPrefix++,new(2003,66,new object[]{(byte)0,MimicCapFlag,(byte)1}));
+   foreach(var ev in new[]{MimicCreateEvent(),MimicBattleEvent()}){
+    Check(!evScript.Events.Any(e=>e.ID==ev.ID),"Mimic event collision "+ev.ID);
+    evScript.Events.Add(ev);evInit.Instructions.Insert(evPrefix++,new(2000,0,new object[]{0,(uint)ev.ID,0u}));
+   }
+   evMap.Write(Dest("map/mapstudio/m45_01_00_00.msb.dcx"));evScript.Write(Dest(evScriptPath));
+   Console.WriteLine($"Wrote co-op mimic guard {MimicEntity} ({mimic.Label}) to m45_01_00_00");
   }
   var manifestPath=Path.Combine(src,"arenas-resources.txt");
   if(File.Exists(manifestPath)){
@@ -164,5 +263,20 @@ partial class Roster {
   }
   Console.WriteLine($"Resolved attack / bullet actions: {active}; unused or missing references: {inactive}");
   Console.WriteLine($"Verified {actors.Length} actors, {count.Values.Sum()} placements, {count.Values.Sum()*2} events");
+  var verifyMimic=Placements.FirstOrDefault(x=>x.Model==8510);
+  var verifyEventMap=Path.Combine(dst,"map/mapstudio/m45_01_00_00.msb.dcx");
+  if(verifyMimic!=null&&File.Exists(verifyEventMap)){
+   var evMap=MSBE.Read(verifyEventMap);PartyModels.Verify(evMap);
+   var p=evMap.Parts.Enemies.Single(e=>e.EntityID==MimicEntity);
+   Check(p.ModelName==verifyMimic.Label&&p.NPCParamID==verifyMimic.Npc&&p.ThinkParamID==verifyMimic.Ai,"Mimic placement mismatch");
+   var evScript=EMEVD.Read(Path.Combine(dst,"event/m45_01_00_00.emevd.dcx"));
+   var evInit=evScript.Events.Single(e=>e.ID==0).Instructions.Where(i=>i.Bank==2000&&i.ID==0).ToLookup(i=>BitConverter.ToUInt32(i.ArgData,4));
+   var evLookup=evScript.Events.ToLookup(e=>e.ID);
+   foreach(var ev in new[]{MimicCreateEvent(),MimicBattleEvent()}){
+    var actual=evLookup[ev.ID].Single();
+    Check(evInit[(uint)ev.ID].Count()==1&&actual.Instructions.Count==ev.Instructions.Count&&actual.Instructions.Zip(ev.Instructions).All(pair=>pair.First.Bank==pair.Second.Bank&&pair.First.ID==pair.Second.ID&&pair.First.ArgData.SequenceEqual(pair.Second.ArgData)),"Mimic event "+ev.ID);
+   }
+   Console.WriteLine($"Verified co-op mimic guard {MimicEntity} ({verifyMimic.Label}) in m45_01_00_00");
+  }
  }
 }

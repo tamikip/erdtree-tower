@@ -640,13 +640,18 @@ pub fn borrow_tick(player:&mut PlayerIns) {
 }
 
 /// 文本钩子（instance_description::lookup）：测试战灰的名字、简介、说明跟着当前战技走，不再显示 [ERROR]。
-/// 用狮子斩战灰（10000）在同一张表里的文字判断这是名字表（以「战灰」开头）、说明表（多行）还是简介表
+/// 仅拦截战灰表（GemName/GemInfo/GemCaption），避免 PROBE=1017 误伤同 ID 的红露滴圣杯瓶＋８（Goods 1017）。
 pub fn gem_text(table:usize,query:i32,lookup:&dyn Fn(usize,i32)->*const u16)->Option<*const u16> {
     if query!=PROBE as i32 {return None;}
+    // Goods（1000=红露滴圣杯瓶）与 Accessory（1000=红琥珀链坠）均存在 1000，战灰表无 1000
+    if !lookup(table,1000).is_null() {return None;}
     let raw=lookup(table,10000);
     if raw.is_null() {return None;}
     let len=(0..4096).position(|i|unsafe {*raw.add(i)}==0)?;
     let sample=String::from_utf16_lossy(unsafe {std::slice::from_raw_parts(raw,len)});
+    let is_gem_text=["战灰","戰灰","战技","戰技","Ash of War","skill","affinity"]
+        .iter().any(|k|sample.contains(k));
+    if !is_gem_text {return None;}
     let art=current();
     let (kind,text)=if sample.contains('\n') {
         (2u8,format!("固有战技测试用战灰\n\n战技：{}\n原武器：{}（{}）\n分类：{}",art.name,art.weapon,art.kind,art.group))
@@ -869,5 +874,28 @@ mod tests {
     #[test]
     fn stepping_wraps_both_ways() {
         select(0);step(-1);assert_eq!(index(),queue().len()-1);step(1);assert_eq!(index(),0);
+    }
+    #[test]
+    fn gem_text_ignores_goods_tables_for_flask_1017() {
+        let to_u16=|s:&str|->Vec<u16>{s.encode_utf16().chain([0]).collect()};
+        let flask_name=to_u16("红露滴圣杯瓶");
+        let glass_name=to_u16("玻璃碎片");
+        let glass_info=to_u16("肮脏的玻璃碎片，是垃圾残渣");
+        let glass_cap=to_u16("肮脏的玻璃碎片。\n是垃圾残渣。");
+        let gem_name=to_u16("战灰：狮子斩");
+        let gem_info=to_u16("可赋予武器战技、属性的物品");
+        let gem_cap=to_u16("能赋予武器属性、战技的战灰。\n战技：狮子斩");
+
+        // Goods tables (have ID 1000 + ID 10000 = 玻璃碎片) must NEVER be intercepted for query 1017
+        assert!(gem_text(1,PROBE as i32,&|_,q|match q {1000=>flask_name.as_ptr(),10000=>glass_name.as_ptr(),_=>std::ptr::null()}).is_none());
+        assert!(gem_text(2,PROBE as i32,&|_,q|match q {1000=>flask_name.as_ptr(),10000=>glass_info.as_ptr(),_=>std::ptr::null()}).is_none());
+        assert!(gem_text(3,PROBE as i32,&|_,q|match q {1000=>flask_name.as_ptr(),10000=>glass_cap.as_ptr(),_=>std::ptr::null()}).is_none());
+        // Even if 1000 were null, non-gem text like 玻璃碎片 must NOT be returned
+        assert!(gem_text(4,PROBE as i32,&|_,q|match q {10000=>glass_name.as_ptr(),_=>std::ptr::null()}).is_none());
+
+        // Real Gem tables (no ID 1000, ID 10000 is Lion's Claw Ash of War) still work
+        assert!(gem_text(11,PROBE as i32,&|_,q|match q {10000=>gem_name.as_ptr(),_=>std::ptr::null()}).is_some());
+        assert_eq!(gem_text(12,PROBE as i32,&|_,q|match q {10000=>gem_info.as_ptr(),_=>std::ptr::null()}),Some(gem_info.as_ptr()));
+        assert!(gem_text(13,PROBE as i32,&|_,q|match q {10000=>gem_cap.as_ptr(),_=>std::ptr::null()}).is_some());
     }
 }

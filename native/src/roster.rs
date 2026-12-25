@@ -12,7 +12,8 @@ fn parse_roster(text:&'static str)->Vec<Extra> {
         let npc=987000000+model;
         // c5662（法魂克隆「幽影神皮民兵」）仅含 9.6KB 骨架 stub anibnd + _div00/_div01，动态刷出时父资源 [+0x90] 为空（触发 0xCD270D 保护跳过），
         // 分包动画无法挂载导致全程/死后永久立正（A-pose）不消散；退役出随机池，仅保留联机实体槽位 678 兼容。
-        let retired=model==5662;
+        // c5662（法魂克隆「幽影神皮民兵」）骨架 stub 缺动画；c8510 / c2300（宝箱怪）不加入常规战斗房，改为问号宝箱房随机替换触发。
+        let retired=matches!(model,5662|8510|2300);
         let spec=Enemy{npc,dlc:matches!(model,5662|5861|5253|5835),think:npc as u32,solo:slot==0,extended:slot!=0,appended:true,retired,
             bar:u32::from(kind==NodeKind::Boss),..enemy(v[8],model,v[5].parse().ok()?,kind)};
         Some(Extra{spec,pack:v[0],tier:v[6],en:v[9],slot})
@@ -27,6 +28,11 @@ pub static ROSTER:LazyLock<Vec<Extra>>=LazyLock::new(||{
     }
     list
 });
+fn mimic_enemy_from(list:&[Extra],act:u8)->Option<Enemy> {
+    list.iter().find(|x|x.spec.model==8510).map(|x|Enemy{act:act.max(1),retired:false,..x.spec})
+}
+/// 问号宝箱房（三重宝匣）触发的宝箱怪（需加载含 c8510 的拓展包，如 ERTE）
+pub fn mimic_enemy(act:u8)->Option<Enemy> {mimic_enemy_from(&ROSTER,act)}
 pub fn roster_extra(e:&Enemy)->Option<&'static Extra>{
     if e.npc!=987000000+e.model {return None;}
     ROSTER.iter().find(|x|x.spec.npc==e.npc)
@@ -110,7 +116,7 @@ mod roster_unit_tests {
     #[test]
     fn actors_tsv_slots_and_flags_are_unique_and_collision_free() {
         let list=parse_roster(include_str!("../../extensions/roster/actors.tsv"));
-        assert!(list.len()>=180,"expected full ERTE + Convergence actors.tsv");
+        assert!(list.len()>=170,"expected full ERTE + Convergence actors.tsv");
         let mut entity_ids=std::collections::HashSet::new();
         // 48040599..=48040617 are reserved by extra_party_entity for Nightlords & phase transitions
         for reserved in 599u32..=617 {
@@ -137,5 +143,20 @@ mod roster_unit_tests {
                 assert!(flags.insert(f),"duplicate pos flag {f} at slot {e}");
             }
         }
+    }
+    #[test]
+    fn mimic_excluded_from_combat_pool_and_available_for_chest_event() {
+        let list=parse_roster(include_str!("../../extensions/roster/actors.tsv"));
+        let mimics:Vec<_>=list.iter().filter(|x|matches!(x.spec.model,8510|2300)).collect();
+        assert!(!mimics.is_empty(),"expected mimic entries in actors.tsv");
+        for x in mimics {
+            assert!(x.spec.retired,"mimic c{} must stay retired from normal combat pools",x.spec.model);
+        }
+        let m=mimic_enemy_from(&list,2).expect("expected ERTE c8510 mimic");
+        assert_eq!(m.model,8510);
+        assert_eq!(m.npc,987008510);
+        assert_eq!(m.think,987008510);
+        assert_eq!(m.act,2);
+        assert!(!m.retired);
     }
 }

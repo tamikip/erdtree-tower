@@ -7,6 +7,10 @@
 //!   at ≤55% HP. Despawns remaining soldiers on boss death.
 //! - Commander Niall (`c3050`, `npc 950000318/319`): summons 2× Banished Knights (`30106051` + `30107051`)
 //!   on standard-raise SpEffect `11110..=11123` or 2.0s into combat. Despawns on boss death.
+//! - Harmonia (`c7620`, `npc 76200000`): spawns the 6 companion Valkyries (3× Halberd `60601`,
+//!   3× Spear `60602`; leader switches to Mace `60603` + aura `60609`) with group coordination
+//!   (`60610` + slot IDs `60670..=60676`), shared boss HP bar transfer, and Phase 2 (`60606`)
+//!   transition at ≤50% HP.
 
 use std::{
     collections::VecDeque,
@@ -20,6 +24,17 @@ use fromsoftware_shared::F32Vector4;
 
 const RENNALA_MODEL: i32 = 2031;
 const COMMANDER_MODEL: i32 = 3050;
+const HARMONIA_MODEL: i32 = 7620;
+const HARMONIA_NPC: i32 = 7620_0000;
+const HARMONIA_THINK: i32 = 7620_0000;
+const HARMONIA_SP_HALBERD: i32 = 60601;
+const HARMONIA_SP_SPEAR: i32 = 60602;
+const HARMONIA_SP_MACE: i32 = 60603;
+const HARMONIA_SP_P1: i32 = 60605;
+const HARMONIA_SP_P2: i32 = 60606;
+const HARMONIA_SP_LEADER_VFX: i32 = 60609;
+const HARMONIA_SP_GROUP: i32 = 60610;
+const HARMONIA_SP_LEADER_SLOT: i32 = 60676;
 const NIALL_NPCS: [i32; 2] = [950_000_318, 950_000_319];
 const ONEIL_NPCS: [i32; 2] = [950_000_336, 950_000_337];
 
@@ -36,6 +51,9 @@ struct MinionSpec {
     think: i32,
     remove_sp: i32,
     apply_sp: i32,
+    extra_sp: i32,
+    slot_sp: i32,
+    shared_hp: bool,
     lifetime: Option<Duration>,
 }
 
@@ -59,6 +77,9 @@ struct ActiveMinion {
     handle: FieldInsHandle,
     address: usize,
     expires: Option<Instant>,
+    slot_sp: i32,
+    shared_hp: bool,
+    last_hp: i32,
 }
 
 struct OwnerState {
@@ -120,6 +141,9 @@ fn rennala_specs(sp: i32) -> &'static [MinionSpec] {
         think: 40700000,
         remove_sp: 7060,
         apply_sp: 9_641_020,
+        extra_sp: 0,
+        slot_sp: 0,
+        shared_hp: false,
         lifetime: Some(RENNALA_LIFETIME),
     }; 3];
     const BLOODHOUND: [MinionSpec; 1] = [MinionSpec {
@@ -128,6 +152,9 @@ fn rennala_specs(sp: i32) -> &'static [MinionSpec] {
         think: 42909000,
         remove_sp: 7060,
         apply_sp: 9_641_020,
+        extra_sp: 0,
+        slot_sp: 0,
+        shared_hp: false,
         lifetime: Some(RENNALA_LIFETIME),
     }];
     const TROLL: [MinionSpec; 1] = [MinionSpec {
@@ -136,6 +163,9 @@ fn rennala_specs(sp: i32) -> &'static [MinionSpec] {
         think: 46000000,
         remove_sp: 7060,
         apply_sp: 9_641_020,
+        extra_sp: 0,
+        slot_sp: 0,
+        shared_hp: false,
         lifetime: Some(RENNALA_LIFETIME),
     }];
     const DRAGON: [MinionSpec; 1] = [MinionSpec {
@@ -144,6 +174,9 @@ fn rennala_specs(sp: i32) -> &'static [MinionSpec] {
         think: 45008000,
         remove_sp: 7060,
         apply_sp: 9_641_020,
+        extra_sp: 0,
+        slot_sp: 0,
+        shared_hp: false,
         lifetime: Some(RENNALA_LIFETIME),
     }];
     match sp {
@@ -162,6 +195,9 @@ fn oneil_wave1() -> &'static [MinionSpec] {
         think: 30000000,
         remove_sp: 7090,
         apply_sp: 9_641_020,
+        extra_sp: 0,
+        slot_sp: 0,
+        shared_hp: false,
         lifetime: None,
     }; 3];
     &SOLDIERS
@@ -174,6 +210,9 @@ fn oneil_wave2() -> &'static [MinionSpec] {
         think: 30200040,
         remove_sp: 7090,
         apply_sp: 9_641_020,
+        extra_sp: 0,
+        slot_sp: 0,
+        shared_hp: false,
         lifetime: None,
     }; 3];
     &LARGE
@@ -187,6 +226,9 @@ fn niall_knights() -> &'static [MinionSpec] {
             think: 30100000,
             remove_sp: 7110,
             apply_sp: 9_641_100,
+            extra_sp: 0,
+            slot_sp: 0,
+            shared_hp: false,
             lifetime: None,
         },
         MinionSpec {
@@ -195,10 +237,87 @@ fn niall_knights() -> &'static [MinionSpec] {
             think: 30100000,
             remove_sp: 7110,
             apply_sp: 9_641_100,
+            extra_sp: 0,
+            slot_sp: 0,
+            shared_hp: false,
             lifetime: None,
         },
     ];
     &KNIGHTS
+}
+
+/// Harmonia's 6 companion Valkyries (3× Halberd `60601` + 3× Spear `60602`), joining the
+/// main boss (Leader · Mace `60603`, slot `60676`) to form the full 7-Valkyrie encounter.
+fn harmonia_sisters() -> &'static [MinionSpec] {
+    const SISTERS: [MinionSpec; 6] = [
+        MinionSpec {
+            model: HARMONIA_MODEL,
+            npc: HARMONIA_NPC,
+            think: HARMONIA_THINK,
+            remove_sp: HARMONIA_SP_SPEAR,
+            apply_sp: HARMONIA_SP_HALBERD,
+            extra_sp: HARMONIA_SP_GROUP,
+            slot_sp: 60670,
+            shared_hp: true,
+            lifetime: None,
+        },
+        MinionSpec {
+            model: HARMONIA_MODEL,
+            npc: HARMONIA_NPC,
+            think: HARMONIA_THINK,
+            remove_sp: HARMONIA_SP_SPEAR,
+            apply_sp: HARMONIA_SP_HALBERD,
+            extra_sp: HARMONIA_SP_GROUP,
+            slot_sp: 60671,
+            shared_hp: true,
+            lifetime: None,
+        },
+        MinionSpec {
+            model: HARMONIA_MODEL,
+            npc: HARMONIA_NPC,
+            think: HARMONIA_THINK,
+            remove_sp: HARMONIA_SP_SPEAR,
+            apply_sp: HARMONIA_SP_HALBERD,
+            extra_sp: HARMONIA_SP_GROUP,
+            slot_sp: 60672,
+            shared_hp: true,
+            lifetime: None,
+        },
+        MinionSpec {
+            model: HARMONIA_MODEL,
+            npc: HARMONIA_NPC,
+            think: HARMONIA_THINK,
+            remove_sp: 0,
+            apply_sp: HARMONIA_SP_SPEAR,
+            extra_sp: HARMONIA_SP_GROUP,
+            slot_sp: 60673,
+            shared_hp: true,
+            lifetime: None,
+        },
+        MinionSpec {
+            model: HARMONIA_MODEL,
+            npc: HARMONIA_NPC,
+            think: HARMONIA_THINK,
+            remove_sp: 0,
+            apply_sp: HARMONIA_SP_SPEAR,
+            extra_sp: HARMONIA_SP_GROUP,
+            slot_sp: 60674,
+            shared_hp: true,
+            lifetime: None,
+        },
+        MinionSpec {
+            model: HARMONIA_MODEL,
+            npc: HARMONIA_NPC,
+            think: HARMONIA_THINK,
+            remove_sp: 0,
+            apply_sp: HARMONIA_SP_SPEAR,
+            extra_sp: HARMONIA_SP_GROUP,
+            slot_sp: 60675,
+            shared_hp: true,
+            lifetime: None,
+        },
+    ];
+    &SISTERS
 }
 
 fn ring_positions(center: [f32; 3], target: [f32; 3], count: usize, radius: f32) -> Vec<([f32; 3], f32)> {
@@ -319,15 +438,30 @@ impl Manager {
             return;
         };
 
-        // 1. Prune expired or dead active minions
+        // 1. Transfer shared-HP damage from Valkyrie sisters to their main boss, then prune expired/dead
+        let mut shared_damage: Vec<(FieldInsHandle, i32)> = Vec::new();
         let mut i = 0;
         while i < self.active.len() {
-            let m = &self.active[i];
-            let expired = m.expires.is_some_and(|exp| now >= exp);
-            let alive = world
-                .chr_ins_by_handle(&m.handle)
-                .filter(|c| std::ptr::from_ref(*c) as usize == m.address)
-                .is_some_and(|c| c.modules.data.hp > 0 && !c.chr_flags1c5.death_flag() && !c.debug_flags.character_disabled());
+            let expired = self.active[i].expires.is_some_and(|exp| now >= exp);
+            let live_hp = world
+                .chr_ins_by_handle(&self.active[i].handle)
+                .filter(|c| std::ptr::from_ref(*c) as usize == self.active[i].address)
+                .map(|c| {
+                    let hp = c.modules.data.hp.max(0);
+                    let alive = hp > 0
+                        && !c.chr_flags1c5.death_flag()
+                        && !c.debug_flags.character_disabled();
+                    (hp, alive)
+                });
+            if self.active[i].shared_hp {
+                let cur_hp = live_hp.map_or(0, |(hp, _)| hp);
+                if self.active[i].last_hp > cur_hp {
+                    let delta = self.active[i].last_hp - cur_hp;
+                    self.active[i].last_hp = cur_hp;
+                    shared_damage.push((self.active[i].owner, delta));
+                }
+            }
+            let alive = live_hp.is_some_and(|(_, a)| a);
             if expired || !alive {
                 let removed = self.active.swap_remove(i);
                 if expired {
@@ -335,6 +469,14 @@ impl Manager {
                 }
             } else {
                 i += 1;
+            }
+        }
+        for (owner, dmg) in shared_damage {
+            if let Some(boss) = world.chr_ins_by_handle_mut(&owner)
+                && boss.modules.data.hp > 0
+                && !boss.chr_flags1c5.death_flag()
+            {
+                boss.modules.data.hp = (boss.modules.data.hp - dmg).max(0);
             }
         }
 
@@ -361,6 +503,15 @@ impl Manager {
                 }
             }
             if let Some((handle, address, owner, spec, friendly)) = bound {
+                let owner_max_hp = world
+                    .chr_ins_by_handle(&owner)
+                    .map_or(15_000, |c| c.modules.data.max_hp);
+                let owner_in_p2 = self
+                    .owners
+                    .iter()
+                    .find(|o| o.handle == owner)
+                    .is_some_and(|o| o.wave2_done);
+                let mut bound_hp = 0;
                 if let Some(chr) = world.chr_ins_by_handle_mut(&handle) {
                     chr.team_type = if friendly { 47 } else { 6 };
                     if spec.remove_sp != 0 {
@@ -369,6 +520,22 @@ impl Manager {
                     if spec.apply_sp != 0 {
                         chr.apply_speffect(spec.apply_sp, false);
                     }
+                    if spec.extra_sp != 0 {
+                        chr.apply_speffect(spec.extra_sp, false);
+                    }
+                    if spec.slot_sp != 0 {
+                        chr.apply_speffect(spec.slot_sp, false);
+                    }
+                    if spec.shared_hp {
+                        let sister_hp = ((owner_max_hp as i64 * 28) / 100).clamp(2_000, owner_max_hp as i64) as i32;
+                        chr.modules.data.max_hp = sister_hp;
+                        chr.modules.data.hp = sister_hp;
+                        if owner_in_p2 {
+                            chr.remove_speffect(HARMONIA_SP_P1);
+                            chr.apply_speffect(HARMONIA_SP_P2, false);
+                        }
+                    }
+                    bound_hp = chr.modules.data.hp.max(0);
                 }
                 world.debug_chr_creator.last_created_chr = None;
                 let lifetime = if friendly {
@@ -381,6 +548,9 @@ impl Manager {
                     handle,
                     address,
                     expires: lifetime.map(|d| now + d),
+                    slot_sp: spec.slot_sp,
+                    shared_hp: spec.shared_hp,
+                    last_hp: bound_hp,
                 });
                 self.pending = None;
                 super::spawn_guard::set_boss_summon_spawning(false);
@@ -402,7 +572,9 @@ impl Manager {
 
         // 3. Check each boss foe AND friendly possessed / Fool-summoned Rennala for summon triggers
         let mut to_dismiss = Vec::new();
-        let mut to_enqueue: Vec<(FieldInsHandle, [f32; 3], [f32; 3], &'static [MinionSpec], f32, bool, &'static str)> = Vec::new();
+        let mut to_enqueue: Vec<(FieldInsHandle, [f32; 3], [f32; 3], Vec<MinionSpec>, f32, bool, &'static str)> = Vec::new();
+        let mut harmonia_leader_init: Vec<FieldInsHandle> = Vec::new();
+        let mut harmonia_p2_owners: Vec<FieldInsHandle> = Vec::new();
 
         // Collect living enemy positions so friendly Rennala summons face & spawn toward the nearest foe.
         let mut enemy_positions: Vec<[f32; 3]> = Vec::new();
@@ -439,7 +611,8 @@ impl Manager {
             let is_rennala = model == RENNALA_MODEL;
             let is_oneil = !friendly && model == COMMANDER_MODEL && ONEIL_NPCS.contains(&npc);
             let is_niall = !friendly && model == COMMANDER_MODEL && NIALL_NPCS.contains(&npc);
-            if !is_rennala && !is_oneil && !is_niall {
+            let is_harmonia = !friendly && model == HARMONIA_MODEL && npc == HARMONIA_NPC;
+            if !is_rennala && !is_oneil && !is_niall && !is_harmonia {
                 continue;
             }
             let Some(chr) = world.chr_ins_by_handle(&handle) else {
@@ -501,7 +674,7 @@ impl Manager {
                         if !specs.is_empty() {
                             let label = if friendly { "Friendly Rennala spirit" } else { "Rennala spirit" };
                             let radius = if friendly { 3.5 } else { 4.5 };
-                            to_enqueue.push((handle, boss_pos, target_pos, specs, radius, friendly, label));
+                            to_enqueue.push((handle, boss_pos, target_pos, specs.to_vec(), radius, friendly, label));
                         }
                     }
                 }
@@ -510,26 +683,77 @@ impl Manager {
                 let elapsed = state.first_seen.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
                 if !state.wave1_done && (horn || elapsed >= Duration::from_millis(2500)) {
                     state.wave1_done = true;
-                    to_enqueue.push((handle, boss_pos, target_pos, oneil_wave1(), 4.2, false, "O'Neil wave 1"));
+                    to_enqueue.push((handle, boss_pos, target_pos, oneil_wave1().to_vec(), 4.2, false, "O'Neil wave 1"));
                 } else if state.wave1_done && !state.wave2_done && max_hp > 0 && hp * 100 <= max_hp * 55 {
                     state.wave2_done = true;
-                    to_enqueue.push((handle, boss_pos, target_pos, oneil_wave2(), 4.5, false, "O'Neil wave 2"));
+                    to_enqueue.push((handle, boss_pos, target_pos, oneil_wave2().to_vec(), 4.5, false, "O'Neil wave 2"));
                 }
             } else if is_niall {
                 let standard = has_any_speffect(chr, &[11110, 11111, 11112, 11113, 11114, 11120, 11121, 11122, 11123]).is_some();
                 let elapsed = state.first_seen.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
                 if !state.wave1_done && (standard || elapsed >= Duration::from_secs(2)) {
                     state.wave1_done = true;
-                    to_enqueue.push((handle, boss_pos, target_pos, niall_knights(), 4.2, false, "Niall Banished Knights"));
+                    to_enqueue.push((handle, boss_pos, target_pos, niall_knights().to_vec(), 4.2, false, "Niall Banished Knights"));
+                }
+            } else if is_harmonia {
+                if !state.wave1_done {
+                    state.wave1_done = true;
+                    harmonia_leader_init.push(handle);
+                    to_enqueue.push((handle, boss_pos, target_pos, harmonia_sisters().to_vec(), 8.5, false, "Harmonia 7-Valkyrie sisters"));
+                } else if !state.wave2_done && max_hp > 0 && hp * 100 <= max_hp * 50 {
+                    state.wave2_done = true;
+                    harmonia_p2_owners.push(handle);
+                    let revive: Vec<MinionSpec> = harmonia_sisters()
+                        .iter()
+                        .copied()
+                        .filter(|s| {
+                            !self.active.iter().any(|m| m.owner == handle && m.slot_sp == s.slot_sp)
+                                && !self.queue.iter().any(|q| q.owner == handle && q.spec.slot_sp == s.slot_sp)
+                                && !self.pending.as_ref().is_some_and(|p| p.owner == handle && p.spec.slot_sp == s.slot_sp)
+                        })
+                        .take(3)
+                        .collect();
+                    if !revive.is_empty() {
+                        to_enqueue.push((handle, boss_pos, target_pos, revive, 7.5, false, "Harmonia Phase 2 revived sisters"));
+                    }
                 }
             }
         }
 
+        for owner in harmonia_leader_init {
+            if let Some(boss) = world.chr_ins_by_handle_mut(&owner) {
+                boss.remove_speffect(HARMONIA_SP_SPEAR);
+                boss.apply_speffect(HARMONIA_SP_MACE, false);
+                boss.apply_speffect(HARMONIA_SP_GROUP, false);
+                boss.apply_speffect(HARMONIA_SP_LEADER_SLOT, false);
+                boss.apply_speffect(HARMONIA_SP_LEADER_VFX, false);
+                crate::log("HARMONIA_7V leader initialized (Mace 60603, Group 60610, Slot 60676, Aura 60609)");
+            }
+        }
+        for owner in harmonia_p2_owners {
+            if let Some(boss) = world.chr_ins_by_handle_mut(&owner) {
+                boss.remove_speffect(HARMONIA_SP_P1);
+                boss.apply_speffect(HARMONIA_SP_P2, false);
+            }
+            let sister_handles: Vec<FieldInsHandle> = self
+                .active
+                .iter()
+                .filter(|m| m.owner == owner && m.shared_hp)
+                .map(|m| m.handle)
+                .collect();
+            for sh in sister_handles {
+                if let Some(sister) = world.chr_ins_by_handle_mut(&sh) {
+                    sister.remove_speffect(HARMONIA_SP_P1);
+                    sister.apply_speffect(HARMONIA_SP_P2, false);
+                }
+            }
+            crate::log("HARMONIA_7V Phase 2 triggered (60606 applied to leader + living sisters)");
+        }
         for owner in to_dismiss {
             self.dismiss_owner(world, owner);
         }
         for (owner, boss_pos, target_pos, specs, radius, friendly, label) in to_enqueue {
-            self.enqueue_wave(owner, boss_pos, target_pos, specs, radius, friendly, label);
+            self.enqueue_wave(owner, boss_pos, target_pos, &specs, radius, friendly, label);
         }
 
         // 4. Dispatch one queued minion per frame when debug_chr_creator is free across all subsystems
@@ -584,6 +808,12 @@ mod tests {
         assert_eq!(niall_knights().len(), 2);
         assert_eq!(niall_knights()[0].npc, 30106051);
         assert_eq!(niall_knights()[1].npc, 30107051);
+        let sisters = harmonia_sisters();
+        assert_eq!(sisters.len(), 6);
+        assert_eq!(sisters.iter().filter(|s| s.apply_sp == HARMONIA_SP_HALBERD).count(), 3);
+        assert_eq!(sisters.iter().filter(|s| s.apply_sp == HARMONIA_SP_SPEAR).count(), 3);
+        assert!(sisters.iter().all(|s| s.extra_sp == HARMONIA_SP_GROUP && s.shared_hp));
+        assert_eq!(sisters.iter().map(|s| s.slot_sp).collect::<Vec<_>>(), vec![60670, 60671, 60672, 60673, 60674, 60675]);
     }
 
     #[test]

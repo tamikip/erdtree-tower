@@ -65,7 +65,25 @@ pub struct Pending {
     packets:Vec<(u64,erdtree_tower::party_handshake::Payload)>,
     failure:Option<String>,
 }
+fn log_peer_diag(peer:u64,message:&erdtree_tower::party_handshake::Message) {
+    match message {
+        erdtree_tower::party_handshake::Message::Hello{version,dlc,compatibility:Some(c),..}=>{
+            super::log_repeating(format!(
+                "PARTY_PEER_DIAG peer={peer} role=guest proto={version} build={} seamless={} assets={} dlc={dlc} plugins={:?} mods={:?} diag=\"{}\"",
+                c.tower_build,c.seamless_version,c.assets,c.plugins,c.gameplay_mods,c.diag
+            ));
+        }
+        erdtree_tower::party_handshake::Message::Offer{session,seed,compatibility:Some(c),..}=>{
+            super::log_repeating(format!(
+                "PARTY_PEER_DIAG peer={peer} role=host session={session} seed={seed} build={} seamless={} assets={} plugins={:?} mods={:?} diag=\"{}\"",
+                c.tower_build,c.seamless_version,c.assets,c.plugins,c.gameplay_mods,c.diag
+            ));
+        }
+        _=>{}
+    }
+}
 fn handshake_responses(handshake:&mut erdtree_tower::party_handshake::Handshake,failure:&mut Option<String>,peer:u64,message:erdtree_tower::party_handshake::Message)->Vec<(u64,erdtree_tower::party_handshake::Message)> {
+    log_peer_diag(peer,&message);
     if let Some(error)=failure {return handshake.rejections(peer,&message,error);}
     match handshake.receive_lobby(peer,message.clone()) {
         Ok(responses)=>responses,
@@ -76,6 +94,7 @@ fn handshake_responses(handshake:&mut erdtree_tower::party_handshake::Handshake,
     }
 }
 pub fn active_handshake_responses(handshake:&mut erdtree_tower::party_handshake::Handshake,lobby:bool,host:bool,peer:u64,message:erdtree_tower::party_handshake::Message)->Result<Vec<(u64,erdtree_tower::party_handshake::Message)>,String> {
+    log_peer_diag(peer,&message);
     let result=if lobby{handshake.receive_lobby(peer,message.clone())}else{handshake.receive(peer,message.clone())};
     match result {
         Err(error) if host&&!(lobby&&error.contains(erdtree_tower::party_handshake::RECONNECTED))=>{
@@ -315,7 +334,7 @@ mod tests {
     #[test]
     fn failed_preflight_answers_late_peers_without_offering_a_session() {
         use erdtree_tower::{party_handshake::{Handshake,Message as HandshakeMessage},party_compat::Compatibility};
-        let profile=Compatibility{tower_build:"0123456789abcdef".into(),seamless_version:"2.0.3".into(),seamless_hash:"123456789abcdef0".into(),assets:"23456789abcdef01".into(),rules:[0,0,1,1,100,20,30,100,20,80],plugins:vec![],gameplay_mods:vec![]};
+        let profile=Compatibility{tower_build:"0123456789abcdef".into(),seamless_version:"2.0.3".into(),seamless_hash:"123456789abcdef0".into(),assets:"23456789abcdef01".into(),rules:[0,0,1,1,100,20,30,100,20,80],plugins:vec![],gameplay_mods:vec![],diag:String::new()};
         let make=|id,profile|Handshake::new(Roster{local:id,host:1,members:vec![1,2,3]},100+id,42).unwrap().with_compatibility(profile).unwrap();
         let mut host=make(1,profile.clone());let mut late=make(3,profile.clone());let mut bad=profile;bad.tower_build="1123456789abcdef".into();
         let bad=make(2,bad);let mut failure=None;

@@ -169,6 +169,7 @@ unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
         if damage<=0 {return;}
         let attacker_handle=if attacker==0 {None}else{Some(unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()})};
         let _=std::panic::catch_unwind(||super::possess::record_coop_hit(attacker_handle,chr.event_entity_id,damage));
+        let _=std::panic::catch_unwind(||super::dark_mechanics::observe_reckless_hit(attacker_handle,chr.field_ins_handle));
         super::charms::observe(attacker_handle,chr.field_ins_handle,ids(packet).1);
         if chr.modules.data.hp<=0&&ids(packet).1==super::charms::prism::ID {super::charms::prism::kill(attacker_handle,chr.field_ins_handle);}
         let _=std::panic::catch_unwind(||super::plugin_host::on_damage_hit(chr.field_ins_handle,attacker_handle,damage,hp));

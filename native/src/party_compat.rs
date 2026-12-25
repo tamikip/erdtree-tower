@@ -19,16 +19,29 @@ fn collect(build:&str,version:&str,module:&Path,assets:&Path)->Result<Compatibil
         let bytes=read(&assets.join(name))?;
         append(&mut hash,name.as_bytes());append(&mut hash,&[0]);append(&mut hash,&(bytes.len() as u64).to_le_bytes());append(&mut hash,&bytes);
     }
-    let result=Compatibility{tower_build:build.into(),seamless_version:version.into(),seamless_hash:format!("{seamless_hash:016x}"),assets:format!("{hash:016x}"),rules,plugins:Vec::new(),gameplay_mods:Vec::new()};
+    let result=Compatibility{tower_build:build.into(),seamless_version:version.into(),seamless_hash:format!("{seamless_hash:016x}"),assets:format!("{hash:016x}"),rules,plugins:Vec::new(),gameplay_mods:Vec::new(),diag:String::new()};
     result.validate()?;Ok(result)
+}
+fn local_diag()->String {
+    let pack=erdtree_tower::assets::pack_root_dir()
+        .and_then(|root|std::fs::read_to_string(root.join("pack.id")).ok())
+        .map(|s|s.trim().to_owned())
+        .filter(|s|!s.is_empty()&&s.len()<=32&&!s.chars().any(char::is_control))
+        .unwrap_or_else(||"base".to_owned());
+    let lang=crate::options::get().language.id();
+    let me3=unsafe {
+        unsafe extern "system" { fn GetModuleHandleA(name:*const u8)->usize; }
+        usize::from(GetModuleHandleA(b"me3_mod_host.dll\0".as_ptr())!=0)
+    };
+    format!("pack={pack};lang={lang};me3={me3}")
 }
 pub fn profile()->Option<&'static Result<Compatibility,String>> {
     static START:Once=Once::new();static RESULT:OnceLock<Result<Compatibility,String>>=OnceLock::new();
     START.call_once(||{std::thread::spawn(||{
         let result=super::seamless_revival::verified_module().ok_or_else(||"无缝版本尚未通过接口校验，请安装受支持版本并重启游戏".to_owned())
             .and_then(|(version,module)|collect(env!("TOWER_BUILD_ID"),version,&module,&crate::LOG_PATH.with_file_name("scene-assets")))
-            .map(|mut profile|{profile.plugins=super::plugins::loaded().to_vec();profile.gameplay_mods=super::plugin_host::gameplay_mod_fingerprints();profile});
-        match &result {Ok(p)=>super::log(format!("PARTY_COMPAT ready build={} seamless={} assets={}",p.tower_build,p.seamless_version,p.assets)),Err(e)=>super::log(format!("PARTY_COMPAT failed: {e}"))}
+            .map(|mut profile|{profile.plugins=super::plugins::loaded().to_vec();profile.gameplay_mods=super::plugin_host::gameplay_mod_fingerprints();profile.diag=local_diag();profile});
+        match &result {Ok(p)=>super::log(format!("PARTY_COMPAT ready build={} seamless={} assets={} diag=\"{}\"",p.tower_build,p.seamless_version,p.assets,p.diag)),Err(e)=>super::log(format!("PARTY_COMPAT failed: {e}"))}
         let _=RESULT.set(result);
     });});
     RESULT.get()

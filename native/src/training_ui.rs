@@ -2,9 +2,9 @@
 // 只读写 training::Session；真正的发放、传送、开战由游戏线程处理（runtime.rs 的 training_tick）。
 // 样式与旅程档案同一套（archive_style），1600×900 画布。
 use std::sync::{LazyLock,Mutex};
-use erdtree_tower::{contracts,embers::Ember,options::Hotkey,training::{FAMILIES,Report,Strength},weapon_training as types};
+use erdtree_tower::{contracts,embers::Ember,options::Hotkey,rewards::ItemKind,training::{FAMILIES,Report,Strength},weapon_training as types};
 use hudhook::imgui::{Condition,ImColor32,Key,TextureId,Ui,WindowFlags};
-use crate::{archive_style::{self as style,DIM,GOLD,MUTED,RED,Tone,WHITE},enemies,law_ui::{ornament,panel},pad::{self,Input,Pad},
+use crate::{archive_style::{self as style,DIM,GOLD,MUTED,RED,Tone,WHITE},law_ui::{ornament,panel},pad::{self,Input,Pad},
     training::{self,Control,RUNES,Session,Stage,Supply}};
 
 const GREEN:[f32;4]=[0.62,0.80,0.52,1.0];
@@ -14,7 +14,8 @@ const STRENGTH:Input=Input::new(Pad::Y,"R");
 const GUARD:f64=0.35;
 /// 「离开」要在这么久内按第二次（秒）
 const CONFIRM_LEAVE:f64=4.0;
-const TABS:[&str;3]=["对手","武器","余烬"];
+const TABS:[&str;7]=["对手","武器","护符","法术","骨灰","道具","余烬"];
+const TAB_COUNT:usize=TABS.len();
 const ACTS:[&str;4]=["全部","第 1 幕","第 2 幕","第 3 幕"];
 const TIERS:[&str;5]=["全部","弱怪","强敌","精英","首领"];
 const COLS:usize=3;
@@ -27,26 +28,26 @@ const CELL_W:f32=314.0;const COL_STEP:f32=324.0;const MIN_ROW:f32=64.0;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Focus {Chips(usize,usize),Grid,Side(usize)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Act {Act(u8),Tier(usize),Family(usize),Kind(u8),Held(bool),Level(i32),Runes,Stone}
+enum Act {Act(u8),Tier(usize),Family(usize),Kind(u8),Sub(u8),Expansion(bool),Held(bool),Level(i32),SpiritLevel(u8),Runes,Stone}
 struct Chip {label:String,on:bool,act:Act}
 /// 列表内容由这些决定；没变就不重新筛选
-type Key4=(usize,(u8,usize),(usize,u8),bool,String,usize);
+type Key4=(usize,(u8,usize),(usize,u8),(u8,bool),bool,String,usize);
 struct Panel {
-    tab:usize,act:u8,tier:usize,family:usize,kind:u8,held:bool,query:[String;3],
-    focus:Focus,cursor:[usize;3],menu:usize,
+    tab:usize,act:u8,tier:usize,family:usize,kind:u8,sub:u8,expansion:bool,held:bool,query:[String;TAB_COUNT],
+    focus:Focus,cursor:[usize;TAB_COUNT],menu:usize,
     /// 上一帧在搜索框里打字：这时的按键都归输入框
     typing:bool,leave:Option<f64>,opened:Option<f64>,
     cache:Option<(Key4,Vec<usize>)>,
     note:Option<((usize,Strength),Option<(usize,f32,f32,Vec<&'static str>)>)>,
 }
-static PANEL:Mutex<Panel>=Mutex::new(Panel{tab:0,act:0,tier:0,family:0,kind:0,held:false,query:[String::new(),String::new(),String::new()],
-    focus:Focus::Grid,cursor:[0;3],menu:0,typing:false,leave:None,opened:None,cache:None,note:None});
+static PANEL:Mutex<Panel>=Mutex::new(Panel{tab:0,act:0,tier:0,family:0,kind:0,sub:0,expansion:false,held:false,query:[String::new(),String::new(),String::new(),String::new(),String::new(),String::new(),String::new()],
+    focus:Focus::Grid,cursor:[0;TAB_COUNT],menu:0,typing:false,leave:None,opened:None,cache:None,note:None});
 
 /// 每次打开时调用：筛选保留，入场动画与二次确认重来；离开训练场后筛选也清掉
 pub fn opened(fresh:bool) {
     let mut p=PANEL.lock().unwrap_or_else(|p|p.into_inner());
     p.opened=None;p.leave=None;p.typing=false;p.menu=0;
-    if fresh {p.tab=0;p.act=0;p.tier=0;p.family=0;p.kind=0;p.held=false;p.query=Default::default();p.focus=Focus::Grid;p.cursor=[0;3];p.cache=None;p.note=None;}
+    if fresh {p.tab=0;p.act=0;p.tier=0;p.family=0;p.kind=0;p.sub=0;p.expansion=false;p.held=false;p.query=Default::default();p.focus=Focus::Grid;p.cursor=[0;TAB_COUNT];p.cache=None;p.note=None;}
 }
 /// 名称的搜索键：中文原名、英文、全拼、首字母
 struct Keys {name:String,english:String,full:String,initials:String}
@@ -58,8 +59,12 @@ impl Keys {
     fn hit(&self,query:&str)->bool {query.is_empty()||[&self.name,&self.english,&self.full,&self.initials].iter().any(|t|t.contains(query))}
 }
 fn squash(text:&str)->String {text.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect()}
-static FOE_KEYS:LazyLock<Vec<Keys>>=LazyLock::new(||training::opponents().iter().map(|e|Keys::new(e.name)).collect());
+static FOE_KEYS:LazyLock<Vec<Keys>>=LazyLock::new(||training::opponents().iter().map(|e|Keys::new(&e.name)).collect());
 static WEAPON_KEYS:LazyLock<Vec<Keys>>=LazyLock::new(||training::weapons().iter().map(|i|Keys::new(i.name)).collect());
+static TALISMAN_KEYS:LazyLock<Vec<Keys>>=LazyLock::new(||training::talismans().iter().map(|i|Keys::new(i.name)).collect());
+static SPELL_KEYS:LazyLock<Vec<Keys>>=LazyLock::new(||training::spells().iter().map(|i|Keys::new(i.name)).collect());
+static SPIRIT_KEYS:LazyLock<Vec<Keys>>=LazyLock::new(||training::spirits().iter().map(|i|Keys::new(i.name)).collect());
+static GOOD_KEYS:LazyLock<Vec<Keys>>=LazyLock::new(||training::goods().iter().map(|i|Keys::new(i.name)).collect());
 static EMBER_KEYS:LazyLock<Vec<Keys>>=LazyLock::new(||embers().iter().map(|e|Keys::new(e.name())).collect());
 fn embers()->&'static [Ember] {
     static LIST:LazyLock<Vec<Ember>>=LazyLock::new(||Ember::ALL.into_iter().filter(|e|!e.retired()).collect());
@@ -67,17 +72,32 @@ fn embers()->&'static [Ember] {
 }
 impl Panel {
     fn list(&mut self,session:&Session)->Vec<usize> {
-        let held=if self.tab==2&&self.held {session.base.embers.len()}else{0};
-        let key:Key4=(self.tab,(self.act,self.tier),(self.family,self.kind),self.held,squash(&self.query[self.tab]),held);
+        let held=if self.tab==6&&self.held {session.base.embers.len()}else{0};
+        let key:Key4=(self.tab,(self.act,self.tier),(self.family,self.kind),(self.sub,self.expansion),self.held,squash(&self.query[self.tab]),held);
         if let Some((old,list))=&self.cache&&*old==key {return list.clone();}
-        let query=key.4.as_str();
+        let query=key.5.as_str();
         let list:Vec<usize>=match self.tab {
-            0=>training::opponents().iter().enumerate().filter(|(i,e)|(self.act==0||e.act==self.act)&&(self.tier==0||enemies::debug_tier(e)==self.tier)
-                &&(!e.dlc||erdtree_tower::dlc::enemies_allowed())&&FOE_KEYS[*i].hit(query)).map(|(i,_)|i).collect(),
+            0=>training::opponents().iter().enumerate().filter(|(i,e)|(self.act==0||e.act==self.act)&&(self.tier==0||e.tier==self.tier)
+                &&(!self.expansion||e.expansion)&&(!e.dlc||erdtree_tower::dlc::enemies_allowed())&&FOE_KEYS[*i].hit(query)).map(|(i,_)|i).collect(),
             1=>training::weapons().iter().enumerate().filter(|(i,item)| {
                 let kind=types::kind(item.id);
                 let family=self.family==0||FAMILIES[self.family-1].1.iter().any(|k|u32::from(*k)==kind);
-                family&&(self.kind==0||kind==u32::from(self.kind))&&erdtree_tower::dlc::item_allowed(item.id)&&WEAPON_KEYS[*i].hit(query)
+                family&&(self.kind==0||kind==u32::from(self.kind))&&(!self.expansion||training::is_imported_item(item.id))
+                    &&erdtree_tower::dlc::item_allowed(item.id)&&WEAPON_KEYS[*i].hit(query)
+            }).map(|(i,_)|i).collect(),
+            2=>training::talismans().iter().enumerate().filter(|(i,item)|(!self.expansion||training::is_imported_item(item.id))
+                &&erdtree_tower::dlc::item_allowed(item.id)&&TALISMAN_KEYS[*i].hit(query)).map(|(i,_)|i).collect(),
+            3=>training::spells().iter().enumerate().filter(|(i,item)| {
+                let sub_ok=match self.sub {1=>item.kind==ItemKind::Sorcery,2=>item.kind==ItemKind::Incantation,_=>true};
+                sub_ok&&(!self.expansion||training::is_imported_item(item.id))
+                    &&erdtree_tower::dlc::item_allowed(item.id)&&SPELL_KEYS[*i].hit(query)
+            }).map(|(i,_)|i).collect(),
+            4=>training::spirits().iter().enumerate().filter(|(i,item)|(!self.expansion||training::is_imported_item(item.id))
+                &&erdtree_tower::dlc::item_allowed(item.id)&&SPIRIT_KEYS[*i].hit(query)).map(|(i,_)|i).collect(),
+            5=>training::goods().iter().enumerate().filter(|(i,item)| {
+                let sub_ok=match self.sub {1=>item.kind==ItemKind::Crystal,2=>item.kind==ItemKind::Tool,3=>item.kind==ItemKind::Consumable,_=>true};
+                sub_ok&&(!self.expansion||training::is_imported_item(item.id))
+                    &&erdtree_tower::dlc::item_allowed(item.id)&&GOOD_KEYS[*i].hit(query)
             }).map(|(i,_)|i).collect(),
             _=>embers().iter().enumerate().filter(|(i,e)|(!self.held||session.base.embers.contains(e))&&EMBER_KEYS[*i].hit(query)).map(|(i,_)|i).collect(),
         };
@@ -86,18 +106,49 @@ impl Panel {
     /// 筛选与操作按钮，一行一组
     fn chips(&self,session:&Session)->Vec<Vec<Chip>> {
         let chip=|label:&str,on:bool,act:Act|Chip{label:label.into(),on,act};
+        let has_imported=|items:&[&erdtree_tower::rewards::Item]|items.iter().any(|i|training::is_imported_item(i.id));
         match self.tab {
-            0=>vec![ACTS.iter().enumerate().map(|(i,l)|chip(l,usize::from(self.act)==i,Act::Act(i as u8)))
-                .chain(TIERS.iter().enumerate().map(|(i,l)|chip(l,self.tier==i,Act::Tier(i)))).collect()],
+            0=>{
+                let mut row:Vec<Chip>=ACTS.iter().enumerate().map(|(i,l)|chip(l,usize::from(self.act)==i,Act::Act(i as u8)))
+                    .chain(TIERS.iter().enumerate().map(|(i,l)|chip(l,self.tier==i,Act::Tier(i)))).collect();
+                if training::has_expansion_opponents() {
+                    row.push(chip("仅拓展包",self.expansion,Act::Expansion(!self.expansion)));
+                }
+                vec![row]
+            },
             1=>{
-                let mut rows=vec![std::iter::once(chip("全部",self.family==0,Act::Family(0)))
-                    .chain(FAMILIES.iter().enumerate().map(|(i,(l,_))|chip(l,self.family==i+1,Act::Family(i+1)))).collect::<Vec<_>>()];
+                let mut r0:Vec<Chip>=std::iter::once(chip("全部",self.family==0,Act::Family(0)))
+                    .chain(FAMILIES.iter().enumerate().map(|(i,(l,_))|chip(l,self.family==i+1,Act::Family(i+1)))).collect();
+                if has_imported(training::weapons()) {
+                    r0.push(chip("仅拓展包",self.expansion,Act::Expansion(!self.expansion)));
+                }
+                let mut rows=vec![r0];
                 if self.family>0 {
                     rows.push(std::iter::once(chip("全部",self.kind==0,Act::Kind(0))).chain(FAMILIES[self.family-1].1.iter()
                         .filter_map(|k|types::TYPES.iter().find(|(id,_)|id==k)).map(|(k,l)|chip(l,self.kind==*k,Act::Kind(*k)))).collect());
                 }
                 rows.push(vec![chip("－",false,Act::Level(-5)),chip("＋",false,Act::Level(5)),chip(&format!("卢恩 +{RUNES}"),false,Act::Runes),chip("强化石 ×1",false,Act::Stone)]);
                 rows
+            },
+            2=>{
+                let mut row=vec![chip("全部",!self.expansion,Act::Expansion(false))];
+                if has_imported(training::talismans()) {row.push(chip("仅拓展包",self.expansion,Act::Expansion(true)));}
+                vec![row]
+            },
+            3=>{
+                let mut row=vec![chip("全部",self.sub==0,Act::Sub(0)),chip("魔法",self.sub==1,Act::Sub(1)),chip("祷告",self.sub==2,Act::Sub(2))];
+                if has_imported(training::spells()) {row.push(chip("仅拓展包",self.expansion,Act::Expansion(!self.expansion)));}
+                vec![row]
+            },
+            4=>{
+                let mut row=vec![chip("+0",session.spirit_level==0,Act::SpiritLevel(0)),chip("+10",session.spirit_level==10,Act::SpiritLevel(10)),chip("+39",session.spirit_level==39,Act::SpiritLevel(39))];
+                if has_imported(training::spirits()) {row.push(chip("仅拓展包",self.expansion,Act::Expansion(!self.expansion)));}
+                vec![row]
+            },
+            5=>{
+                let mut row=vec![chip("全部",self.sub==0,Act::Sub(0)),chip("结晶露滴",self.sub==1,Act::Sub(1)),chip("砥石刀",self.sub==2,Act::Sub(2)),chip("消耗品",self.sub==3,Act::Sub(3))];
+                if has_imported(training::goods()) {row.push(chip("仅拓展包",self.expansion,Act::Expansion(!self.expansion)));}
+                vec![row]
             },
             _=>vec![vec![chip("全部",!self.held,Act::Held(false)),chip(&format!("已携带 {}",session.base.embers.len()),self.held,Act::Held(true))]],
         }
@@ -106,16 +157,22 @@ impl Panel {
         match act {
             Act::Act(a)=>self.act=a,Act::Tier(t)=>self.tier=t,Act::Held(h)=>self.held=h,
             Act::Family(f)=>{if self.family!=f {self.family=f;self.kind=0;}},Act::Kind(k)=>self.kind=k,
+            Act::Sub(s)=>self.sub=s,Act::Expansion(on)=>self.expansion=on,
             Act::Level(step)=>{session.level=level_step(session.level,step);return;},
+            Act::SpiritLevel(lv)=>{session.spirit_level=lv;return;},
             Act::Runes=>{session.request(Supply::Runes);return;},Act::Stone=>{session.request(Supply::Stone);return;},
         }
         self.cursor[self.tab]=0;
     }
-    /// 选中一格：对手换成它（已经选中的再按一次直接开战）；武器领取；余烬带上或取下
+    /// 选中一格：对手换成它（已经选中的再按一次直接开战）；装备/物品领取；余烬带上或取下
     fn choose(&mut self,index:usize,session:&mut Session)->Option<Control> {
         match self.tab {
             0=>{if session.target_index()==Some(index) {return Some(Control::Start);}session.choose(index);},
             1=>if let Some(item)=training::weapons().get(index) {session.request(Supply::Weapon(item.id,session.level));},
+            2=>if let Some(item)=training::talismans().get(index) {session.request(Supply::Item(item.id));},
+            3=>if let Some(item)=training::spells().get(index) {session.request(Supply::Item(item.id));},
+            4=>if let Some(item)=training::spirits().get(index) {session.request(Supply::Spirit(item.id,session.spirit_level));},
+            5=>if let Some(item)=training::goods().get(index) {session.request(Supply::Item(item.id));},
             _=>if let Some(ember)=embers().get(index) {session.toggle(*ember);},
         }
         None
@@ -241,13 +298,13 @@ fn full(ui:&Ui,p:&mut Panel,session:&mut Session,icon:&mut dyn FnMut(u32)->Optio
     let held=|keys:&[Key]|ready&&!typing&&keys.iter().any(|k|ui.is_key_pressed(*k));
     let mut pick=None;
     if once(&[Key::Escape,Key::GamepadFaceRight])||ready&&!typing&&crate::options::pressed(ui,Hotkey::Map) {return Some(Pick::Close);}
-    if once(&[Key::Q,Key::GamepadL1]) {p.tab=(p.tab+2)%3;p.focus=Focus::Grid;crate::sfx::play("hover");}
-    if once(&[Key::E,Key::GamepadR1]) {p.tab=(p.tab+1)%3;p.focus=Focus::Grid;crate::sfx::play("hover");}
+    if once(&[Key::Q,Key::GamepadL1]) {p.tab=(p.tab+TAB_COUNT-1)%TAB_COUNT;p.sub=0;p.expansion=false;p.focus=Focus::Grid;crate::sfx::play("hover");}
+    if once(&[Key::E,Key::GamepadR1]) {p.tab=(p.tab+1)%TAB_COUNT;p.sub=0;p.expansion=false;p.focus=Focus::Grid;crate::sfx::play("hover");}
     if once(&[Key::R,Key::GamepadFaceUp]) {let next=session.strength.other();session.set_strength(next);crate::sfx::play("hover");}
     if once(&[Key::Space,Key::GamepadFaceLeft]) {pick=Some(Pick::Do(Control::Start));}
     let rows=p.chips(session);let list=p.list(session);
     // 余烬页下方留一块写效果
-    let strip=if p.tab==2 {112.0}else{0.0};
+    let strip=if p.tab==6 {112.0}else{0.0};
     let top=LEFT[1]+74.0+rows.len() as f32*46.0;
     let room=LEFT[3]-36.0-strip-top;let lines=(room/MIN_ROW) as usize;let per=lines*COLS;let row_step=room/lines as f32;let cell_h=row_step-8.0;
     let pages=list.len().div_ceil(per).max(1);
@@ -303,13 +360,14 @@ fn full(ui:&Ui,p:&mut Panel,session:&mut Session,icon:&mut dyn FnMut(u32)->Optio
         // ── 分页与搜索 ──
         let x0=LEFT[0]+22.0;
         for (i,label) in TABS.iter().enumerate() {
-            let (a,b)=(page.p(x0+i as f32*146.0,LEFT[1]+16.0),page.p(x0+i as f32*146.0+136.0,LEFT[1]+58.0));
-            if style::button(ui,&format!("training-tab-{i}"),label,a,b,if p.tab==i{Tone::Primary}else{Tone::Normal},s)&&ready&&p.tab!=i {p.tab=i;p.focus=Focus::Grid;crate::sfx::play("hover");}
+            let (a,b)=(page.p(x0+i as f32*88.0,LEFT[1]+16.0),page.p(x0+i as f32*88.0+82.0,LEFT[1]+58.0));
+            if style::button(ui,&format!("training-tab-{i}"),label,a,b,if p.tab==i{Tone::Primary}else{Tone::Normal},s)&&ready&&p.tab!=i {p.tab=i;p.sub=0;p.expansion=false;p.focus=Focus::Grid;crate::sfx::play("hover");}
         }
-        let hint=["搜索对手（中文、拼音或首字母）","搜索武器（中文、拼音或首字母）","搜索余烬（中文、拼音或首字母）"][tab];
+        let hint=["搜索对手（中文/拼音）","搜索武器（中文/拼音）","搜索护符（中文/拼音）","搜索法术（中文/拼音）","搜索骨灰（中文/拼音）","搜索道具（中文/拼音）","搜索余烬（中文/拼音）"][tab];
+        let search_ids=["##training-search-0","##training-search-1","##training-search-2","##training-search-3","##training-search-4","##training-search-5","##training-search-6"];
         // 换页当帧仍按旧的一页画，下一帧生效
-        let (changed,active)=style::search(ui,["##training-search-0","##training-search-1","##training-search-2"][tab],&mut p.query[tab],
-            page.p(x0+452.0,LEFT[1]+16.0),page.p(LEFT[2]-22.0,LEFT[1]+58.0),&crate::i18n::t(hint),&format!("共 {} 个",list.len()),s);
+        let (changed,active)=style::search(ui,search_ids[tab],&mut p.query[tab],
+            page.p(x0+622.0,LEFT[1]+16.0),page.p(LEFT[2]-22.0,LEFT[1]+58.0),&crate::i18n::t(hint),&format!("共 {} 个",list.len()),s);
         if changed {p.cursor[tab]=0;}
         p.typing=active;
         // ── 筛选 ──
@@ -334,7 +392,7 @@ fn full(ui:&Ui,p:&mut Panel,session:&mut Session,icon:&mut dyn FnMut(u32)->Optio
         }
         // ── 列表 ──
         let first=p.cursor[tab]/per*per;
-        if list.is_empty() {page.text((LEFT[0]+LEFT[2])*0.5,(top+LEFT[3])*0.5-40.0,if tab==2&&p.held{"还没有携带余烬"}else{"没有符合条件的结果"},MUTED,19.0,0.5,600.0);}
+        if list.is_empty() {page.text((LEFT[0]+LEFT[2])*0.5,(top+LEFT[3])*0.5-40.0,if tab==6&&p.held{"还没有携带余烬"}else{"没有符合条件的结果"},MUTED,19.0,0.5,600.0);}
         for (slot,&index) in list.iter().enumerate().skip(first).take(per) {
             let at=slot-first;let (x,y)=(x0+(at%COLS) as f32*COL_STEP,top+(at/COLS) as f32*row_step);
             let (a,b)=(page.p(x,y),page.p(x+CELL_W,y+cell_h));
@@ -342,9 +400,20 @@ fn full(ui:&Ui,p:&mut Panel,session:&mut Session,icon:&mut dyn FnMut(u32)->Optio
             if ui.invisible_button(format!("training-cell-{tab}-{index}"),[b[0]-a[0],b[1]-a[1]])&&ready {p.cursor[tab]=slot;p.focus=Focus::Grid;cell=Some(index);}
             let hover=ui.is_item_hovered();if hover&&moved {p.cursor[tab]=slot;p.focus=Focus::Grid;}
             let focus=p.focus==Focus::Grid&&p.cursor[tab]==slot;
+            let item_note=|i:&erdtree_tower::rewards::Item,base:&str| {
+                if training::is_imported_item(i.id) {format!("{base} · 拓展包")}else{base.to_owned()}
+            };
             let (name,note,on,tint)=match tab {
-                0=>{let e=&training::opponents()[index];(e.name.to_owned(),format!("第 {} 幕，{}",e.act,training::tier_name(e)),session.target_index()==Some(index),WHITE)},
-                1=>{let i=training::weapons()[index];(i.name.to_owned(),types::type_name(i.id).unwrap_or("其他").to_owned(),false,crate::reward_ui::rarity_color(usize::from(crate::reward_ui::item_quality(i.id))))},
+                0=>{
+                    let e=&training::opponents()[index];
+                    let tag=if e.expansion {format!("第 {} 幕，{} · 拓展包",e.act,training::tier_name(e.tier))}else{format!("第 {} 幕，{}",e.act,training::tier_name(e.tier))};
+                    (e.name.clone(),tag,session.target_index()==Some(index),WHITE)
+                },
+                1=>{let i=training::weapons()[index];(i.name.to_owned(),item_note(i,types::type_name(i.id).unwrap_or("其他")),false,crate::reward_ui::rarity_color(usize::from(crate::reward_ui::item_quality(i.id))))},
+                2=>{let i=training::talismans()[index];(i.name.to_owned(),item_note(i,"护符"),false,crate::reward_ui::rarity_color(usize::from(crate::reward_ui::item_quality(i.id))))},
+                3=>{let i=training::spells()[index];(i.name.to_owned(),item_note(i,i.kind.label()),false,crate::reward_ui::rarity_color(usize::from(crate::reward_ui::item_quality(i.id))))},
+                4=>{let i=training::spirits()[index];(i.name.to_owned(),item_note(i,&format!("骨灰 +{}",session.spirit_level)),false,crate::reward_ui::rarity_color(usize::from(crate::reward_ui::item_quality(i.id))))},
+                5=>{let i=training::goods()[index];(i.name.to_owned(),item_note(i,i.kind.label()),false,crate::reward_ui::rarity_color(usize::from(crate::reward_ui::item_quality(i.id))))},
                 _=>{let e=embers()[index];let on=session.base.embers.contains(&e);(e.name().to_owned(),crate::reward_ui::ember_class_label(e).unwrap_or_else(||"全职业".into()),on,crate::reward_ui::rarity_color(usize::from(e.quality())))},
             };
             {
@@ -357,6 +426,10 @@ fn full(ui:&Ui,p:&mut Panel,session:&mut Session,icon:&mut dyn FnMut(u32)->Optio
                 match tab {
                     0=>foe_icon(&draw,c,&training::opponents()[index],s),
                     1=>if let Some(t)=crate::reward_ui::item_icon(training::weapons()[index].id).and_then(&mut *icon) {square(&draw,t,c,25.0*s);},
+                    2=>if let Some(t)=crate::reward_ui::item_icon(training::talismans()[index].id).and_then(&mut *icon) {square(&draw,t,c,25.0*s);},
+                    3=>if let Some(t)=crate::reward_ui::item_icon(training::spells()[index].id).and_then(&mut *icon) {square(&draw,t,c,25.0*s);},
+                    4=>if let Some(t)=crate::reward_ui::item_icon(training::spirits()[index].id).and_then(&mut *icon) {square(&draw,t,c,25.0*s);},
+                    5=>if let Some(t)=crate::reward_ui::item_icon(training::goods()[index].id).and_then(&mut *icon) {square(&draw,t,c,25.0*s);},
                     _=>if let Some(t)=crate::reward_ui::ember_icon(embers()[index]).and_then(&mut *icon) {square(&draw,t,c,25.0*s);},
                 }
                 if on {let c=page.p(x+CELL_W-18.0,y+cell_h*0.5);tick(&draw,c,7.0*s,s);}
@@ -366,7 +439,7 @@ fn full(ui:&Ui,p:&mut Panel,session:&mut Session,icon:&mut dyn FnMut(u32)->Optio
                 page.text(x+66.0,y+cell_h*0.5+4.0,&note,MUTED,14.5,0.0,CELL_W-100.0);
             });
         }
-        if tab==2 {
+        if tab==6 {
             let y=LEFT[3]-34.0-strip;
             ui.get_window_draw_list().add_line(page.p(x0,y),page.p(LEFT[2]-22.0,y),style::rgba(GOLD,0.22)).thickness(s).build();
             if let Some(ember)=list.get(p.cursor[tab]).map(|i|embers()[*i]) {
@@ -377,8 +450,9 @@ fn full(ui:&Ui,p:&mut Panel,session:&mut Session,icon:&mut dyn FnMut(u32)->Optio
         if pages>1 {style::dots(&ui.get_window_draw_list(),page.p((LEFT[0]+LEFT[2])*0.5,LEFT[3]-17.0),pages,p.cursor[tab]/per,s);}
         // ── 右侧 ──
         if let Some(chosen)=side(ui,&page,p,session,ready,moved,editable) {pick=Some(chosen);}
+        let action_hint=if tab==0 {"选择"}else if tab==6 {"启用 / 关闭"}else{"领取"};
         let items:&[(Option<Input>,&str)]=&[(Some(pad::TABS),"切换分页"),(Some(pad::MOVE),"移动"),
-            (Some(Input::new(Pad::Triggers,"PgUp / PgDn")),"翻页"),(Some(pad::CONFIRM),["选择","领取","启用 / 关闭"][tab]),(Some(pad::BACK),"关闭")];
+            (Some(Input::new(Pad::Triggers,"PgUp / PgDn")),"翻页"),(Some(pad::CONFIRM),action_hint),(Some(pad::BACK),"关闭")];
         pad::hints(ui,page.p(800.0,862.0),0.5,items,24.0*s,16.0*s,MUTED,pad::Tone::Light);
     });
     if let Some(act)=chip {crate::sfx::play("hover");p.run(act,session);}
@@ -391,13 +465,13 @@ fn tick(draw:&hudhook::imgui::DrawListMut<'_>,c:[f32;2],r:f32,s:f32) {
     draw.add_polyline(vec![[c[0]-r,c[1]],[c[0]-r*0.25,c[1]+r*0.7],[c[0]+r,c[1]-r*0.75]],style::rgba(GOLD,1.0)).thickness(2.4*s).build();
 }
 /// 对手图标：首领有木刻头像的用头像，其余按类型；木刻是深色墨线，垫一块纸色圆底
-fn foe_icon(draw:&hudhook::imgui::DrawListMut<'_>,c:[f32;2],enemy:&enemies::Enemy,s:f32) {
+fn foe_icon(draw:&hudhook::imgui::DrawListMut<'_>,c:[f32;2],enemy:&training::Opponent,s:f32) {
     use erdtree_tower::NodeKind;
-    let tint=match enemies::debug_tier(enemy) {1=>[158,150,132],2=>[170,156,124],3=>[180,158,112],_=>[190,160,104]};
+    let tint=match enemy.tier {1=>[158,150,132],2=>[170,156,124],3=>[180,158,112],_=>[190,160,104]};
     draw.add_circle(c,22.0*s,ImColor32::from_rgba(tint[0],tint[1],tint[2],255)).filled(true).num_segments(36).build();
     draw.add_circle(c,22.0*s,style::rgba(GOLD,0.6)).thickness(1.2*s).num_segments(36).build();
     if enemy.kind==NodeKind::Boss {
-        if !crate::map_art::boss_icon_scaled(draw,c,enemy.name,1.0,0.44*s) {crate::map_art::icon_scaled(draw,c,NodeKind::Boss,1.0,0.44*s);}
+        if !crate::map_art::boss_icon_scaled(draw,c,enemy.lead().name,1.0,0.44*s) {crate::map_art::icon_scaled(draw,c,NodeKind::Boss,1.0,0.44*s);}
     }else{crate::map_art::icon_scaled(draw,c,enemy.kind,1.0,0.66*s);}
 }
 
@@ -408,10 +482,11 @@ fn side(ui:&Ui,page:&Page<'_>,p:&mut Panel,session:&mut Session,ready:bool,moved
     match session.target() {
         Some(enemy)=>{
             foe_icon(&ui.get_window_draw_list(),page.p(x0+34.0,RIGHT[1]+80.0),enemy,s*1.5);
-            page.text(x0+82.0,RIGHT[1]+50.0,enemy.name,GOLD,27.0,0.0,width-82.0);
-            let note=format!("第 {} 幕，{}",enemy.act,training::tier_name(enemy));
+            page.text(x0+82.0,RIGHT[1]+50.0,&enemy.name,GOLD,27.0,0.0,width-82.0);
+            let note=format!("第 {} 幕，{}",enemy.act,training::tier_name(enemy.tier));
             let w=page.text(x0+82.0,RIGHT[1]+90.0,&note,WHITE,17.0,0.0,220.0);
-            if enemy.dlc {page.text(x0+82.0+w+14.0,RIGHT[1]+91.0,"DLC",MUTED,16.0,0.0,80.0);}
+            if enemy.expansion {page.text(x0+82.0+w+14.0,RIGHT[1]+91.0,"拓展包",GOLD,16.0,0.0,80.0);}
+            else if enemy.dlc {page.text(x0+82.0+w+14.0,RIGHT[1]+91.0,"DLC",MUTED,16.0,0.0,80.0);}
         },
         None=>{page.text(x0,RIGHT[1]+52.0,"还没有选择",DIM,25.0,0.0,width);page.text(x0,RIGHT[1]+90.0,"在左边挑一个对手",MUTED,17.0,0.0,width);},
     }

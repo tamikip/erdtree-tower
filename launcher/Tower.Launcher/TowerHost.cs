@@ -578,6 +578,7 @@ namespace Tower.Launcher
             PushLaunchProgress();
             if (settings.AutoCheck && latest == null) _ = CheckAsync(false);
             if (!dumpsChecked) { dumpsChecked = true; _ = CrashDumpsAsync(false); }
+            if (!dedupeChecked) { dedupeChecked = true; _ = DedupeExpansionsOnStartupAsync(); }
         }
 
         /// <summary>页面提示；button/then 给提示加一个按钮，点了以 settings.action(then) 回到宿主</summary>
@@ -1783,8 +1784,13 @@ namespace Tower.Launcher
                     throw new InvalidOperationException($"安装还原失败{errDetail}（日志：{installLogs}）");
                 }
 
-                // 5. 清理临时下载目录
+                // 5. 清理临时下载目录并对新装拓展包执行硬链接去重
                 try { Directory.Delete(dlRoot, true); } catch { }
+                try
+                {
+                    await Task.Run(() => ExpansionDedupe.DedupeSinglePack(paths.InstallDir, id, GameRunning, Log.Write));
+                }
+                catch (Exception ex) { Log.Write($"拓展包 {id} 安装后去重跳过：{ex.Message}"); }
                 Toast($"{label} 下载并安装完成！现在可以勾选并应用启用。", "success", 7000);
             }
             catch (OperationCanceledException)
@@ -2363,6 +2369,35 @@ namespace Tower.Launcher
         const string LocalDumpsKey = @"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps";
         const long DumpWarnBytes = 1L << 30;
         bool dumpsChecked;
+        bool dedupeChecked;
+
+        async Task DedupeExpansionsOnStartupAsync()
+        {
+            try
+            {
+                // 等待主界面就绪后再静默执行，避免影响启动动画与首屏加载
+                await Task.Delay(1500);
+                if (form.IsDisposed || GameRunning() || installing || !string.IsNullOrEmpty(combining)) return;
+
+                var result = await Task.Run(() => ExpansionDedupe.RunStartupIfNeeded(
+                    paths.InstallDir,
+                    () => form.IsDisposed || GameRunning() || installing || !string.IsNullOrEmpty(combining),
+                    Log.Write));
+
+                if (!form.IsDisposed && result.LinkedFiles > 0 && result.SavedBytes >= 10L * 1024 * 1024)
+                {
+                    var gb = result.SavedBytes / 1073741824.0;
+                    Toast(LauncherLanguage.Pick(
+                        $"已优化拓展包空间，释放 {gb:0.00} GB",
+                        $"已最佳化拓展包空間，釋放 {gb:0.00} GB",
+                        $"Optimized expansion storage, freed {gb:0.00} GB"), "success", 7000);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("启动时拓展包空间去重失败：" + ex.Message);
+            }
+        }
 
         /// <summary>LocalDumps 对 eldenring.exe 生效的 DumpType（专用键优先，其次全局键），和自定义的转储目录</summary>
         static (int? type, List<string> folders) DumpSettings()
@@ -2566,9 +2601,23 @@ namespace Tower.Launcher
             }
             var description = Text(data, "description").Trim();
             var qq = Text(data, "qq").Trim();
+            var rawIssue = Text(data, "issueNumber").Trim().TrimStart('#');
+            int issueNumber = 0;
+            if (!string.IsNullOrEmpty(rawIssue))
+            {
+                if (!int.TryParse(rawIssue, out issueNumber) || issueNumber <= 0 || issueNumber > 999999)
+                {
+                    form.Post("feedback", "result", new { ok = false, error = "关联反馈编号格式无效，请填写纯数字（如 31）或留空新建" });
+                    return;
+                }
+            }
             var includeLogs = !(data.ValueKind == JsonValueKind.Object && data.TryGetProperty("includeLogs", out var inc) && inc.ValueKind == JsonValueKind.False);
             var localOnly = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("localOnly", out var loc) && loc.ValueKind == JsonValueKind.True;
-            if (description.Length < 4)
+            if (issueNumber > 0)
+            {
+                if (string.IsNullOrWhiteSpace(description)) description = "联机队友补充日志";
+            }
+            else if (description.Length < 4)
             {
                 form.Post("feedback", "result", new { ok = false, error = "请填写至少 4 个字的具体问题描述" });
                 return;
@@ -2622,6 +2671,7 @@ namespace Tower.Launcher
                 {
                     description,
                     qq,
+                    issueNumber = issueNumber > 0 ? issueNumber : (int?)null,
                     version = versionTag,
                     env = pkg.InfoText,
                     crashTrace = pkg.CrashPreview,
@@ -2634,6 +2684,7 @@ namespace Tower.Launcher
                 var body = await response.Content.ReadAsStringAsync();
                 string? ticketId = null;
                 string? serverErr = null;
+                bool appended = false;
                 try
                 {
                     using var doc = JsonDocument.Parse(body);
@@ -2641,13 +2692,15 @@ namespace Tower.Launcher
                         ticketId = idEl.GetString();
                     if (doc.RootElement.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String)
                         serverErr = errEl.GetString();
+                    if (doc.RootElement.TryGetProperty("appended", out var appEl) && appEl.ValueKind == JsonValueKind.True)
+                        appended = true;
                 }
                 catch { }
 
                 if (response.IsSuccessStatusCode && !string.IsNullOrEmpty(ticketId))
                 {
-                    Log.Write($"玩家反馈已上传：{ticketId}，本地备份：{pkg.ZipPath}");
-                    form.Post("feedback", "result", new { ok = true, id = ticketId, localPath = pkg.ZipPath ?? "" });
+                    Log.Write($"玩家反馈已上传：{ticketId}（appended={appended}），本地备份：{pkg.ZipPath}");
+                    form.Post("feedback", "result", new { ok = true, id = ticketId, appended, localPath = pkg.ZipPath ?? "" });
                 }
                 else
                 {

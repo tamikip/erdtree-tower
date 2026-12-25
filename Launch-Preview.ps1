@@ -41,11 +41,12 @@ function Get-TowerPluginSections([string]$PackageRoot) {
 $packageRoot = $null
 $dllName = $null
 $candidates = @($PSScriptRoot, (Join-Path $PSScriptRoot 'release-preview'))
+$failReasons = New-Object 'System.Collections.Generic.List[string]'
 foreach ($candidate in $candidates) {
-    if (-not [IO.File]::Exists([IO.Path]::Combine($candidate, 'scene-assets\reward-art\rare-blue.rgba'))) { continue }
-    if (-not [IO.File]::Exists([IO.Path]::Combine($candidate, 'scene-assets\reward-art\rarity-cards.rgba'))) { continue }
+    if (-not [IO.File]::Exists([IO.Path]::Combine($candidate, 'scene-assets\reward-art\rare-blue.rgba'))) { [void]$failReasons.Add("${candidate}: 缺少 scene-assets\reward-art\rare-blue.rgba"); continue }
+    if (-not [IO.File]::Exists([IO.Path]::Combine($candidate, 'scene-assets\reward-art\rarity-cards.rgba'))) { [void]$failReasons.Add("${candidate}: 缺少 scene-assets\reward-art\rarity-cards.rgba"); continue }
     $candidateDll = Get-NativeDllName $candidate
-    if (-not $candidateDll) { continue }
+    if (-not $candidateDll) { [void]$failReasons.Add("${candidate}: preview.me3 缺失或未指向有效的 erdtree_tower_preview_v*.dll"); continue }
     $requiredFiles = New-Object 'System.Collections.Generic.List[string]'
     foreach ($item in @('loader\bin\me3.exe', $candidateDll, 'preview.me3', 'scene-assets\regulation.bin', 'scene-assets\msg\zhocn\menu_dlc02.msgbnd.dcx', 'scene-assets\msg\zhocn\item_dlc02.msgbnd.dcx', 'scene-assets\script\talk\m00_00_00_00.talkesdbnd.dcx', 'scene-assets\event\m11_10_00_00.emevd.dcx', 'scene-assets\enemy-pools.txt', 'scene-assets\oath-art\cards.rgba', 'scene-assets\oath-art\background.rgba', 'scene-assets\oath-art\button.rgba', 'scene-assets\map\mapstudio\m11_10_00_00.msb.dcx', 'scene-assets\battlefields.txt', 'scene-assets\reward-details.tsv', 'scene-assets\reward-art\card.rgba', 'scene-assets\map-art\paper.rgba', 'scene-assets\map-art\icons.rgba')) {
         [void]$requiredFiles.Add($item)
@@ -76,10 +77,11 @@ foreach ($candidate in $candidates) {
         }
     }
     $allPresent = $true
+    $missingItems = New-Object 'System.Collections.Generic.List[string]'
     foreach ($rel in $requiredFiles) {
-        if (-not [IO.File]::Exists([IO.Path]::Combine($candidate, $rel))) { $allPresent = $false; break }
+        if (-not [IO.File]::Exists([IO.Path]::Combine($candidate, $rel))) { $allPresent = $false; [void]$missingItems.Add($rel); break }
     }
-    if (-not $allPresent) { continue }
+    if (-not $allPresent) { [void]$failReasons.Add("${candidate}: 缺少 $($missingItems -join ', ')"); continue }
     $detailsFile = [IO.Path]::Combine($candidate, 'scene-assets\reward-details.tsv')
     $iconDir = [IO.Path]::Combine($candidate, 'scene-assets\reward-icons')
     $existingIcons = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -89,18 +91,23 @@ foreach ($candidate in $candidates) {
         }
     }
     $checkedIds = [System.Collections.Generic.HashSet[string]]::new()
+    $firstMissingIcon = $null
+    $missingIconCount = 0
     foreach ($line in [IO.File]::ReadLines($detailsFile, [Text.UTF8Encoding]::new($false))) {
         $fields = $line.Split([char]9)
         if ($fields.Length -eq 7) {
             $iconId = $fields[1]
             if ($checkedIds.Add($iconId) -and -not $generatedIconIds.Contains($iconId) -and -not $existingIcons.Contains($iconId)) {
-                $allPresent = $false; break
+                $allPresent = $false
+                if (-not $firstMissingIcon) { $firstMissingIcon = "scene-assets\reward-icons\$iconId.rgba" }
+                $missingIconCount++
             }
         }
     }
+    if (-not $allPresent) { [void]$failReasons.Add("${candidate}: 缺少 $missingIconCount 个图标（首个：$firstMissingIcon）") }
     if ($allPresent) { $packageRoot = $candidate; $dllName = $candidateDll; break }
 }
-if (-not $packageRoot) { throw "找不到完整验证包，已检查目录：$($candidates -join '；')。请完整解压验证包。" }
+if (-not $packageRoot) { throw "找不到完整验证包，已检查目录：$($candidates -join '；')（原因：$($failReasons -join ' | ')）。请完整解压或校验修复文件。" }
 $loaderPath = Get-TowerLoaderPath $packageRoot $Loader
 $dll = Join-Path $packageRoot $dllName
 $profile = Join-Path $packageRoot 'preview.me3'

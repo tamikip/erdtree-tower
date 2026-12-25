@@ -360,6 +360,7 @@ try {
     if ($Pack -ne 'shs' -and !(Select-String -LiteralPath (Join-Path $stage 'changes.tsv') -Pattern '^(sorcery|incantation)\|')) { throw '法术转换结果为空' }
 
     [ArenaManifestSyncConvert]::Refresh($baseAssets, $stageAssets)
+    & (Join-Path $PSScriptRoot 'Dedupe-ExpansionAssets.ps1') -BaseAssets $baseAssets -ExpRoot $ExpRoot -TargetAssets $stageAssets
     [IO.File]::WriteAllText((Join-Path $stage 'pack.id'), $Pack, $utf)
     [IO.Directory]::Move($stage, $final)
     Write-Output "Ready: $final"

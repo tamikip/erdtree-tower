@@ -254,10 +254,16 @@ impl LocoGuard {
             }
         }
 
+        let stuck_turn_assist = !self.forced_loco
+            && is_turn
+            && self.turn_elapsed >= LOCO_TURN_GRACE_SECS
+            && rm_xz < LOCO_NATIVE_FREE_RM_MIN;
+
         LocoStep {
             forced_loco: self.forced_loco,
             entered_forced,
-            allow_manual_slide: self.forced_loco && is_loco && rm_xz < LOCO_FORCED_RM_ASSIST_MAX,
+            allow_manual_slide: (self.forced_loco && is_loco && rm_xz < LOCO_FORCED_RM_ASSIST_MAX)
+                || stuck_turn_assist,
             allow_steer_yaw: true,
         }
     }
@@ -2481,6 +2487,18 @@ enum CombatPhase {
     Dodge(DodgeState),
 }
 
+/// 将附身载体的内部血池锚定在 90%（总量放大到玩家最大血量的 20 倍、区间 50,000..=1,000,000），
+/// 使所有 BOSS 载体的原生 HKS 不会把 `GetHpRate` 判成 <= 0.5 而误触二阶段转场动画（如葛瑞克砍手），
+/// 同时单帧仍可通过 `vessel_hp - last_vessel_hp` 精确读取真实扣血/回血差值并同步到玩家血条。
+fn vessel_hp_anchor(player_max_hp: i32) -> (i32, i32) {
+    let max_hp = player_max_hp
+        .max(1)
+        .saturating_mul(20)
+        .clamp(50_000, 1_000_000);
+    let anchor = (max_hp / 10) * 9;
+    (max_hp, anchor)
+}
+
 struct ActivePossession {
     form_idx: usize,
     form: &'static PossessForm,
@@ -3350,10 +3368,11 @@ impl Controller {
                 .flags
                 .set_disable_character_capsule_collision(false);
             vessel.team_type = 47;
-            vessel.modules.data.base_hp = p_max_hp;
-            vessel.modules.data.max_uncapped_hp = p_max_hp;
-            vessel.modules.data.max_hp = p_max_hp;
-            vessel.modules.data.hp = p_hp;
+            let (v_max, v_anchor) = vessel_hp_anchor(p_max_hp);
+            vessel.modules.data.base_hp = v_max;
+            vessel.modules.data.max_uncapped_hp = v_max;
+            vessel.modules.data.max_hp = v_max;
+            vessel.modules.data.hp = v_anchor;
             vessel.omission_mode_override = OmissionMode::Normal;
             vessel.modules.behavior.animation_speed = 1.0;
             vessel.modules.event.idle_anim_id = form.anim_idle;
@@ -3391,7 +3410,7 @@ impl Controller {
             last_tick: now,
             entered_at: now,
             last_power_sync: now,
-            last_vessel_hp: p_hp,
+            last_vessel_hp: vessel_hp_anchor(p_max_hp).1,
             last_player_hp: p_hp,
             stamina_pause: None,
             iframes_until: None,
@@ -3944,10 +3963,11 @@ impl Controller {
                     vessel.team_type = 47;
                     vessel.chr_flags1c6.set_had_dropped_item(true);
                     vessel.chr_flags1c6.set_has_dropped_runes(true);
-                    vessel.modules.data.base_hp = p_max_hp;
-                    vessel.modules.data.max_uncapped_hp = p_max_hp;
-                    vessel.modules.data.max_hp = p_max_hp;
-                    vessel.modules.data.hp = p_hp;
+                    let (v_max, v_anchor) = vessel_hp_anchor(p_max_hp);
+                    vessel.modules.data.base_hp = v_max;
+                    vessel.modules.data.max_uncapped_hp = v_max;
+                    vessel.modules.data.max_hp = v_max;
+                    vessel.modules.data.hp = v_anchor;
                     vessel.debug_flags.set_disabled_movement(false);
                     vessel.chr_ctrl.disable_move = false;
                     vessel.debug_flags.set_disabled_secondary_actions(true);
@@ -3990,7 +4010,7 @@ impl Controller {
                     last_tick: now,
                     entered_at: now,
                     last_power_sync: now,
-                    last_vessel_hp: p_hp,
+                    last_vessel_hp: vessel_hp_anchor(p_max_hp).1,
                     last_player_hp: p_hp,
                     stamina_pause: None,
                     iframes_until: None,
@@ -4093,6 +4113,9 @@ impl Controller {
         };
         let form = act_state.form;
 
+        if in_combat {
+            act_state.in_combat_started = true;
+        }
         if act_state.in_combat_started && !in_combat {
             let name = form.name;
             self.clear_internal(world, true, false, false);
@@ -4171,11 +4194,12 @@ impl Controller {
                 }
             };
 
+        let (v_max, v_anchor) = vessel_hp_anchor(p_max_hp);
         let dv = vessel_hp - act_state.last_vessel_hp;
         let dp = p_hp - act_state.last_player_hp;
         let synced_hp = (act_state.last_player_hp + dv + dp).clamp(0, p_max_hp);
         p_hp = synced_hp;
-        act_state.last_vessel_hp = synced_hp;
+        act_state.last_vessel_hp = v_anchor;
         act_state.last_player_hp = synced_hp;
 
         if !vessel_valid || synced_hp <= 0 {
@@ -4284,7 +4308,6 @@ impl Controller {
                 bal.last_lifesteal_at = Some(now);
                 let heal = ((p_max_hp as f32) * power.lifesteal_ratio).round().max(1.0) as i32;
                 p_hp = (p_hp + heal).min(p_max_hp);
-                act_state.last_vessel_hp = p_hp;
                 act_state.last_player_hp = p_hp;
             }
         }
@@ -4353,10 +4376,10 @@ impl Controller {
                 vessel.base_transparency = alpha;
                 vessel.base_transparency_modifier = alpha;
             }
-            vessel.modules.data.base_hp = p_max_hp;
-            vessel.modules.data.max_uncapped_hp = p_max_hp;
-            vessel.modules.data.max_hp = p_max_hp;
-            vessel.modules.data.hp = p_hp;
+            vessel.modules.data.base_hp = v_max;
+            vessel.modules.data.max_uncapped_hp = v_max;
+            vessel.modules.data.max_hp = v_max;
+            vessel.modules.data.hp = v_anchor;
 
             vessel.team_type = 47;
             if COMBAT_BALANCE
@@ -4802,21 +4825,22 @@ impl Controller {
                                     vessel.debug_flags.set_disabled_movement(true);
                                     vessel.modules.behavior.animation_speed =
                                         if effective_sprint { 1.24 } else { 1.0 };
-                                    if step.allow_manual_slide {
-                                        let speed = if walk_held {
-                                            form.walk_speed
-                                        } else if effective_sprint {
-                                            form.run_speed * 1.22
-                                        } else {
-                                            form.run_speed
-                                        };
-                                        let ph = &mut vessel.modules.physics;
-                                        ph.position.0 += d[0] * speed * dt;
-                                        ph.position.2 += d[1] * speed * dt;
-                                        ph.chr_proxy_pos_update_requested = true;
-                                        new_vessel_pos =
-                                            [ph.position.0, ph.position.1, ph.position.2];
-                                    }
+                                }
+
+                                if step.allow_manual_slide {
+                                    let speed = if walk_held {
+                                        form.walk_speed
+                                    } else if effective_sprint {
+                                        form.run_speed * 1.22
+                                    } else {
+                                        form.run_speed
+                                    };
+                                    let ph = &mut vessel.modules.physics;
+                                    ph.position.0 += d[0] * speed * dt;
+                                    ph.position.2 += d[1] * speed * dt;
+                                    ph.chr_proxy_pos_update_requested = true;
+                                    new_vessel_pos =
+                                        [ph.position.0, ph.position.1, ph.position.2];
                                 }
 
                                 if act_state
@@ -5540,6 +5564,18 @@ mod tests {
         assert!(g_elite.forced_loco);
         let s_ok = g_elite.tick_moving(2100, 0.001, 0.016);
         assert!(s_ok.forced_loco && s_ok.allow_manual_slide && s_ok.allow_steer_yaw);
+
+        // 5. 亚兹拉兽人等带 +1000000 偏移的形态若卡在 1005012 原地转向循环（rm=0.008）超过宽限期：
+        // 即使 HKS 拒绝 forced_loco 2100，退出试探后也必须启用平滑位移兜底，避免原地卡死
+        let mut g_beast = LocoGuard::default();
+        let mut assisted = false;
+        for _ in 0..100 {
+            let s = g_beast.tick_moving(1_005_012, 0.008, 0.016);
+            if s.allow_manual_slide {
+                assisted = true;
+            }
+        }
+        assert!(assisted, "stuck 1005012 turn loop must enable slide assist after grace");
     }
 
     #[test]
@@ -5665,5 +5701,26 @@ mod tests {
         assert!(gaius.aim_yaw_offset(3002, 2.5) > 0.0);
         assert_eq!(gaius.aim_yaw_offset(3010, 2.5), 0.0);
         assert_eq!(crucible.aim_yaw_offset(3000, 2.5), 0.0);
+    }
+
+    #[test]
+    fn vessel_hp_anchor_keeps_ratio_above_boss_phase_threshold() {
+        for player_max_hp in [1, 500, 1_500, 2_500, 10_000, 100_000] {
+            let (v_max, v_anchor) = vessel_hp_anchor(player_max_hp);
+            assert!(v_max >= 50_000 && v_max <= 1_000_000);
+            let ratio = v_anchor as f32 / v_max as f32;
+            assert!(
+                (ratio - 0.9).abs() < 1e-4,
+                "anchor ratio {ratio} != 0.9 for player_max_hp={player_max_hp}"
+            );
+            // 即使单帧吃到玩家满血量伤害，载体剩余血率仍远高于 50% 二阶段阈值
+            let after_hit = (v_anchor - player_max_hp).max(0);
+            assert!(
+                after_hit as f32 / v_max as f32 > 0.75,
+                "ratio after full-HP hit dropped too low for player_max_hp={player_max_hp}"
+            );
+            // 留有 10% 上方空间，载体受治疗不会被 max_hp 截断
+            assert!(v_max - v_anchor >= 5_000);
+        }
     }
 }

@@ -9,9 +9,31 @@ partial class Roster {
   var atk=target.Get("AtkParam_Npc");
   var bullets=target.Get("Bullet");var effects=target.IDs("SpEffectParam");
   var resist=target.Get("ResistCorrectParam");var throws=target.Get("ThrowParam");
+  // Idempotent cleanup of any prior roster rows before re-importing
+  void Strip(Table t, Func<int, bool> pred){
+    var rm=t.Rows.Keys.Where(pred).ToHashSet();
+    if(rm.Count==0)return;
+    foreach(var k in rm)t.Rows.Remove(k);
+    t.Param.Rows.RemoveAll(r=>rm.Contains(r.ID));
+    t.Touch();
+  }
+  var priorVariations=new HashSet<int>();
+  if(File.Exists(src+"/roster-links.tsv"))foreach(var line in File.ReadLines(src+"/roster-links.tsv")){
+    var parts=line.Split('|');
+    if(parts.Length>=7&&int.TryParse(parts[6],out var destVar))priorVariations.Add(destVar);
+  }
+  Strip(npc,id=>id is >=987000000 and <989000000);
+  Strip(ai,id=>id is >=987000000 and <989000000);
+  Strip(atk,id=>id is >=816000000 and <817000000);
+  Strip(bullets,id=>id is >=816000000 and <817000000);
+  if(priorVariations.Count>0){
+    var vanillaVars=npc.Rows.Values.Select(n=>N(n,"behaviorVariationId")).ToHashSet();
+    priorVariations.ExceptWith(vanillaVars);
+    Strip(beh,id=>priorVariations.Contains(id%100000000/1000));
+  }
+  var used=beh.Rows.Values.Select(b=>b.ID%100000000/1000).Concat(npc.Rows.Values.Select(n=>N(n,"behaviorVariationId"))).ToHashSet();
   var player=target.IDs("AtkParam_Pc");
   var tiers=TowerScalingAssets.Tiers(src);
-  var used=beh.Rows.Values.Select(b=>b.ID%100000000/1000).Concat(npc.Rows.Values.Select(n=>N(n,"behaviorVariationId"))).ToHashSet();
   var remap=new Dictionary<(string,string,int),int>();
   if(File.Exists(root+"/remaps.tsv"))foreach(var line in File.ReadLines(root+"/remaps.tsv")){
     var v=line.Split('\t');remap[(v[0],v[1],int.Parse(v[2]))]=int.Parse(v[3]);
@@ -168,6 +190,7 @@ partial class Roster {
   foreach(string lang in new[]{"zhocn","zhotw","engus"}){
    var rel="msg/"+lang+"/item_dlc02.msgbnd.dcx";var b=BND4.Read(src+"/"+rel);
    var names=b.Files.First(f=>f.Name.Contains("NpcName"));var fm=FMG.Read(names.Bytes);
+   fm.Entries.RemoveAll(t=>t.ID is >=9670000 and <9680000);
    foreach(var x in actors){
     int id=9670000+x.Model;
     Check(!fm.Entries.Any(t=>t.ID==id),"Name collision "+id);

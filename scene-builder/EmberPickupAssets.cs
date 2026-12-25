@@ -11,10 +11,10 @@ static class EmberPickupAssets {
         var order=Regex.Match(source,@"pub const ALL:[^=]+?=\[(.*?)\];",RegexOptions.Singleline).Groups[1].Value;
         var keys=Regex.Matches(order,@"Self::(\w+)").Select(m=>m.Groups[1].Value).ToArray();
         var names=Regex.Matches(source,@"Self::(\w+)=>""([^""]+)""").GroupBy(m=>m.Groups[1].Value).ToDictionary(g=>g.Key,g=>g.First().Groups[2].Value);
-        if(keys.Length!=59||keys.Distinct().Count()!=59||keys[45]!="Unseen"||keys[46]!="Plague"||keys[47]!="FatalDance"||keys[48]!="Mikiri"||keys[49]!="Shatter"||keys[50]!="PhysicalArrow"||keys[51]!="CrossFletch"||keys[52]!="LightString"||keys[53]!="HawkLeap"||keys[54]!="DestinedEye"||keys[55]!="SilentEye"||keys[56]!="Seeker"||keys[57]!="Featherfall"||keys[58]!="Quiver"||keys[36]!="FrostShackle"||keys[37]!="Tent"||keys[38]!="Capture"||keys[39]!="Glintblade"||keys[40]!="Mind"||keys[41]!="Phalanx"||keys[42]!="HeavyCast"||keys[43]!="HunterMark"||keys[44]!="VenomFletch"||keys.Any(k=>!names.ContainsKey(k)))throw new Exception("Ember catalogue mismatch");
+        if(keys.Length!=61||keys.Distinct().Count()!=61||keys[45]!="Unseen"||keys[46]!="Plague"||keys[47]!="FatalDance"||keys[48]!="Mikiri"||keys[49]!="Shatter"||keys[50]!="PhysicalArrow"||keys[51]!="CrossFletch"||keys[52]!="LightString"||keys[53]!="HawkLeap"||keys[54]!="DestinedEye"||keys[55]!="SilentEye"||keys[56]!="Seeker"||keys[57]!="Featherfall"||keys[58]!="Quiver"||keys[59]!="Convergence"||keys[60]!="ShieldParry"||keys[36]!="FrostShackle"||keys[37]!="Tent"||keys[38]!="Capture"||keys[39]!="Glintblade"||keys[40]!="Mind"||keys[41]!="Phalanx"||keys[42]!="HeavyCast"||keys[43]!="HunterMark"||keys[44]!="VenomFletch"||keys.Any(k=>!names.ContainsKey(k)))throw new Exception("Ember catalogue mismatch");
         int Index(int i)=>i>=36?i+1:i;
-        // 死瞳专属余烬（51–59）借用已有图标：交错的箭羽用百毒淬羽的，其余用狩猎印记的
-        int Icon(int i)=>Index(i) switch {52=>1,>=51=>25,var x=>x};
+        // 死瞳专属余烬（51–59）借用已有图标：交错的箭羽用百毒淬羽的，其余用狩猎印记的；万法交汇(60)用 23，灵盾弹反(61)用 29
+        int Icon(int i)=>Index(i) switch {52=>1,>=51 and <=59=>25,60=>23,61=>29,var x=>x};
         const int ArtCount=60;
         Directory.CreateDirectory(output);
         var reg=SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(Path.Combine(input,"regulation.bin"));

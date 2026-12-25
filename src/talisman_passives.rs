@@ -18,6 +18,11 @@ static JEWELS:LazyLock<HashMap<u32,Variant>>=LazyLock::new(||crate::rewards::CAT
         (i.id,Variant{item,base:i.id,tier:3,effects})
     }).collect());
 pub fn is_jewel(id:u32)->bool {id>>28==2&&JEWELS.contains_key(&id)}
+/// 秘宝护符按当前旅程的传说品质概率（quality_odds[3]%）门控：未掷中传说档时排除秘宝，避免早期满地金秘宝。
+pub fn allow_jewel(run:&Run,entropy:u64)->bool {
+    let legendary=u64::from(crate::affixes::quality_odds(run)[3]);
+    (crate::mix(run.reward_seed()^entropy^0x4a65_7765)%100)<legendary
+}
 pub fn variant(id:u32)->Option<&'static Variant>{
     if id>>28!=2 {return None;}
     INDEX.get(&id).map(|i|&VARIANTS[*i]).or_else(||JEWELS.get(&id))
@@ -82,5 +87,17 @@ mod tests {
         let high=roll(&run,id,5,false,3).unwrap();assert_eq!(variant(high).unwrap().tier,3);assert_eq!(base(high),id);
         assert_eq!(high,roll(&Run::decode(&run.encode().unwrap()).unwrap(),id,5,false,3).unwrap());
         run.talisman_passives=false;assert!(variant(crate::talismans::roll(&run,id,5,false)).is_none());
+    }
+    #[test]
+    fn jewel_gate_follows_legendary_quality_odds() {
+        let mut early=Run::new(42,crate::Class::Samurai);
+        let early_target=crate::affixes::quality_odds(&early)[3] as f64;
+        let early_hits=(0..10_000u64).filter(|&e|allow_jewel(&early,e)).count() as f64 / 100.0;
+        assert!((early_hits-early_target).abs()<2.0,"early {early_hits:.2}% vs {early_target:.2}%");
+        early.act=3;
+        let late_target=crate::affixes::quality_odds(&early)[3] as f64;
+        let late_hits=(0..10_000u64).filter(|&e|allow_jewel(&early,e)).count() as f64 / 100.0;
+        assert!((late_hits-late_target).abs()<2.0,"late {late_hits:.2}% vs {late_target:.2}%");
+        assert!(late_target>early_target);
     }
 }

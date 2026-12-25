@@ -39,7 +39,7 @@ if (Get-Process eldenring -ErrorAction SilentlyContinue) {
     throw '请先完全退出《艾尔登法环》后再安装拓展包。'
 }
 
-# 如果基础包是 local-v1 精简模式且尚未完成首次本地资源还原，自动执行还原
+# 如果基础包是 local-v1 精简模式且尚未完成首次本地资源还原（或增量更新后缺少新增图标），自动执行还原
 $needRestore = $false
 foreach ($checkRel in @(
     'menu\hi\01_common.tpf.dcx',
@@ -51,6 +51,23 @@ foreach ($checkRel in @(
     if (!(Test-Path -LiteralPath (Join-Path $BaseAssets $checkRel) -PathType Leaf)) {
         $needRestore = $true
         break
+    }
+}
+if (!$needRestore) {
+    $modeFile = Join-Path $Tower 'asset-mode.txt'
+    $manifestFile = Join-Path $Tower 'asset-patches\manifest.json'
+    if ((Test-Path -LiteralPath $modeFile -PathType Leaf) -and [IO.File]::ReadAllText($modeFile).Trim() -eq 'local-v1' -and (Test-Path -LiteralPath $manifestFile -PathType Leaf)) {
+        $manifestText = [IO.File]::ReadAllText($manifestFile)
+        $iconsMatch = [regex]::Match($manifestText, '"Icons"\s*:\s*\[(.*?)\]', [Text.RegularExpressions.RegexOptions]::Singleline)
+        if ($iconsMatch.Success) {
+            foreach ($m in [regex]::Matches($iconsMatch.Groups[1].Value, '"Id"\s*:\s*(\d+)')) {
+                $iconPath = Join-Path $BaseAssets "reward-icons\$($m.Groups[1].Value).rgba"
+                if (!(Test-Path -LiteralPath $iconPath -PathType Leaf)) {
+                    $needRestore = $true
+                    break
+                }
+            }
+        }
     }
 }
 if ($needRestore) {

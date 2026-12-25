@@ -116,8 +116,8 @@ static class AdvancedAffixAssets {
                     int count=Math.Min(tier<2?1:tier,family.Min(r=>slots.Count(k=>I(r,k)<=0)));
                     var choices=Enumerable.Range(0,AffixAssets.Kinds).OrderBy(i=>Mix(seed^(ulong)(100+i))).Take(count).ToArray();
                     string effectText=string.Join("\\n",choices.Select(i=>AffixAssets.DescribeEffect(i,tier)));
-                    if(count==0)effectText="保留全部固有效果";
-                    string info=(weapon?$"补正组合：{build}":$"防具类型：{Types[profile]}\\n"+(profile switch {0=>"偏重物理防护，元素减伤较低",1=>"偏重元素防护，物理减伤较低",2=>"物理与元素防护较低，重量较轻",_=>"兼顾物理与元素防护"}))+"\\n"+effectText;
+                    string header=weapon?$"补正组合：{build}":$"防具类型：{Types[profile]}\\n"+(profile switch {0=>"偏重物理防护，元素减伤较低",1=>"偏重元素防护，物理减伤较低",2=>"物理与元素防护较低，重量较轻",_=>"兼顾物理与元素防护"});
+                    string info=string.IsNullOrEmpty(effectText)?header:header+"\\n"+effectText;
                     PARAM.Row basis=null;
                     foreach(var originalRow in family) {
                         var row=new PARAM.Row(originalRow){ID=id+originalRow.ID-baseId,Name=$"Tower advanced affix {baseId}:{profile}:{tier}"};

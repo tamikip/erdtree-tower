@@ -1280,6 +1280,7 @@ impl Run {
         self.visited.push(id);
         self.checkpoint = None;
         self.shop_purchased = 0;self.shop_stock=None;
+        self.bells.challenge=None;
         if self.nodes[id].kind==NodeKind::Boss&&self.act>=3 {self.summited=true;}
         if self.nodes[id].kind==NodeKind::Boss&&self.in_finale() {
             self.achieved_ending=self.ending_route;

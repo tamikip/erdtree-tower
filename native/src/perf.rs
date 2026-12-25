@@ -8,18 +8,24 @@
 //! 主线程只做两次 `Instant::now()` 和一次轻量锁，所有系统查询与日志写入均在后台线程执行。
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use eldenring::cs::{CSSessionManager, ChrIns, ChrSet, LobbyState, ProtocolState, WorldChrMan};
+use eldenring::cs::{
+    CSBulletManager, CSSessionManager, ChrIns, ChrSet, LobbyState, ProtocolState, WorldChrMan,
+};
 use fromsoftware_shared::{FromStatic, Subclass};
 
 const EVERY: Duration = Duration::from_secs(300);
 const LONG_FRAME: Duration = Duration::from_secs(1);
 const HITCH: Duration = Duration::from_millis(33);
 const FREEZE: Duration = Duration::from_millis(100);
+const STALL_FRAME: Duration = Duration::from_millis(150);
+const STALL_STREAK: u32 = 5;
+const STALL_COOLDOWN: Duration = Duration::from_secs(30);
 const TOP: usize = 3;
 
 // ------------------------------------------------------------------ 本 DLL 自身堆分配统计
@@ -155,6 +161,8 @@ struct State {
     start: Option<Instant>,
     from: Option<Instant>,
     last: Option<Instant>,
+    stall_streak: u32,
+    last_stall_snap: Option<Instant>,
     acc: Acc,
 }
 
@@ -162,8 +170,34 @@ static STATE: Mutex<State> = Mutex::new(State {
     start: None,
     from: None,
     last: None,
+    stall_streak: 0,
+    last_stall_snap: None,
     acc: new_acc(),
 });
+
+fn update_stall_streak(
+    streak: &mut u32,
+    last_snap: &mut Option<Instant>,
+    dt: Option<Duration>,
+    now: Instant,
+) -> bool {
+    let Some(dt) = dt else {
+        *streak = 0;
+        return false;
+    };
+    if dt >= STALL_FRAME && dt < LONG_FRAME {
+        *streak = streak.saturating_add(1);
+        let cooled = last_snap.is_none_or(|t| now.saturating_duration_since(t) >= STALL_COOLDOWN);
+        if *streak >= STALL_STREAK && cooled {
+            *last_snap = Some(now);
+            *streak = 0;
+            return true;
+        }
+    } else {
+        *streak = 0;
+    }
+    false
+}
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
@@ -229,25 +263,92 @@ struct Sample {
     game: Game,
 }
 
+fn log_stall_snapshot(dt: Duration, mine: Duration) {
+    let (coop, host) = coop_status();
+    let mut total_bullets = 0usize;
+    let mut by_id: HashMap<i32, u32> = HashMap::new();
+    if let Ok(manager) = unsafe { CSBulletManager::instance() } {
+        for b in manager.bullets().take(4096) {
+            total_bullets += 1;
+            let id = [
+                b.fly_state.base.param.param_id,
+                b.wait_state.base.param.param_id,
+                b.exp_state.base.param.param_id,
+            ]
+            .into_iter()
+            .find(|&x| x > 0)
+            .unwrap_or(-1);
+            *by_id.entry(id).or_insert(0) += 1;
+        }
+    }
+    let mut top: Vec<(i32, u32)> = by_id.into_iter().collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top.truncate(10);
+
+    let (map, players, buddies, debug_chrs, active_chrs) =
+        if let Ok(world) = unsafe { WorldChrMan::instance() } {
+            let map = world
+                .main_player
+                .as_ref()
+                .map_or_else(|| "-".to_string(), |p| p.current_block_id.to_string());
+            let players = count_chr_set(&world.player_chr_set);
+            let buddies = count_chr_set(&world.summon_buddy_chr_set);
+            let debug_chrs = count_chr_set(&world.debug_chr_set);
+            let active = world
+                .chr_sets
+                .iter()
+                .flatten()
+                .flat_map(|s| s.characters())
+                .filter(|c| !c.debug_flags.character_disabled() && c.modules.data.hp > 0)
+                .count();
+            (map, players, buddies, debug_chrs, active)
+        } else {
+            ("-".to_string(), 0, 0, 0, 0)
+        };
+
+    let role = if !coop {
+        "solo"
+    } else if host {
+        "host"
+    } else {
+        "client"
+    };
+    super::log(format!(
+        "PERF_STALL frame_ms={:.1} tower_ms={:.2} role={role} map={map} players={players} buddies={buddies} debug={debug_chrs} active_chrs={active_chrs} bullets={total_bullets} top_bullets={top:?}",
+        dt.as_secs_f64() * 1000.0,
+        mine.as_secs_f64() * 1000.0,
+    ));
+}
+
 /// 每帧任务开头调一次：累计上一帧帧长与爬塔耗时，满 5 分钟后异步交给后台线程采样并写日志
 pub fn frame() {
     let now = Instant::now();
     let (coop, _) = coop_status();
-    let due = with(|s| {
+    let (due, stall) = with(|s| {
         let dt = s.last.map(|t| now.saturating_duration_since(t));
+        let mine = s.acc.mine_cur;
         s.last = Some(now);
         s.acc.frame(dt, coop);
+        let stall = if update_stall_streak(&mut s.stall_streak, &mut s.last_stall_snap, dt, now) {
+            dt.map(|d| (d, mine))
+        } else {
+            None
+        };
         let start = *s.start.get_or_insert(now);
         let from = *s.from.get_or_insert(now);
-        (now.saturating_duration_since(from) >= EVERY).then(|| {
+        let due = (now.saturating_duration_since(from) >= EVERY).then(|| {
             s.from = Some(now);
             (
                 std::mem::replace(&mut s.acc, new_acc()),
                 now.saturating_duration_since(start),
                 now.saturating_duration_since(from),
             )
-        })
+        });
+        (due, stall)
     });
+    if let Some((dt, mine)) = stall {
+        log_stall_snapshot(dt, mine);
+    }
     if let Some((acc, up, span)) = due {
         send(Sample { up, span, acc, game: game_state() });
     }
@@ -603,5 +704,58 @@ mod tests {
         drop(v);
         let after = LIVE.load(Ordering::Relaxed);
         assert!(after + BIG - (8 << 20) <= during, "{during} -> {after}");
+    }
+
+    #[test]
+    fn stall_detector_triggers_after_five_slow_frames_and_respects_cooldown() {
+        let t0 = Instant::now();
+        let mut streak = 0;
+        let mut last_snap = None;
+        for i in 0..4 {
+            assert!(!update_stall_streak(
+                &mut streak,
+                &mut last_snap,
+                Some(Duration::from_millis(200)),
+                t0 + Duration::from_millis(200 * i),
+            ));
+        }
+        assert!(update_stall_streak(
+            &mut streak,
+            &mut last_snap,
+            Some(Duration::from_millis(200)),
+            t0 + Duration::from_secs(1),
+        ));
+        // Cooldown suppresses immediate re-trigger
+        for i in 0..6 {
+            assert!(!update_stall_streak(
+                &mut streak,
+                &mut last_snap,
+                Some(Duration::from_millis(200)),
+                t0 + Duration::from_secs(5) + Duration::from_millis(200 * i),
+            ));
+        }
+        // Loading screen (>1s) resets streak
+        assert!(!update_stall_streak(
+            &mut streak,
+            &mut last_snap,
+            Some(Duration::from_secs(2)),
+            t0 + Duration::from_secs(40),
+        ));
+        assert_eq!(streak, 0);
+        // After cooldown, 5 slow frames trigger again
+        for i in 0..4 {
+            assert!(!update_stall_streak(
+                &mut streak,
+                &mut last_snap,
+                Some(Duration::from_millis(180)),
+                t0 + Duration::from_secs(41) + Duration::from_millis(180 * i),
+            ));
+        }
+        assert!(update_stall_streak(
+            &mut streak,
+            &mut last_snap,
+            Some(Duration::from_millis(180)),
+            t0 + Duration::from_secs(42),
+        ));
     }
 }

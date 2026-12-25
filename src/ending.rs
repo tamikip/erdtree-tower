@@ -348,9 +348,9 @@ impl EndingRelic {
         };
         let debuff = self.debuff_short();
         if debuff.is_empty() {
-            format!("{lore}\n\n【终局指引】\n第 3 幕登顶时可选择/投票挑战「{}」。\n获取方式：{}", self.boss_label(), self.source_hint())
+            format!("{lore}\n\n【终局指引】\n第 3 幕登顶时可选择/投票挑战「{}」。", self.boss_label())
         } else {
-            format!("{lore}\n\n【信物诅咒（联机全队生效）】\n{debuff}\n\n【终局指引】\n第 3 幕登顶时可选择/投票挑战「{}」。\n获取方式：{}", self.boss_label(), self.source_hint())
+            format!("{lore}\n\n【信物诅咒（联机全队生效）】\n{debuff}\n\n【终局指引】\n第 3 幕登顶时可选择/投票挑战「{}」。", self.boss_label())
         }
     }
 
@@ -420,6 +420,7 @@ mod tests {
             assert_eq!(EndingRelic::from_goods_id(r.goods_id()), Some(*r));
             assert!(seen.insert(r.goods_id()));
             assert!(!r.name().is_empty() && !r.boss_label().is_empty());
+            assert!(!r.caption_text().contains("获取方式"));
         }
         assert!(Ending::GoldenOrder.unlocked(&[]));
         assert!(!Ending::PromisedConsort.unlocked(&[]));

@@ -65,4 +65,26 @@ mod tests {
         let mut target=Target::new(&run,Some(run.available()[0])).unwrap();target.seed+=1;
         assert!(run.skip_current(target).is_err());assert_eq!(run,before);
     }
+    #[test]
+    fn skip_during_merchant_hunter_clears_challenge_for_later_shops() {
+        let mut run=Run::new(42,crate::Class::Samurai);
+        let mut shop_count=0;
+        for _ in 0..80 {
+            if run.phase==Phase::Won{break;}
+            if run.phase==Phase::Map {
+                let id=run.available().into_iter().find(|&n|run.nodes[n].kind==crate::NodeKind::Shop).unwrap_or_else(||run.available()[0]);
+                run.enter(id).unwrap();
+                if run.nodes[id].kind==crate::NodeKind::Shop {
+                    run.challenge_merchant().unwrap();
+                    assert!(run.bells.challenge.is_some());
+                    shop_count+=1;
+                }
+            }
+            let t=Target::new(&run,None).unwrap();
+            run.skip_current(t).unwrap();
+            assert!(run.bells.challenge.is_none(),"skipping a room must clear any active merchant hunter challenge");
+            if shop_count>=2 {break;}
+        }
+        assert!(shop_count>=2,"expected to visit and challenge at least two shops");
+    }
 }

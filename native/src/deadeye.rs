@@ -178,9 +178,10 @@ fn tick_player(mut player:Option<&mut PlayerIns>,run:Option<&Run>)->(bool,bool) 
     let hands=Hands::of(player);
     sync_weapons(state,player,&hands,now);
     let eyes_held=eyes(run);
+    let has_ammo=has_equipped_ammo(player,&hands);
     let chr=&mut player.chr_ins;
     let alive=chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag();
-    sync_draw(state,chr,&hands,alive,eyes_held,now);
+    sync_draw(state,chr,&hands,alive&&has_ammo,eyes_held,now);
     let dashing=dash(state,chr,alive&&hands.dagger(),now,eyes_held);
     if state.cooldown_until.is_some_and(|end|now>=end) {
         state.cooldown_until=None;
@@ -218,6 +219,14 @@ impl Hands {
     fn dagger(&self)->bool {Self::is_dagger(self.left)||Self::is_dagger(self.right)}
     /// 射箭的那只手（右手优先）的武器
     fn ranged(&self)->Option<i32> {if Self::is_bow(self.right_family) {Some(self.right)} else if Self::is_bow(self.left_family) {Some(self.left)} else {None}}
+}
+fn has_equipped_ammo(player:&PlayerIns,hands:&Hands)->bool {
+    let ids=&player.chr_asm.equipment_param_ids;
+    let is_bow=matches!(hands.left_family,40|41|42)||matches!(hands.right_family,40|41|42);
+    let is_crossbow=hands.left_family==43||hands.right_family==43;
+    let arrows=ids[6]>0||ids[8]>0;
+    let bolts=ids[7]>0||ids[9]>0;
+    (is_bow&&arrows)||(is_crossbow&&bolts)
 }
 /// 手上武器带来的东西：死瞳标记模板用的远程武器、小弓的异常加成、战技优先级、接触伤害
 fn sync_weapons(state:&mut State,player:&PlayerIns,hands:&Hands,now:Instant) {
@@ -391,10 +400,11 @@ const UNARMED:i32=110000;
 #[derive(Debug,PartialEq,Eq)]
 enum MarkInput {Pass,Block,Left,Right}
 
-fn mark_input(left:i32,right:i32,cooling:bool,l1:bool)->MarkInput {
+fn mark_input(left:i32,right:i32,cooling:bool,_l1:bool)->MarkInput {
     let (l,r)=(Hands::is_dagger(left),Hands::is_dagger(right));
     if cooling&&(l||r) {return MarkInput::Block;}
-    if l1 {return MarkInput::Pass;}
+    // PC 键鼠默认战技是 Shift + 右键（L2 会与 L1 同帧触发），连按战技时不能因为 l1=true 放行 L2，
+    // 否则原版 c0000.hks 会在单手状态下收到 L2 并强制双手共持左手弓/武器。
     if l&&!r {return MarkInput::Left;}
     if r&&!l&&left>0&&left/100*100!=UNARMED {return MarkInput::Right;}
     MarkInput::Pass
@@ -420,10 +430,19 @@ fn unflip(f:&mut Flip,p:Option<&mut PlayerIns>,why:&str) {
 }
 /// 离开死瞳的旅程时还原
 fn restore_flip(p:Option<&mut PlayerIns>) {if let Ok(mut f)=FLIP.lock() {unflip(&mut f,p,"leave");f.latched=false;}}
-/// 清掉这一帧的 L2 输入
+/// 清掉这一帧的 L2 输入（以及伴随 Shift+右键 产生的同帧 L1，防止触发左手弓自动双持）
 fn swallow_l2(req:&mut eldenring::cs::CSChrActionRequestModule) {
     for a in [&mut req.action_requests,&mut req.new_action_presses,&mut req.released_actions,&mut req.queued_action_inputs,&mut req.cancel_ready_actions,
-        &mut req.readback_new_presses,&mut req.readback_cancel_ready,&mut req.readback_queued_inputs] {a.set_l2(false);}
+        &mut req.readback_new_presses,&mut req.readback_cancel_ready,&mut req.readback_queued_inputs] {
+        a.set_l2(false);
+        a.set_l1(false);
+    }
+}
+fn clear_l1(req:&mut eldenring::cs::CSChrActionRequestModule) {
+    for a in [&mut req.action_requests,&mut req.new_action_presses,&mut req.queued_action_inputs,&mut req.cancel_ready_actions,
+        &mut req.readback_new_presses,&mut req.readback_cancel_ready,&mut req.readback_queued_inputs] {
+        a.set_l1(false);
+    }
 }
 /// 角色行为更新之前（ChrIns_PreBehavior 与 ChrIns_PreBehaviorSafe 各跑一次）：单手拿匕首 + 另一把武器时按 L2，临时改成双手持匕首（见文件头）
 pub fn pre_behavior_early(_:&eldenring::fd4::FD4TaskData) {pre_behavior("pre")}
@@ -475,6 +494,7 @@ fn pre_behavior(tag:&str) {
         }
         return;
     }
+    if l1 {clear_l1(&mut p.chr_ins.modules.action_request);}
     set_style(p,want);
     f.active=Some((want,Instant::now()));f.latched=true;
     super::log(format!("DEADEYE L2 ({tag}): grip -> {want:?} for the skill"));
@@ -612,7 +632,8 @@ mod tests {
         assert_eq!(mark_input(sword,sword,true,false),Pass);
         assert_eq!(mark_input(DAGGER,sword,false,false),Left);
         assert_eq!(mark_input(sword,DAGGER,false,false),Right);
-        assert_eq!(mark_input(DAGGER,sword,false,true),Pass);
+        assert_eq!(mark_input(DAGGER,sword,false,true),Left);
+        assert_eq!(mark_input(sword,DAGGER,false,true),Right);
         assert_eq!(mark_input(UNARMED,DAGGER,false,false),Pass);
     }
     #[test]

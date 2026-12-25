@@ -2456,8 +2456,12 @@
         '</div>' +
         '<div class="fb-body">' +
           '<label class="fb-field">' +
-            '<span class="fb-label"><span>具体问题描述</span><em class="fb-req">必填</em></span>' +
+            '<span class="fb-label"><span>具体问题描述</span><em class="fb-req" id="fbDescReq">必填</em></span>' +
             '<textarea class="fb-textarea" id="fbDesc" rows="5" maxlength="4000" placeholder="请尽量说明触发场景、使用的职业/拓展包/加载器、单人还是联机、以及闪退或异常现象…"></textarea>' +
+          '</label>' +
+          '<label class="fb-field">' +
+            '<span class="fb-label"><span>补充到已有反馈编号</span><em class="fb-opt">可选 · 联机队友填房主编号可免写描述</em></span>' +
+            '<input class="fb-input" id="fbIssueNum" type="text" maxlength="10" placeholder="例如 31 或 #31（新建反馈请留空）">' +
           '</label>' +
           '<label class="fb-field">' +
             '<span class="fb-label"><span>QQ 联系方式</span><em class="fb-opt">可选 · 仅作者可见</em></span>' +
@@ -2506,15 +2510,33 @@
       submitBtn.textContent = busy ? (label || '正在提交…') : '一键提交';
     }
 
+    var issueNumEl = ov.querySelector('#fbIssueNum');
+    var descReqEl = ov.querySelector('#fbDescReq');
+    if (issueNumEl && descReqEl) {
+      issueNumEl.addEventListener('input', function () {
+        var hasNum = /^#?\d{1,6}$/.test(String(issueNumEl.value || '').trim());
+        descReqEl.textContent = hasNum ? '补充模式可留空' : '必填';
+        descReqEl.className = hasNum ? 'fb-opt' : 'fb-req';
+      });
+    }
+
     function send(localOnly) {
       var descEl = ov.querySelector('#fbDesc');
       var qqEl = ov.querySelector('#fbQq');
       var statusEl = ov.querySelector('#fbStatus');
       var desc = String(descEl.value || '').trim();
       var qq = String(qqEl.value || '').trim();
-      if (desc.length < 4) {
+      var rawIssue = String((issueNumEl && issueNumEl.value) || '').trim();
+      var cleanIssue = rawIssue.replace(/^#/, '');
+      if (rawIssue && !/^\d{1,6}$/.test(cleanIssue)) {
         statusEl.className = 'fb-status is-err';
-        statusEl.textContent = '请填写至少 4 个字的具体问题描述。';
+        statusEl.textContent = '反馈编号格式无效，请填纯数字（例如 31）或留空新建。';
+        if (issueNumEl) issueNumEl.focus();
+        return;
+      }
+      if (!cleanIssue && desc.length < 4) {
+        statusEl.className = 'fb-status is-err';
+        statusEl.textContent = '请填写至少 4 个字的具体问题描述（或填入房主的反馈编号补充队友日志）。';
         descEl.focus();
         return;
       }
@@ -2526,6 +2548,7 @@
       bridge.settings.action('submitFeedback', {
         description: desc,
         qq: qq,
+        issueNumber: cleanIssue,
         includeLogs: includeLogs,
         localOnly: !!localOnly,
       });
@@ -4219,8 +4242,23 @@
         if (p && p.ok && p.id) {
           setFeedbackProgress(100, '提交完成', 'is-done');
           statusEl.className = 'fb-status is-ok';
-          statusEl.innerHTML = '<span>已成功提交给作者，反馈编号：</span><strong translate="no">' + esc(p.id) + '</strong><span>（同时保留了本地备份）</span>' + openBtnHtml;
+          var plainNum = String(p.id).replace(/^#/, '');
+          if (p.appended) {
+            statusEl.innerHTML = '<span>已成功将本机日志补充到反馈 </span><strong translate="no">' + esc(p.id) + '</strong><span>（同时保留了本地备份）</span>' + openBtnHtml;
+          } else {
+            var copyBtnHtml = ' <button type="button" class="fb-inline-link" data-copy-coop="1">复制队友补充口令</button>';
+            statusEl.innerHTML = '<span>已成功提交给作者，反馈编号：</span><strong translate="no">' + esc(p.id) + '</strong><span>（联机问题可让队友在反馈页填 </span><strong translate="no">' + esc(plainNum) + '</strong><span> 直接传日志）</span>' + copyBtnHtml + openBtnHtml;
+          }
           if (submitBtn) { submitBtn.textContent = '已完成'; submitBtn.disabled = true; }
+          var copyLink = statusEl.querySelector('[data-copy-coop]');
+          if (copyLink) {
+            copyLink.addEventListener('click', function () {
+              var tip = '联机问题反馈编号 ' + p.id + '：打开爬塔启动器 → 反馈，在「补充到已有反馈编号」里填 ' + plainNum + '，不用写描述直接点「一键提交」即可把你的日志附到同一条反馈里。';
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(tip).then(function () { copyLink.textContent = '已复制'; });
+              }
+            });
+          }
         } else if (p && p.ok && p.localOnly) {
           setFeedbackProgress(100, '打包完成', 'is-done');
           statusEl.className = 'fb-status is-ok';

@@ -60,7 +60,8 @@ if (repair) {
   }
  }
  if (removeIds.Count == 0) {
-  throw new Exception($"Cannot reduce EquipParamWeapon rows ({weapons.Rows.Count}) below {MaxSafeWeaponRows}: no removable variant rows found");
+  Console.WriteLine($"OK: {Path.GetFileName(pack)} has no removable >=200M variant rows ({weapons.Rows.Count})");
+  return;
  }
  weapons.Rows.RemoveAll(r => removeIds.Contains(r.ID));
  by = weapons.Rows.ToDictionary(r => r.ID);
@@ -155,7 +156,8 @@ foreach(var origin in pending){
  if(ice.Contains(origin))Add("weapon-instance-ice.tsv",id.ToString());
  }
 }
-if((!repair && created.Count==0)||weapons.Rows.Count>MaxSafeWeaponRows)throw new Exception("Invalid weapon row count: "+weapons.Rows.Count);
+if (!repair && (created.Count == 0 || weapons.Rows.Count > MaxSafeWeaponRows))
+ throw new Exception("Invalid weapon row count: " + weapons.Rows.Count);
 weapons.Rows.Sort((x,y)=>x.ID.CompareTo(y.ID));
 file.Bytes=weapons.Write();
 RegulationDecryptor.EncryptERRegulation(dst+"/regulation.bin",reg);

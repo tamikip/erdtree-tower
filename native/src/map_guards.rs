@@ -3,6 +3,12 @@ use eldenring::cs::{FieldInsHandle,WorldChrMan,ChrLoadStatus};
 use super::{enemies::{self,Enemy},native_talk::{flag,set_flag}};
 
 pub const COMBAT:u32=45007997;
+pub const MIMIC_ENTITY:u32=51040742;
+pub const MIMIC_REQUEST:u32=45023800;
+pub const MIMIC_READY:u32=45023801;
+pub const MIMIC_POS_BASE:u32=45023802;
+pub const MIMIC_CAP_FLAG:u32=45023804;
+pub fn mimic_ready()->bool {flag(MIMIC_CAP_FLAG).unwrap_or(false)}
 pub fn entity(original:u32)->Result<u32,String> {
     // 扩展怪池实体没有守卫替身
     if enemies::extended_slot(original).is_some() {return Err("扩展怪池敌人不能作为事件守卫".into());}
@@ -12,7 +18,11 @@ fn offset(id:u32)->Result<u32,String> {
     let original=id.checked_sub(3000000).ok_or("事件守卫编号无效")?;
     entity(original)?;Ok(((original-48000000)/10000-1)*300+original%10000)
 }
-fn controls(id:u32)->Result<(u32,u32),String> {if let Some(c)=enemies::map_controls(id){return Ok(c);}let n=offset(id)?;Ok((45003000+n,45002000+n))}
+fn controls(id:u32)->Result<(u32,u32),String> {
+    if id==MIMIC_ENTITY {return Ok((MIMIC_REQUEST,MIMIC_READY));}
+    if let Some(c)=enemies::map_controls(id){return Ok(c);}
+    let n=offset(id)?;Ok((45003000+n,45002000+n))
+}
 fn positions(id:u32,slot:usize)->Result<[(u32,bool);4],String> {
     if slot>=12{return Err("事件守卫站位超限".into());}
     let n=offset(id)?*4;
@@ -23,7 +33,7 @@ fn engaged(started:bool,elapsed:Duration)->bool {started&&elapsed>=super::travel
 pub struct Guards {
     specs:Vec<Enemy>,ids:Vec<u32>,bound:Vec<(FieldInsHandle,usize)>,reset:bool,requested:bool,
     clock:Option<Instant>,engaged_at:Option<Instant>,active:bool,
-    combat:u32,scaled:bool,
+    combat:u32,scaled:bool,mimic_slot:Option<usize>,
 }
 impl Guards {
     pub fn new(specs:Vec<Enemy>)->Result<Self,String> {
@@ -33,12 +43,16 @@ impl Guards {
         if specs.is_empty()||specs.len()>12{return Err("事件守卫数量无效".into());}
         let all=[earlier,&specs].concat();
         let ids=enemies::map_entities(&all)?.into_iter().skip(earlier.len()).map(entity).collect::<Result<Vec<_>,_>>()?;
-        Ok(Self{specs,ids,bound:vec![],reset:false,requested:false,clock:None,engaged_at:None,active:false,combat:COMBAT,scaled:false})
+        Ok(Self{specs,ids,bound:vec![],reset:false,requested:false,clock:None,engaged_at:None,active:false,combat:COMBAT,scaled:false,mimic_slot:None})
     }
+    pub fn mimic(spec:Enemy,chest_slot:u8)->Result<Self,String> {
+        Ok(Self{specs:vec![spec],ids:vec![MIMIC_ENTITY],bound:vec![],reset:false,requested:false,clock:None,engaged_at:None,active:false,combat:COMBAT,scaled:false,mimic_slot:Some(usize::from(chest_slot.min(2)))})
+    }
+    pub fn is_mimic(&self)->bool {self.mimic_slot.is_some()}
     pub fn merchant()->Result<Self,String> {
         let spec=enemies::debug_encounters().into_iter().flatten().find(|e|e.name=="铃珠猎人").ok_or("缺少铃珠猎人参数")?;
         let ids=enemies::map_entities(&[spec])?;
-        Ok(Self{specs:vec![spec],ids,bound:vec![],reset:false,requested:false,clock:None,engaged_at:None,active:false,combat:enemies::MAP_COMBAT_FLAG,scaled:false})
+        Ok(Self{specs:vec![spec],ids,bound:vec![],reset:false,requested:false,clock:None,engaged_at:None,active:false,combat:enemies::MAP_COMBAT_FLAG,scaled:false,mimic_slot:None})
     }
     pub fn engaged_elapsed(&self)->Option<Duration> {self.engaged_at.map(|t|t.elapsed())}
     pub fn total_count(&self)->u8 {self.specs.len().min(255) as u8}
@@ -54,6 +68,23 @@ impl Guards {
             if let Some(chr)=world.chr_ins_by_handle_mut(&handle).filter(|c|std::ptr::from_ref(&**c) as usize==address) {
                 chr.debug_flags.set_character_disabled(true);
                 chr.debug_flags.set_force_unloaded(true);
+            }
+        }
+        self.retire();
+    }
+    /// 斗兽场观战结算：保留败者的原生死亡动画与化灰，不强制卸载；仅对存活的胜者停手/设为中立无害，离房自动卸载
+    pub fn settle_arena(&mut self,world:&mut WorldChrMan) {
+        for &(handle,address) in &self.bound {
+            if let Some(chr)=world.chr_ins_by_handle_mut(&handle).filter(|c|std::ptr::from_ref(&**c) as usize==address) {
+                chr.chr_flags1c6.set_had_dropped_item(true);
+                chr.chr_flags1c6.set_has_dropped_runes(true);
+                if chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag() {
+                    chr.team_type=0;
+                    chr.chr_flags1c5.set_is_invincible(true);
+                    chr.debug_flags.set_disabled_hit(true);
+                    chr.debug_flags.set_disabled_secondary_actions(true);
+                    chr.debug_flags.set_disabled_movement(true);
+                }
             }
         }
         self.retire();
@@ -145,7 +176,9 @@ impl Guards {
             }
             for &id in &self.ids {if flag(controls(id)?.1)?{return Ok(());}}
             for (slot,&id) in self.ids.iter().enumerate() {
-                if self.combat==COMBAT {for (f,value) in positions(id,slot)?{set_flag(f,value)?;}}
+                if let Some(chest)=self.mimic_slot.filter(|_|id==MIMIC_ENTITY) {
+                    for bit in 0..2 {set_flag(MIMIC_POS_BASE+bit,(chest&(1<<bit))!=0)?;}
+                } else if self.combat==COMBAT {for (f,value) in positions(id,slot)?{set_flag(f,value)?;}}
                 else {enemies::position_map_entity(id,slot)?;}
                 set_flag(controls(id)?.0,true)?;
             }
@@ -165,7 +198,9 @@ impl Guards {
     pub fn poll(&mut self,world:&WorldChrMan,started:bool,host:bool)->Result<bool,String> {
         if !self.ready(){return Ok(false);}
         if started {self.clock.get_or_insert_with(Instant::now);}
-        if !engaged(started,self.clock.map_or(Duration::ZERO,|t|t.elapsed())){return Ok(false);}
+        if self.mimic_slot.is_some() {
+            if !started {return Ok(false);}
+        } else if !engaged(started,self.clock.map_or(Duration::ZERO,|t|t.elapsed())){return Ok(false);}
         if !self.active {set_flag(self.combat,true)?;self.active=true;self.engaged_at=Some(Instant::now());super::log("Map challenge engaged after ready barrier");}
         if !host{return Ok(false);}
         let mut dead=0;
@@ -244,5 +279,19 @@ mod tests {
                 assert!(!guards.ready());assert!(!guards.active);
             }
         }}}
+    }
+    #[test]
+    fn mimic_guard_uses_dedicated_entity_and_flags() {
+        assert_eq!(controls(MIMIC_ENTITY).unwrap(),(MIMIC_REQUEST,MIMIC_READY));
+        let spec=enemies::Enemy{
+            name:"宝箱怪·ERTE",model:8510,npc:987008510,think:987008510,act:2,kind:erdtree_tower::NodeKind::Elite,
+            bar:0,retired:false,dlc:false,solo:false,appended:true,extended:true,
+        };
+        let guards=Guards::mimic(spec,2).unwrap();
+        assert!(guards.is_mimic());
+        assert_eq!(guards.ids,vec![MIMIC_ENTITY]);
+        assert_eq!(guards.mimic_slot,Some(2));
+        assert!(!guards.ready());
+        assert!(!guards.active);
     }
 }

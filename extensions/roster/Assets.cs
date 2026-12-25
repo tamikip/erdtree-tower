@@ -31,6 +31,7 @@ partial class Roster {
   var original=defined.Count;
   var links=File.ReadLines(Dest("roster-links.tsv")).Select(l=>l.Split('|')).ToDictionary(l=>l[0]);
   var files=new HashSet<string>();var shared=new HashSet<string>();
+  var priorFiles=File.Exists(src+"/roster-files.txt")?File.ReadAllLines(src+"/roster-files.txt").ToHashSet():new HashSet<string>();
   foreach(var group in actors.GroupBy(x=>x.Pack)){
    var dir=donors[group.Key];
    void Copy(string rel,string from="",string to=""){
@@ -38,7 +39,7 @@ partial class Roster {
     var dest=from==""?rel:rel.Replace(from,to);var source=Path.Combine(dir,rel);
     if(!files.Add(dest))return;
     var path=Dest(dest);
-    if(File.Exists(src+"/"+dest)){
+    if(File.Exists(src+"/"+dest)&&!priorFiles.Contains(dest)){
      if(!SHA256.HashData(File.ReadAllBytes(src+"/"+dest)).SequenceEqual(SHA256.HashData(File.ReadAllBytes(source))))
       throw new Exception("Shared asset conflict "+dest);
      return;
@@ -113,11 +114,14 @@ partial class Roster {
     Alias("GOAL_HollowCorvian_Dagger_927000_AfterAttackAct","GOAL_HollowCorvian_Dagger_927001_AfterAttackAct");
     foreach(var suffix in new[]{"Battle","Battle_AfterAttackAct"})Alias("GOAL_DarknessDragon856000_"+suffix,"GOAL_DarknessDragon_856000_"+suffix);
     int privateGoal=990700;
-    void Private(string key){Check(!defined.ContainsValue(privateGoal),"Occupied AI slot");Define(key,privateGoal++);}
+    void Private(string key){
+     if(defined.TryGetValue(key,out var prior)&&prior==privateGoal){privateGoal++;return;}
+     Check(!defined.ContainsValue(privateGoal),"Occupied AI slot");Define(key,privateGoal++);
+    }
     foreach(var key in new[]{"GOAL_CrowKnight_Claw_868010_AfterQuickStepAct","GOAL_CrowKnight_Claw_868010_AfterGuardBreakAct","GOAL_CrucifyTheDead_876000_StepAttack","GOAL_HumanWorm_Youngs_948000_AfterAttackAct","GOAL_HumanWorm_Adult_949000_AfterAttackAct"})Private(key);
     foreach(var suffix in new[]{"Right","Left","Back","LR","BLR","Front"})Private("GOAL_EnemyStep"+suffix);
     foreach(var extra in aiCommon.Files.Where(f=>f.ID is >=9112 and <=9146 or 9149 or 9151 or 9152)){
-     Check(!bundle.Files.Any(b=>b.ID==extra.ID||b.Name==extra.Name),"Common AI collision "+extra.Name);
+     bundle.Files.RemoveAll(b=>b.ID==extra.ID||b.Name==extra.Name);
      if(extra.ID==9149){
       var steps=Encoding.Latin1.GetString(extra.Bytes);
       var start=steps.IndexOf("RegisterTableGoal(GOAL_EnemyStepRight,",StringComparison.Ordinal);
@@ -165,7 +169,7 @@ partial class Roster {
      var script=$"script/{id:D6}_{kind}.luabnd.dcx";
      if(kind=="logic"&&id==10000)continue;
      if(kind=="battle"&&x.Model is 8540 or 4435 or 7110 or 7111){
-      Check(!File.Exists(src+"/"+script)&&files.Add(script),"Trial script conflict");
+      Check((!File.Exists(src+"/"+script)||priorFiles.Contains(script))&&files.Add(script),"Trial script conflict");
       TrialAi(dir+"/script/"+(group.Key=="erte"?"853000":"210500")+"_battle.luabnd.dcx",Dest(script),id);
      }else if(File.Exists(dir+"/"+script))Copy(script);
      else shared.Add(script);

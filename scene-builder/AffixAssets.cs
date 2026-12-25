@@ -93,7 +93,6 @@ static class AffixAssets {
                     var slotNames=weapon?new[]{"residentSpEffectId","residentSpEffectId1","residentSpEffectId2"}:new[]{"residentSpEffectId","residentSpEffectId2","residentSpEffectId3"};
                     int count=Math.Min(tier<2?1:tier,family.Min(r=>slotNames.Count(k=>I(r,k)<=0)));
                     var description=string.Join("\\n",choices.Take(count).Select(i=>EffectText(i,tier)));
-                    if(count==0)description="保留全部固有效果";
                     string name=$"{Tiers[tier]}·{entry[2]}";
                     PARAM.Row basis=null;
                     foreach(var original in family) {
@@ -125,13 +124,14 @@ static class AffixAssets {
                     foreach(int textTable in weapon?new[]{11,21,25}:new[]{12,22,26}) {
                         string infoText=description.Replace("\\n","\n");
                         string text=textTable is 11 or 12?name:textTable is 21 or 22?infoText
+                            :string.IsNullOrEmpty(infoText)?detail[4].Replace("\\n","\n")
                             :AffixTextFix.FitTop(infoText,detail[4].Replace("\\n","\n"),textTable==25?AffixTextFix.WeaponCaptionLines:AffixTextFix.ProtectorCaptionLines);
                         if(texts[textTable].Entries.Any(e=>e.ID==id))throw new Exception("Affix FMG collision");
                         texts[textTable].Entries.Add(new FMG.Entry(id,text));
                     }
                     string stats=weapon?$"属性要求：无（保留属性补正）\\n基础攻击力（+0，未计属性补正）：\\n物理 {I(basis,"attackBasePhysics")}　魔力 {I(basis,"attackBaseMagic")}　火 {I(basis,"attackBaseFire")}　雷 {I(basis,"attackBaseThunder")}　圣 {I(basis,"attackBaseDark")}\\n重量：{basis["weight"].Value}":$"重量：{basis["weight"].Value}\\n减伤与重量已随机调整；实际防御以装备菜单为准。";
                     manifest.Add($"{kind}|{id}|{baseId}|{tier}|{name}");
-                    detailLines.Add(string.Join('\t',new[]{(tag|(uint)id).ToString(),detail[1],name,description,detail[4]+"\\n\\n"+description,stats,detail[6]}));
+                    detailLines.Add(string.Join('\t',new[]{(tag|(uint)id).ToString(),detail[1],name,description,string.IsNullOrEmpty(description)?detail[4]:detail[4]+"\\n\\n"+description,stats,detail[6]}));
                     rarityLines.Add($"{tag|(uint)id}\t{tier}");
                 }
             }

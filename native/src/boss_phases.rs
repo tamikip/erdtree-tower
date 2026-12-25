@@ -91,6 +91,28 @@ pub fn fmg_text(id: i32) -> Option<*const u16> {
     }
 }
 
+/// 当拓展包（如 ERTE / 三合一）的 `NpcName.fmg` 缺失夜王或 ERTE Boss 名称条目时，
+/// 运行时回退到内置名表，避免血条显示 `?NpcName?`。
+pub fn erte_npc_fallback(id: i32) -> Option<*const u16> {
+    static CACHE: LazyLock<std::collections::HashMap<i32, Vec<u16>>> = LazyLock::new(|| {
+        let mut map = std::collections::HashMap::new();
+        for e in super::enemies::ERTE.iter() {
+            let fmg_id = super::enemies::ERTE_NAME_FIRST + e.model;
+            map.entry(fmg_id)
+                .or_insert_with(|| e.name.encode_utf16().chain([0]).collect());
+        }
+        for id in super::enemies::ERTE_NAME_FIRST..super::enemies::ERTE_NAME_FIRST + 10_000 {
+            if !map.contains_key(&id)
+                && let Some(name) = super::enemies::erte_bar_label(id)
+            {
+                map.insert(id, name.encode_utf16().chain([0]).collect());
+            }
+        }
+        map
+    });
+    CACHE.get(&id).map(|v| v.as_ptr())
+}
+
 /// Allows both solo and party encounters to use 2-phase Malenia/Godfrey.
 pub fn setup(spec: &mut Enemy, enabled: bool) -> Stage {
     if !enabled {
