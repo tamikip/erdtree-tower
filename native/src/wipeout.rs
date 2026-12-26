@@ -111,17 +111,22 @@ pub fn since(started:Instant)->Duration {
     if covering()||REQUEST.lock().is_ok_and(|r|r.as_ref().is_some_and(|r|r.at.elapsed()<Duration::from_secs(1))) {return Duration::ZERO;}
     ENDED.lock().ok().and_then(|e|*e).map_or(started,|(at,_)|at.max(started)).elapsed()
 }
-/// 战斗中每帧：记住谁还活着，并让呈现侧提前备好显存
+fn near_victory(living:usize,hp:i32,max:i32)->bool {living==1&&hp>0&&hp<=max/4}
+
+/// Keep tracking the last living foe, but defer capture surfaces until the final quarter.
 pub fn observe(world:&WorldChrMan,foes:&[FieldInsHandle]) {
     if !crate::options::wipeout_enabled() {return;}
-    ARMED.store(stamp(),Ordering::Relaxed);
+    let mut living=0;let mut health=(0,0);
     let Ok(mut alive)=ALIVE.lock() else{return};
     alive.retain(|(h,at)|foes.contains(h)&&at.elapsed()<Duration::from_secs(600));
     for handle in foes {
-        if world.chr_ins_by_handle(handle).is_some_and(|c|c.modules.data.hp>0) {
+        if let Some(chr)=world.chr_ins_by_handle(handle).filter(|c|c.modules.data.hp>0) {
+            living+=1;
+            health=(chr.modules.data.hp,chr.modules.data.max_hp);
             match alive.iter_mut().find(|(h,_)|h==handle) {Some(e)=>e.1=Instant::now(),None=>alive.push((*handle,Instant::now()))}
         }
     }
+    if near_victory(living,health.0,health.1) {ARMED.store(stamp(),Ordering::Relaxed);}
 }
 /// 一场打完：开始演出。同一场只算一次（联机时胜利判定可能连着几帧重复走到）
 pub fn victory(foes:Vec<FieldInsHandle>) {
@@ -134,7 +139,10 @@ pub fn trigger(foes:Vec<FieldInsHandle>,lead:Option<FieldInsHandle>,why:&'static
     if !recent(&PRESENTED,2000) {crate::log(format!("WIPEOUT skipped ({why}): no in-game DX12 present (renderer={:?})",crate::options::get().renderer));return;}
     if covering() {return;}
     crate::log(format!("WIPEOUT requested ({why}) foes={}",foes.len()));
-    if let Ok(mut slot)=REQUEST.lock() {*slot=Some(Request{demo:why==DEMO,foes,lead,why,at:Instant::now()});}
+    if let Ok(mut slot)=REQUEST.lock() {
+        *slot=Some(Request{demo:why==DEMO,foes,lead,why,at:Instant::now()});
+        ARMED.store(stamp(),Ordering::Relaxed);
+    }
 }
 
 // ───────────── 游戏侧 ─────────────
@@ -358,15 +366,25 @@ fn finish(world:Option<&mut WorldChrMan>,mut stage:Stage,why:&str) {
 
 struct Kit {shaders:Shaders,word:(u32,u32,Vec<u8>)}
 static KIT:OnceLock<Kit>=OnceLock::new();
+type Target=(usize,DXGI_FORMAT,(u32,u32));
+type Preparation=std::sync::mpsc::Receiver<Result<Gpu,String>>;
 #[derive(Default)]
 struct Render {
+    preparing:Option<(Target,Preparation)>,
     gpu:Option<(usize,DXGI_FORMAT,Gpu)>,
     /// 换下来的显存资源：等 GPU 用完（几次 Present）再放手
     trash:Vec<(u32,Gpu)>,
     /// 总览图已经让 GPU 去复制，再等几次 Present 就能读
-    sheet:u32,failed:bool,used:u64,
+    sheet:u32,failed:Option<Target>,used:u64,
 }
 static RENDER:Mutex<Option<Render>>=Mutex::new(None);
+
+pub fn resource_state()->&'static str {
+    let Ok(render)=RENDER.try_lock() else{return "busy"};
+    let Some(render)=render.as_ref() else{return "idle"};
+    if covering() {"playing"}else if render.preparing.is_some() {"preparing"}
+    else if render.gpu.is_some() {"ready"}else if render.failed.is_some() {"failed"}else {"idle"}
+}
 
 /// 启动时调用一次：后台编译着色器、画大字
 pub fn install() {
@@ -393,14 +411,34 @@ pub fn present(frame:&hudhook::PostFrame) {
     let idle=render.gpu.is_some()&&!wanted&&render.sheet==0&&stamp().saturating_sub(render.used)>3000;
     if stale||idle {
         if let Some((_,_,gpu))=render.gpu.take() {render.trash.push((8,gpu));}
-        render.sheet=0;render.failed=false;
+        render.sheet=0;
         if stale {give_up("back buffer changed".into());}
     }
-    if wanted&&render.gpu.is_none()&&!render.failed&&let Some(kit)=KIT.get() {
-        let at=Instant::now();
-        match unsafe {Gpu::new(frame.device,&kit.shaders,frame.target,frame.format,(kit.word.0,kit.word.1,&kit.word.2))} {
-            Ok(gpu)=>{crate::log(format!("WIPEOUT gpu ready {}x{} work={:?} format={:?}/{:?} signal={:?} in {:.0} ms",size.0,size.1,gpu.work,desc.Format,frame.format,frame.signal,at.elapsed().as_secs_f32()*1000.0));render.gpu=Some((device,frame.format,gpu));render.used=stamp();},
-            Err(error)=>{render.failed=true;crate::log(format!("WIPEOUT gpu failed: {error} size={size:?} format={:?}/{:?}",desc.Format,frame.format));},
+    let key=(device,frame.format,size);
+    if let Some((target,job))=render.preparing.take() {
+        match job.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty)=>render.preparing=Some((target,job)),
+            result if target==key&&wanted=>match result.unwrap_or_else(|_|Err("worker stopped".into())) {
+                Ok(gpu)=>{render.gpu=Some((device,frame.format,gpu));render.used=stamp();},
+                Err(error)=>{render.failed=Some(key);crate::log(format!("WIPEOUT gpu failed: {error} size={size:?}"));},
+            },
+            _=>{},
+        }
+    }
+    if !wanted {render.failed=None;}
+    if wanted&&render.gpu.is_none()&&render.preparing.is_none()&&render.failed!=Some(key)&&let Some(kit)=KIT.get() {
+        // Never retain the swap-chain buffer or submit commands from the worker.
+        let dev=frame.device.clone();let format=frame.format;
+        let (tx,rx)=std::sync::mpsc::channel();
+        match std::thread::Builder::new().name("tower-wipeout".into()).spawn(move || {
+            let at=Instant::now();
+            let result=unsafe {Gpu::new(&dev,&kit.shaders,size,format,(kit.word.0,kit.word.1,&kit.word.2),crate::diagnostics::verbose())}.map_err(|e|e.to_string());
+            let work=result.as_ref().ok().map(|gpu|gpu.work);
+            let _=tx.send(result);
+            if let Some(work)=work {crate::log(format!("WIPEOUT gpu ready {}x{} work={work:?} format={format:?} async_ms={}",size.0,size.1,at.elapsed().as_millis()));}
+        }) {
+            Ok(_)=>render.preparing=Some((key,rx)),
+            Err(e)=>{render.failed=Some(key);crate::log(format!("WIPEOUT worker failed: {e}"));},
         }
     }
     if render.sheet>0 {
@@ -422,9 +460,9 @@ pub fn present(frame:&hudhook::PostFrame) {
         return;
     };
     let last=show.done;let job=show.step(Instant::now(),size,frame.signal.code());
-    unsafe {gpu.record(frame.list,frame.target,frame.view,&job,true);}
+    unsafe {gpu.record(frame.list,frame.target,frame.view,&job);}
     // 十二张都拍完：总览复制出来，方便排查
-    if last<STEPS&&show.done==STEPS {unsafe {gpu.copy_sheet(frame.list);}render.sheet=8;}
+    if last<STEPS&&show.done==STEPS&&unsafe {gpu.copy_sheet(frame.list)} {render.sheet=8;}
     if !show.kill {return;}
     if crate::sfx::has_track() {
         let (was,heard)=show.track.map_or((None,0.0),|(shot,at,from)|(Some(shot),from+at.elapsed().as_secs_f32()));
@@ -461,6 +499,17 @@ fn png(w:u32,h:u32,rgb:&[u8])->Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn warmup_skips_opening_and_dead_or_invalid_foes() {
+        assert!(!near_victory(0,0,0));
+        assert!(!near_victory(7,1,100000));
+        assert!(!near_victory(2,25000,100000));
+        assert!(!near_victory(1,186687,186687));
+        assert!(!near_victory(1,25001,100000));
+        assert!(near_victory(1,25000,100000));
+        assert!(!near_victory(1,0,100000));
+        assert!(!near_victory(1,1,0));
+    }
     fn show()->Show {Show{kill:false,done:0,applied:None,settled:0,presents:0,ticks:0,frame:0.0,clock:None,began:Instant::now(),cue:0,over:false,abort:None,track:None,shots:[Shot::default();4],boxes:[([0.5;4],[0.5;4]);4],burst:[0.5,0.4],fov:0.8,alone:true}}
     #[test]
     fn photos_come_in_order_and_the_picture_never_runs_ahead() {

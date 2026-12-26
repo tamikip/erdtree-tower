@@ -10,7 +10,7 @@
 //! - Harmonia (`c7620`, `npc 76200000`): spawns the 6 companion Valkyries (3× Halberd `60601`,
 //!   3× Spear `60602`; leader switches to Mace `60603` + aura `60609`) with group coordination
 //!   (`60610` + slot IDs `60670..=60676`), shared boss HP bar transfer, and Phase 2 (`60606`)
-//!   transition at ≤50% HP.
+//!   transition at ≤50% HP. Two sisters at a time, each slot enters only once.
 
 use std::{
     collections::VecDeque,
@@ -35,6 +35,8 @@ const HARMONIA_SP_P2: i32 = 60606;
 const HARMONIA_SP_LEADER_VFX: i32 = 60609;
 const HARMONIA_SP_GROUP: i32 = 60610;
 const HARMONIA_SP_LEADER_SLOT: i32 = 60676;
+const SISTER_LIMIT: usize = 2;
+const SISTER_ORDER: [usize; 6] = [0, 3, 1, 4, 2, 5];
 const NIALL_NPCS: [i32; 2] = [950_000_318, 950_000_319];
 const ONEIL_NPCS: [i32; 2] = [950_000_336, 950_000_337];
 
@@ -89,6 +91,7 @@ struct OwnerState {
     rennala_cycle: usize,
     wave1_done: bool,
     wave2_done: bool,
+    sisters_sent: usize,
 }
 
 #[derive(Default)]
@@ -340,19 +343,51 @@ fn ring_positions(center: [f32; 3], target: [f32; 3], count: usize, radius: f32)
     out
 }
 
+fn sister_hp(owner_max: i32) -> i32 {
+    ((i64::from(owner_max) * 28 / 100) as i32).max(2_000).min(owner_max.max(1))
+}
+
+// A sister can be held at 1 HP by the native phase lock. Charge her remaining HP once.
+fn sister_damage(last_hp: &mut i32, hp: i32) -> i32 {
+    let current = if hp <= 1 { 0 } else { hp.min(*last_hp) };
+    let damage = *last_hp - current;
+    *last_hp = current;
+    damage
+}
+
 fn dismiss_chr(world: &mut WorldChrMan, handle: &FieldInsHandle, address: usize) {
     if let Some(chr) = world
         .chr_ins_by_handle_mut(handle)
         .filter(|c| std::ptr::from_ref(&**c) as usize == address)
     {
-        chr.modules.data.hp = 0;
-        chr.chr_flags1c5.set_death_flag(true);
-        chr.debug_flags.set_character_disabled(true);
+        disable_minion(chr);
     }
 }
 
-fn cancel_creator_if_ours(world: &mut WorldChrMan, npc: i32) {
-    if world.debug_chr_creator.spawn && world.debug_chr_creator.init_data.npc_param_id == npc {
+fn disable_minion(chr: &mut ChrIns) {
+    chr.modules.data.hp = 0;
+    chr.chr_flags1c5.set_death_flag(true);
+    chr.debug_flags.set_character_disabled(true);
+}
+
+fn created_minion<'a>(world: &'a mut WorldChrMan, pending: &PendingSpawn) -> Option<&'a mut ChrIns> {
+    let ptr = world.debug_chr_creator.last_created_chr?;
+    world.chr_sets.iter().flatten().flat_map(|s| s.characters())
+        .find(|c| std::ptr::eq(&**c, ptr.as_ptr())
+            && c.field_ins_handle != pending.owner && c.npc_id == pending.spec.model
+            && c.npc_param_id == pending.spec.npc)
+}
+
+fn cancel_creator_if_ours(world: &mut WorldChrMan, pending: &PendingSpawn) {
+    if world.debug_chr_creator.init_data.npc_param_id != pending.spec.npc {
+        return;
+    }
+    // The creator can already have finished between the last tick and the victory cleanup.
+    if pending.spec.shared_hp && let Some(chr) = created_minion(world, pending) {
+        disable_minion(chr);
+        world.debug_chr_creator.last_created_chr = None;
+    }
+    if world.debug_chr_creator.spawn {
         world.debug_chr_creator.spawn = false;
         world.debug_chr_creator.last_created_chr = None;
     }
@@ -361,7 +396,7 @@ fn cancel_creator_if_ours(world: &mut WorldChrMan, npc: i32) {
 impl Manager {
     pub fn clear(&mut self, world: &mut WorldChrMan) {
         if let Some(pending) = self.pending.take() {
-            cancel_creator_if_ours(world, pending.spec.npc);
+            cancel_creator_if_ours(world, &pending);
         }
         super::spawn_guard::set_boss_summon_spawning(false);
         for m in self.active.drain(..) {
@@ -376,7 +411,7 @@ impl Manager {
         if self.pending.as_ref().is_some_and(|p| p.owner == owner)
             && let Some(pending) = self.pending.take()
         {
-            cancel_creator_if_ours(world, pending.spec.npc);
+            cancel_creator_if_ours(world, &pending);
             super::spawn_guard::set_boss_summon_spawning(false);
         }
         let mut i = 0;
@@ -388,6 +423,18 @@ impl Manager {
                 i += 1;
             }
         }
+    }
+
+    fn reserve_sisters(&mut self, owner: FieldInsHandle) -> Vec<MinionSpec> {
+        let occupied = self.active.iter().filter(|m| m.owner == owner && m.shared_hp).count()
+            + self.queue.iter().filter(|q| q.owner == owner && q.spec.shared_hp).count()
+            + usize::from(self.pending.as_ref().is_some_and(|p| p.owner == owner && p.spec.shared_hp));
+        let Some(state) = self.owners.iter_mut().find(|o| o.handle == owner) else {
+            return Vec::new();
+        };
+        let start = state.sisters_sent;
+        state.sisters_sent = (start + SISTER_LIMIT.saturating_sub(occupied)).min(SISTER_ORDER.len());
+        SISTER_ORDER[start..state.sisters_sent].iter().map(|&i| harmonia_sisters()[i]).collect()
     }
 
     fn enqueue_wave(
@@ -453,19 +500,33 @@ impl Manager {
                         && !c.debug_flags.character_disabled();
                     (hp, alive)
                 });
-            if self.active[i].shared_hp {
-                let cur_hp = live_hp.map_or(0, |(hp, _)| hp);
-                if self.active[i].last_hp > cur_hp {
-                    let delta = self.active[i].last_hp - cur_hp;
-                    self.active[i].last_hp = cur_hp;
-                    shared_damage.push((self.active[i].owner, delta));
-                }
+            let m = &mut self.active[i];
+            if m.shared_hp && live_hp.is_none() && world.chr_sets.iter().flatten()
+                .flat_map(|s| s.characters())
+                .any(|c| std::ptr::from_ref(c) as usize == m.address && c.field_ins_handle == m.handle)
+            {
+                // A temporarily unresolved handle still occupies its slot.
+                i += 1;
+                continue;
             }
-            let alive = live_hp.is_some_and(|(_, a)| a);
+            let mut alive = live_hp.is_some_and(|(_, a)| a);
+            if m.shared_hp && let Some((hp, _)) = live_hp {
+                if hp > m.last_hp && let Some(chr) = world.chr_ins_by_handle_mut(&m.handle) {
+                    chr.modules.data.hp = m.last_hp;
+                }
+                let damage = sister_damage(&mut m.last_hp, hp);
+                if damage > 0 {
+                    shared_damage.push((m.owner, damage));
+                }
+                alive &= m.last_hp > 0;
+            }
             if expired || !alive {
                 let removed = self.active.swap_remove(i);
-                if expired {
+                if expired || removed.shared_hp {
                     dismiss_chr(world, &removed.handle, removed.address);
+                }
+                if removed.shared_hp {
+                    crate::log(format!("HARMONIA_7V retired slot={} hp={live_hp:?}", removed.slot_sp));
                 }
             } else {
                 i += 1;
@@ -473,6 +534,7 @@ impl Manager {
         }
         for (owner, dmg) in shared_damage {
             if let Some(boss) = world.chr_ins_by_handle_mut(&owner)
+                && boss.npc_param_id == HARMONIA_NPC
                 && boss.modules.data.hp > 0
                 && !boss.chr_flags1c5.death_flag()
             {
@@ -480,11 +542,24 @@ impl Manager {
             }
         }
 
+        // Shared damage can finish the leader while a replacement is still loading.
+        for i in (0..self.owners.len()).rev() {
+            let owner = &self.owners[i];
+            if owner.sisters_sent == 0 {
+                continue;
+            }
+            let handle = owner.handle;
+            if !foes.iter().any(|f| f.0 == handle) || world.chr_ins_by_handle(&handle).is_none_or(|c|
+                c.npc_param_id != HARMONIA_NPC || c.modules.data.hp <= 0 || c.chr_flags1c5.death_flag())
+            {
+                self.dismiss_owner(world, handle);
+            }
+        }
+
         // 2. Bind any pending debug-spawned minion
         if let Some(pending) = self.pending.as_ref() {
             let mut bound = None;
-            if let Some(created) = world.debug_chr_creator.last_created_chr {
-                let chr = unsafe { created.as_ref() };
+            if let Some(chr) = created_minion(world, pending) {
                 let handle = chr.field_ins_handle;
                 let address = std::ptr::from_ref(chr) as usize;
                 let dup = self.active.iter().any(|m| m.handle == handle);
@@ -494,10 +569,9 @@ impl Manager {
                 );
                 if !dup
                     && loaded
-                    && chr.npc_id == pending.spec.model
-                    && chr.npc_param_id == pending.spec.npc
                     && chr.modules.data.hp > 0
                     && !chr.chr_flags1c5.death_flag()
+                    && world.chr_ins_by_handle(&handle).is_some_and(|c| std::ptr::from_ref(c) as usize == address)
                 {
                     bound = Some((handle, address, pending.owner, pending.spec, pending.friendly));
                 }
@@ -511,8 +585,10 @@ impl Manager {
                     .iter()
                     .find(|o| o.handle == owner)
                     .is_some_and(|o| o.wave2_done);
-                let mut bound_hp = 0;
-                if let Some(chr) = world.chr_ins_by_handle_mut(&handle) {
+                let bound_hp;
+                if let Some(chr) = world.chr_ins_by_handle_mut(&handle)
+                    .filter(|c| std::ptr::from_ref(&**c) as usize == address)
+                {
                     chr.team_type = if friendly { 47 } else { 6 };
                     if spec.remove_sp != 0 {
                         chr.remove_speffect(spec.remove_sp);
@@ -527,7 +603,8 @@ impl Manager {
                         chr.apply_speffect(spec.slot_sp, false);
                     }
                     if spec.shared_hp {
-                        let sister_hp = ((owner_max_hp as i64 * 28) / 100).clamp(2_000, owner_max_hp as i64) as i32;
+                        let sister_hp = sister_hp(owner_max_hp);
+                        crate::log(format!("HARMONIA_7V bound slot={} hp={sister_hp} phase2={owner_in_p2}", spec.slot_sp));
                         chr.modules.data.max_hp = sister_hp;
                         chr.modules.data.hp = sister_hp;
                         if owner_in_p2 {
@@ -536,6 +613,8 @@ impl Manager {
                         }
                     }
                     bound_hp = chr.modules.data.hp.max(0);
+                } else {
+                    return;
                 }
                 world.debug_chr_creator.last_created_chr = None;
                 let lifetime = if friendly {
@@ -557,7 +636,7 @@ impl Manager {
             } else if pending.requested_at.elapsed() >= SPAWN_BIND_TIMEOUT {
                 let npc = pending.spec.npc;
                 let model = pending.spec.model;
-                cancel_creator_if_ours(world, npc);
+                cancel_creator_if_ours(world, pending);
                 self.pending = None;
                 super::spawn_guard::set_boss_summon_spawning(false);
                 crate::log(format!("BOSS_SUMMON bind timed out c{model:04} npc={npc}; cancelled debug_chr_creator"));
@@ -618,6 +697,9 @@ impl Manager {
             let Some(chr) = world.chr_ins_by_handle(&handle) else {
                 continue;
             };
+            if is_harmonia && chr.npc_param_id != HARMONIA_NPC {
+                continue;
+            }
             let hp = chr.modules.data.hp;
             let max_hp = chr.modules.data.max_hp;
             if hp <= 0 || chr.chr_flags1c5.death_flag() {
@@ -650,6 +732,7 @@ impl Manager {
                     rennala_cycle: 0,
                     wave1_done: false,
                     wave2_done: false,
+                    sisters_sent: 0,
                 });
                 self.owners.last_mut().unwrap()
             };
@@ -699,23 +782,14 @@ impl Manager {
                 if !state.wave1_done {
                     state.wave1_done = true;
                     harmonia_leader_init.push(handle);
-                    to_enqueue.push((handle, boss_pos, target_pos, harmonia_sisters().to_vec(), 8.5, false, "Harmonia 7-Valkyrie sisters"));
-                } else if !state.wave2_done && max_hp > 0 && hp * 100 <= max_hp * 50 {
+                }
+                if !state.wave2_done && max_hp > 0 && hp <= max_hp / 2 {
                     state.wave2_done = true;
                     harmonia_p2_owners.push(handle);
-                    let revive: Vec<MinionSpec> = harmonia_sisters()
-                        .iter()
-                        .copied()
-                        .filter(|s| {
-                            !self.active.iter().any(|m| m.owner == handle && m.slot_sp == s.slot_sp)
-                                && !self.queue.iter().any(|q| q.owner == handle && q.spec.slot_sp == s.slot_sp)
-                                && !self.pending.as_ref().is_some_and(|p| p.owner == handle && p.spec.slot_sp == s.slot_sp)
-                        })
-                        .take(3)
-                        .collect();
-                    if !revive.is_empty() {
-                        to_enqueue.push((handle, boss_pos, target_pos, revive, 7.5, false, "Harmonia Phase 2 revived sisters"));
-                    }
+                }
+                let reinforcements = self.reserve_sisters(handle);
+                if !reinforcements.is_empty() {
+                    to_enqueue.push((handle, boss_pos, target_pos, reinforcements, 8.5, false, "Harmonia sisters"));
                 }
             }
         }
@@ -814,6 +888,62 @@ mod tests {
         assert_eq!(sisters.iter().filter(|s| s.apply_sp == HARMONIA_SP_SPEAR).count(), 3);
         assert!(sisters.iter().all(|s| s.extra_sp == HARMONIA_SP_GROUP && s.shared_hp));
         assert_eq!(sisters.iter().map(|s| s.slot_sp).collect::<Vec<_>>(), vec![60670, 60671, 60672, 60673, 60674, 60675]);
+    }
+
+    #[test]
+    fn harmonia_reserves_two_slots_including_queue_and_loading_and_never_revives() {
+        use eldenring::cs::{BlockId, FieldInsSelector};
+        let handle = |n| FieldInsHandle { selector: FieldInsSelector(n), block_id: BlockId::from(-1) };
+        let owner = handle(1);
+        let mut manager = Manager::default();
+        manager.owners.push(OwnerState {
+            handle: owner, first_seen: None, last_rennala_sp: None, rennala_cycle: 0,
+            wave1_done: true, wave2_done: false, sisters_sent: 0,
+        });
+        let opening = manager.reserve_sisters(owner);
+        assert_eq!(opening.len(), 2);
+        assert_eq!((opening[0].apply_sp, opening[1].apply_sp), (HARMONIA_SP_HALBERD, HARMONIA_SP_SPEAR));
+        manager.pending = Some(PendingSpawn {
+            owner, spec: opening[0], requested_at: Instant::now(), friendly: false,
+        });
+        manager.queue.push_back(QueuedMinion {
+            owner, spec: opening[1], pos: [0.; 3], yaw: 0., friendly: false,
+        });
+        assert!(manager.reserve_sisters(owner).is_empty());
+        manager.pending = None;
+        manager.active.push(ActiveMinion {
+            owner, handle: handle(2), address: 0, expires: None, slot_sp: opening[0].slot_sp,
+            shared_hp: true, last_hp: 2800,
+        });
+        manager.owners[0].wave2_done = true;
+        assert!(manager.reserve_sisters(owner).is_empty());
+        manager.queue.clear();
+        let mut seen = opening;
+        let replacement = manager.reserve_sisters(owner);
+        assert_eq!(replacement.len(), 1);
+        seen.extend(replacement);
+        manager.active.clear();
+        seen.extend(manager.reserve_sisters(owner));
+        assert_eq!(seen.len(), 5);
+        seen.extend(manager.reserve_sisters(owner));
+        assert_eq!(seen.len(), 6);
+        assert!(manager.reserve_sisters(owner).is_empty());
+        seen.sort_by_key(|s| s.slot_sp);
+        assert_eq!(seen, harmonia_sisters());
+    }
+
+    #[test]
+    fn harmonia_damage_counts_lethal_or_locked_hp_once() {
+        assert_eq!(sister_hp(1200), 1200);
+        assert_eq!(sister_hp(5000), 2000);
+        for final_hp in [1, 0, -100] {
+            let mut hp = sister_hp(10000);
+            assert_eq!(sister_damage(&mut hp, 1700), 1100);
+            assert_eq!(sister_damage(&mut hp, 2800), 0);
+            assert_eq!(sister_damage(&mut hp, final_hp), 1700);
+            assert_eq!(hp, 0);
+            assert_eq!(sister_damage(&mut hp, 0), 0);
+        }
     }
 
     #[test]

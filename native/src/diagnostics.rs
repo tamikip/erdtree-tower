@@ -1,7 +1,12 @@
 use std::{io::Write,path::{Path,PathBuf},sync::{Mutex,LazyLock,atomic::{AtomicU64,Ordering}},time::{Duration,Instant}};
 
 static START:LazyLock<Instant>=LazyLock::new(Instant::now);
-static SERIAL:Mutex<LogState>=Mutex::new(LogState{sequence:0,date:None});
+static SERIAL:LazyLock<Mutex<Writer>>=LazyLock::new(||Mutex::new(Writer::default()));
+static FLUSH_AT:AtomicU64=AtomicU64::new(0);
+const BATCH:usize=16;
+const FLUSH_MS:u64=200;
+#[derive(Default)]
+struct Writer {state:LogState, pending:Vec<(SystemTime,u64,String)>}
 static VERBOSE:LazyLock<bool>=LazyLock::new(||std::env::var("ERDTREE_TOWER_LOG_VERBOSE").as_deref()==Ok("1"));
 static FRAME:AtomicU64=AtomicU64::new(0);
 static TASK:AtomicU64=AtomicU64::new(0);
@@ -58,15 +63,47 @@ fn rotate(path:&Path,limit:u64)->std::io::Result<()> {
     for n in (1..3).rev(){let old=backup(path,n);if old.exists(){std::fs::rename(old,backup(path,n+1))?;}}
     std::fs::rename(path,backup(path,1))
 }
+fn batchable(message:&str)->bool {
+    message.len()<=4096 && ["PACING_TRACE ","STANCE_TRACE "].iter().any(|p|message.starts_with(p))
+}
+impl Writer {
+    fn flush(&mut self) {
+        if self.pending.is_empty(){return;}
+        let mut timer=super::perf::LOG_WRITE.start();
+        timer.counts(self.pending.len(),0);
+        FLUSH_AT.store(0,Ordering::Relaxed);
+        let path=&*super::LOG_PATH;
+        let mut lines=self.pending.drain(..);
+        if let Some(parent)=path.parent(){let _=std::fs::create_dir_all(parent);}
+        if rotate(path,LIMIT).is_err(){return;}
+        let Ok(mut file)=std::fs::OpenOptions::new().create(true).append(true).open(path) else{return;};
+        let mut empty=file.metadata().is_ok_and(|m|m.len()==0);
+        let mut bytes=Vec::new();
+        for (time,uptime,message) in &mut lines {
+            let _=self.state.record(&mut bytes,&time,uptime.into(),&message,empty,verbose());
+            empty=false;
+        }
+        let _=file.write_all(&bytes);
+    }
+    fn enqueue(&mut self,time:SystemTime,now:u64,message:String)->bool {
+        let defer=batchable(&message);
+        self.pending.push((time,now,message));
+        !defer||self.pending.len()>=BATCH||now.saturating_sub(self.pending[0].1)>=FLUSH_MS
+    }
+}
 pub fn write(message:impl std::fmt::Display) {
-    let Ok(mut serial)=SERIAL.lock() else{return;};
-    let path=&*super::LOG_PATH;
-    if let Some(parent)=path.parent(){let _=std::fs::create_dir_all(parent);}
-    if rotate(path,LIMIT).is_err(){return;}
-    let Ok(mut file)=std::fs::OpenOptions::new().create(true).append(true).open(path) else{return;};
+    let message=message.to_string();
+    super::crash_trace::observe(&message);
+    let Ok(mut writer)=SERIAL.lock() else{return;};
     let mut time=SystemTime::default();unsafe {GetSystemTime(&mut time);}
-    let empty=file.metadata().is_ok_and(|m|m.len()==0);
-    let _=serial.record(&mut file,&time,START.elapsed().as_millis(),&message.to_string(),empty,verbose());
+    let now=START.elapsed().as_millis() as u64;
+    if writer.enqueue(time,now,message){writer.flush();}
+    else if writer.pending.len()==1 {FLUSH_AT.store(now+FLUSH_MS,Ordering::Relaxed);}
+}
+fn flush_due(now:u64) {
+    let deadline=FLUSH_AT.load(Ordering::Relaxed);
+    if deadline!=0&&now>=deadline&&let Ok(mut writer)=SERIAL.try_lock()
+        &&writer.pending.first().is_some_and(|line|now.saturating_sub(line.1)>=FLUSH_MS) {writer.flush();}
 }
 pub(crate) fn module_path(address:usize)->Option<PathBuf> {
     let mut buffer=vec![0u16;32768];
@@ -92,8 +129,13 @@ pub fn startup(address:usize) {
     }
     super::log(format!("LAUNCH preview={} seamless={} probe={}",std::env::var("ERDTREE_TOWER_PREVIEW").as_deref()==Ok("1"),std::env::var("ERDTREE_TOWER_SEAMLESS_ENTRY").as_deref()==Ok("1"),std::env::var("ERDTREE_TOWER_SEAMLESS_PROBE").as_deref()==Ok("1")));
 }
-pub fn frame(){FRAME.store(START.elapsed().as_millis() as u64+1,Ordering::Relaxed);}
-pub fn task(){TASK.store(START.elapsed().as_millis() as u64+1,Ordering::Relaxed);}
+pub fn frame(){super::crash_trace::render();FRAME.store(START.elapsed().as_millis() as u64+1,Ordering::Relaxed);}
+pub fn task(){
+    super::crash_trace::task();
+    let now=START.elapsed().as_millis() as u64;
+    TASK.store(now+1,Ordering::Relaxed);
+    flush_due(now);
+}
 fn stalled(now:u64,last:u64)->bool {now>30_000&&(last==0||now.saturating_sub(last)>30_000)}
 pub fn watchdog() {
     let _=std::thread::Builder::new().name("tower-diagnostics".into()).spawn(||loop {
@@ -227,4 +269,17 @@ mod tests {
         for (i,value) in [(1,"4"),(2,"3"),(3,"2")] {assert_eq!(std::fs::read_to_string(backup(&path,i)).unwrap(),value);std::fs::remove_file(backup(&path,i)).unwrap();}
         std::fs::remove_dir(dir).unwrap();
     }
+}
+
+#[test]
+fn traces_batch_but_critical_lines_flush_in_order(){
+    let mut w=Writer::default();
+    assert!(!w.enqueue(SystemTime::default(),1,"PACING_TRACE x".into()));
+    assert!(w.enqueue(SystemTime::default(),2,"SESSION_START x".into()));
+    assert_eq!(w.pending[0].2,"PACING_TRACE x");
+    w.pending.clear();
+    for i in 1..=BATCH {assert_eq!(w.enqueue(SystemTime::default(),0,"STANCE_TRACE x".into()),i==BATCH);}
+    w.pending.clear();
+    assert!(!w.enqueue(SystemTime::default(),0,"PACING_TRACE x".into()));
+    assert!(w.enqueue(SystemTime::default(),FLUSH_MS,"PACING_TRACE x".into()));
 }

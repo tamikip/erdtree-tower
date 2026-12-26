@@ -431,7 +431,7 @@ pub(crate) fn format_talk(query: i32) -> Option<String> {
                     format!("\nRelic Curse: {}", erdtree_tower::localization::translate_en(curse))
                 };
                 format!(
-                    "Enter Act 4 Finale to challenge {boss} using [{}]?\nFinale Path: Camp -> Shop -> {boss}\nTrue Ending [{ending_en}] Bonus: +{} Score.{curse_line}",
+                    "Enter Act 4 Finale to challenge {boss} using [{}]?\nFinale Path: Shop -> Camp -> {boss}\nTrue Ending [{ending_en}] Bonus: +{} Score.{curse_line}",
                     relic.name_en(),
                     ending.score_bonus()
                 )
@@ -443,7 +443,7 @@ pub(crate) fn format_talk(query: i32) -> Option<String> {
                 };
                 let verb = if ctx.party { "投票挑战" } else { "踏入第 4 幕终局，迎战" };
                 format!(
-                    "{verb} {}【{}】？\n终幕 3 层：篝火 → 商店 → {}\n达成真结局「{}」评分 +{}。{curse_line}",
+                    "{verb} {}【{}】？\n终幕 3 层：商店 → 篝火 → {}\n达成真结局「{}」评分 +{}。{curse_line}",
                     relic.boss_label(),
                     relic.name(),
                     relic.boss_label(),

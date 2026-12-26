@@ -25,7 +25,7 @@ pub struct Enemy {
 /// 联机时只能抽到地图里预先摆放过的敌人；由运行时每帧同步
 static PARTY:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 pub fn set_party(active:bool) {PARTY.store(active,std::sync::atomic::Ordering::Relaxed);}
-fn party()->bool {PARTY.load(std::sync::atomic::Ordering::Relaxed)}
+pub(crate) fn party()->bool {PARTY.load(std::sync::atomic::Ordering::Relaxed)}
 /// 停用的不抽；仅单人的（地图里没有联机实体）联机时不抽；没有 DLC 时不抽 DLC 敌人
 fn selectable(e:&Enemy,party:bool)->bool {!e.retired&&!(party&&(e.solo||e.extended&&!extended_flags_ready()))&&(!e.dlc||erdtree_tower::dlc::enemies_allowed())}
 /// 扩展联机实体用的旗标组（45018xxx、45019xxx、45027xxx、45028xxx、45029xxx）在游戏里存在才在联机里抽扩展怪池；
@@ -683,13 +683,14 @@ static MAP_ENTITIES:LazyLock<Vec<(Enemy,Vec<u32>)>>=LazyLock::new(||{
 pub fn map_entities(group:&[Enemy])->Result<Vec<u32>,String> {
     let mut used=std::collections::HashMap::new();
     group.iter().map(|spec|{
-        let slot=used.entry((map_source_act(spec),spec.npc)).or_insert(0usize);
+        let source_act=map_source_act(spec);
+        let slot=used.entry((source_act,spec.npc)).or_insert(0usize);
         if let Some(id)=extra_party_entity(spec,*slot) {
             *slot+=1;
             return Ok(id);
         }
         let (_,ids)=MAP_ENTITIES.iter().find(|(candidate,_)|
-            (candidate.act,candidate.npc,candidate.model,candidate.think)==(map_source_act(spec),spec.npc,spec.model,spec.think))
+            (candidate.act,candidate.npc,candidate.model,candidate.think)==(source_act,spec.npc,spec.model,spec.think))
             .ok_or_else(||format!("缺少战斗实体配置：{}",spec.name))?;
         // 无尽模式里同一个事件房的几波守卫可能分别来自不同幕的怪池：槽位按「来源幕 + 怪物」分开计数
         let id=*ids.get(*slot).ok_or_else(||format!("战斗实体数量超限：{}",spec.name))?;
@@ -749,7 +750,7 @@ pub fn position_map_entity(entity:u32,slot:usize)->Result<(),String> {
     let bits=map_position_flags(entity,slot).ok_or("战斗站位编号无效")?;
     let flags=&mut unsafe {eldenring::cs::CSEventFlagMan::instance_mut()}.map_err(|_|"事件系统未就绪")?.virtual_memory_flag;
     if bits.iter().any(|(flag,_)|flags.flag_block_descriptors.find(&(flag/1000)).is_none()){return Err("战斗站位旗标组缺失".into());}
-    for (flag,value) in bits {flags.set_flag(flag,value);if flags.get_flag(flag)!=value{return Err("战斗站位写入失败".into());}}
+    for (flag,value) in bits {if flags.get_flag(flag)==value {continue;} flags.set_flag(flag,value);if flags.get_flag(flag)!=value{return Err("战斗站位写入失败".into());}}
     Ok(())
 }
 pub fn request_map_entity(entity:u32,enabled:bool)->Result<bool,String> {
@@ -759,8 +760,10 @@ pub fn request_map_entity(entity:u32,enabled:bool)->Result<bool,String> {
     for flag in [request,ready] {
         if flags.flag_block_descriptors.find(&(flag/1000)).is_none(){return Err(format!("战斗旗标组缺失：{flag}"));}
     }
-    flags.set_flag(request,enabled);
-    if flags.get_flag(request)!=enabled{return Err(format!("战斗激活请求写入失败：{entity}"));}
+    if flags.get_flag(request)!=enabled {
+        flags.set_flag(request,enabled);
+        if flags.get_flag(request)!=enabled{return Err(format!("战斗激活请求写入失败：{entity}"));}
+    }
     Ok(flags.get_flag(ready))
 }
 const LEGACY_GARGOYLE_PREVIEW:&str="英雄石像鬼";
@@ -812,7 +815,26 @@ fn extended_pool_has_party_slots_new_flags_and_stays_out_of_guard_waves() {
     }}}}
 }
 const SECOND_ACT_ELITES:[i32;5]=[950000056,950000060,950000064,950000074,950000102];
+// 法魂单包和组合包的 NPC 序号不同。保留原表的幕与槽位，只重排常规 Boss。
+fn convergence_boss_act(e:&Enemy)->Option<u8> {
+    if !e.extended || e.kind!=NodeKind::Boss || !boss_npc(e.npc) || e.think!=e.model as u32*10000 {return None;}
+    match e.model {
+        3155|3920=>Some(1),      // 里斯、艾纳尔
+        2501|4051|3911=>Some(2), // 斯卡德、达克、恶兵长官
+        3401=>Some(3),           // 西古尔
+        _=>None,
+    }
+}
+pub(super) fn convergence_boss_moves()->impl Iterator<Item=(u32,u8,u8)> {
+    BOSSES.iter().filter_map(|(_,e)|{
+        let act=convergence_boss_act(e)?;
+        (act!=e.act).then_some((e.npc as u32,e.act,act))
+    })
+}
 fn map_source_act(enemy:&Enemy)->u8 {
+    if convergence_boss_act(enemy).is_some() && let Some((_,source))=BOSSES.iter().find(|(_,e)|e.npc==enemy.npc) {
+        return source.act;
+    }
     // 跨幕抽取仍使用原地图实体编号。
     match enemy.npc {
         942200000|950400000|959600000|950000334|950000335=>return 1,
@@ -822,6 +844,7 @@ fn map_source_act(enemy:&Enemy)->u8 {
     if enemy.kind==NodeKind::Elite&&(enemy.act==2&&SECOND_ACT_ELITES.contains(&(enemy.npc-1))||enemy.act==3&&enemy.npc==950000109) {1}else{enemy.act}
 }
 fn encounter_act(e:&Enemy)->u8 {
+    if let Some(act)=convergence_boss_act(e) {return act;}
     match boss_index(e) {93|94=>1,28|30|32|37|51|111|114|167=>2,54|98|144|166|171=>3,_=>e.act}
 }
 fn elite_only(e:&Enemy)->bool {
@@ -1047,7 +1070,8 @@ fn godskin_duo()->Vec<Enemy> {
 }
 pub fn debug_encounters()->Vec<Vec<Enemy>> {
     let mut groups:Vec<(usize,Vec<Enemy>)>=Vec::new();
-    for &(id,spec) in BOSSES.iter() {
+    for &(id,mut spec) in BOSSES.iter() {
+        if let Some(act)=convergence_boss_act(&spec) {spec.act=act;}
         match groups.iter_mut().find(|(g,_)|*g==id) {Some((_,parts))=>parts.push(spec),None=>groups.push((id,vec![spec]))}
     }
     let mut result:Vec<Vec<Enemy>>=groups.into_iter().map(|(id,parts)|if id==136 {godskin_duo()}else{parts}).collect();
@@ -1194,9 +1218,89 @@ pub fn node_roster(run:&erdtree_tower::Run,id:usize)->Vec<Enemy> {
             return nightlord_boss_roster(run.seed^1,party());
         }
     }
-    let ordinal=run.visited.iter().take_while(|&&visited|visited!=id)
-        .filter(|&&visited|run.nodes[visited].kind==node.kind).count();
-    roster(node.kind,run.seed,ordinal,node.layer*11/(run.floors()-1),run.act)
+    roster(node.kind,run.seed,node_ordinal(run,id),node.layer*11/(run.floors()-1),run.act)
+}
+#[derive(Default)]
+pub(crate) struct SpawnRetry {
+    key: Option<(u64,u8,usize)>,
+    group: Vec<Enemy>,
+    failed: Vec<i32>,
+}
+
+impl SpawnRetry {
+    pub fn roster(&self, run:&erdtree_tower::Run, id:usize, networked:bool) -> Vec<Enemy> {
+        if !networked && !run.training && self.key==Some((run.seed,run.act,id)) {
+            return self.group.clone();
+        }
+        node_roster(run,id)
+    }
+
+    pub fn replace(&mut self, run:&erdtree_tower::Run, id:usize, current:&[Enemy], slot:usize,
+        available:impl Fn(&Enemy)->bool) -> Option<Enemy> {
+        if run.training || !matches!(run.nodes.get(id)?.kind, NodeKind::Monster|NodeKind::Elite)
+            || self.roster(run,id,false)!=current {return None;}
+        let old=*current.get(slot)?;
+        if old.bar!=0 || !(old.kind==NodeKind::Monster || old.kind==NodeKind::Elite && ordinary_strong(&old)) {return None;}
+        let key=Some((run.seed,run.act,id));
+        let candidate=field_pool().filter(|e| e.act==old.act && e.kind==old.kind && e.bar==0
+            && !e.dlc && roster_extra(e).is_none() && (e.kind==NodeKind::Monster || ordinary_strong(e))
+            && !current.iter().any(|other|other.model==e.model) && (self.key!=key || !self.failed.contains(&e.model))
+            && available(e))
+            .min_by_key(|e|(e.extended,mix(run.seed ^ e.npc as u64)))?;
+        if self.key!=key {self.failed.clear();}
+        self.key=key;
+        self.failed.push(old.model);
+        self.group=current.to_vec();
+        self.group[slot]=candidate;
+        Some(candidate)
+    }
+}
+
+#[test]
+fn spawn_retry_changes_only_the_failed_slot_and_preserves_the_original_draw() {
+    let run=erdtree_tower::Run::new(91,erdtree_tower::Class::Samurai);
+    let id=run.nodes.iter().position(|n|n.kind==NodeKind::Monster).unwrap();
+    let group=node_roster(&run,id);
+    let mut retry=SpawnRetry::default();
+    assert_eq!(retry.roster(&run,id,false),group);
+    assert!(retry.replace(&run,id,&group,1,|_|false).is_none());
+    assert!(retry.replace(&run,id,&group[..1],0,|_|true).is_none());
+    let first=retry.replace(&run,id,&group,1,|_|true).unwrap();
+    let mut expected=group.clone();
+    expected[1]=first;
+    assert_eq!(retry.roster(&run,id,false),expected);
+    assert_eq!(retry.roster(&run,id,true),group);
+    assert!(retry.replace(&run,id,&group,1,|_|true).is_none());
+    let second=retry.replace(&run,id,&expected,1,|_|true).unwrap();
+    assert_ne!(first.model,second.model);
+    assert!(!group.iter().any(|e|e.model==second.model));
+    assert_eq!(node_roster(&run,id),group);
+    let other=run.nodes.iter().position(|n|n.kind==NodeKind::Boss).unwrap();
+    assert_eq!(retry.roster(&run,other,false),node_roster(&run,other));
+    assert!(retry.replace(&run,other,&node_roster(&run,other),0,|_|true).is_none());
+}
+
+#[test]
+fn spawn_retry_preserves_field_tiers_for_reported_models() {
+    let mut run=erdtree_tower::Run::new(91,erdtree_tower::Class::Samurai);
+    let id=run.nodes.iter().position(|n|n.kind==NodeKind::Monster).unwrap();
+    for model in [5110,5241,5271] {
+        let old=field_pool().find(|e|e.model==model).unwrap();
+        let group=vec![old];
+        let mut retry=SpawnRetry{key:Some((run.seed,run.act,id)),group:group.clone(),..Default::default()};
+        run.training=true;
+        assert!(retry.replace(&run,id,&group,0,|_|true).is_none());
+        run.training=false;
+        let next=retry.replace(&run,id,&group,0,|_|true).unwrap();
+        assert_eq!((next.act,next.kind),(old.act,old.kind));
+        assert_eq!(ordinary_strong(&next),model==5271);
+        assert!(!next.dlc && roster_extra(&next).is_none() && next.model!=model);
+    }
+}
+
+pub(crate) fn node_ordinal(run:&erdtree_tower::Run,id:usize)->usize {
+    run.visited.iter().take_while(|&&visited|visited!=id)
+        .filter(|&&visited|run.nodes[visited].kind==run.nodes[id].kind).count()
 }
 pub fn boss_test_roster(encounter:u16,party:bool,dlc:bool)->Result<Vec<Enemy>,String> {
     let group=debug_encounters().get(usize::from(encounter)).cloned().ok_or("Boss 测试编号不存在")?;
@@ -1372,6 +1476,45 @@ mod tests {
             assert_eq!((other.model,other.act),(linked,target));
             assert_eq!(ids[1],48040000+roster_extra(&other).unwrap().slot);
             assert!(!field_pool().any(|e|e.npc==other.npc));
+        }
+    }
+    #[test]
+    #[ignore = "run in isolation with TOWER_CONVERGENCE_ROOT set to the converted pack"]
+    fn convergence_installed_pool() {
+        use super::*;
+        let root=std::path::PathBuf::from(std::env::var_os("TOWER_CONVERGENCE_ROOT").unwrap());
+        erdtree_tower::assets::init(root.join("scene-assets"),root);
+        assert_eq!(convergence_boss_moves().count(),6);
+        let debug=debug_encounters();
+        let codex=codex_bosses(true);
+        for (model,target) in [(2501,2),(3902,1),(4051,2),(3401,3),(3155,1),(3920,1),(5165,2),(3911,2),(2105,3),(3480,3)] {
+            let &(id,e)=BOSSES.iter().find(|(_,e)|e.extended&&e.model==model).unwrap();
+            assert!(debug.iter().flatten().any(|x|x.npc==e.npc&&x.act==target));
+            assert!(codex.iter().any(|(a,name,_)|*a==target&&*name==e.name));
+            for party in [true,false] {for dlc in [true,false] {for act in 1..=3 {
+                let count=boss_options(NodeKind::Boss,act,party,dlc).iter().filter(|ids|ids.contains(&id)).count();
+                assert_eq!(count,usize::from(act==target&&(dlc||!e.dlc)),"{model} act={act} party={party} dlc={dlc}");
+            }}}
+            let group=boss_group(NodeKind::Boss,target,&[id]);
+            assert_eq!(group.len(),1);
+            assert_eq!(map_source_act(&group[0]),e.act);
+            let slots=map_entities(&group).unwrap();
+            assert_eq!(slots,map_entities(&[e]).unwrap());
+            println!("{model}: {} -> {target} {slots:?}",e.act);
+        }
+    }
+    #[test]
+    fn convergence_boss_acts_follow_model_not_pack_index() {
+        use super::*;
+        for (model,from,to) in [(2501,1,2),(3902,1,1),(4051,1,2),(3401,2,3),(3155,2,1),
+                               (3920,2,1),(5165,2,2),(3911,3,2),(2105,3,3),(3480,3,3)] {
+            for npc in [950000346,950000360] {
+                let e=Enemy{extended:true,npc,..enemy("test",model,from,NodeKind::Boss)};
+                assert_eq!(encounter_act(&e),to);
+                assert_eq!(convergence_boss_act(&Enemy{extended:false,..e}),None);
+                assert_eq!(convergence_boss_act(&Enemy{kind:NodeKind::Elite,..e}),None);
+                assert_eq!(convergence_boss_act(&Enemy{think:0,..e}),None);
+            }
         }
     }
     #[test]

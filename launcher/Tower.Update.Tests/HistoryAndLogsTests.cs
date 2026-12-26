@@ -37,6 +37,36 @@ cooppassword=secret value");
         } finally {dir.Delete(true);}
     }
     [Fact]
+    public void Feedback_previews_last_fault_with_context_even_after_restart()
+    {
+        var dir=Directory.CreateTempSubdirectory();
+        try {
+            var trace="[unix_ms=1] PANIC old\n"+new string('x',15000)+"\n[unix_ms=2] EXCEPTION code=0xc0000005\n  -514ms reconnect=contact host=76561198000000000\n  -21ms load=reconnect\n[unix_ms=3] CRASH_TRACE installed\n";
+            File.WriteAllText(Path.Combine(dir.FullName,"crash-trace.txt"),trace);
+            File.WriteAllText(Path.Combine(dir.FullName,"crash.dmp"),"memory");
+            var pkg=ModLogs.ExportFeedback(dir.FullName,Path.Combine(dir.FullName,"out"),"v153",null,null,true);
+            Assert.Equal("[unix_ms=2] EXCEPTION code=0xc0000005\n  -514ms reconnect=contact host=[redacted]\n  -21ms load=reconnect",pkg.CrashPreview);
+            using var zip=System.IO.Compression.ZipFile.OpenRead(pkg.ZipPath!);
+            Assert.Null(zip.GetEntry("crash.dmp"));
+            using var reader=new StreamReader(zip.GetEntry("crash-trace.txt")!.Open());
+            var log=reader.ReadToEnd();
+            Assert.Contains("PANIC old",log);
+            Assert.Contains(pkg.CrashPreview,log);
+            Assert.DoesNotContain("76561198000000000",log);
+        } finally {dir.Delete(true);}
+    }
+
+    [Fact]
+    public void Crash_summary_keeps_panic_header_and_bounded_legacy_tail()
+    {
+        var header="[unix_ms=42] PANIC tid=8\n  -3ms load=warp\n";
+        var preview=ModLogs.LatestCrash(header+new string('x',9999-header.Length)+"🌲end");
+        Assert.StartsWith(header,preview);
+        Assert.Equal(9999,preview.Length);
+        Assert.EndsWith("recent",ModLogs.LatestCrash(new string('x',12000)+"recent"));
+    }
+
+    [Fact]
     public void Feedback_trims_long_logs_to_the_upload_limit_instead_of_dropping_them()
     {
         var dir=Directory.CreateTempSubdirectory("tower-feedback-");

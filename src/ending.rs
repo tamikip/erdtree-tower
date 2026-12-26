@@ -122,7 +122,7 @@ impl Ending {
         }
     }
 
-    /// 隐藏结局第 4 幕终局短幕的层数（篝火 → 商店 → 结局 Boss，共 3 层）
+    /// 隐藏结局第 4 幕终局短幕的层数（商店 → 篝火 → 结局 Boss，共 3 层）
     pub fn finale_floors(self) -> u32 {
         let _ = self;
         3

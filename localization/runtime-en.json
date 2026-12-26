@@ -136,6 +136,8 @@
   "敌人已击败，传送门即将出现。{healed}": "Enemies defeated. The portal will appear shortly. {healed}",
   "角色死亡，本局结束。重启启动器可再次验证。": "Character died. Run ended. Restart the launcher to test again.",
   "房主敌人生成超时，未推进路线": "Host enemy spawn timed out; route did not advance",
+  "敌人生成超时，已返回路线图。重试本关时将替换未能生成的敌人。": "Enemy spawn timed out. Back on the route map. Retry this node to face a substitute.",
+  "敌人生成超时，已自动退回路线图（未推进路线），可直接重新选择节点进入。": "Enemy spawn timed out. You are back on the route map without advancing. Select a node to retry.",
   "敌人生成超时，未推进路线。请重启游戏后查看日志。": "Enemy spawn timed out. Route did not advance. Restart the game and check the log.",
   "房主战斗场景或敌人卸载，同步已停止": "Host battle scene or enemies unloaded; synchronization stopped",
   "场景或敌人已卸载，停止验证且不发奖励。请重启游戏。": "Scene or enemies unloaded. Validation stopped; no rewards granted. Restart the game.",

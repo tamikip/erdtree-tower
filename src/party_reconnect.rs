@@ -54,7 +54,7 @@ impl Checkpoint {
     }
     pub fn restore(&self,local:&Run)->RuleResult<Run> {
         local.validate()?;
-        let in_finale=self.act==4&&matches!(self.schema,9|10)&&self.ending_route.is_some();
+        let in_finale=self.act==4&&matches!(self.schema,9..=crate::FINALE_SCHEMA)&&self.ending_route.is_some();
         let max_act=if self.endless {crate::MAX_ENDLESS_ACT}else if in_finale {4}else{3};
         // 掉线期间全队在登顶或隐藏终幕后选了继续深入：本机还是普通旅程，按房主的进度补上
         let descended=self.endless&&!local.endless&&self.act>3;

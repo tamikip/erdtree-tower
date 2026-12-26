@@ -19,12 +19,60 @@ use eldenring::cs::{
 };
 use fromsoftware_shared::{FromStatic, Subclass};
 
+// Nested probes are independent of the per-frame tower time accumulator.
+#[derive(Default)]
+struct ProbeStats { calls:u64, total_us:u64, peak_us:u64, items:usize, high:usize, sum:usize }
+pub struct Probe(Mutex<ProbeStats>);
+pub struct ProbeTimer(&'static Probe, Instant, usize, usize);
+impl Probe {
+    const fn new()->Self { Self(Mutex::new(ProbeStats{calls:0,total_us:0,peak_us:0,items:0,high:0,sum:0})) }
+    pub fn start(&'static self)->ProbeTimer {ProbeTimer(self,Instant::now(),0,0)}
+    fn take(&self)->ProbeStats {self.0.try_lock().map(|mut p|std::mem::take(&mut *p)).unwrap_or_default()}
+}
+impl ProbeTimer {
+    pub fn counts(&mut self,items:usize,value:usize){self.2=items;self.3=value;}
+}
+impl Drop for ProbeTimer {
+    fn drop(&mut self) {
+        let us=self.1.elapsed().as_micros() as u64;
+        if let Ok(mut p)=self.0.0.try_lock(){
+            p.calls+=1;p.total_us+=us;p.peak_us=p.peak_us.max(us);
+            p.items+=self.2;p.high=p.high.max(self.3);p.sum+=self.3;
+        }
+    }
+}
+pub static STEAM:Probe=Probe::new();
+pub static REPLICAS:Probe=Probe::new();
+pub static AUTOSAVE:Probe=Probe::new();
+pub static LOG_WRITE:Probe=Probe::new();
+fn report_coop(now:Instant) {
+    static LAST:Mutex<Option<Instant>>=Mutex::new(None);
+    let Ok(mut last)=LAST.try_lock() else{return};
+    let span=now.saturating_duration_since(*last.get_or_insert(now));
+    if span<Duration::from_secs(30){return;}
+    *last=Some(now);drop(last);
+    let net=STEAM.take();let scan=REPLICAS.take();let save=AUTOSAVE.take();let io=LOG_WRITE.take();
+    if net.calls+scan.calls+save.calls==0{return;}
+    let mut line=format!("PERF_COOP span_ms={} packets={} queue_peak={} entities={} roster_rebuilt={} log_lines={}",span.as_millis(),net.items,net.high,scan.items,scan.sum,io.items);
+    for (name,p) in [("steam",net),("replica",scan),("save",save),("log",io)] {
+        let _=write!(line," {name}_calls={} {name}_total_us={} {name}_max_us={}",p.calls,p.total_us,p.peak_us);
+    }
+    super::log(line);
+}
+
 const EVERY: Duration = Duration::from_secs(300);
 const LONG_FRAME: Duration = Duration::from_secs(1);
 const HITCH: Duration = Duration::from_millis(33);
 const FREEZE: Duration = Duration::from_millis(100);
-const STALL_FRAME: Duration = Duration::from_millis(150);
-const STALL_STREAK: u32 = 5;
+const STALL_WINDOW: u32 = 20;
+const STALL_COUNT: u32 = 5;
+
+// CPU time of completed DX12 post callbacks between two game ticks, not GPU time.
+static POST_PEAK_US: AtomicU64 = AtomicU64::new(0);
+pub fn record_post(elapsed: Duration) {
+    POST_PEAK_US.fetch_max(elapsed.as_micros() as u64, Ordering::Relaxed);
+}
+
 const STALL_COOLDOWN: Duration = Duration::from_secs(30);
 const TOP: usize = 3;
 
@@ -161,7 +209,7 @@ struct State {
     start: Option<Instant>,
     from: Option<Instant>,
     last: Option<Instant>,
-    stall_streak: u32,
+    stall_window: u32,
     last_stall_snap: Option<Instant>,
     acc: Acc,
 }
@@ -170,31 +218,29 @@ static STATE: Mutex<State> = Mutex::new(State {
     start: None,
     from: None,
     last: None,
-    stall_streak: 0,
+    stall_window: 0,
     last_stall_snap: None,
     acc: new_acc(),
 });
 
-fn update_stall_streak(
-    streak: &mut u32,
+fn update_stall_window(
+    window: &mut u32,
     last_snap: &mut Option<Instant>,
     dt: Option<Duration>,
     now: Instant,
 ) -> bool {
-    let Some(dt) = dt else {
-        *streak = 0;
+    let Some(dt) = dt.filter(|&d| d < LONG_FRAME) else {
+        *window = 0;
         return false;
     };
-    if dt >= STALL_FRAME && dt < LONG_FRAME {
-        *streak = streak.saturating_add(1);
-        let cooled = last_snap.is_none_or(|t| now.saturating_duration_since(t) >= STALL_COOLDOWN);
-        if *streak >= STALL_STREAK && cooled {
-            *last_snap = Some(now);
-            *streak = 0;
-            return true;
-        }
-    } else {
-        *streak = 0;
+    let slow = dt >= FREEZE;
+    *window = ((*window << 1) | u32::from(slow)) & ((1 << STALL_WINDOW) - 1);
+    if slow && window.count_ones() >= STALL_COUNT
+        && last_snap.is_none_or(|t| now.saturating_duration_since(t) >= STALL_COOLDOWN)
+    {
+        *last_snap = Some(now);
+        *window = 0;
+        return true;
     }
     false
 }
@@ -263,7 +309,16 @@ struct Sample {
     game: Game,
 }
 
-fn log_stall_snapshot(dt: Duration, mine: Duration) {
+fn active_actor_stats(set: &ChrSet<ChrIns>) -> Vec<(i32, i32, usize)> {
+    set.characters()
+        .filter(|c| matches!(unsafe { c.chr_set_entry.as_ref() }.chr_load_status, eldenring::cs::ChrLoadStatus::Active)
+            && !c.debug_flags.character_disabled() && c.modules.data.hp > 0)
+        .take(12)
+        .map(|c| (c.npc_id, c.npc_param_id, c.special_effect.entries().take(1024).count()))
+        .collect()
+}
+
+fn log_stall_snapshot(dt: Duration, mine: Duration, post_us: u64) {
     let (coop, host) = coop_status();
     let mut total_bullets = 0usize;
     let mut by_id: HashMap<i32, u32> = HashMap::new();
@@ -285,7 +340,7 @@ fn log_stall_snapshot(dt: Duration, mine: Duration) {
     top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     top.truncate(10);
 
-    let (map, players, buddies, debug_chrs, active_chrs) =
+    let (map, players, buddies, debug_chrs, active_chrs, foes, summons) =
         if let Ok(world) = unsafe { WorldChrMan::instance() } {
             let map = world
                 .main_player
@@ -299,11 +354,13 @@ fn log_stall_snapshot(dt: Duration, mine: Duration) {
                 .iter()
                 .flatten()
                 .flat_map(|s| s.characters())
-                .filter(|c| !c.debug_flags.character_disabled() && c.modules.data.hp > 0)
+                .filter(|c| matches!(unsafe { c.chr_set_entry.as_ref() }.chr_load_status, eldenring::cs::ChrLoadStatus::Active)
+                    && !c.debug_flags.character_disabled() && c.modules.data.hp > 0)
                 .count();
-            (map, players, buddies, debug_chrs, active)
+            (map, players, buddies, debug_chrs, active,
+             active_actor_stats(&world.debug_chr_set), active_actor_stats(&world.summon_buddy_chr_set))
         } else {
-            ("-".to_string(), 0, 0, 0, 0)
+            ("-".to_string(), 0, 0, 0, 0, Vec::new(), Vec::new())
         };
 
     let role = if !coop {
@@ -314,22 +371,25 @@ fn log_stall_snapshot(dt: Duration, mine: Duration) {
         "client"
     };
     super::log(format!(
-        "PERF_STALL frame_ms={:.1} tower_ms={:.2} role={role} map={map} players={players} buddies={buddies} debug={debug_chrs} active_chrs={active_chrs} bullets={total_bullets} top_bullets={top:?}",
+        "PERF_STALL frame_ms={:.1} tower_ms={:.2} role={role} map={map} players={players} post_cpu_peak_us={post_us} buddies={buddies} debug={debug_chrs} active_chrs={active_chrs} bullets={total_bullets} top_bullets={top:?} actors=(model,npc,effects) debug_actors={foes:?} summons={summons:?} wipeout={}",
         dt.as_secs_f64() * 1000.0,
         mine.as_secs_f64() * 1000.0,
+        super::wipeout::resource_state(),
     ));
 }
 
 /// 每帧任务开头调一次：累计上一帧帧长与爬塔耗时，满 5 分钟后异步交给后台线程采样并写日志
 pub fn frame() {
     let now = Instant::now();
+    report_coop(now);
     let (coop, _) = coop_status();
+    let post_us = POST_PEAK_US.swap(0, Ordering::Relaxed);
     let (due, stall) = with(|s| {
         let dt = s.last.map(|t| now.saturating_duration_since(t));
         let mine = s.acc.mine_cur;
         s.last = Some(now);
         s.acc.frame(dt, coop);
-        let stall = if update_stall_streak(&mut s.stall_streak, &mut s.last_stall_snap, dt, now) {
+        let stall = if update_stall_window(&mut s.stall_window, &mut s.last_stall_snap, dt, now) {
             dt.map(|d| (d, mine))
         } else {
             None
@@ -347,7 +407,7 @@ pub fn frame() {
         (due, stall)
     });
     if let Some((dt, mine)) = stall {
-        log_stall_snapshot(dt, mine);
+        log_stall_snapshot(dt, mine, post_us);
     }
     if let Some((acc, up, span)) = due {
         send(Sample { up, span, acc, game: game_state() });
@@ -707,19 +767,37 @@ mod tests {
     }
 
     #[test]
+    fn stall_window_catches_bursts_and_discards_sparse_frames_and_loading() {
+        let mut window = 0;
+        let mut last = None;
+        let mut frame = |ms| update_stall_window(&mut window, &mut last,
+            Some(Duration::from_millis(ms)), Instant::now());
+        for _ in 0..6 {
+            assert!(!frame(101));
+            for _ in 0..5 { assert!(!frame(16)); }
+        }
+        assert!(!frame(1000));
+        for _ in 0..4 {
+            assert!(!frame(100));
+            for _ in 0..3 { assert!(!frame(16)); }
+        }
+        assert!(frame(100));
+    }
+
+    #[test]
     fn stall_detector_triggers_after_five_slow_frames_and_respects_cooldown() {
         let t0 = Instant::now();
         let mut streak = 0;
         let mut last_snap = None;
         for i in 0..4 {
-            assert!(!update_stall_streak(
+            assert!(!update_stall_window(
                 &mut streak,
                 &mut last_snap,
                 Some(Duration::from_millis(200)),
                 t0 + Duration::from_millis(200 * i),
             ));
         }
-        assert!(update_stall_streak(
+        assert!(update_stall_window(
             &mut streak,
             &mut last_snap,
             Some(Duration::from_millis(200)),
@@ -727,7 +805,7 @@ mod tests {
         ));
         // Cooldown suppresses immediate re-trigger
         for i in 0..6 {
-            assert!(!update_stall_streak(
+            assert!(!update_stall_window(
                 &mut streak,
                 &mut last_snap,
                 Some(Duration::from_millis(200)),
@@ -735,7 +813,7 @@ mod tests {
             ));
         }
         // Loading screen (>1s) resets streak
-        assert!(!update_stall_streak(
+        assert!(!update_stall_window(
             &mut streak,
             &mut last_snap,
             Some(Duration::from_secs(2)),
@@ -744,14 +822,14 @@ mod tests {
         assert_eq!(streak, 0);
         // After cooldown, 5 slow frames trigger again
         for i in 0..4 {
-            assert!(!update_stall_streak(
+            assert!(!update_stall_window(
                 &mut streak,
                 &mut last_snap,
                 Some(Duration::from_millis(180)),
                 t0 + Duration::from_secs(41) + Duration::from_millis(180 * i),
             ));
         }
-        assert!(update_stall_streak(
+        assert!(update_stall_window(
             &mut streak,
             &mut last_snap,
             Some(Duration::from_millis(180)),

@@ -70,6 +70,9 @@ const EXECUTE_WINDOW: Duration = Duration::from_secs(10);
 const BUBBLE_QUIET: Duration = Duration::from_secs(15);
 const CRACK_AFTER: Duration = Duration::from_millis(1200);
 const COCKTAIL_EVERY: Duration = Duration::from_secs(10);
+fn cocktail_due(alive: bool, next: Option<Instant>, now: Instant) -> bool {
+    alive && next.is_none_or(|n| now >= n)
+}
 const BULWARK_WINDOW: Duration = Duration::from_secs(10);
 const BLOCK_DEBOUNCE: Duration = Duration::from_millis(250);
 const GUARD_COUNTER_WINDOW: Duration = Duration::from_millis(1500);
@@ -577,7 +580,7 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
 
         // 鸡尾酒
         if let Some(tr) = t(ArmorPrefix::Cocktail) {
-            if s.cocktail_next.is_none_or(|n| now >= n) {
+            if cocktail_due(alive, s.cocktail_next, now) {
                 let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
                 let pick = (nanos.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 61) as usize % 6;
                 s.cocktail = Some((pick, now + COCKTAIL_EVERY));
@@ -1120,6 +1123,16 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cocktail_waits_for_respawn_when_death_resets_the_timer() {
+        let now = Instant::now();
+        assert!(!cocktail_due(false, None, now));
+        assert!(!cocktail_due(false, Some(now), now));
+        assert!(cocktail_due(true, None, now));
+        assert!(!cocktail_due(true, Some(now + COCKTAIL_EVERY), now + Duration::from_secs(9)));
+        assert!(cocktail_due(true, Some(now + COCKTAIL_EVERY), now + Duration::from_secs(10)));
+    }
 
     #[test]
     fn composure_recovers_without_guard_and_deduplicates_both_sources() {

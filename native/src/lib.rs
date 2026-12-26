@@ -270,6 +270,7 @@ fn capture(_: &FD4TaskData) {
     diagnostics::task();
     perf::frame();
     runtime::tick();
+    crash_trace::stage(crash_trace::Stage::Snapshot);
     let t_snap = Instant::now();
     static FIRST_CAPTURE: AtomicBool = AtomicBool::new(true);
     static FIRST_PLAYER: AtomicBool = AtomicBool::new(true);
@@ -303,6 +304,7 @@ fn capture(_: &FD4TaskData) {
         *guard = snapshot;
     }
     perf::add("快照", t_snap.elapsed());
+    crash_trace::stage(crash_trace::Stage::Idle);
 }
 
 fn class_from_archetype(archetype: u8) -> Option<Class> {Class::from_archetype(archetype)}
@@ -1022,7 +1024,11 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
             }
         } else {
             slowmo::install();wipeout::install();
-            hudhook::set_post(|frame| {render_diagnostics::present(frame);slowmo::present(frame);wipeout::present(frame);});
+            hudhook::set_post(|frame| {
+                let start=std::time::Instant::now();
+                render_diagnostics::present(frame);slowmo::present(frame);wipeout::present(frame);
+                perf::record_post(start.elapsed());
+            });
             if !install_dx12(address) {
                 if wine {renderer_failed();return;}
                 log("Falling back to the separate window");

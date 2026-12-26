@@ -128,6 +128,9 @@ struct State {
     stats_at:Option<Instant>,stats_seen:[(u32,u64,u64);5],great_arrows:Option<u32>,
 }
 static STATE:Mutex<Option<State>>=Mutex::new(None);
+pub fn seeker_count()->Option<usize> {
+    STATE.try_lock().ok().map(|s|s.as_ref().map_or(0,|state|state.seeker.len()))
+}
 
 /// 每帧（deadeye::tick_player 里）；on = 在死瞳的旅程里且有本机玩家
 pub fn tick(player:Option<&mut PlayerIns>,run:Option<&Run>,on:bool) {

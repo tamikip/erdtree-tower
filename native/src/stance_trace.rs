@@ -9,7 +9,7 @@ static LINES:AtomicU32=AtomicU32::new(0);
 static LAST:Mutex<Vec<(FieldInsHandle,Instant)>>=Mutex::new(Vec::new());
 
 pub fn observe(world:&WorldChrMan,handles:&[FieldInsHandle]) {
-    if LINES.load(Ordering::Relaxed)>=400 {return;}
+    if !super::diagnostics::verbose()||LINES.load(Ordering::Relaxed)>=400 {return;}
     let Ok(mut last)=LAST.try_lock() else{return};
     let now=Instant::now();
     for handle in handles {

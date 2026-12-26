@@ -54,6 +54,10 @@ impl Pending {
         let transport=super::steam_messages::Transport::load(roster.clone())?;
         Ok(Self{roster,owner:ticket.owner,ticket,run,profile,transport,nonce:super::party::random_entropy()?.max(1),sent:Instant::now()-Duration::from_secs(1),offer:None,members:vec![],packets:vec![],started:Instant::now(),ready:false,queued:false,send_failed:None,last_reopen:None,block:None,landed:None})
     }
+    pub fn saved_run(&self)->&Run {&self.run}
+    pub fn diagnostic_stage(&self)->&'static str {
+        if self.landed.is_some() {"landed"} else if self.ready {"landing"} else if self.offer.is_some() {"offer"} else if self.queued {"queued"} else {"contact"}
+    }
     pub fn waiting_status(&self)->&'static str {
         if self.ready {"房主已确认重连，正在等待落地并同步位置……"}
         else if self.offer.is_some() {"已收到房主进度快照，正在确认合流……"}
@@ -89,6 +93,7 @@ impl Pending {
                     Message::FreshLobby{nonce} if nonce==self.nonce&&self.offer.is_none()=>return Ok(Status::FreshLobby),
                     Message::ResumeLobby{nonce} if nonce==self.nonce&&self.offer.is_none()=>return Ok(Status::ResumeLobby),
                     Message::Queued{nonce} if nonce==self.nonce&&self.offer.is_none()=>{
+                        if !self.queued {super::crash_trace::event(format_args!("reconnect=queued"));}
                         self.queued=true;self.started=Instant::now();
                     },
                     Message::Offer{nonce,checkpoint,dlc,members,block} if nonce==self.nonce&&self.offer.is_none()=>{
@@ -97,10 +102,12 @@ impl Pending {
                         let run=checkpoint.restore(&self.run)?;
                         atomic_write(&super::hub::path(self.owner,"json"),&run.encode()?)?;
                         if block<0{return Err("房主重连场地尚未就绪".into());}
+                        super::crash_trace::event(format_args!("reconnect=offer epoch={} block={block:08x} members={}",checkpoint.epoch,members.len()));
                         self.block=Some(block);self.members=members;self.offer=Some((checkpoint.epoch,run,dlc));
                         self.started=Instant::now();self.sent=Instant::now()-Duration::from_secs(1);
                     },
                     Message::Ready{nonce,epoch} if nonce==self.nonce&&self.offer.as_ref().is_some_and(|o|o.0==epoch)=>{
+                        if !self.ready {super::crash_trace::event(format_args!("reconnect=landing epoch={epoch}"));}
                         self.ready=true;self.started=Instant::now();
                     },
                     Message::Reject{nonce,reason} if nonce==self.nonce=>return Err(reason),

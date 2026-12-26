@@ -52,6 +52,7 @@ pub struct Transport {
     interface:NonNull<c_void>,set:SetIdentity,get:GetIdentity,
     send:Send,receive:Receive,release:Release,close:Close,accept:Accept,roster:Roster,
     connection_info:Option<ConnectionInfo>,
+    accepted:std::cell::Cell<Option<std::time::Instant>>,
     net_logged:std::cell::Cell<Option<std::time::Instant>>,
 }
 // Access remains serialized by the runtime lock; no interface call overlaps another.
@@ -208,6 +209,7 @@ impl Transport {
                 close:std::mem::transmute(address(c"SteamAPI_ISteamNetworkingMessages_CloseChannelWithUser")?),roster,
                 accept:std::mem::transmute(address(c"SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser")?),
                 connection_info:address(c"SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo").ok().map(|p|std::mem::transmute::<*mut c_void,ConnectionInfo>(p)),
+                accepted:std::cell::Cell::new(None),
                 net_logged:std::cell::Cell::new(None),
             })
         }
@@ -266,17 +268,28 @@ impl Transport {
         (state==3&&status.state==3&&status.ping>=0&&status.ping<=erdtree_tower::party_latency::MAX_MS as i32).then_some(status.ping as u32)
     }
     pub fn receive(&self)->Result<Vec<(u64,Vec<u8>)>,String> {
+        self.receive_limit(MAX_RECEIVE_BATCHES*RECEIVE_BATCH)
+    }
+    pub fn receive_limit(&self,limit:usize)->Result<Vec<(u64,Vec<u8>)>,String> {
         self.periodic_log();
-        for &peer in &self.roster.members {
-            if peer==self.roster.local {continue;}
-            let mut identity=Identity{bytes:[0;136]};
-            unsafe {(self.set)(&mut identity,peer);(self.accept)(self.interface.as_ptr(),&identity);}
+        let start=std::time::Instant::now();
+        if accept_due(self.accepted.get(),start) {
+            self.accepted.set(Some(start));
+            for &peer in &self.roster.members {
+                if peer==self.roster.local {continue;}
+                let mut identity=Identity{bytes:[0;136]};
+                unsafe {(self.set)(&mut identity,peer);(self.accept)(self.interface.as_ptr(),&identity);}
+            }
         }
         let mut packets=Vec::new();
+        let mut left=limit;
         for _ in 0..MAX_RECEIVE_BATCHES {
+            let capacity=left.min(RECEIVE_BATCH);
+            if capacity==0 {break;}
             let mut messages=[std::ptr::null_mut();RECEIVE_BATCH];
-            let count=unsafe {(self.receive)(self.interface.as_ptr(),CHANNEL,messages.as_mut_ptr(),messages.len() as i32)};
-            if !(0..=messages.len() as i32).contains(&count){return Err("Steam 接收数量无效".into());}
+            let count=unsafe {(self.receive)(self.interface.as_ptr(),CHANNEL,messages.as_mut_ptr(),capacity as i32)};
+            if !(0..=capacity as i32).contains(&count){return Err("Steam 接收数量无效".into());}
+            left-=count as usize;
             for &message in &messages[..count as usize] {
                 if message.is_null(){continue;}
                 let owned=OwnedMessage{message,release:self.release};
@@ -286,10 +299,13 @@ impl Transport {
                     packets.push((peer,unsafe {std::slice::from_raw_parts(msg.data,msg.size as usize)}.to_vec()));
                 }
             }
-            if (count as usize)<RECEIVE_BATCH {break;}
+            if (count as usize)<capacity||start.elapsed()>=std::time::Duration::from_millis(1) {break;}
         }
         Ok(packets)
     }
+}
+fn accept_due(last:Option<std::time::Instant>,now:std::time::Instant)->bool {
+    last.is_none_or(|t|now.saturating_duration_since(t)>=std::time::Duration::from_millis(250))
 }
 fn handshake_expired(elapsed:std::time::Duration)->bool {elapsed>=std::time::Duration::from_secs(60)}
 fn allowed(roster:&Roster,peer:u64,size:usize)->bool {
@@ -400,4 +416,12 @@ mod tests {
         {let _owned=OwnedMessage{message:&mut message,release};}
         assert_eq!(RELEASES.load(Ordering::SeqCst),1);
     }
+}
+
+#[test]
+fn accept_is_immediate_then_throttled(){
+    let now=std::time::Instant::now();
+    assert!(accept_due(None,now));
+    assert!(!accept_due(Some(now),now+std::time::Duration::from_millis(249)));
+    assert!(accept_due(Some(now),now+std::time::Duration::from_millis(250)));
 }

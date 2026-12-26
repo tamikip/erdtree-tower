@@ -99,11 +99,15 @@ pub fn save(owner:(u32,i32),run:&Run)->Result<(),String> {
 type AutoKey=((u32,i32),u64,u8,usize,u32,String,bool);
 static LAST_AUTO:Mutex<Option<AutoKey>>=Mutex::new(None);
 /// 联机每回到路线图时自动写一份防房主闪退检查点（独立于 F6 的 paused 文件，不影响客机热重连）。
-pub fn save_auto_if_changed(owner:(u32,i32),run:&Run)->Result<(),String> {
+pub fn save_auto_if_changed(owner:(u32,i32),run:&Run,prepare:impl FnOnce()->Result<Run,String>)->Result<(),String> {
     let path=super::hub::path(owner,"autosave");
+    checkpoint(&path,owner,run,prepare)
+}
+fn checkpoint(path:&Path,owner:(u32,i32),run:&Run,prepare:impl FnOnce()->Result<Run,String>)->Result<(),String> {
     let key=(owner,run.seed,run.act,run.visited.len(),run.completed_nodes,run.law.code(),run.endless);
     if let Ok(last)=LAST_AUTO.lock() && last.as_ref()==Some(&key) && path.exists() {return Ok(());}
-    save_auto_at(&path,owner,run)?;
+    let snapshot=prepare()?;
+    save_auto_at(path,owner,&snapshot)?;
     if let Ok(mut last)=LAST_AUTO.lock(){*last=Some(key);}
     super::log(format!("PARTY_AUTOSAVE saved owner={owner:?} act={} visited={} completed={}",run.act,run.visited.len(),run.completed_nodes));
     Ok(())
@@ -238,7 +242,10 @@ mod tests {
         let dir=std::env::temp_dir().join(format!("tower-auto-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&dir).unwrap();let path=dir.join("session.autosave");let owner=(9,1);
         let mut run=Run::new(77,erdtree_tower::Class::Samurai);run.gold=321;
-        save_auto_at(&path,owner,&run).unwrap();
+        checkpoint(&path,owner,&run,||Ok(run.clone())).unwrap();
+        checkpoint(&path,owner,&run,||panic!("unchanged snapshots must not clone or validate")).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        checkpoint(&path,owner,&run,||Ok(run.clone())).unwrap();
         let restored=Snapshot::decode(&std::fs::read_to_string(&path).unwrap(),owner).unwrap();
         assert_eq!(restored.gold,321);assert_eq!(restored.seed,77);
         assert!(!path.with_extension("paused-backup").exists());

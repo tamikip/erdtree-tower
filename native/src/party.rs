@@ -5,6 +5,11 @@ pub const TEAMMATE_FAULT:&str="队友的游戏出了错误，这一局已停止�
 fn config_path(value:Option<std::ffi::OsString>)->Option<std::ffi::OsString> {value.filter(|path|!path.is_empty())}
 pub fn manual_config()->Option<std::ffi::OsString> {config_path(std::env::var_os("ERDTREE_TOWER_PARTY"))}
 const QUEUE:usize=1024;
+const EVENTS_PER_TICK:usize=64;
+fn receive_budget(queued:usize)->usize {QUEUE.saturating_sub(queued).min(EVENTS_PER_TICK)}
+fn pumped(last:Option<(u64,Instant)>,frame:u64,now:Instant)->bool {
+    last.is_some_and(|(prev,t)|if frame!=0 {frame==prev}else{now.saturating_duration_since(t)<Duration::from_millis(2)})
+}
 const PEER_SILENCE_GRACE:Duration=Duration::from_secs(8);
 const GUEST_OUTAGE_GRACE:Duration=Duration::from_secs(20);
 const PEER_OUTAGE_GRACE:Duration=Duration::from_secs(15);
@@ -95,7 +100,7 @@ struct Steam {
     handshake:erdtree_tower::party_handshake::Handshake,
     roster:erdtree_tower::party_roster::Roster,
     latency:super::party_latency::Tracker,
-    last_pump:Option<Instant>,
+    last_pump:Option<(u64,Instant)>,
 }
 #[derive(Default)]
 pub struct EventSync {
@@ -1008,7 +1013,7 @@ impl Link {
         if self.host() {
             if let Err(error)=self.receive_steam(at_hub&&run.is_none()){self.stop(error);}
         }
-        for _ in 0..64 {
+        for _ in 0..EVENTS_PER_TICK {
             let event=self.queued.pop_front().map(Ok).unwrap_or_else(||self.rx.try_recv());
             match event {
                 Ok(Receive::Order(Order::ForceEnd)) if !self.host()=>return vec![Order::ForceEnd],
@@ -1039,16 +1044,19 @@ impl Link {
         let mut reconnect=Vec::new();
         let mut chats=Vec::new();
         let mut heard_host=false;
+        let mut timer;
         if let Some(steam)=&mut self.steam {
                 let now=Instant::now();
-                if steam.last_pump.is_some_and(|at|now.saturating_duration_since(at)<Duration::from_millis(2)) {
-                    return Ok(());
-                }
-                steam.last_pump=Some(now);
+                let frame=super::runtime::tick_id();
+                if pumped(steam.last_pump,frame,now) {return Ok(());}
+                steam.last_pump=Some((frame,now));
+                timer=super::perf::STEAM.start();
                 use erdtree_tower::party_handshake::Payload;
                 let host=self.config.host;let guest=self.config.player!=host;
                 super::charms::send(&steam.transport,self.config.session,&steam.roster);
-                for (peer,bytes) in steam.transport.receive()? {
+                let packets=steam.transport.receive_limit(receive_budget(self.queued.len()))?;
+                let count=packets.len();
+                for (peer,bytes) in packets {
                     if super::charms::receive(peer,self.config.session,&bytes){continue;}
                     if guest&&peer!=host {ignored(peer,"非房主队员向队友发送消息");continue;}
                     if guest&&peer==host {heard_host=true;}
@@ -1074,6 +1082,7 @@ impl Link {
                         },
                     }
                 }
+                timer.counts(count,self.queued.len());
                 steam.latency.poll(&steam.transport,&steam.roster,&self.last_seen,self.config.session);
         }
         for (id,text) in chats {self.receive_chat(id,text);}
@@ -2260,4 +2269,15 @@ fn worker(config:Config,commands:Receiver<Send>,events:&SyncSender<Receive>,runn
         }
     }
     Ok(())
+}
+
+#[test]
+fn steam_is_pumped_once_per_tick_and_never_overfills_the_queue(){
+    let now=Instant::now();
+    assert!(!pumped(None,1,now));
+    assert!(pumped(Some((1,now)),1,now+Duration::from_millis(50)));
+    assert!(!pumped(Some((1,now)),2,now));
+    assert_eq!(receive_budget(0),EVENTS_PER_TICK);
+    assert_eq!(receive_budget(QUEUE-3),3);
+    assert_eq!(receive_budget(QUEUE),0);
 }

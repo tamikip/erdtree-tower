@@ -264,6 +264,20 @@ unsafe extern "C" fn use_state(manager:*mut u8,goods:i32)->i32 {
     }
     state
 }
+const PERMISSIONS:[i32;2]=[9530,84];
+fn permission_refreshes(effects:impl Iterator<Item=(i32,f32)>)->[bool;2] {
+    let mut needed=[true;2];
+    for (id,remaining) in effects {
+        if remaining>0.1&&let Some(i)=PERMISSIONS.iter().position(|&p|p==id) {
+            needed[i]=false;
+            if !needed[0]&&!needed[1] {break;}
+        }
+    }
+    needed
+}
+fn pending_permissions(chr:&eldenring::cs::ChrIns)->[bool;2] {
+    permission_refreshes(chr.special_effect.entries().map(|e|(e.param_id,e.removal_timer)))
+}
 unsafe extern "C" fn clear_frame(manager:*mut u8) {
     let original:unsafe extern "C" fn(*mut u8)=unsafe {std::mem::transmute(CLEAR.load(Ordering::Acquire))};
     unsafe {original(manager);}
@@ -288,7 +302,9 @@ unsafe extern "C" fn clear_frame(manager:*mut u8) {
     let used=super::native_talk::flag(SUMMONED_FLAG).unwrap_or(true);
     if !refresh_allowed(ACTIVE.load(Ordering::Acquire),BOUND.load(Ordering::Acquire),manager as usize,i32::from(player.current_block_id),player.chr_ins.modules.data.hp>0&&!player.chr_ins.chr_flags1c5.death_flag(),used){return;}
     // TalkMan clears the point before character-use checks; restore in that same phase.
-    for effect in [9530,84] {player.chr_ins.apply_speffect(effect,false);}
+    for (effect,needed) in PERMISSIONS.into_iter().zip(pending_permissions(&player.chr_ins)) {
+        if needed {player.chr_ins.apply_speffect(effect,false);}
+    }
     let register:unsafe extern "C" fn(*mut u8,u32)=unsafe {std::mem::transmute(REGISTER.load(Ordering::Acquire))};
     let Some(arena)=super::arenas::for_block(i32::from(player.current_block_id)) else {return;};
     unsafe {register(manager,arena.stone);}
@@ -457,7 +473,9 @@ impl Spirits {
         if used {return Ok(());}
         let script=self.script.as_mut().unwrap();
         // Native t000002000 refreshes the short-lived summon permission before registration.
-        for id in [9530,84] {
+        let refresh=world.main_player.as_ref().map_or([true;2],|p|pending_permissions(&p.chr_ins));
+        for (id,needed) in PERMISSIONS.into_iter().zip(refresh) {
+            if !needed {continue;}
             if let Err(error)=script.event((62,vec![EzStateValue::Int32(id)])) {self.failed=true;return Err(error.to_string());}
         }
         if let Err(error)=script.event((122,Vec::<EzStateValue>::new())) {self.failed=true;return Err(error.to_string());}
@@ -701,6 +719,15 @@ mod tests {
         for _ in 0..3 {assert!(super::preserve_replacement(ticket,10,217001,true,true,false),"pending request can span frames");}
         assert!(!super::preserve_replacement(ticket,10,-1,true,true,false),"spawn consumed the request");
         assert!(!super::preserve_replacement(None,10,217001,true,true,false));
+    }
+    #[test]
+    fn refresh_only_missing_or_expiring_summon_permissions() {
+        use super::permission_refreshes;
+        assert_eq!(permission_refreshes(std::iter::empty()),[true,true]);
+        assert_eq!(permission_refreshes([(9530,0.8),(6,1.0)].into_iter()),[false,true]);
+        assert_eq!(permission_refreshes([(84,0.8),(9530,0.1)].into_iter()),[true,false]);
+        assert_eq!(permission_refreshes([(84,0.9),(9530,0.9)].into_iter()),[false,false]);
+        assert_eq!(permission_refreshes([(84,0.0),(9530,f32::NAN)].into_iter()),[true,true]);
     }
     #[test]
     fn frame_refresh_never_leaks_to_other_managers_maps_or_finished_encounters() {

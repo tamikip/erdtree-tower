@@ -18,19 +18,21 @@ const POOL_HP:&[(u32,u32,u32)]=&[
     (950000319,2834,2126), // 老将尼奥
 ];
 const POOL_TIERS:[u32;4]=[950000196,950000061,950400000,950810000];
-/// 夜王与原版双阶段行统一在启动期参数表层替换区域缩放 SpEffect（slot3）：
-/// - 格拉迪乌斯/艾德雷/利普拉/布德奇冥回落到 7120/7140 避免顶爆引擎 524,287 血量上限；
-/// - 其余 ERTE 夜王与原版双阶段 Boss（腐败女神玛莲妮亚/初始之王葛孚雷）直接写入爬塔档位，主客机天然一致、绝不叠乘。
-const NIGHTLORD_TIERS:&[(u32,i32,i32)]=&[
-    (75000084,20007070,7140),       // 黑夜野兽·格拉迪乌斯（11.812x -> 6.563x）
-    (75110010,20007020,7120),       // 黑夜之爵·艾德雷（8.609x -> 4.844x）
-    (75610000,20007100,7120),       // 黑夜之魔·利普拉（13.625x -> 4.844x）
-    (75802010,20007100,7120),       // 黑夜王·布德奇冥（13.625x -> 4.844x）
-    (49010010,7120,9641100),        // 黑夜雾霾·卡莉果
-    (75210000,7120,9641100),        // 黑夜之智·格诺斯塔
-    (75200020,7070,ACT3_BOSS_TIER), // 坚盾·弗堤士
-    (75300010,7070,ACT3_BOSS_TIER), // 超越之光·亚尼姆斯
-    (76200000,7140,ACT3_BOSS_TIER), // 废弃物之王·史柴格斯
+/// NPC、原始 HP、原区域效果、第四幕单人满层目标 HP（不含律法与词条）。
+const NIGHTLORDS:&[(u32,u32,i32,u32)]=&[
+    (75000084,12500,20007070,45000), // 格拉狄乌斯
+    (75110010,25000,20007020,50000), // 艾德雷
+    (75610000,22500,20007100,45000), // 利普拉
+    (75802010,22500,20007100,60000), // 布德奇冥
+    (49010010,24000,7120,55000),     // 卡莉果
+    (76000010,17500,7140,50000),     // 弗格尔
+    (76100010,15000,7140,50000),     // 史柴格斯
+    (76200000,15000,7140,45000),     // 哈尔莫尼亚
+    (75200020,27500,7070,20000),     // 格诺斯塔
+    (75300010,32500,7070,30000),     // 弗堤士
+    (75210000,27500,7120,15000),     // 亚尼姆斯
+];
+const OTHER_BOSS_TIERS:&[(u32,i32,i32)]=&[
     (76600000,7140,9641090),        // 巨型污秽尸体
     (21202056,7200,ACT3_BOSS_TIER), // “腐败女神”玛莲妮亚（二阶段）
     (47200070,7160,ACT3_BOSS_TIER), // “初始之王”葛孚雷（一阶段）
@@ -80,7 +82,43 @@ fn balance_tarnished_row(row:&mut eldenring::param::NPC_PARAM_ST,tower_tier:i32)
 fn balance_nightlord_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
     let mut changed=false;
     if id==75610000 && row.team_type()==6 {row.set_team_type(33);changed=true;}
-    if let Some(&(_,old,new))=NIGHTLORD_TIERS.iter().find(|&&(npc,_,_)|npc==id) && row.sp_effect_id3()==old {
+    if let Some(&(_,hp,tier,target))=NIGHTLORDS.iter().find(|r|r.0==id) {
+        if row.hp()!=hp || row.sp_effect_id3()!=tier {return changed;}
+        // 9641160 × 满层成长 × 第四幕。联机和律法仍由原流程叠加。
+        let rate=6.875*1.33*erdtree_tower::scaling::ENDLESS_HP_STEP;
+        row.set_hp((target as f32/rate).round() as u32);
+        row.set_sp_effect_id3(ACT3_BOSS_TIER);
+        // 原先走 7120/7140 的六只抵消换档带来的异常抗性上浮，保留免疫值。
+        let old_resist=match id {
+            75110010|75610000|75802010=>2.21,
+            75000084|76000010|76100010=>2.245,
+            _=>2.385,
+        };
+        if old_resist!=2.385 {
+            let adjust=|v:u16|if v>=999 {v} else {(v as f32*old_resist/2.385).round() as u16};
+            row.set_resist_poison(adjust(row.resist_poison()));
+            row.set_resist_desease(adjust(row.resist_desease()));
+            row.set_resist_blood(adjust(row.resist_blood()));
+            row.set_resist_freeze(adjust(row.resist_freeze()));
+            row.set_resist_sleep(adjust(row.resist_sleep()));
+            row.set_resist_madness(adjust(row.resist_madness()));
+        }
+        // 仅移除对应原包的额外倍率，保留阶段和技能标记。
+        match id {
+            75110010=>{
+                if row.sp_effect_id15()==7361 {row.set_sp_effect_id15(-1);}
+                if row.sp_effect_id16()==7331 {row.set_sp_effect_id16(-1);}
+            }
+            75802010 if row.sp_effect_id20()==7352=>row.set_sp_effect_id20(-1),
+            76100010=>{
+                if row.sp_effect_id24()==7392 {row.set_sp_effect_id24(-1);}
+                if row.sp_effect_id25()==7397 {row.set_sp_effect_id25(-1);}
+            }
+            _=>{}
+        }
+        return true;
+    }
+    if let Some(&(_,old,new))=OTHER_BOSS_TIERS.iter().find(|r|r.0==id) && row.sp_effect_id3()==old {
         row.set_sp_effect_id3(new);
         changed=true;
     }
@@ -119,6 +157,14 @@ fn balance_pool_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
     }
     true
 }
+fn move_convergence_boss(row:&mut eldenring::param::NPC_PARAM_ST,from:u8,to:u8)->bool {
+    let tier=|act|super::tarnished_foes::tier_effect(erdtree_tower::NodeKind::Boss,act);
+    let runes=|act:u8|[0,14400,28800,48000][act as usize];
+    if from==to || row.sp_effect_id3()!=tier(from) {return false;}
+    row.set_sp_effect_id3(tier(to));
+    if row.get_soul()==runes(from) {row.set_get_soul(runes(to));}
+    true
+}
 pub fn apply_pool_balance() {
     use std::sync::atomic::{AtomicBool,Ordering};
     static DONE:AtomicBool=AtomicBool::new(false);
@@ -129,8 +175,14 @@ pub fn apply_pool_balance() {
         let Some(row)=repo.get_mut::<NpcParam>(id) else{return};
         changed+=usize::from(balance_pool_row(id,row));
     }
+    let mut convergence=0;
+    for (id,from,to) in super::enemies::convergence_boss_moves() {
+        if let Some(row)=repo.get_mut::<NpcParam>(id) {
+            convergence+=usize::from(move_convergence_boss(row,from,to));
+        }
+    }
     let mut nightlords=0;
-    for &(id,_,_) in NIGHTLORD_TIERS {
+    for id in NIGHTLORDS.iter().map(|r|r.0).chain(OTHER_BOSS_TIERS.iter().map(|r|r.0)) {
         if let Some(row)=repo.get_mut::<NpcParam>(id) {
             nightlords+=usize::from(balance_nightlord_row(id,row));
         }
@@ -163,7 +215,7 @@ pub fn apply_pool_balance() {
         if fixed {think_fixed+=1;}
     }
     DONE.store(true,Ordering::Relaxed);
-    super::log(format!("TOWER_POOL balanced {changed} enemy rows, {nightlords} nightlord rows, {tarnished_fixed} tarnished rows, {think_fixed} nightlord thinks, {fire_fixed} fire-immune rows"));
+    super::log(format!("TOWER_POOL balanced {changed} enemy rows, {convergence} convergence bosses, {nightlords} boss rows, {tarnished_fixed} tarnished rows, {think_fixed} nightlord thinks, {fire_fixed} fire-immune rows"));
 }
 /// 无尽模式第 4 幕起将抽到的 1/2 幕敌人基准档位提升到第 3 幕同定位档位，确保所有池子敌人都有后期强度
 fn promoted_act3_tier(current_tier:i32,npc_id:i32)->Option<i32> {
@@ -375,6 +427,82 @@ impl Growth {
 mod tests {
     use super::*;
     #[test]
+    fn convergence_moves_keep_base_hp_and_special_effects() {
+        for (from,to,old,new,reward,next) in [(1,2,9641030,9641100,14400,28800),(2,1,9641100,9641030,28800,14400),
+                                               (2,3,9641100,9641160,28800,48000),(3,2,9641160,9641100,48000,28800)] {
+            let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+            row.set_hp(1209);
+            row.set_sp_effect_id28(4410);
+            row.set_get_soul(reward);
+            assert!(!move_convergence_boss(&mut row,from,to));
+            row.set_sp_effect_id3(old);
+            assert!(move_convergence_boss(&mut row,from,to));
+            assert!(!move_convergence_boss(&mut row,from,to));
+            assert_eq!((row.sp_effect_id3(),row.get_soul(),row.hp(),row.sp_effect_id28()),(new,next,1209,4410));
+            row.set_get_soul(123);
+            assert!(move_convergence_boss(&mut row,to,from));
+            assert_eq!(row.get_soul(),123);
+        }
+    }
+    #[test]
+    fn nightlord_targets_cover_solo_and_party_rosters_once() {
+        for party in [false,true] {
+            let groups=crate::enemies::nightlord_candidates(party);
+            assert_eq!(groups.len(),9);
+            let mut seen=std::collections::HashSet::new();
+            for group in groups {
+                let mut total=0;
+                for enemy in &group {
+                    let id=enemy.npc as u32;
+                    assert!(seen.insert(id));
+                    let &(_,hp,tier,target)=NIGHTLORDS.iter().find(|r|r.0==id).unwrap();
+                    let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+                    row.set_hp(hp);
+                    row.set_sp_effect_id3(tier);
+                    row.set_team_type(if id==75610000 {6} else {33});
+                    assert!(balance_nightlord_row(id,&mut row));
+                    assert_eq!(row.team_type(),33);
+                    assert_eq!(row.sp_effect_id3(),ACT3_BOSS_TIER);
+                    assert!(!balance_nightlord_row(id,&mut row));
+                    let actual=(row.hp() as f32*6.875*1.33*erdtree_tower::scaling::endless_rates(4).unwrap().0).round() as u32;
+                    assert!(actual.abs_diff(target)<=6);
+                    total+=actual;
+                }
+                if group.len()==3 {assert!(total.abs_diff(65000)<=16);}
+            }
+            assert_eq!(seen.len(),NIGHTLORDS.len());
+        }
+    }
+    #[test]
+    fn nightlord_overrides_only_known_rows_and_modifiers() {
+        let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+        row.set_sp_effect_id3(20007020);
+        row.set_sp_effect_id15(7361);
+        row.set_sp_effect_id16(7331);
+        row.set_sp_effect_id20(42130);
+        row.set_resist_blood(250);
+        row.set_resist_sleep(999);
+        assert!(!balance_nightlord_row(75110010,&mut row));
+        assert_eq!(row.sp_effect_id15(),7361);
+        row.set_hp(25000);
+        assert!(balance_nightlord_row(75110010,&mut row));
+        assert_eq!((row.sp_effect_id15(),row.sp_effect_id16(),row.sp_effect_id20()),(-1,-1,42130));
+        assert!((row.resist_blood() as f32*2.385-250.0*2.21).abs()<1.2);
+        assert_eq!(row.resist_sleep(),999);
+        row.set_hp(22500);
+        assert!(!balance_nightlord_row(75802010,&mut row));
+        row.set_sp_effect_id3(20007100);
+        row.set_sp_effect_id20(7352);
+        assert!(balance_nightlord_row(75802010,&mut row));
+        assert_eq!(row.sp_effect_id20(),-1);
+        row.set_hp(15000);
+        row.set_sp_effect_id3(7140);
+        row.set_sp_effect_id24(7392);
+        row.set_sp_effect_id25(7397);
+        assert!(balance_nightlord_row(76100010,&mut row));
+        assert_eq!((row.sp_effect_id24(),row.sp_effect_id25()),(-1,-1));
+    }
+    #[test]
     fn pool_balance_changes_only_expected_rows_once() {
         let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
         row.set_hp(5236);
@@ -387,13 +515,6 @@ mod tests {
         assert_eq!(row.sp_effect_id0(),ACT3_BOSS_TIER);
         assert!(!balance_pool_row(950000196,&mut row));
         assert!(!balance_pool_row(950000198,&mut row));
-        row.set_sp_effect_id3(20007100);
-        assert!(balance_nightlord_row(75802010,&mut row));
-        assert_eq!(row.sp_effect_id3(),7120);
-        assert!(!balance_nightlord_row(75802010,&mut row));
-        row.set_sp_effect_id3(20007070);
-        assert!(balance_nightlord_row(75000084,&mut row));
-        assert_eq!(row.sp_effect_id3(),7140);
         for id in FIRE_IMMUNE_ROWS {
             row.set_fire_damage_cut_rate(0.0);
             assert!(balance_fire_immunity_row(id,&mut row));

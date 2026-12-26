@@ -87,7 +87,7 @@ impl Flasks {
     }
 
     pub fn observe(&mut self, data: &mut PlayerGameData, loading: bool) -> Result<(), String> {
-        if loading {
+        if loading || super::fool_memory::active() {
             return Ok(());
         }
         // 空瓶补成满瓶时 ItemGive 可能慢一两帧才入包：到账前不要按旧库存倒扣或删除刚发出的满瓶。

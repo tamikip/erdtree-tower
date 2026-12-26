@@ -622,6 +622,21 @@ impl Drop for Session {
     }
 }
 
+/// 从整个普通背包容量范围内仅挑选「确实为空」且不在 `hidden` 中的槽位，
+/// 绝不假设 `normal_items_len` 之后的槽位一定是空的（删除物品产生空洞后，蓝圣杯瓶等道具可能位于 `>= normal_items_len` 的下标）。
+fn select_inject_indices(is_empty: &[bool], hidden: &[usize], needed: usize) -> Option<Vec<usize>> {
+    let mut out = Vec::with_capacity(needed);
+    for (i, &empty) in is_empty.iter().enumerate() {
+        if out.len() >= needed {
+            break;
+        }
+        if empty && !hidden.contains(&i) {
+            out.push(i);
+        }
+    }
+    (out.len() == needed).then_some(out)
+}
+
 /// 准备原生「记忆」界面会话：替换临时法术列表与参数，调用方随后触发 `event(28, &[-1, -1])`。
 pub fn open(data: &mut PlayerGameData) -> Result<(), String> {
     if active() {
@@ -648,11 +663,11 @@ pub fn open(data: &mut PlayerGameData) -> Result<(), String> {
     let inv = &data.equipment.equip_inventory_data;
     let items = &inv.items_data;
     let normal_cap = items.normal_items_capacity as usize;
-    let normal_len = (items.normal_items_len as usize).min(normal_cap);
     let normal_slice = items.normal_entries();
+    let scan_len = normal_slice.len().min(normal_cap);
 
     let mut hidden_indices = Vec::new();
-    for (i, entry) in normal_slice.iter().take(normal_len).enumerate() {
+    for (i, entry) in normal_slice.iter().take(scan_len).enumerate() {
         if let Some(e) = entry.as_option()
             && e.item_id.category() == ItemCategory::Goods
             && is_spell_goods(params, e.item_id.param_id(), sorcery_type, incant_type)
@@ -661,24 +676,16 @@ pub fn open(data: &mut PlayerGameData) -> Result<(), String> {
         }
     }
 
-    // 挑选与 hidden_indices 完全不相交的空槽位注入怪物法术，确保还原顺序零冲突。
-    let mut inject_indices = Vec::with_capacity(available_forms.len());
-    for (i, entry) in normal_slice.iter().take(normal_len).enumerate() {
-        if inject_indices.len() >= available_forms.len() {
-            break;
-        }
-        if entry.is_empty() && !hidden_indices.iter().any(|&(h, _)| h == i) {
-            inject_indices.push(i);
-        }
-    }
-    let mut tail = normal_len;
-    while inject_indices.len() < available_forms.len() && tail < normal_cap {
-        inject_indices.push(tail);
-        tail += 1;
-    }
-    if inject_indices.len() < available_forms.len() {
-        return Err("背包普通槽位不足，无法打开原生记忆界面".into());
-    }
+    // 扫描完整普通背包切片，仅挑选真正为空且与 hidden_indices 不相交的槽位；
+    // 绝不把 normal_items_len 当作“已用上界”而盲写 tail 槽位，避免覆写位于高下标的蓝圣杯瓶等物品。
+    let empty_flags: Vec<bool> = normal_slice
+        .iter()
+        .take(scan_len)
+        .map(|entry| entry.is_empty())
+        .collect();
+    let hidden_pos: Vec<usize> = hidden_indices.iter().map(|&(i, _)| i).collect();
+    let inject_indices = select_inject_indices(&empty_flags, &hidden_pos, available_forms.len())
+        .ok_or_else(|| "背包普通槽位不足，无法打开原生记忆界面".to_string())?;
 
     // 1. 备份并写入 22 个借用的 Magic / EquipParamGoods 参数行
     let mut param_patches = Vec::with_capacity(available_forms.len());
@@ -952,6 +959,16 @@ mod tests {
             resolve_selected_slots(&[99, 14], &prev, &avail),
             [14, 0, 1, 4]
         );
+    }
+
+    #[test]
+    fn select_inject_indices_never_overwrites_non_empty_slots_beyond_normal_len() {
+        // 模拟 normal_items_len = 3，但因早先删除物品留洞，蓝圣杯瓶位于索引 3 和 4
+        let is_empty = [false, true, false, false, false, true, true, true];
+        let picked = select_inject_indices(&is_empty, &[0], 4).unwrap();
+        assert_eq!(picked, vec![1, 5, 6, 7]);
+        assert!(!picked.contains(&3) && !picked.contains(&4));
+        assert!(select_inject_indices(&is_empty, &[0], 5).is_none());
     }
 
     #[test]

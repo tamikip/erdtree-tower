@@ -92,14 +92,13 @@ pub struct Gpu {
     copy:ID3D12PipelineState,mask:ID3D12PipelineState,glow:ID3D12PipelineState,show:ID3D12PipelineState,cards:ID3D12PipelineState,
     views:ID3D12DescriptorHeap,targets:ID3D12DescriptorHeap,view_step:usize,target_step:usize,
     textures:Vec<ID3D12Resource>,grab:ID3D12Resource,word:ID3D12Resource,upload:ID3D12Resource,word_size:(u32,u32),word_ready:bool,
-    readback:ID3D12Resource,
+    readback:Option<ID3D12Resource>,
     /// 游戏画面尺寸、抓图的工作尺寸
     pub size:(u32,u32),pub work:(u32,u32),
 }
 impl Gpu {
-    /// target：游戏的后台缓冲；view：它的颜色格式（与界面渲染一致）；word：大字距离场（宽、高、每像素两字节）
-    pub unsafe fn new(device:&ID3D12Device,shaders:&Shaders,target:&ID3D12Resource,view:DXGI_FORMAT,word:(u32,u32,&[u8]))->Result<Self> {unsafe {
-        let desc=target.GetDesc();let size=(desc.Width as u32,desc.Height);
+    /// size：后台缓冲尺寸；view：它的颜色格式（与界面渲染一致）；word：大字距离场（宽、高、每像素两字节）
+    pub unsafe fn new(device:&ID3D12Device,shaders:&Shaders,size:(u32,u32),view:DXGI_FORMAT,word:(u32,u32,&[u8]),sheet:bool)->Result<Self> {unsafe {
         // 4K 缩到 2560 宽，省显存；画面本来就在抖动撕裂，看不出差别
         let scale=(2560.0/size.0 as f32).min(1.0);let work=((size.0 as f32*scale).round() as u32,(size.1 as f32*scale).round() as u32);
         let small=((work.0/4).max(1),(work.1/4).max(1));
@@ -111,7 +110,7 @@ impl Gpu {
         let view_step=device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
         let target_step=device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
         let mut textures=Vec::with_capacity(TEXTURES);
-        for i in 0..TEXTURES {
+        for i in 0..if sheet {TEXTURES}else{SHEET} {
             let (w,h)=if i==SHEET {(CELL.0*4,CELL.1*5)}else if i>=GLOW {small}else{work};
             textures.push(texture(device,w,h,FORMAT,true,READ)?);
         }
@@ -124,7 +123,7 @@ impl Gpu {
             std::ptr::copy_nonoverlapping(line.as_ptr(),at.cast::<u8>().add(y*row as usize),line.len());
         }
         upload.Unmap(0,None);
-        let readback=buffer(device,u64::from(pitch(CELL.0*4,4)*CELL.1*5),D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST)?;
+        let readback=sheet.then(||buffer(device,u64::from(pitch(CELL.0*4,4)*CELL.1*5),D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST)).transpose()?;
         let base=targets.GetCPUDescriptorHandleForHeapStart().ptr;
         for (i,t) in textures.iter().enumerate() {device.CreateRenderTargetView(t,None,D3D12_CPU_DESCRIPTOR_HANDLE{ptr:base+i*target_step});}
         let gpu=Self{device:device.clone(),signature,copy,mask,glow,show,cards,views,targets,view_step,target_step,textures,grab,word:word_texture,upload,word_size:(word.0,word.1),word_ready:false,readback,size,work};
@@ -163,7 +162,8 @@ impl Gpu {
     }}
     /// 录制这一帧的命令。target 进出都处于 RENDER_TARGET 状态，view 是它的渲染目标视图。
     /// sheet：顺手把抓到的图缩小拼进总览（排查用）
-    pub unsafe fn record(&mut self,list:&ID3D12GraphicsCommandList,target:&ID3D12Resource,view:D3D12_CPU_DESCRIPTOR_HANDLE,job:&Job,sheet:bool) {unsafe {
+    pub unsafe fn record(&mut self,list:&ID3D12GraphicsCommandList,target:&ID3D12Resource,view:D3D12_CPU_DESCRIPTOR_HANDLE,job:&Job) {unsafe {
+        let sheet=self.readback.is_some();
         list.SetDescriptorHeaps(&[Some(self.views.clone())]);
         list.SetGraphicsRootSignature(&self.signature);
         list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -197,19 +197,22 @@ impl Gpu {
         }
     }}
     /// 把总览复制到可读内存；等 GPU 做完再调用 sheet()
-    pub unsafe fn copy_sheet(&self,list:&ID3D12GraphicsCommandList) {unsafe {
+    pub unsafe fn copy_sheet(&self,list:&ID3D12GraphicsCommandList)->bool {unsafe {
+        let Some(readback)=&self.readback else{return false};
         let res=&self.textures[SHEET];
         list.ResourceBarrier(&[barrier(res,READ,D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-        list.CopyTextureRegion(&linear(&self.readback,CELL.0*4,CELL.1*5,FORMAT,4),0,0,0,&whole(res),None);
+        list.CopyTextureRegion(&linear(readback,CELL.0*4,CELL.1*5,FORMAT,4),0,0,0,&whole(res),None);
         list.ResourceBarrier(&[barrier(res,D3D12_RESOURCE_STATE_COPY_SOURCE,READ)]);
+        true
     }}
     /// 总览图：宽、高、RGB
     pub unsafe fn sheet(&self)->Result<(u32,u32,Vec<u8>)> {unsafe {
         let (w,h)=(CELL.0*4,CELL.1*5);let row=pitch(w,4) as usize;let mut at=std::ptr::null_mut();
-        self.readback.Map(0,None,Some(&mut at))?;
+        let readback=self.readback.as_ref().ok_or_else(||Error::from_hresult(HRESULT(0x80004005u32 as i32)))?;
+        readback.Map(0,None,Some(&mut at))?;
         let mut out=Vec::with_capacity((w*h*3) as usize);
         for y in 0..h as usize {for p in std::slice::from_raw_parts(at.cast::<u8>().add(y*row),w as usize*4).chunks_exact(4) {out.extend_from_slice(&p[..3]);}}
-        self.readback.Unmap(0,None);
+        readback.Unmap(0,None);
         Ok((w,h,out))
     }}
 }

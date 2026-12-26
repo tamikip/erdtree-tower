@@ -291,7 +291,7 @@ pub struct Run {
     pub scaling_rules: u8,
     #[serde(default,skip_serializing_if="no_law")]
     pub law: law::Law,
-    /// 无尽模式：第 3 幕 Boss 战后不结束，继续进入第 4、5、6……幕。登顶时选「继续深入」（descend），或开局就打开（登顶过一次解锁）
+    /// 无尽模式：第 3 幕 Boss 战后不结束，继续进入第 4、5、6……幕。登顶时选「继续深入」（descend）
     #[serde(default,skip_serializing_if="std::ops::Not::not")]
     pub endless: bool,
     /// 这一局已经打赢第 3 幕 Boss：之后倒下或离开也照样算登顶
@@ -474,11 +474,6 @@ pub struct ShopStock {pub node:usize,pub items:Vec<[i32;4]>}
 pub const MAX_ENDLESS_ACT: u8 = 250;
 /// 第 4 幕起每幕的层数（前三幕是 score::FLOORS 层）
 pub const DEEP_FLOORS: usize = 8;
-/// 是否已解锁开局的无尽模式开关：旅程档案里有任意一次非调试登顶
-pub fn endless_unlocked(records: &[journal::Record]) -> bool {
-    records.iter().any(|r| !r.debug && r.summited())
-}
-
 fn first_act()->u8 {1}
 fn no_law(law:&law::Law)->bool {law.is_empty()}
 fn no_start_talisman(id:&u32)->bool {*id==0}
@@ -818,29 +813,27 @@ fn limit_routes(mut nodes:Vec<Node>,elite_layer:usize,max_shops:usize)->Vec<Node
     nodes
 }
 
-/// 隐藏结局第 4 幕终局整备小幕（约定之世）：篝火 → 商店 → 约定之王拉塔恩
+const FINALE_SCHEMA:u32=11;
+fn finale_nodes(kinds:&[NodeKind])->Vec<Node> {
+    kinds.iter().enumerate().map(|(layer,&kind)|Node{
+        layer,lane:1,kind,next:if layer+1<kinds.len(){vec![layer+1]}else{vec![]},
+    }).collect()
+}
+
 pub fn finale_graph()->Vec<Node> {
-    vec![
-        Node{layer:0,lane:1,kind:NodeKind::Camp,next:vec![1]},
-        Node{layer:1,lane:1,kind:NodeKind::Shop,next:vec![2]},
-        Node{layer:2,lane:1,kind:NodeKind::Boss,next:vec![]},
-    ]
+    finale_nodes(&[NodeKind::Shop,NodeKind::Camp,NodeKind::Boss])
 }
 
-/// 隐藏结局第 4 幕终局整备小幕（永夜降临 · 杀戮尖塔 4 幕风格）：篝火 → 商店 → 先锋夜王（精英） → 黑夜王·布德奇冥（Boss）
+/// 旧版四层夜王暂退存档。
 pub fn nightlord_finale_graph()->Vec<Node> {
-    vec![
-        Node{layer:0,lane:1,kind:NodeKind::Camp,next:vec![1]},
-        Node{layer:1,lane:1,kind:NodeKind::Shop,next:vec![2]},
-        Node{layer:2,lane:1,kind:NodeKind::Elite,next:vec![3]},
-        Node{layer:3,lane:1,kind:NodeKind::Boss,next:vec![]},
-    ]
+    finale_nodes(&[NodeKind::Camp,NodeKind::Shop,NodeKind::Elite,NodeKind::Boss])
 }
 
-/// 路线图版本：前三幕 7；第 4 幕起 8（无尽短路线）；9 为米塔恩终局小幕（3 层）；10 为夜王终局小幕（含先锋夜王共 4 层）
+/// 前三幕 7，无尽短幕 8，旧终幕 9/10，商店优先的三层终幕 11。
 fn map_schema(act:u8)->u32 {if act>3 {8}else{7}}
 fn law_graph(seed:u64,schema:u32,law:law::Law)->Vec<Node> {
-    if schema==9 {return finale_graph();}
+    if schema==FINALE_SCHEMA {return finale_graph();}
+    if schema==9 {return finale_nodes(&[NodeKind::Camp,NodeKind::Shop,NodeKind::Boss]);}
     if schema==10 {return nightlord_finale_graph();}
     let mut nodes=match schema {1=>legacy_graph(seed),2=>graph(seed),3=>balanced_graph(seed),4=>expedition_graph(seed),5=>spaced_graph(seed),6=>camp_graph(seed),7=>route_graph(seed),_=>deep_graph(seed)};
     let elites=if schema>=8 {DEEP_ELITE_LAYER}else{5};
@@ -972,7 +965,7 @@ impl Run {
         run
     }
 
-    /// 开局时设置无尽模式；只能在第一幕起点、尚未行动时设置
+    /// 兼容旧版房主同步的无尽标记，仅能在第一幕起点设置
     pub fn set_endless(&mut self, endless: bool) -> RuleResult<()> {
         if self.act != 1 || !self.visited.is_empty() || self.phase != Phase::Map {
             return Err("无尽模式只能在开局时设置".into());
@@ -981,9 +974,9 @@ impl Run {
         Ok(())
     }
 
-    /// 当前是否正处于隐藏结局第 4 幕终局整备小幕（schema 9 米塔恩 3 层 / schema 10 夜王 4 层）
+    /// 当前是否正处于隐藏结局第 4 幕终局整备小幕
     pub fn in_finale(&self) -> bool {
-        self.act == 4 && matches!(self.schema, 9 | 10) && self.ending_route.is_some()
+        self.act == 4 && matches!(self.schema, 9..=FINALE_SCHEMA) && self.ending_route.is_some()
     }
     /// 正在打第 3 幕 Boss，或正在打第 4 幕隐藏结局 Boss，而且还没决定之后的去向（开局无尽若有结局信物也可在第 3 幕顶挑战隐藏终幕）
     pub fn summit_pending(&self) -> bool {
@@ -1066,7 +1059,7 @@ impl Run {
             None
         }
     }
-    /// 登顶时明确选择「直接结算」（即使开局勾选了无尽模式也可在此结束旅程）
+    /// 登顶时明确选择「直接结算」
     pub fn settle_summit(&mut self) -> RuleResult<()> {
         if self.summit_pending() {
             self.endless = false;
@@ -1285,7 +1278,7 @@ impl Run {
         if self.nodes[id].kind==NodeKind::Boss&&self.in_finale() {
             self.achieved_ending=self.ending_route;
         }
-        // 第 3 幕登顶选了隐藏结局 → 进入第 4 幕终局整备小幕（篝火 → 商店 → 结局 Boss，共 3 层）
+        // 第 3 幕登顶选了隐藏结局 → 进入第 4 幕终局整备小幕（商店 → 篝火 → 结局 Boss，共 3 层）
         if self.nodes[id].kind==NodeKind::Boss && self.act==3 && self.ending_route.is_some() {
             self.act=4;
             self.summit_decided=false;
@@ -1295,7 +1288,7 @@ impl Run {
             self.flasks=self.flask_limit;
             self.seed=mix(self.seed^u64::from(self.act));
             if let Some(old)=&self.contract {self.contract=Some(old.next_act(self.reward_seed(),self.class,self.act));}
-            self.schema=9;
+            self.schema=FINALE_SCHEMA;
             self.nodes=finale_graph();
             self.visited.clear();
             self.phase=Phase::Map;
@@ -1794,7 +1787,7 @@ impl Run {
         if self.boss_test.is_some_and(|t|!self.debug||!(1..=3).contains(&t.act)||t.encounter>=4096){return fail();}
         if self.mausoleum_test.is_some_and(|(act,id)|!self.debug||!(1..=3).contains(&act)||act==self.act&&self.nodes.get(id).is_none_or(|n|n.kind!=NodeKind::Event)){return fail();}
         if self.event_test.is_some_and(|(act,id,_)|!self.debug||!(1..=3).contains(&act)||act==self.act&&self.nodes.get(id).is_none_or(|n|n.kind!=NodeKind::Event)){return fail();}
-        if !(1..=10).contains(&self.schema)||self.schema==8&&self.act<=3||matches!(self.schema,9|10)&&(self.act!=4||self.ending_route.is_none())||self.affix_rules>5||self.boss_reward_rules>2||self.class_rules!=1||self.boss_affix_rules>2||self.ember_rules>3||self.battlemage.len()>embers::BATTLEMAGE_MAX_SLOTS||self.battlemage.iter().any(|(_,stat)|*stat>1)||self.scaling_rules>1
+        if !(1..=FINALE_SCHEMA).contains(&self.schema)||self.schema==8&&self.act<=3||self.schema>=9&&!self.in_finale()||self.affix_rules>5||self.boss_reward_rules>2||self.class_rules!=1||self.boss_affix_rules>2||self.ember_rules>3||self.battlemage.len()>embers::BATTLEMAGE_MAX_SLOTS||self.battlemage.iter().any(|(_,stat)|*stat>1)||self.scaling_rules>1
             || self.contract.as_ref().is_some_and(|c|!c.valid(self.act)&&!(self.debug&&c.act==self.act))
             || !self.larval_gift.valid(self.act)
             || self.elite_buffs.iter().any(|id|!elite::BUFFS.contains(id))
@@ -1965,8 +1958,8 @@ mod summit_tests {
         chosen_early.win_combat().unwrap();
         chosen_early.decline_reward().unwrap();
         assert!(chosen_early.in_finale() && chosen_early.endless && chosen_early.act == 4);
-        chosen_early.enter(0).unwrap();chosen_early.leave_camp().unwrap();
-        chosen_early.enter(1).unwrap();chosen_early.leave_shop().unwrap();
+        chosen_early.enter(0).unwrap();chosen_early.leave_shop().unwrap();
+        chosen_early.enter(1).unwrap();chosen_early.leave_camp().unwrap();
         chosen_early.enter(2).unwrap();
         assert!(!chosen_early.summit_pending(), "endless run auto-continues to Act 5 after beating Act 4 Finale");
         chosen_early.win_combat().unwrap();
@@ -2056,6 +2049,28 @@ mod summit_tests {
         let mut wrong=Run::new(9,Class::Samurai);wrong.schema=8;wrong.nodes=law_graph(wrong.seed,8,wrong.law);assert!(wrong.validate().is_err(),"short maps start at act 4");
     }
     #[test]
+    fn finale_save_and_reconnect_preserve_room_order() {
+        let mut host=at_summit(77);
+        host.grant_ending_relic(ending::EndingRelic::NightCrown);
+        host.enter_ending_relic(ending::EndingRelic::NightCrown).unwrap();
+        let guest=host.clone();
+        host.win_combat().unwrap();
+        host.decline_reward().unwrap();
+        for schema in [9,10,FINALE_SCHEMA] {
+            let mut run=host.clone();
+            run.schema=schema;
+            run.nodes=law_graph(run.seed,schema,run.law);
+            run.enter(0).unwrap();
+            if schema==FINALE_SCHEMA {run.leave_shop().unwrap();} else {run.leave_camp().unwrap();}
+            assert_eq!(Run::decode(&run.encode().unwrap()).unwrap(),run);
+            let restored=party_reconnect::Checkpoint::of(&run,1).unwrap().restore(&guest).unwrap();
+            assert_eq!(restored.nodes,run.nodes);
+            assert_eq!(restored.available(),vec![1]);
+            assert_eq!(restored.nodes[1].kind,if schema==FINALE_SCHEMA {NodeKind::Camp}else{NodeKind::Shop});
+        }
+    }
+
+    #[test]
     fn hidden_ending_enters_act4_finale_and_records_ending_and_title() {
         use crate::ending::{Ending,EndingRelic};
         let mut run=at_summit(77);
@@ -2068,14 +2083,14 @@ mod summit_tests {
         assert!(matches!(run.phase,Phase::Reward{..}));
         run.decline_reward().unwrap();
         assert!(run.in_finale());
-        assert_eq!((run.act,run.schema,run.floors()),(4,9,3));
-        assert_eq!(run.nodes.iter().map(|n|n.kind).collect::<Vec<_>>(),vec![NodeKind::Camp,NodeKind::Shop,NodeKind::Boss]);
+        assert_eq!((run.act,run.schema,run.floors()),(4,FINALE_SCHEMA,3));
+        assert_eq!(run.nodes.iter().map(|n|n.kind).collect::<Vec<_>>(),vec![NodeKind::Shop,NodeKind::Camp,NodeKind::Boss]);
         run.validate().unwrap();
         let reloaded=Run::decode(&run.encode().unwrap()).unwrap();
         assert_eq!(reloaded,run);
-        // 走完 篝火 → 商店 → 结局 Boss
-        run.enter(0).unwrap();run.leave_camp().unwrap();
-        run.enter(1).unwrap();run.leave_shop().unwrap();
+        // 走完 商店 → 篝火 → 结局 Boss
+        run.enter(0).unwrap();run.leave_shop().unwrap();
+        run.enter(1).unwrap();run.leave_camp().unwrap();
         run.enter(2).unwrap();
         assert!(run.summit_pending());
         // 分支 1：直接见证米塔恩结局结算
@@ -2086,6 +2101,7 @@ mod summit_tests {
         let rec=journal::Record::new(&settle,vec![],vec![],100);
         assert_eq!(rec.ending,Some(Ending::PromisedConsort));
         assert_eq!(score::Score::of(&rec).ending_bonus,30);
+        assert_eq!(score::Score::of(&rec).rank(),"S");
         assert!(titles::unlocked(11,std::slice::from_ref(&rec)));
         assert!(!titles::unlocked(12,std::slice::from_ref(&rec)));
         // 分支 2：击败终局 Boss 后继续深入无尽第 5 幕，仍保留真结局记录
@@ -2108,19 +2124,28 @@ mod summit_tests {
         run.win_combat().unwrap();
         run.decline_reward().unwrap();
         assert!(run.in_finale());
-        assert_eq!((run.act,run.schema,run.floors()),(4,9,3));
+        assert_eq!((run.act,run.schema,run.floors()),(4,FINALE_SCHEMA,3));
         assert_eq!(
             run.nodes.iter().map(|n|n.kind).collect::<Vec<_>>(),
-            vec![NodeKind::Camp,NodeKind::Shop,NodeKind::Boss]
+            vec![NodeKind::Shop,NodeKind::Camp,NodeKind::Boss]
         );
         run.validate().unwrap();
         let reloaded=Run::decode(&run.encode().unwrap()).unwrap();
         assert_eq!(reloaded,run);
-        run.enter(0).unwrap();run.leave_camp().unwrap();
-        run.enter(1).unwrap();run.leave_shop().unwrap();
+        run.enter(0).unwrap();run.leave_shop().unwrap();
+        run.enter(1).unwrap();run.leave_camp().unwrap();
         // 单场夜王终局 Boss（全 11 位夜王同级轮换）：直接进入登顶结局
         run.enter(2).unwrap();
         assert!(run.summit_pending());
+        let mut failed=run.clone();
+        failed.end_on_death();
+        assert_eq!(score::Score::of(&journal::Record::new(&failed,vec![],vec![],0)).rank(),"S");
+        let mut deep=run.clone();
+        deep.descend().unwrap();
+        deep.win_combat().unwrap();
+        deep.decline_reward().unwrap();
+        deep.end_on_death();
+        assert_eq!(score::Score::of(&journal::Record::new(&deep,vec![],vec![],0)).rank(),"SSS");
         run.win_combat().unwrap();
         assert_eq!(run.phase,Phase::Won);
         assert_eq!(run.achieved_ending,Some(Ending::Nightlord));
@@ -2129,6 +2154,7 @@ mod summit_tests {
         ];
         let rec=journal::Record::new(&run,fights,vec![],200);
         assert_eq!(score::Score::of(&rec).ending_bonus,35);
+        assert_eq!(score::Score::of(&rec).rank(),"SSS");
         assert_eq!(score::Score::of(&rec).floors,51);
         assert!(titles::unlocked(12,std::slice::from_ref(&rec)));
         let codex=journal::codex(std::slice::from_ref(&rec));

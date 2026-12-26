@@ -78,6 +78,23 @@ namespace Tower.Launcher
 
         const int LogTailBytes=8*1024*1024;
 
+        internal static string LatestCrash(string text)
+        {
+            const int limit=10000;
+            var fault=Regex.Match(text,@"^\[unix_ms=\d+\] (?:EXCEPTION|PANIC)\b",RegexOptions.Multiline|RegexOptions.RightToLeft);
+            var start=fault.Success?fault.Index:Math.Max(0,text.Length-limit);
+            var end=text.Length;
+            if(fault.Success)
+            {
+                var next=text.IndexOf("\n[unix_ms=",start,StringComparison.Ordinal);
+                if(next>=0)end=next;
+            }
+            if(start<end && char.IsLowSurrogate(text[start]))start++;
+            end=Math.Min(end,start+limit);
+            if(end>start && char.IsHighSurrogate(text[end-1]))end--;
+            return text.Substring(start,end-start).TrimEnd();
+        }
+
         static FeedbackPackage BuildZip(string root,string output,string version,string? description,string? qq,FileInfo[] logs,int tail=LogTailBytes)
         {
             var pkg=new FeedbackPackage();
@@ -110,7 +127,7 @@ namespace Tower.Launcher
                             if(truncated)text=text.Substring(text.IndexOf('\n')+1);
                             var redacted=Private.Replace(text,"[redacted]");
                             if(string.Equals(log.Name,"crash-trace.txt",StringComparison.OrdinalIgnoreCase))
-                                pkg.CrashPreview=redacted.Length>10000?redacted.Substring(0,10000):redacted;
+                                pkg.CrashPreview=LatestCrash(redacted);
                             using var writer=new StreamWriter(zip.CreateEntry(log.Name).Open());
                             writer.Write(redacted);
                             info.WriteLine($"{log.Name} {log.LastWriteTimeUtc:u}"+(truncated?" (tail)":""));

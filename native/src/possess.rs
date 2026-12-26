@@ -1941,6 +1941,9 @@ pub fn request_toggle() {
             }
         }
     }
+    if super::fool_memory::active() {
+        super::fool_memory::cancel();
+    }
     crate::log("POSSESS toggle requested");
     TOGGLE_REQUESTED.store(true, Ordering::Release);
 }

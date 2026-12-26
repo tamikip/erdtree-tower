@@ -9,7 +9,7 @@ use erdtree_tower::{journal::{Outcome,Record},legacy::Gain};
 static SCREEN:Mutex<VecDeque<Screen>>=Mutex::new(VecDeque::new());
 static PENDING:Mutex<Option<(Record,Option<Gain>)>>=Mutex::new(None);
 static SEED:Mutex<Option<u64>>=Mutex::new(None);
-static LAW_START:Mutex<Option<(Option<u64>,Law,Class,bool)>>=Mutex::new(None);
+static LAW_START:Mutex<Option<(Option<u64>,Law,Class)>>=Mutex::new(None);
 /// 客机开局：选完职业后等待房主的苦难律法同步。
 static CLASS_START:Mutex<Option<Class>>=Mutex::new(None);
 /// 训练场：选好的职业（hub 取走后重置职业）
@@ -109,16 +109,14 @@ pub fn dismiss_on_combat_or_unload(in_combat_or_travel:bool,player_ready:bool) {
     ACTIVE.store(!screens.is_empty(),Ordering::Relaxed);
 }
 fn law_screen(seed:Option<u64>,class:Class)->Screen {
-    let (last_law,last_endless)=crate::legacy::owner().map(crate::law::last).unwrap_or_default();
+    let last_law=crate::legacy::owner().map(crate::law::last).unwrap_or_default();
     let mut screen=crate::law_ui::LawScreen::new(last_law);screen.seed=seed;
     let records=crate::run_log::records();
-    screen.endless_unlocked=erdtree_tower::endless_unlocked(&records);
-    screen.endless=last_endless&&screen.endless_unlocked;
     screen.deepest=erdtree_tower::journal::deepest_act(&records,class);
     let record=crate::legacy::owner().and_then(|owner|crate::law::best(owner,class)).map(|best|(best,crate::map_ui::class_name(class).to_owned()));
     Screen::Law{screen,seed,record,class}
 }
-pub fn take_law_start()->Option<(Option<u64>,Law,Class,bool)> {LAW_START.lock().ok()?.take()}
+pub fn take_law_start()->Option<(Option<u64>,Law,Class)> {LAW_START.lock().ok()?.take()}
 pub fn take_class_start()->Option<Class> {CLASS_START.lock().ok()?.take()}
 fn parse_seed(text:&str)->Result<u64,&'static str> {
     let text=text.trim();
@@ -131,9 +129,9 @@ pub fn draw(ui:&Ui,icon:&mut dyn FnMut(u32)->Option<TextureId>)->bool {
     let mut next=None;
     let done=match current {
         Screen::Law{screen:law,seed,record,class}=>match crate::law_ui::draw(ui,law,record.as_ref().map(|(best,class)|(*best,class.as_str()))) {
-            Some(crate::law_ui::LawAction::Start(law,endless))=>{
-                if let Some(owner)=crate::legacy::owner() {crate::law::save_last(owner,law,endless);}
-                if let Ok(mut start)=LAW_START.lock(){*start=Some((*seed,law,*class,endless));}
+            Some(crate::law_ui::LawAction::Start(law))=>{
+                if let Some(owner)=crate::legacy::owner() {crate::law::save_last(owner,law);}
+                if let Ok(mut start)=LAW_START.lock(){*start=Some((*seed,law,*class));}
                 true
             },
             // 返回：回到选择职业
@@ -616,8 +614,8 @@ fn summary_page(ui:&Ui,record:&Record,gain:Option<Gain>,focus:&mut usize,from_ar
                     }
                 }
                 drop(draw);
-                let h=side*0.6*settle;
-                big.draw(ui,rank,ox+(cx-big.cell(h)*0.5)*s,oy+(cy-h*0.5)*s,h*s,solid(gold,fall));
+                let h=half*(1.2f32).min(1.68/big.width(rank.len(),1.0));
+                big.draw_text(ui,rank,ox+(cx-big.width(rank.len(),h)*0.5)*s,oy+(cy-h*0.5)*s,h*s,solid(gold,fall));
             }
         }
         // 结果一行：逐字打出
@@ -878,6 +876,9 @@ mod tests {
         let font=ctx.fonts().add_font(&[FontSource::TtfData{data:include_bytes!("../../scene-assets/fonts/TowerSans-Bold.otf"),size_pixels:crate::fancy_text::SANS_PIXELS,
             config:Some(FontConfig{glyph_ranges:FontGlyphRanges::chinese_full(),..Default::default()})}]);
         crate::fancy_text::set_button_font(crate::fancy_text::TitleFont(font));
+        let display=ctx.fonts().add_font(&[FontSource::TtfData{data:include_bytes!("../../scene-assets/fonts/TowerSans-Bold.otf"),size_pixels:220.0,
+            config:Some(FontConfig{glyph_ranges:FontGlyphRanges::from_slice(&crate::fancy_text::DISPLAY_CHARS),..Default::default()})}]);
+        crate::fancy_text::set_display_font(crate::fancy_text::TitleFont(display));
         let output=std::env::var_os("ERDTREE_SUMMARY_PREVIEW").map(std::path::PathBuf::from);
         let atlas=ctx.fonts().build_rgba32_texture();
         if let Some(path)=&output {
@@ -888,6 +889,19 @@ mod tests {
             localization::set(language);
             for (width,height) in [(1280,720),(1920,1080),(2560,1440),(3840,2160)] {
                 ctx.io_mut().display_size=[width as f32,height as f32];
+                let nightlord=Record{result:Outcome::Won,act:4,layer:3,ending:Some(erdtree_tower::ending::Ending::Nightlord),finale:true,..Default::default()};
+                let mut cues=Cues{fired:u16::MAX,locked:u16::MAX,..Default::default()};
+                SUMMARY_GLYPHS.with(|items|items.borrow_mut().clear());
+                summary_page(ctx.frame(),&nightlord,None,&mut 0,false,None,10.0,&mut cues,&mut |_|None,false);
+                let data=ctx.render();
+                if language==Language::English {
+                    let rendered=SUMMARY_GLYPHS.with(|items|items.borrow().iter().map(|item|item.0.as_str()).collect::<String>());
+                    assert!(rendered.contains("Nightlord Defeated"),"{rendered}");
+                    assert_eq!(crate::i18n::t("律法 0  结局 +35"),"Laws 0  Ending +35");
+                }
+                if width==1920 {if let Some(path)=&output {
+                    crate::reward_ui::write_frame(&path.join(format!("summary-sss-{}.draw",language.id())),data,width,height);
+                }}
                 for &class in &Class::PLAYABLE {
                     let record=Record{seed:1794831384587750200,class,result:Outcome::Dead,layer:16,
                         fights:vec![erdtree_tower::journal::Fight{act:1,layer:16,kind:"Boss".into(),won:false,enemies:vec!["“鲜血君王”蒙格".into()]}],..Default::default()};

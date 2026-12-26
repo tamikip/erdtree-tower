@@ -138,6 +138,8 @@ static REFRESHED:std::sync::atomic::AtomicU8=std::sync::atomic::AtomicU8::new(0)
 static REFRESH_GUARD:AtomicU64=AtomicU64::new(0);
 static LAST_RESTORE:AtomicU64=AtomicU64::new(0);
 
+pub fn diagnostic()->(bool,bool) {(ACTIVE.load(Ordering::Relaxed),REMEMBERED.load(Ordering::Relaxed))}
+
 pub fn tick(world:&mut eldenring::cs::WorldChrMan,run_seed:Option<u64>) {
     if let Some(seed)=run_seed&&REMEMBERED_RUN.swap(seed,Ordering::Relaxed)!=seed&&REMEMBERED.swap(false,Ordering::Relaxed) {
         crate::log("TEARS forgotten: new run");

@@ -1,5 +1,8 @@
 using SoulsFormats;
 using System.Numerics;
+if(args.Length==4&&args[3]=="deathblight-patch") {
+    DeathblightAssets.Patch(args[2],args[1],args[0]);return;
+}
 if(args.Length==4&&args[3]=="journey-menus") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     DeadEyeAssets.PatchMenus(args[2],args[1]);return;

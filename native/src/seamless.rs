@@ -19,6 +19,8 @@ pub fn trace_session() {
     let Ok(mut last)=LAST.try_lock() else{return;};
     if last.as_ref()==Some(&snapshot){return;}
     *last=Some(snapshot);
+    super::crash_trace::seamless_loaded();
+    super::crash_trace::event(format_args!("session lobby={:?} protocol={:?} players={}",snapshot.0,snapshot.1,snapshot.2));
     super::log(format!("SEAMLESS_SESSION lobby={:?} protocol={:?} players={} host={}",snapshot.0,snapshot.1,snapshot.2,snapshot.3));
 }
 /// 会话里每个队员的 Steam 名字与本机的 Steam ID（读名单时刷新），路线图的队员图例用来把投票序号对上人

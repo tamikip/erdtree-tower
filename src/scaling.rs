@@ -52,19 +52,6 @@ mod tests {
         run.scaling_rules=0;assert_eq!(growth_step(&run,boss),0);
     }
     #[test]
-    fn endless_unlocks_after_any_real_summit() {
-        use crate::journal::{Outcome,Record};
-        let run=Run::new(7,Class::Samurai);
-        let lost=Record{result:Outcome::Dead,act:3,..Record::new(&run,vec![],vec![],0)};
-        assert!(!crate::endless_unlocked(&[])&&!crate::endless_unlocked(std::slice::from_ref(&lost)));
-        let won=Record{result:Outcome::Won,..lost.clone()};assert!(won.law.is_empty());
-        assert!(crate::endless_unlocked(std::slice::from_ref(&won)),"a summit without any law is enough");
-        assert!(!crate::endless_unlocked(&[Record{debug:true,..won}]));
-        let old_endless=Record{endless:true,act:5,..lost.clone()};
-        assert!(crate::endless_unlocked(&[old_endless]),"older endless runs that passed act 3 count");
-        assert!(!crate::endless_unlocked(&[Record{endless:true,..lost}]),"dying in act 3 of an endless run does not");
-    }
-    #[test]
     fn endless_rates_match_the_published_table() {
         let near=|act:u8,hp:f32,atk:f32|{let (h,a)=endless_rates(act).unwrap();assert!((h/hp-1.0).abs()<0.03&&(a/atk-1.0).abs()<0.03,"act {act}: {h} {a}");};
         near(5,1.39,1.17);near(10,3.19,1.71);near(20,16.7,3.70);
@@ -86,7 +73,7 @@ mod tests {
 
         let mut run=Run::new(42,Class::Samurai);
         run.enable_contracts();
-        run.set_endless(true).unwrap();
+        assert!(!run.endless);
         run.validate().unwrap();
         for expected_act in 1..=30u8 {
             assert_eq!(run.act,expected_act);
@@ -109,6 +96,7 @@ mod tests {
             let boss=run.nodes.iter().position(|n|n.kind==NodeKind::Boss).unwrap();
             run.debug_jump(boss).unwrap();
             run.enter(boss).unwrap();
+            if expected_act==3 {run.descend().unwrap();}
             run.win_combat().unwrap();
             assert!(matches!(run.phase,crate::Phase::Reward{id,..} if id==boss));
             run.claim_reward(0).unwrap();
@@ -122,7 +110,7 @@ mod tests {
         let rec=crate::journal::Record::new(&run,vec![],vec![],0);
         assert!(rec.endless && rec.act==31);
         let score=crate::score::Score::of(&rec);
-        assert_eq!(score.rank(),'S');
+        assert_eq!(score.rank(),"S");
         assert_eq!(score.bosses,30);
         assert_eq!(score.floors,3*crate::score::FLOORS+27*crate::DEEP_FLOORS as u32+1);
     }
