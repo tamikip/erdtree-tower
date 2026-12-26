@@ -1325,6 +1325,56 @@ fn mix(mut value:u64)->u64 {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[ignore = "run in isolation with TOWER_CONVERGENCE_ROOT set to the converted pack"]
+    fn convergence_installed_roster() {
+        use super::*;
+        let root=std::path::PathBuf::from(std::env::var_os("TOWER_CONVERGENCE_ROOT").unwrap());
+        erdtree_tower::assets::init(root.join("scene-assets"),root);
+        let debug=debug_encounters();
+        let codex=codex_bosses(true);
+        assert!(ROSTER.iter().all(|x|x.spec.model!=2151&&x.slot!=779));
+        assert!(!debug.iter().flatten().any(|e|e.npc==987002151));
+        for (model,target,linked) in [(2195,1,0),(4740,1,0),(3301,2,0),(4271,2,0),(4850,2,4072),
+                                      (2035,3,0),(4135,3,4400),(4390,3,4391)] {
+            let (index,x)=ROSTER.iter().enumerate().find(|(_,x)|x.pack=="convergence"&&x.spec.model==model).unwrap();
+            let id=ROSTER_OPTION+index;
+            assert!(debug.iter().flatten().any(|e|e.npc==x.spec.npc&&e.act==target));
+            assert!(codex.iter().any(|(a,name,_)|*a==target&&*name==x.spec.name));
+            for party in [false,true] {for dlc in [false,true] {for act in 1..=3 {
+                let options=boss_options(NodeKind::Boss,act,party,dlc);
+                assert_eq!(options.iter().filter(|ids|ids.contains(&id)).count(),usize::from(act==target));
+                for ids in options {
+                    assert!(!boss_group(NodeKind::Boss,act,&ids).iter().any(|e|matches!(e.npc,987004072|987004391|987004400)));
+                }
+            }}}
+            let group=boss_group(NodeKind::Boss,target,&[id]);
+            let team=expand(group.clone());
+            let ids=encounter_ids(&team).unwrap();
+            assert_eq!(ids[0],48040000+x.slot);
+            assert_eq!(ids.len(),1+usize::from(linked!=0));
+            if linked==0 {continue;}
+            let other=if linked==4072 {
+                assert!(!wave_ready(&group[0],76,100)&&wave_ready(&group[0],75,100));
+                team[1]
+            } else {
+                assert_eq!(next_form(&group[0]).unwrap().model,linked);
+                use crate::boss_phases::{setup,TransitionAction,TRANSITION_DELAY};
+                let mut lead=group[0];
+                let mut stage=setup(&mut lead,true);
+                let now=std::time::Instant::now();
+                let pos=[1.,2.,3.];
+                assert!(matches!(stage.poll(true,Some(pos),now),TransitionAction::HoldWaiting));
+                assert!(matches!(stage.poll(true,None,now+TRANSITION_DELAY),
+                    TransitionAction::SpawnPhase2{at,next_spec} if at==pos&&next_spec.model==linked));
+                assert!(matches!(stage.poll(true,None,now+TRANSITION_DELAY),TransitionAction::Keep));
+                replica(group,Some(linked))[0]
+            };
+            assert_eq!((other.model,other.act),(linked,target));
+            assert_eq!(ids[1],48040000+roster_extra(&other).unwrap().slot);
+            assert!(!field_pool().any(|e|e.npc==other.npc));
+        }
+    }
+    #[test]
     fn stray_dragonlord_guard_only_suppresses_vanilla_c4520_on_dragonlord_platform() {
         assert!(super::is_stray_dragonlord(0x0d000000,4520,false));
         assert!(!super::is_stray_dragonlord(0x2d020000,4520,false),"only active on m13_00_00_00");

@@ -5,7 +5,7 @@ pub struct Extra {
 fn parse_roster(text:&'static str)->Vec<Extra> {
     text.lines().filter(|l|!l.trim().is_empty()&&!l.starts_with('#')).filter_map(|line|{
         let v:Vec<_>=line.split('|').collect();
-        if v.len()<11 {return None;}
+        if v.len()<11 || v[6]=="core" {return None;}
         let model:i32=v[2].parse().ok()?;
         let slot:u32=v[10].parse().ok()?;
         let kind=match v[6] {"weak"=>NodeKind::Monster,"boss"|"phase"|"trial"=>NodeKind::Boss,"add"=>NodeKind::Monster,_=>NodeKind::Elite};

@@ -2,7 +2,7 @@ param([string]$Main,[string]$Work)
 $ErrorActionPreference='Stop'
 $dir=Join-Path $Work 'converter'
 [void][IO.Directory]::CreateDirectory($dir)
-Copy-Item "$PSScriptRoot/*.cs","$PSScriptRoot/Roster.csproj" $dir -Force
+Copy-Item "$PSScriptRoot/*.cs","$PSScriptRoot/Roster.csproj","$PSScriptRoot/actors.tsv" $dir -Force
 function Get-RosterSection($path,$first,$last){
  $s=[IO.File]::ReadAllText($path)
  $start=$s.IndexOf($first)

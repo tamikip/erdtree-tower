@@ -208,6 +208,13 @@ try {
     Copy-Tree $motionsOut $stageAssets -Move
     Remove-Item -LiteralPath $motionsOut -Recurse -Force -ErrorAction SilentlyContinue
 
+    & (Join-Path $PSScriptRoot 'InstallGoals.ps1') -Stage $stage -Pack $Pack
+    if ('convergence' -in $packs -and ((Test-Path -LiteralPath "$convSource/roster.tsv") -or !(Test-Path -LiteralPath "$convSource/expansion-encounters.tsv"))) {
+        $bossOut = Join-Path $stage '.convergence-bosses'
+        Invoke-Converter @('run', 'Roster.dll', 'convergence', $stage, $bossOut, $Defs, '-', $convSource, 'convergence-bosses', 'install') '组合法魂首领及阶段生成失败'
+        Copy-Tree $bossOut $stageAssets -Move
+    }
+
     if (Test-Path -LiteralPath (Join-Path $RuntimeDir 'Quality.dll') -PathType Leaf) {
         $qualOut = Join-Path $stage '.quality'
         Invoke-Converter @('run', 'Quality.dll', $stage, $Defs, $qualOut) '组合包武器品质词条生成失败'
@@ -216,8 +223,6 @@ try {
             Remove-Item -LiteralPath $qualOut -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
-
-    & (Join-Path $PSScriptRoot 'InstallGoals.ps1') -Stage $stage -Pack $Pack
 
     Write-Output 'PACK_STEP verify'
     $legacyDllAlias = Join-Path $stage 'erdtree_tower_preview_v146.dll'

@@ -74,8 +74,8 @@ erte|9760|9760|97600035|97600000|2|weak|196|畸形者|Wretch|655
 erte|9780|9780|97800010|97800000|3|boss|2800|妖王欧斯罗艾斯|Oceiros, the Consumed King|656
 erte|9790|9790|97900038|97900000|2|strong|1238|狱卒|Jailer|760
 erte|9800|9800|98000040|98000000|3|strong|672|长老咕噜|Elder Ghru|657
-convergence|2035|2035|20350000|20350000|3|boss|3658|神皮主母|Godskin Matriarch|658
-convergence|2151|2151|21050001|21050000|2|debug|2046|水银躯壳·团块|Quicksilver Husk (Blob)|0
+convergence|2035|2035|20350000|20350000|3|boss|3350|神皮主母|Godskin Matriarch|658
+convergence|2151|2151|21050001|21050000|3|core|2046|水银躯壳·银球|Quicksilver Husk (Core)|779
 convergence|2195|2195|21950001|21950000|1|boss|1835|宝石守卫|Jewel Guardian|659
 convergence|2278|2278|22700080|22700010|1|strong|347|巨型结晶蟹|Giant Crystal Crab|660
 convergence|2300|2300|23000005|23000000|1|debug|810|宝箱怪·法魂|Mimic Chest - Leyndell|0
@@ -89,12 +89,12 @@ convergence|3705|3705|37050920|37050920|3|strong|630|夏玻利利的选民|Shabr
 convergence|3755|3755|37550000|37550000|2|weak|260|树根人|Rootman - Sword|668
 convergence|3805|3805|38050100|38050000|2|strong|437|神秘女猎手|Mystic Huntress (Farum)|669
 convergence|3971|3971|39713172|39710000|2|weak|250|龙人实验体|Dragonkin Subject (DK Dungeon)|670
-convergence|4072|4072|40720000|40700005|2|add|310|凯玛尔召唤狼|Caimar Wolf Summon|690
+convergence|4072|4072|40720000|40700000|2|add|310|凯玛尔召唤狼|Caimar Wolf Summon|690
 convergence|4135|4135|41350000|41350000|3|boss|1190|封印之神的子嗣|Scion of the Sealed God|687
 convergence|4242|4242|42428821|42400000|2|debug|1238|焦黑巨型指虫|Colossal Fingercreeper (East Mt. Gelmir boss)|0
 convergence|4251|4251|42500200|42500000|1|weak|105|焦黑小指虫|Charred Small Fingercreeper|671
 convergence|4261|4261|42600512|42600900|1|elite|744|癫火归树看门犬|Frenzy Burial Watchdog - Sword|672
-convergence|4271|4271|42710000|42710000|2|boss|2340|远古之刃希拉|Seera- Blade of the Ancients (boss)|673
+convergence|4271|4271|42710000|42710000|2|boss|2100|远古之刃希拉|Seera, Blade of the Ancients|673
 convergence|4357|4357|43571141|43571000|2|strong|533|格密尔骑士|Gelmir Knight (Volcano Manor)|674
 convergence|4390|4390|43900000|43900000|3|boss|1230|达格拉夫|Daergraf Human Form|685
 convergence|4391|4391|43910000|43910000|3|phase|1640|达格拉夫·兽形|Daergraf Beast Form|686

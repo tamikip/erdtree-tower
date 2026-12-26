@@ -31,6 +31,7 @@ const ARENA_GUEST_WAIT: Duration = Duration::from_secs(60);
 // victory forever. After the others die, an untouched full-HP survivor is retired after this long.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 mod practice;
+mod quicksilver;
 pub(super) use practice::supplies as training_supplies;
 pub static QUICK_END:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 /// 开局前在后台核对一次全部场地资源（第一次调用时开始），结果出来后返回缺失或不一致的文件
@@ -239,6 +240,7 @@ struct Foe {
     spawn_protection:super::spawn_grace::HitProtection,
     spawn_check:SpawnCheck,
     phase:super::boss_phases::Stage,
+    husk:Option<Box<quicksilver::Husk>>,
 }
 impl Foe {
     fn new(mut spec: super::enemies::Enemy, phased: bool) -> Self {
@@ -256,6 +258,7 @@ impl Foe {
             spawn_protection: Default::default(),
             spawn_check: Default::default(),
             phase,
+            husk:None,
         }
     }
 }
@@ -750,6 +753,7 @@ struct Runtime {
     /// 暂退/重连恢复旅程后，等待祝福/余烬/铭刻/词条重挂抬高 max_hp 的短暂窗口，按暂退时的血量比例同步拉回 hp，避免反复 F6 掉血
     pending_resume_hp:Option<(u32,u32,i32,Instant)>,
     retry_rescue:super::retry_rescue::Rescue,
+    core_mirror:Option<i32>,
     member_spawn_gaps:Option<MemberSpawnGaps>,
     /// 徘徊赐福实物道具：背包数量跟随旅程剩余次数
     retry_item:super::retry_item::Sync,
@@ -852,6 +856,7 @@ fn fresh_runtime()->Runtime {
         resume_combat:None,
         pending_resume_hp:None,
         retry_rescue:Default::default(),
+        core_mirror:None,
         member_spawn_gaps:None,
         retry_item:Default::default(),
         ending_relic_sync:Default::default(),
@@ -1066,6 +1071,8 @@ fn publish_bound_combat(view:&mut View,next:&Run,bound:bool)->bool {
 }
 
 fn stop_map_combat(state:&Runtime,world:&mut WorldChrMan) {
+    if state.core_mirror.is_some(){quicksilver::clear();}
+    if let Some(p)=&state.pending {quicksilver::retire(p,world);}
     if let Some(hunter)=state.room.as_ref().and_then(|room|room.hunter.as_ref()){hunter.retire();}
     let _=super::native_talk::set_flag(30097990,false);
     let _=super::native_talk::set_flag(10007990,false);
@@ -1627,6 +1634,9 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
             if in_arena {
                 let original=super::enemies::node_roster(run,id);
                 let roster=super::enemies::replica(original.clone(),link.event.roster_stage);
+                if roster.len()==1&&quicksilver::eligible(&roster[0]) {
+                    state.core_mirror=link.event.roster_stage;
+                }
                 let ids=super::enemies::map_entities(&roster)?;
                 for eid in super::enemies::encounter_ids(&original)? {
                     if !ids.contains(&eid) {
@@ -2997,13 +3007,16 @@ fn tick_locked() {
         sync_action_guard(&mut state,world);
         return;
     }
+    let old_core=state.core_mirror.take();
     if state.party.is_some() {
         if let Err(error)=tick_party(&mut state,world,game){
+            if state.core_mirror.take().is_some()||old_core.is_some(){quicksilver::clear();}
             if let Some(link)=state.party.as_mut(){link.stop(error.clone());}
             stop_map_combat(&state,world);
             state.view.ready=false;state.view.busy=false;state.command=None;report(&mut state,error);poll_blocked_hub(&mut state,world,game);return;
         }
     }
+    if old_core!=state.core_mirror {quicksilver::mirror(state.core_mirror);}
     super::debug_menu::sync_role(state.party.as_ref(),in_party,party_waiting||state.party_pending.is_some());
     super::debug_menu::sync_test_ready(state.party.as_ref(),state.view.run.as_ref());
     if let Some(command)=super::debug_menu::take_test() {
@@ -4300,6 +4313,7 @@ fn tick_locked() {
     let pending=state.pending.as_mut().unwrap();
     let (outcome, enemy_hp, bound) = poll_group(pending, world, player_dead&&!party_mode, block,stall_authority);
     let stage=pending.foes.first().and_then(|lead|{
+        if let Some(husk)=&lead.husk {return Some(husk.stage());}
         let next=super::enemies::roster_extra(&lead.spec).is_some_and(|x|x.tier=="phase");
         let adds=super::enemies::adds_at(&lead.spec).is_some()&&pending.foes.get(1).is_some_and(|f|f.requested.is_some()||f.fight.handle().is_some());
         let vanilla_p2=matches!(lead.phase,super::boss_phases::Stage::Phase2{..})&&matches!(lead.spec.npc,21202056|950000296);
@@ -7401,6 +7415,7 @@ fn solo_godskin_pair_trades_attacks_until_one_dies(){
     }
 }
 fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block: i32,authority:bool) -> (Outcome, Option<(i32,i32)>, bool) {
+    if dead||block!=pending.block {quicksilver::retire(pending,world);}
     if dead {
         pending.godskin_pace.release(world);pending.godskin_pace.held=None;
         return (Outcome::PlayerDied,None,false);
@@ -7618,6 +7633,9 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
             chr.debug_flags.set_disabled_secondary_actions(holding);
             if !holding {foe.graced=true;foe.grace=None;}
         }
+        if authority&&foe.graced&&count==1&&pending.entity_base.is_none()&&quicksilver::eligible(&foe.spec) {
+            quicksilver::poll(foe,world,pending.networked,block);
+        }
         let enemy = foe.fight.handle().and_then(|h| world.chr_ins_by_handle(&h));
         let observation = match enemy {
             Some(chr) if chr.npc_id != foe.spec.model || chr.npc_param_id != foe.spec.npc
@@ -7797,6 +7815,7 @@ fn keep_summoned_ash(world:&WorldChrMan,run:&erdtree_tower::Run)->Option<Vec<sup
     (!plan.is_empty()).then_some(plan)
 }
 fn retire_group(pending:&Pending,world:&mut WorldChrMan){
+    quicksilver::retire(pending,world);
     pending.godskin_pace.release(world);
     if !pending.networked {super::radahn_entity::sync(world,None,false);}
     if pending.networked&&pending.entity_base.is_none() {

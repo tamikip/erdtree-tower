@@ -97,13 +97,17 @@ partial class Roster {
    }
    void Alias(string key,string original)=>Define(key,defined[original]);
    if(group.Key=="convergence"){
-    Define("GOAL_TowerMatriarchSnake_Battle",443500);
-    Define("GOAL_RoamArmyDLCAxe583500_Battle",583500);
-    Define("GOAL_RoamArmyDLCAxe583500_AfterAttackAct",583501);
-    Define("GOAL_SoldierofGodrick525200_Battle",525200);
-    Define("GOAL_SoldierofGodrick525200_AfterAttackAct",525201);
-    Alias("GOAL_MarikaLineageWomanDagger330100_AfterAttackAct","GOAL_MarikaLineageWomanDagger330101_AfterAttackAct");
-    Alias("GOAL_MarikaLineageWomanDagger330200_AfterAttackAct","GOAL_MarikaLineageWomanDagger330201_AfterAttackAct");
+    if(wanted.Contains(4435))Define("GOAL_TowerMatriarchSnake_Battle",443500);
+    if(wanted.Contains(5835)){
+     Define("GOAL_RoamArmyDLCAxe583500_Battle",583500);
+     Define("GOAL_RoamArmyDLCAxe583500_AfterAttackAct",583501);
+    }
+    if(wanted.Contains(5252)){
+     Define("GOAL_SoldierofGodrick525200_Battle",525200);
+     Define("GOAL_SoldierofGodrick525200_AfterAttackAct",525201);
+    }
+    if(wanted.Contains(3301))Alias("GOAL_MarikaLineageWomanDagger330100_AfterAttackAct","GOAL_MarikaLineageWomanDagger330101_AfterAttackAct");
+    if(wanted.Contains(3302))Alias("GOAL_MarikaLineageWomanDagger330200_AfterAttackAct","GOAL_MarikaLineageWomanDagger330201_AfterAttackAct");
    }
    if(group.Key=="erte"){
     Define("GOAL_TowerClawsSmall_Battle",711000);
@@ -176,6 +180,7 @@ partial class Roster {
     }
    }
   }
+  if(actors.Any(x=>x.Entity==Core))CoreAssets(donors["convergence"],files);
   file.Bytes=Encoding.UTF8.GetBytes(goals+"\n");bundle.Write(Dest(common));
   var verified=BND4.Read(Dest(common));
   Check(bundle.Files.All(f=>verified.Files.Single(r=>r.ID==f.ID).Bytes.SequenceEqual(f.Bytes)),"GOAL readback");

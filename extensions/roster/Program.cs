@@ -60,6 +60,7 @@ partial class Roster {
   return ev;
  }
  string root,src,dst,defs;
+ readonly Dictionary<(string,string,int),int> remap=new();
  Actor[] actors;
  IEnumerable<Actor> Placements=>actors.Concat(actors.Where(x=>x.Model==8500&&x.Tier=="boss").Select(x=>x with {Slot=720,Hp=420,Tier="add"}));
  Dictionary<string,string> donors;
@@ -72,14 +73,34 @@ partial class Roster {
  static void Main(string[] a){
   var p=new Roster{root=a[1],src=Path.Combine(a[1],"scene-assets"),dst=a[2],defs=a[3],
     donors=new(){{"erte",a[4]},{"convergence",a[5]}}};
-  p.actors=File.ReadAllLines(a[6]).Where(l=>l.Length>0&&!l.StartsWith('#')).Select(Actor.Parse).Where(x=>a[0].Split('-').Contains(x.Pack)).ToArray();
+  if(File.Exists(p.root+"/remaps.tsv"))foreach(var line in File.ReadLines(p.root+"/remaps.tsv")){
+    var v=line.Split('\t');p.remap[(v[0],v[1],int.Parse(v[2]))]=int.Parse(v[3]);
+  }
+  if(a[6]=="convergence-bosses"){
+   using var reader=new StreamReader(typeof(Roster).Assembly.GetManifestResourceStream("actors.tsv"));
+   p.actors=reader.ReadToEnd().Split('\n',StringSplitOptions.TrimEntries).Where(l=>l.StartsWith("convergence|"))
+    .Select(Actor.Parse).Where(x=>x.Tier is "boss" or "phase" or "add" or "core").OrderBy(x=>x.Tier=="core").ToArray();
+   Check(p.actors.Length==12&&p.actors.Count(x=>x.Tier=="boss")==8,"Unexpected Convergence boss set");
+   Check(!File.Exists(p.src+"/roster.tsv")&&!File.Exists(p.src+"/roster-links.tsv"),"Expected fresh stage; cannot replace existing roster");
+  }else p.actors=File.ReadAllLines(a[6]).Where(l=>l.Length>0&&!l.StartsWith('#')).Select(Actor.Parse).Where(x=>a[0].Split('-').Contains(x.Pack)).ToArray();
   Check(p.actors.Length>0&&p.actors.DistinctBy(x=>x.Model).Count()==p.actors.Length,"Duplicate model");
   var live=p.Placements.Where(x=>x.Slot>0).ToArray();
-  Check(live.All(x=>x.Slot is >=618 and <779)&&live.DistinctBy(x=>x.Slot).Count()==live.Length&&p.actors.All(x=>(x.Slot==0)==(x.Tier=="debug")),"Invalid slots");
+  Check(live.All(x=>x.Slot is >=618 and <779 || x.Slot==779&&x.Model==2151&&x.Tier=="core")&&live.DistinctBy(x=>x.Slot).Count()==live.Length&&p.actors.All(x=>(x.Slot==0)==(x.Tier=="debug")),"Invalid slots");
   Check(!Path.GetFullPath(p.dst).Equals(Path.GetFullPath(p.src),StringComparison.OrdinalIgnoreCase),"Separate stage required");
   Directory.CreateDirectory(p.dst);
   Console.WriteLine($"{a[0]}: total {p.actors.Length}, random {p.actors.Count(x=>x.Tier is "boss" or "weak" or "strong" or "elite")}, variants {p.actors.Count(x=>x.Tier=="variant")}, trials {p.actors.Count(x=>x.Tier=="trial")}, linked {p.Placements.Count(x=>x.Tier is "phase" or "add")}, test {p.actors.Count(x=>x.Slot==0)}");
   switch(a[7]){
+   case "install":
+    Check(a[6]=="convergence-bosses"&&!Directory.EnumerateFileSystemEntries(p.dst).Any(),"Fresh boss stage required");
+    p.Maps();
+    p.Parameters();
+    p.Assets();
+    foreach(var rel in File.ReadLines(p.Dest("roster-files.txt"))){
+     var path=p.Dest(rel);
+     if(!File.Exists(path))File.Copy(Path.Combine(p.src,rel),path);
+    }
+    p.Verify();
+    break;
    case "maps":p.Maps();break;
    case "params":p.Parameters();break;
    case "assets":p.Assets();break;
@@ -95,7 +116,8 @@ partial class Roster {
    priorEvents.Add(PartyEnemyEvents.Create(eid,1).ID);
    priorEvents.Add(PartyEnemyEvents.Battle(eid).ID);
   }
-  bool IsPriorRosterFlag(uint f)=>(f>=45029218&&f<45029400)||(f>=45027600&&f<45027948)||(f>=45029850&&f<45029976);
+  priorEvents.UnionWith(CoreEventIds);
+  bool IsPriorRosterFlag(uint f)=>f is >=CoreRequest and <=CoreLast||(f>=45029218&&f<45029400)||(f>=45027600&&f<45027948)||(f>=45029850&&f<45029976);
   Check(PartyEnemyEvents.Request(48040750)==45027900&&PartyEnemyEvents.Ready(48040750)==45027908&&PartyEnemyEvents.Position(48040750)==45027916,"New actor flags");
   Check(PartyEnemyEvents.Request(48040700)==45027600&&PartyEnemyEvents.Ready(48040700)==45027650&&PartyEnemyEvents.Position(48040700)==45027700,"New flag range");
   Check(PartyEnemyEvents.Request(48040618)==45029218&&PartyEnemyEvents.Ready(48040618)==45029318&&PartyEnemyEvents.Position(48040618)==45029472,"Network flag range");
@@ -106,15 +128,15 @@ partial class Roster {
    var name=Path.GetFileName(file).Split('.')[0];var events=$"event/{name}.emevd.dcx";
    var script=EMEVD.Read(Path.Combine(src,events));
    var init=script.Events.Single(e=>e.ID==0);int prefix=0;
-   // Idempotent cleanup of any prior roster placements/events (slots 618..778)
-   map.Parts.Enemies.RemoveAll(e=>e.Name!=null&&e.Name.StartsWith("tower_party_actor_")&&e.EntityID>=48040618&&e.EntityID<48040779);
+   // Idempotent cleanup of any prior roster placements/events (slots 618..779)
+   map.Parts.Enemies.RemoveAll(e=>e.Name!=null&&e.Name.StartsWith("tower_party_actor_")&&e.EntityID>=48040618&&e.EntityID<=48040779);
    script.Events.RemoveAll(e=>priorEvents.Contains(e.ID));
    init.Instructions.RemoveAll(ins=>
-    (ins.Bank==2004&&ins.ID==5&&ins.ArgData.Length>=4&&BitConverter.ToUInt32(ins.ArgData,0) is >=48040618 and <48040779)
+    (ins.Bank==2004&&ins.ID==5&&ins.ArgData.Length>=4&&BitConverter.ToUInt32(ins.ArgData,0) is >=48040618 and <=48040779)
     ||(ins.Bank==2000&&ins.ID==0&&ins.ArgData.Length>=8&&priorEvents.Contains(BitConverter.ToUInt32(ins.ArgData,4)))
     ||(ins.Bank==2003&&ins.ID==66&&ins.ArgData.Length>=8&&IsPriorRosterFlag(BitConverter.ToUInt32(ins.ArgData,4))));
    foreach(var i in script.Events.SelectMany(e=>e.Instructions))for(int k=0;k+4<=i.ArgData.Length;k+=4)
-    Check(BitConverter.ToUInt32(i.ArgData,k) is not ((>=45027600 and <45027948) or (>=45029850 and <45029976)),"Reserved flag used in "+name);
+    Check(BitConverter.ToUInt32(i.ArgData,k) is not ((>=45027600 and <45027948) or (>=45029850 and <45029976) or (>=CoreRequest and <=CoreLast)),"Reserved flag used in "+name);
    foreach(var x in add){
     var id=x.Entity;
     Check(!map.Parts.GetEntries().Any(e=>e.EntityID==id),"Occupied entity "+id);
@@ -128,8 +150,8 @@ partial class Roster {
     if(!map.Models.Enemies.Any(m=>m.Name==x.Label))map.Models.Enemies.Add(new MSBE.Model.Enemy{Name=x.Label});
     map.Parts.Enemies.Add(part);
     init.Instructions.Insert(prefix++,new(2004,5,new object[]{id,(byte)0}));
-    foreach(uint flag in new[]{PartyEnemyEvents.Request(id),PartyEnemyEvents.Ready(id)})init.Instructions.Insert(prefix++,new(2003,66,new object[]{(byte)0,flag,(byte)0}));
-    foreach(var ev in new[]{PartyEnemyEvents.Create(id,(uint)x.Act),PartyEnemyEvents.Battle(id)}){
+    foreach(uint flag in id==Core?Enumerable.Range((int)CoreRequest,(int)(CoreLast-CoreRequest+1)).Select(i=>(uint)i):new[]{PartyEnemyEvents.Request(id),PartyEnemyEvents.Ready(id)})init.Instructions.Insert(prefix++,new(2003,66,new object[]{(byte)0,flag,(byte)0}));
+    foreach(var ev in ActorEvents(x,map,name)){
      Check(!script.Events.Any(e=>e.ID==ev.ID),"Event collision "+ev.ID);
      script.Events.Add(ev);init.Instructions.Insert(prefix++,new(2000,0,new object[]{0,(uint)ev.ID,0u}));
     }
@@ -209,7 +231,7 @@ partial class Roster {
    foreach(var x in Placements.Where(x=>x.Slot>0&&map.Parts.Enemies.Any(e=>e.EntityID==48000000+x.Act*10000))){
     var p=map.Parts.Enemies.Single(e=>e.EntityID==x.Entity);
     Check(p.ModelName==x.Label&&p.ThinkParamID==x.Ai&&p.NPCParamID==x.Npc,"Placement "+x.Name);
-    foreach(var ev in new[]{PartyEnemyEvents.Create(x.Entity,(uint)x.Act),PartyEnemyEvents.Battle(x.Entity)}){
+    foreach(var ev in ActorEvents(x,map,Path.GetFileName(file).Split('.')[0])){
      var actual=events[ev.ID].Single();
      Check(init[(uint)ev.ID].Count()==1&&actual.Instructions.Count==ev.Instructions.Count&&actual.Instructions.Zip(ev.Instructions).All(pair=>pair.First.Bank==pair.Second.Bank&&pair.First.ID==pair.Second.ID&&pair.First.ArgData.SequenceEqual(pair.Second.ArgData)),"Event "+ev.ID);
     }
@@ -241,7 +263,7 @@ partial class Roster {
     Check((kind switch{0=>attacks,1=>bullets,2=>effects,_=>throw new Exception("Behavior kind")}).Contains(id),"Unresolved behavior "+r.ID);
     if(kind is 0 or 1)usable++;
    }
-   Check(usable>0,"No damaging actions "+x.Name);active+=usable;
+   Check(x.Entity==Core||usable>0,"No damaging actions "+x.Name);active+=usable;
    if(x.Model is 9300 or 9710){
     var (animation,anchor,judge)=x.Model==9300?(3005,1,799):(3007,7,300);
     var file=BND4.Read($"{dst}/chr/{x.Label}.anibnd.dcx").Files.Single(f=>f.Name.EndsWith(".tae"));
@@ -262,7 +284,7 @@ partial class Roster {
       Check(File.Exists(dst+"/"+f)&&new FileInfo(dst+"/"+f).Length>0,"Missing "+f);
   }
   Console.WriteLine($"Resolved attack / bullet actions: {active}; unused or missing references: {inactive}");
-  Console.WriteLine($"Verified {actors.Length} actors, {count.Values.Sum()} placements, {count.Values.Sum()*2} events");
+  Console.WriteLine($"Verified {actors.Length} actors, {count.Values.Sum()} placements, {count.Values.Sum()*2+count.GetValueOrDefault(987002151)*(CoreEventIds.Length-2)} events");
   var verifyMimic=Placements.FirstOrDefault(x=>x.Model==8510);
   var verifyEventMap=Path.Combine(dst,"map/mapstudio/m45_01_00_00.msb.dcx");
   if(verifyMimic!=null&&File.Exists(verifyEventMap)){

@@ -34,10 +34,6 @@ partial class Roster {
   var used=beh.Rows.Values.Select(b=>b.ID%100000000/1000).Concat(npc.Rows.Values.Select(n=>N(n,"behaviorVariationId"))).ToHashSet();
   var player=target.IDs("AtkParam_Pc");
   var tiers=TowerScalingAssets.Tiers(src);
-  var remap=new Dictionary<(string,string,int),int>();
-  if(File.Exists(root+"/remaps.tsv"))foreach(var line in File.ReadLines(root+"/remaps.tsv")){
-    var v=line.Split('\t');remap[(v[0],v[1],int.Parse(v[2]))]=int.Parse(v[3]);
-  }
   int nextAttack=816000000,nextBullet=816000000;
   int Fresh(Table t,ref int next){while(t.Rows.ContainsKey(next))next++;return next++;}
   var trace=new List<string>();
@@ -46,8 +42,11 @@ partial class Roster {
   foreach(var group in actors.GroupBy(a=>a.Pack)){
    var pack=group.Key;
    var data=new Tables(donors[pack],defs,true);
-   var n=data.Get("NpcParam",group.Select(a=>a.Source).ToHashSet());
-   var a=data.Get("NpcThinkParam",group.Select(a=>a.Think).ToHashSet());
+   bool converted=pack=="convergence"&&File.Exists(donors[pack]+"/roster.tsv");
+   int SourceNpc(Actor x)=>converted?x.Npc:x.Source;
+   int SourceThink(Actor x)=>converted?x.Ai:x.Think;
+   var n=data.Get("NpcParam",group.Select(SourceNpc).ToHashSet());
+   var a=data.Get("NpcThinkParam",group.Select(SourceThink).ToHashSet());
    var model=data.Get("ChrModelParam");var resistance=data.Get("ResistCorrectParam");
    var actions=data.Get("BehaviorParam").Rows.Values.ToLookup(r=>r.ID%100000000/1000);
    var attacks=data.Get("AtkParam_Npc");var shots=data.Get("Bullet");
@@ -68,7 +67,14 @@ partial class Roster {
       return atk.Rows.ContainsKey(id)||player.Contains(id)?id:Missing(pack,"attack",id);
     }
     dest=atk.Rows.ContainsKey(id)?Fresh(atk,ref nextAttack):id;copied.Add(id,dest);
-    RewriteEffects(atk.Add(attacks[id],dest));return dest;
+    var copy=atk.Add(attacks[id],dest);
+    RewriteEffects(copy);
+    if(pack=="convergence"&&id/1000 is 3310 or 4400){
+     var fields=new[]{"atkPhys","atkMag","atkFire","atkThun","atkDark"};
+     int total=fields.Sum(k=>N(copy,k));
+     if(total>400)foreach(var k in fields)Set(copy,k,N(copy,k)*400/total);
+    }
+    return dest;
    }
    int Shot(int id){
     if(id<=0)return id;
@@ -94,6 +100,8 @@ partial class Roster {
     foreach(var r in actions[from]){
       var copy=beh.Add(r,checked(r.ID+(to-from)*1000));
       Set(copy,"variationId",to);int id=N(r,"refId");
+      // Scion animation 3024 has a projectile but its companion melee hit is absent in 3.0.4.1.
+      if(pack=="convergence"&&from==44000&&id==4400245&&N(r,"refType")==0&&!attacks.Rows.ContainsKey(id))id=4400225;
       Set(copy,"refId",N(r,"refType") switch{0=>Attack(id),1=>Shot(id),2=>Effect(id),_=>throw new Exception("Bad behavior "+r.ID)});
     }
     return to;
@@ -122,8 +130,13 @@ partial class Roster {
    foreach(var x in group){
     try{
      if(model.Rows.TryGetValue(x.Src,out var m)&&!models.Rows.ContainsKey(x.Model))models.Add(m,x.Model);
-     var row=npc.Add(n[x.Source],x.Npc,x.Name);
-     var thought=ai.Add(a[x.Think],x.Ai,x.Name);
+     var row=npc.Add(n[SourceNpc(x)],x.Npc,x.Name);
+     var thought=ai.Add(a[SourceThink(x)],x.Ai,x.Name);
+     if(pack=="convergence"&&x.Tier is "boss" or "phase" or "add" or "core"){
+      Set(thought,"eye_dist",Math.Max(100,N(thought,"eye_dist")));
+      if(x.Entity==Core)Set(row,"teamType",6);
+      if(x.Model==4072)Set(row,"superArmorDurability",40);
+     }
      Check(N(thought,"battleGoalID")>1&&Convert.ToDouble(row["hitHeight"].Value)>0,"Invalid character "+x.Label);
      if(x.Model==4435)Set(thought,"battleGoalID",443500);
      if(x.Model is 9452 or 8890)Set(thought,"logicId",10000);
@@ -146,7 +159,7 @@ partial class Roster {
       var tall=x.Model==7111;
       foreach(var field in new[]{"hitHeight","chrHitHeight"})Set(row,field,tall?2.8f:1.5f);
       foreach(var field in new[]{"hitRadius","chrHitRadius"})Set(row,field,tall?0.68f:0.38f);
-     }else Set(row,"behaviorVariationId",Actions(original));
+     }else if(x.Entity!=Core)Set(row,"behaviorVariationId",Actions(original));
      if(x.Model==9300){
       var orb=actions[93010].Single(b=>N(b,"refType")==1&&N(b,"behaviorJudgeId")==700);
       var family=N(row,"behaviorVariationId");
@@ -156,15 +169,18 @@ partial class Roster {
      }
      foreach(var c in row.Cells){
        string key=c.Def.InternalName;
-       if(key.StartsWith("spEffectID")&&int.TryParse(key[10..],out _))Set(row,key,Effect(N(row,key)));
+       if(key.StartsWith("spEffectID")&&int.TryParse(key[10..],out _)){
+        int effect=N(row,key);
+        Set(row,key,pack=="convergence"&&x.Model is 4135 or 4400&&effect==4410?-1:Effect(effect));
+       }
        if(key.StartsWith("resistCorrectId_")){
          int id=N(row,key);if(id>0&&!resist.Rows.ContainsKey(id))resist.Add(resistance[id],id);
        }
      }
      if(N(row,"teamType") is not (6 or 7 or 33 or 48 or 66))Set(row,"teamType",6);
-     int tier=x.Tier switch{"weak"=>0,"boss" or "phase" or "trial"=>2,_=>1};
+     int tier=x.Tier switch{"weak"=>0,"core"=>2,"boss" or "phase" or "trial"=>2,_=>1};
      int runes=tier switch{0=>new[]{0,650,1100,1800}[x.Act],2=>new[]{0,9000,18000,30000}[x.Act],_=>new[]{0,1800,3200,5500}[x.Act]};
-     Set(row,"hp",x.Hp);Set(row,"getSoul",x.Tier is "debug" or "add" or "trial"||x.Model is 8671 or 7910 or 4135 or 4390?0:runes*8/5);
+     Set(row,"hp",x.Hp);Set(row,"getSoul",x.Tier is "debug" or "add" or "trial" or "core"||x.Model is 8671 or 7910 or 4135 or 4390?0:runes*8/5);
      foreach(string field in new[]{"itemLotId_enemy","itemLotId_map","sleepCollectorItemLotId_enemy","sleepCollectorItemLotId_map"})Set(row,field,-1);
      Set(row,"isSoulGetByBoss",0);Set(row,"disableRespawn",0);
      TowerScalingAssets.Apply(row,tiers[x.Act][tier]);
