@@ -1,5 +1,5 @@
 use eldenring::cs::{
-    CSEventFlagMan, EquipParamWeapon, EquipParamGoods, EquipParamCustomWeapon, ItemCategory, PlayerGameData, ShopLineupParam,
+    CSEventFlagMan, EquipParamGem, EquipParamWeapon, EquipParamGoods, EquipParamCustomWeapon, ItemCategory, PlayerGameData, ShopLineupParam,
     SoloParamRepository,
 };
 use erdtree_tower::{Blessing, BlessingKind, NodeKind, Run};
@@ -93,14 +93,9 @@ fn class_supplies_and_three_distinct_greases_are_guaranteed() {
     }}
 }
 fn tear_offer(roll:u64)->bool {roll%100<50}
-fn whetblade_offer(roll:u64,claimed:&[u32])->Option<i32> {
-    if roll%100>=30{return None;}
-    let pool:Vec<_>=(8970..=8974).filter(|id|!claimed.contains(&(0x40000000|*id))).collect();
-    if pool.is_empty(){None}else{Some(pool[(roll/100) as usize%pool.len()] as i32)}
-}
-fn withdraw_owned_whetblades(stock:&mut [Stock],run:&Run) {
-    for item in stock.iter_mut().filter(|s|s.kind==3&&(8970..=8974).contains(&s.id)) {
-        if run.claimed_items.contains(&(0x40000000|item.id as u32)){item.quantity=0;}
+fn withdraw_whetblades(stock:&mut [Stock]) {
+    for item in stock.iter_mut().filter(|s|s.kind==3&&matches!(s.id,8590|8970..=8974)) {
+        item.quantity=0;
     }
 }
 /// 最终售价：苦难律法「奸商」，再按旅程位置浮动（Run::shop_position_percent），取整到 10（1000 以上取整到 50）
@@ -114,7 +109,7 @@ fn final_price(run:&Run,base:i32)->i32 {
 fn refresh_special_prices(stock:&mut [Stock],run:&Run) {
     for item in stock.iter_mut().filter(|s|s.kind==3) {
         let base=match item.id {
-            8000=>2500,8970..=8974=>6000,id if id==erdtree_tower::elite::TEAR as i32=>5000,
+            8000=>2500,id if id==erdtree_tower::elite::TEAR as i32=>5000,
             id=>match shop_ember(id){Some(ember)=>weapon_price(ember.quality()),None=>continue},
         };
         item.price=final_price(run,base);
@@ -195,27 +190,10 @@ fn saved_special_prices_update_without_restocking_or_double_discounting() {
 }
 const STOCK_FLAGS: u32 = 45020800;
 #[test]
-fn whetblades_have_thirty_percent_chance_cost_6000_and_skip_owned_blades() {
-    assert_eq!((0..100).filter(|&roll|whetblade_offer(roll,&[]).is_some()).count(),30);
-    let all=(8970..=8974).map(|id|0x40000000|id).collect::<Vec<u32>>();
-    assert!((0..1000).all(|roll|whetblade_offer(roll,&all).is_none()));
-    let mut seen=std::collections::HashSet::new();let mut count=0;let mut combinations=std::collections::HashSet::new();
-    for seed in 0..1000 {
-        let mut run=Run::new(seed,erdtree_tower::Class::Samurai);let rows=stock(&run);
-        let blades:Vec<_>=rows.iter().filter(|s|s.kind==3&&(8970..=8974).contains(&s.id)).collect();assert!(blades.len()<=1);
-        assert_eq!(rows.len(),STOCK_COUNT as usize);assert_eq!(rows,stock(&run));
-        if let Some(blade)=blades.first(){count+=1;seen.insert(blade.id);assert_eq!((blade.price,blade.quantity),(6000,1));}
-        combinations.insert((!blades.is_empty(),rows.iter().any(|s|s.kind==3&&s.id==10020)));
-        run.claimed_items.extend(all.iter().copied());assert!(stock(&run).iter().all(|s|s.kind!=3||!(8970..=8974).contains(&s.id)));
-    }
-    assert!((240..=360).contains(&count),"Whetblade frequency: {count}/1000");assert_eq!(seen.len(),5);assert_eq!(combinations.len(),4);
-    for id in 8970..=8974 {let owned=all.iter().copied().filter(|v|*v!=(0x40000000|id)).collect::<Vec<_>>();assert_eq!(whetblade_offer(0,&owned),Some(id as i32));}
-}
-#[test]
-fn owned_whetblades_are_hidden_without_refilling_other_saved_stock() {
-    let mut run=Run::new(42,erdtree_tower::Class::Samurai);run.claimed_items.push(0x40000000|8970);
+fn legacy_whetblades_are_hidden_without_refilling_other_saved_stock() {
+    let run=Run::new(42,erdtree_tower::Class::Samurai);
     let mut rows=vec![Stock{kind:3,id:8970,price:6000,quantity:1},Stock{kind:3,id:8971,price:6000,quantity:0},Stock{kind:3,id:900,price:123,quantity:3}];
-    withdraw_owned_whetblades(&mut rows,&run);refresh_special_prices(&mut rows,&run);
+    withdraw_whetblades(&mut rows);refresh_special_prices(&mut rows,&run);
     assert_eq!((rows[0].price,rows[0].quantity),(6000,0));assert_eq!((rows[1].price,rows[1].quantity),(6000,0));assert_eq!((rows[2].price,rows[2].quantity),(123,3));
 }
 /// 特殊弩箭：雷电、调香师、黑钥、倒刺；特殊大弩箭：雷电、爆炸
@@ -249,7 +227,7 @@ fn livers_and_fowl_feet_cannot_be_bought_in_new_or_saved_stock() {
 }
 #[test]
 fn somber_ashes_are_sold_and_all_join_the_random_pool() {
-    // HansFix：实测过的固有战技做成的失色战灰：全部上架（1200），全部进随机战技池（等概率；弓类战技由 random_ashes 只留给弓）
+    // HansFix：实测过的固有战技做成的失色战灰：全部上架（按品质定价），全部进随机战技池（等概率；弓类战技由 random_ashes 只留给弓）
     let somber:Vec<(i32,i32,u32)>=include_str!("../../scene-builder/somber-ashes.tsv").lines().skip(1).map(|row|{
         let p:Vec<_>=row.split('\t').collect();(p[0].parse().unwrap(),p[1].parse().unwrap(),p[4].parse().unwrap())
     }).collect();
@@ -262,7 +240,7 @@ fn somber_ashes_are_sold_and_all_join_the_random_pool() {
     let pool:std::collections::HashSet<i32>=include_str!("../../scene-assets/unrestricted-ashes.txt").lines().map(|id|id.parse().unwrap()).collect();
     for &(gem,art,_) in &somber {
         assert!(tested.contains(&art),"untested skill {art}");
-        assert_eq!(sold.get(&gem),Some(&1200),"somber ash {gem} must be sold for 1200");
+        assert!(sold.contains_key(&gem),"somber ash {gem} missing from shop catalog");
         assert!(pool.contains(&gem),"somber ash {gem} (skill {art}) must be in the random pool");
     }
 }
@@ -446,6 +424,21 @@ fn has_great_arrow(stock:&[Stock])->bool {
 }
 const NO_SKILL_STOCK:Stock=Stock{kind:4,id:super::random_ashes::NO_SKILL,price:1000,quantity:1};
 fn is_no_skill(item:&Stock)->bool {(item.kind,item.id)==(NO_SKILL_STOCK.kind,NO_SKILL_STOCK.id)}
+fn shop_catalog()->Vec<Stock> {
+    shop_catalog_text().lines().filter(|l|!l.trim().is_empty()).map(|line| {
+        let mut p=line.split('|');
+        Stock{kind:p.next().unwrap().parse().unwrap(),id:p.next().unwrap().parse().unwrap(),price:p.next().unwrap().parse().unwrap(),quantity:1}
+    }).filter(|s|offered(s)&&!is_no_skill(s)).collect()
+}
+fn ash_price(rarity:u8)->i32 {match rarity {0|1=>1500,2=>2500,_=>4000}}
+fn fill_ashes(stock:&mut Vec<Stock>,catalog:&[Stock],seed:u64,visit:usize) {
+    let mut seen:std::collections::HashSet<_>=stock.iter().filter(|s|s.kind==4&&!is_no_skill(s)&&!withdrawn(s)).map(|s|s.id).collect();
+    let count=9usize.saturating_sub(seen.len()).min((MAX_STOCK as usize).saturating_sub(stock.len()));
+    if count==0 {return;}
+    let pool:Vec<_>=catalog.iter().filter(|s|s.kind==4&&seen.insert(s.id)).cloned().collect();
+    let count=count.min(pool.len());
+    stock.extend(select(pool,count,seed^0x61736837,visit));
+}
 fn restore_no_skill_stock(stock:&mut Vec<Stock>) {
     if let Some(item)=stock.iter_mut().find(|item|is_no_skill(item)) {
         item.price=NO_SKILL_STOCK.price;
@@ -460,10 +453,7 @@ fn stock(run:&Run)->Vec<Stock> {stock_capped(run,erdtree_tower::rewards::spirit_
 fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     use erdtree_tower::{Class,rewards::{CATALOG,ItemKind}};
     let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
-    let catalog:Vec<_>=shop_catalog_text().lines().filter(|l|!l.trim().is_empty()).map(|line| {
-        let p:Vec<_>=line.split('|').collect();
-        Stock{kind:p[0].parse().unwrap(),id:p[1].parse().unwrap(),price:p[2].parse().unwrap(),quantity:1}
-    }).filter(offered).collect();
+    let catalog=shop_catalog();
     let mut result=Vec::new();
     let catalyst=match run.class {Class::Astrologer=>Some("staff"),Class::Prophet|Class::Confessor=>Some("seal"),_=>None};
     if let Some(group)=catalyst {result.extend(select(extras(group),2,run.seed,visit));}
@@ -486,9 +476,7 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     } else {result.extend(select(extras("food"),1,run.seed,visit));}
     result.extend(select(extras("knife"),1,run.seed,visit));
     let knives=extras("knife").into_iter().filter(|s|!result.iter().any(|r|r.kind==s.kind&&r.id==s.id)).collect();
-    if let Some(id)=whetblade_offer(hash(run.seed ^ visit as u64 ^ 0x77686574),&run.claimed_items) {
-        result.push(Stock{kind:3,id,price:6000,quantity:1});
-    } else {result.extend(select(knives,1,run.seed^0x6b6e_6966,visit));}
+    result.extend(select(knives,1,run.seed^0x6b6e_6966,visit));
     result.extend(select(catalog.iter().filter(|s|s.kind==4).cloned().collect(),2,run.seed,visit));
     let allow_jewel=erdtree_tower::talisman_passives::allow_jewel(run,run.seed^visit as u64^0x4a65_0001);
     let mut pool:Vec<_>=CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()&&(allow_jewel||!erdtree_tower::talisman_passives::is_jewel(s.id))).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:talisman_price(super::reward_ui::item_quality(s.id)),quantity:1}).collect();
@@ -540,6 +528,7 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     result.extend(select(extras("grease"),3,run.reward_seed()^0x677265617365,visit));
     result.extend(additional_stock(run,visit,&result));
     result.push(NO_SKILL_STOCK);
+    fill_ashes(&mut result,&catalog,run.seed,visit);
     for (kind,count) in run.bells.counts.iter().enumerate() {
         let pool:Vec<Stock>=match kind {
             0=>catalog.iter().filter(|s|s.kind==0).cloned().collect(),
@@ -586,7 +575,7 @@ fn additional_stock(run:&Run,visit:usize,existing:&[Stock])->Vec<Stock> {
     rows.extend(select(armor,3,seed,visit));rows
 }
 fn shop_ember_allowed(run:&Run,ember:erdtree_tower::embers::Ember)->bool {
-    !ember.excluded_for_shadowblade(run.class)
+    ember.class_ember_allowed(run)&&(!ember.oath_only()||run.ember_rules>=5&&run.class==erdtree_tower::Class::Vagabond)&&(!ember.shadow_only()||run.ember_rules>=4&&run.class==erdtree_tower::Class::Samurai)&&!ember.excluded_for_shadowblade(run.class)&&(!ember.fool_only()||run.class==erdtree_tower::Class::Fool)
 }
 #[test]
 fn shadowblade_shop_excludes_bows_and_preserves_deadeye_stock(){
@@ -796,6 +785,8 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
             }
             stock.extend(added);
         }
+        let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
+        fill_ashes(&mut stock,&shop_catalog(),run.seed,visit);
         let supplies:Vec<_>=extras("knife").into_iter().chain(extras("pot")).map(|i|i.id).collect();
         for item in &mut stock {if item.kind==0&&(50000000..54000000).contains(&item.id)||item.kind==3&&supplies.contains(&item.id){item.quantity=-1;}}
     }
@@ -804,9 +795,13 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
     }
     migrate_shop_spells(run,&mut stock);
     withdraw_goods(&mut stock);
-    withdraw_owned_whetblades(&mut stock,run);
+    withdraw_whetblades(&mut stock);
     withdraw_owned_spells(&mut stock,run);
     refresh_special_prices(&mut stock,run);
+    for item in stock.iter_mut().filter(|s|s.kind==4&&!is_no_skill(s)&&!withdrawn(s)) {
+        let gem=params.get::<EquipParamGem>(item.id as u32).ok_or("商店战灰参数不存在")?;
+        item.price=final_price(run,ash_price(gem.rarity()));
+    }
     // regulation.bin 里还没有这枚余烬的显示物品或商店收据（新余烬要在 Windows 上跑 ember-pickup-patch 与 shop-ember-receipts）：
     // 换成一枚资源齐全的余烬；都不行就标售罄，不再因此整个商店进不去
     let ember_id=|e:&erdtree_tower::embers::Ember|(super::ember_notice::GOODS_BASE+e.index() as u32) as i32;
@@ -854,12 +849,12 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
     let granted:Vec<_>=stock.iter().map(|item|if item.kind==0 {super::smith::acquisition_id(item.id as u32,peak,params).map(|id|id as i32)}else{Ok(item.id)}).collect::<Result<_,String>>()?;
     let mut shop_items=Vec::with_capacity(stock.len());
     for (i,item) in stock.iter().enumerate() {
-        let custom=item.kind==0&&item.quantity==1&&super::random_ashes::eligible(granted[i] as u32);
+        let gem=if item.kind==0&&item.quantity==1 {super::random_ashes::preview(run,node,i,granted[i] as u32)}else{-1};
         let equip=if item.kind==3 && shop_ember(item.id).is_some(){
             let receipt=ember_receipt(item.id as u32);
             params.get::<EquipParamGoods>(receipt).ok_or("缺少商店余烬道具参数，请更新 regulation.bin")?;
             (receipt as i32,item.kind)
-        }else if custom {(super::random_ashes::shop_weapon(params,i as u32,granted[i] as u32)?,5)}else{(granted[i],item.kind)};
+        }else if gem>=0 {(super::random_ashes::shop_weapon(params,i as u32,granted[i] as u32,gem)?,5)}else{(granted[i],item.kind)};
         shop_items.push(equip);
     }
     for (i, item) in stock.iter().enumerate() {
@@ -1211,7 +1206,7 @@ pub fn add_blessings(run: &mut Run, indices: &[usize]) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn no_skill_ash_is_fixed_stock_alongside_two_random_ashes() {
+    fn no_skill_ash_is_fixed_stock_alongside_nine_random_ashes() {
         for class in erdtree_tower::Class::PLAYABLE {
             for seed in 0..16 {
                 let mut run=erdtree_tower::Run::new(seed,class);
@@ -1219,7 +1214,8 @@ mod tests {
                 let rows=super::stock(&run);
                 assert!(rows.len()<=super::MAX_STOCK as usize);
                 let ashes:Vec<_>=rows.iter().filter(|s|s.kind==4).collect();
-                assert_eq!(ashes.len(),3);
+                assert_eq!(ashes.len(),10);
+                assert_eq!(ashes.iter().map(|s|s.id).collect::<std::collections::HashSet<_>>().len(),10);
                 let fixed:Vec<_>=ashes.into_iter().filter(|s|s.id==super::super::random_ashes::NO_SKILL).collect();
                 assert_eq!(fixed.len(),1);
                 assert_eq!((fixed[0].price,fixed[0].quantity),(1000,1));
@@ -1227,6 +1223,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn saved_ashes_keep_sold_slots_and_expand_once() {
+        assert_eq!([1,2,3].map(super::ash_price),[1500,2500,4000]);
+        let catalog=super::shop_catalog();
+        let mut rows:Vec<_>=catalog.iter().filter(|s|s.kind==4).take(2).cloned().collect();
+        rows[0].quantity=0;
+        let old=rows.clone();
+        super::fill_ashes(&mut rows,&catalog,42,1);
+        assert_eq!(rows.len(),9);
+        assert_eq!(rows[..2],old);
+        let expanded=rows.clone();
+        super::fill_ashes(&mut rows,&catalog,42,1);
+        assert_eq!(rows,expanded);
+    }
     #[test]
     fn saved_shops_keep_existing_slots_and_no_skill_purchase_state() {
         let old=super::Stock{kind:4,id:40000,price:1200,quantity:0};
@@ -1323,7 +1333,7 @@ mod tests {
                 for (group,quantity) in [("food",5),("knife",-1)] {
                     let pool=extras(group);
                     let selected:Vec<_>=rows.iter().filter(|s|pool.iter().any(|p|p.kind==s.kind&&p.id==s.id)).collect();
-                    assert_eq!(selected.len(),if group=="knife"{2-usize::from(rows.iter().any(|s|s.kind==3&&(8970..=8974).contains(&s.id)))}else{usize::from(!rows.iter().any(|s|s.kind==3&&s.id==erdtree_tower::elite::TEAR as i32))+usize::from(spirit==0&&!crystal)+usize::from(!rows.iter().any(|s|s.kind==3&&s.id==erdtree_tower::rewards::DEADEYE_RUNE as i32))});
+                    assert_eq!(selected.len(),if group=="knife"{2}else{usize::from(!rows.iter().any(|s|s.kind==3&&s.id==erdtree_tower::elite::TEAR as i32))+usize::from(spirit==0&&!crystal)+usize::from(!rows.iter().any(|s|s.kind==3&&s.id==erdtree_tower::rewards::DEADEYE_RUNE as i32))});
                     assert!(selected.iter().all(|s|s.quantity==quantity));
                 }
                 let pots:Vec<_>=rows.iter().filter(|s|extras("pot").iter().any(|p|p.kind==s.kind&&p.id==s.id)).collect();
@@ -1367,7 +1377,7 @@ mod tests {
         assert_eq!(first.iter().filter(|s|s.kind==2).count(),2);
         assert!(first.iter().all(|s|s.kind!=3 || !(9500000..9500008).contains(&s.id)));
         assert_eq!(first.iter().filter(|s| s.kind == 0&&s.quantity==1).count(), 5);
-        assert_eq!(first.iter().filter(|s| s.kind == 4).count(), 3);
+        assert_eq!(first.iter().filter(|s| s.kind == 4).count(), 10);
         let shop = run
             .nodes
             .iter()

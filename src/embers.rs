@@ -8,7 +8,8 @@ pub enum Ember {Execution,Bloodlord,Frost,Deathflame,Miquella,Rise,DragonHeart,R
     // 万法交汇（法魂特色重做：自动回蓝 + 双属性交汇爆裂 + 6 秒高速咏唱增伤）
     Convergence,
     // 灵盾弹反：举盾受击时 20% 概率触发弹反，零伤零耗精并破架势
-    ShieldParry}
+    ShieldParry,
+    FoolSleeve,FoolCurtain,FoolImpostor,FoolSolo,FoolRevenant,FoolFaceless,FoolEcho,FoolUsurper,FoolApplause,FoolJoke,FoolWorld,FoolUpright,FoolReversed,FoolScapegoat,FoolLastCard,ShadowMoon,ShadowKill,ShadowDance,ShadowVoid,ShadowMirror,OathCharge,OathShock,OathReturn,Wellspring,AshLegacy}
 
 // 运行时数值（参数类的数值见 scene-builder/EmberAssets.cs，说明文字同步引用这些常量）
 pub const EXECUTION_SECONDS:u32=10;
@@ -222,22 +223,54 @@ pub fn shatter_damage(max_hp:i32,boss:bool)->i32 {
 }
 
 impl Ember {
-    pub const ALL:[Self;61]=[Self::Execution,Self::Bloodlord,Self::Frost,Self::Deathflame,Self::Miquella,Self::Rise,Self::DragonHeart,Self::Revenge,Self::Frenzy,Self::Echo,Self::Feast,Self::Thorns,
+    pub const ALL:[Self;86]=[Self::Execution,Self::Bloodlord,Self::Frost,Self::Deathflame,Self::Miquella,Self::Rise,Self::DragonHeart,Self::Revenge,Self::Frenzy,Self::Echo,Self::Feast,Self::Thorns,
         Self::SpiritLink,Self::SpiritBurst,Self::SpiritFeast,Self::SpiritCommand,Self::SpiritTwin,Self::SoulEater,Self::Chain,Self::Godslayer,Self::SpiritKeeper,
         Self::Barrier,Self::Meditation,Self::Glintstone,Self::FullMoon,Self::Footwork,Self::SpiritResonance,Self::Pouch,Self::Arts,Self::Bulwark,Self::Breaker,Self::Harvest,Self::LastStand,Self::Martyr,Self::Mercy,Self::Battlemage,Self::FrostShackle,Self::Tent,Self::Capture,Self::Glintblade,Self::Mind,Self::Phalanx,Self::HeavyCast,Self::HunterMark,Self::VenomFletch,Self::Unseen,Self::Plague,Self::FatalDance,Self::Mikiri,Self::Shatter,
-        Self::PhysicalArrow,Self::CrossFletch,Self::LightString,Self::HawkLeap,Self::DestinedEye,Self::SilentEye,Self::Seeker,Self::Featherfall,Self::Quiver,Self::Convergence,Self::ShieldParry];
+        Self::PhysicalArrow,Self::CrossFletch,Self::LightString,Self::HawkLeap,Self::DestinedEye,Self::SilentEye,Self::Seeker,Self::Featherfall,Self::Quiver,Self::Convergence,Self::ShieldParry,
+        Self::FoolSleeve,Self::FoolCurtain,Self::FoolImpostor,Self::FoolSolo,Self::FoolRevenant,Self::FoolFaceless,Self::FoolEcho,Self::FoolUsurper,Self::FoolApplause,Self::FoolJoke,Self::FoolWorld,Self::FoolUpright,Self::FoolReversed,Self::FoolScapegoat,Self::FoolLastCard,Self::ShadowMoon,Self::ShadowKill,Self::ShadowDance,Self::ShadowVoid,Self::ShadowMirror,Self::OathCharge,Self::OathShock,Self::OathReturn,Self::Wellspring,Self::AshLegacy];
     // Retained only for old saves and archived runs.
     pub fn retired(self)->bool {matches!(self,Self::Stride)}
     pub fn index(self)->usize {match self {Self::Stride=>36,Self::FrostShackle=>37,Self::Tent=>38,Self::Capture=>39,Self::Glintblade=>40,Self::Mind=>41,Self::Phalanx=>42,Self::HeavyCast=>43,Self::HunterMark=>44,Self::VenomFletch=>45,Self::Unseen=>46,Self::Plague=>47,Self::FatalDance=>48,Self::Mikiri=>49,Self::Shatter=>50,
-        Self::PhysicalArrow=>51,Self::CrossFletch=>52,Self::LightString=>53,Self::HawkLeap=>54,Self::DestinedEye=>55,Self::SilentEye=>56,Self::Seeker=>57,Self::Featherfall=>58,Self::Quiver=>59,Self::Convergence=>60,Self::ShieldParry=>61,_=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
+        Self::PhysicalArrow=>51,Self::CrossFletch=>52,Self::LightString=>53,Self::HawkLeap=>54,Self::DestinedEye=>55,Self::SilentEye=>56,Self::Seeker=>57,Self::Featherfall=>58,Self::Quiver=>59,Self::Convergence=>60,Self::ShieldParry=>61,
+        Self::FoolSleeve=>62,Self::FoolCurtain=>63,Self::FoolImpostor=>64,Self::FoolSolo=>65,Self::FoolRevenant=>66,Self::FoolFaceless=>67,Self::FoolEcho=>68,Self::FoolUsurper=>69,Self::FoolApplause=>70,Self::FoolJoke=>71,Self::FoolWorld=>72,Self::FoolUpright=>73,Self::FoolReversed=>74,Self::FoolScapegoat=>75,Self::FoolLastCard=>76,
+        Self::ShadowMoon=>77,Self::ShadowKill=>78,Self::ShadowDance=>79,Self::ShadowVoid=>80,Self::ShadowMirror=>81,Self::OathCharge=>82,Self::OathShock=>83,Self::OathReturn=>84,Self::Wellspring=>85,Self::AshLegacy=>86,
+        _=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
     /// 每枚余烬都有自己的徽记（奖励卡 990000+序号）与原生物品图标（65000+序号，由 ember-pickup-patch 打进菜单图集）。
-    pub fn emblem_index(self)->usize {self.index()}
+    pub fn emblem_index(self)->usize {if self==Self::AshLegacy {Self::Arts.index()}else{self.index()}}
     pub fn icon_index(self)->usize {match self {
         // 万法交汇与灵盾弹反的原生拾取弹窗图集（65000+）暂沿用相近图标，待下次跑 ember-pickup-patch 时再合入菜单图集；卡片/构筑徽记已各自独立（990060/990061）
         Self::Convergence=>23,
         Self::ShieldParry=>29,
+        e if e.fool_only()=>9,
+        Self::ShadowMoon=>24,Self::ShadowKill=>0,Self::ShadowDance=>18,Self::ShadowVoid=>49,Self::ShadowMirror=>9,Self::OathCharge=>25,Self::OathShock=>18,Self::OathReturn=>11,Self::Wellspring=>23,Self::AshLegacy=>28,
         _=>self.index()}}
     pub fn name(self)->&'static str {match self {
+        Self::FoolSleeve=>"袖中藏牌",
+        Self::FoolCurtain=>"谢幕演出",
+        Self::FoolImpostor=>"冒名顶替",
+        Self::FoolSolo=>"盛大的独角戏",
+        Self::FoolRevenant=>"借尸还魂",
+        Self::FoolFaceless=>"无面之人",
+        Self::FoolEcho=>"旧日残响",
+        Self::FoolUsurper=>"僭越王权",
+        Self::FoolApplause=>"掌声雷动",
+        Self::FoolJoke=>"命运的玩笑",
+        Self::FoolWorld=>"世界",
+        Self::FoolUpright=>"愚者正位",
+        Self::FoolReversed=>"愚者逆位",
+        Self::FoolScapegoat=>"替罪羔羊",
+        Self::FoolLastCard=>"最后一张牌",
+        Self::ShadowMoon=>"残月",
+        Self::OathCharge=>"蓄势",
+        Self::OathShock=>"震地重击",
+        Self::OathReturn=>"以牙还牙",
+
+        Self::ShadowKill=>"瞬杀",
+        Self::ShadowDance=>"双刃乱舞",
+        Self::ShadowVoid=>"无间",
+        Self::ShadowMirror=>"镜花水月",
+        Self::Wellspring=>"灵泉涌流",
+        Self::AshLegacy=>"百战遗灰",
         Self::ShieldParry=>"灵盾弹反",
         Self::Convergence=>"万法交汇",
         Self::Unseen=>"无形之幕",
@@ -265,6 +298,31 @@ impl Ember {
         Self::Footwork=>"黑刀刺客的身法",Self::SpiritResonance=>"灵唤师的共鸣",Self::Pouch=>"行商的无底囊",Self::Arts=>"战技的精粹",Self::Bulwark=>"坩埚骑士的铁壁",Self::Breaker=>"鲜血骑士的破势",Self::Harvest=>"处刑者的血宴",Self::LastStand=>"红狮子的不退",Self::Martyr=>"殉道者的苦修",Self::Mercy=>"黄金树的恩泽",Self::Battlemage=>"战斗法师",Self::Stride=>"已移除的余烬",
     }}
     pub fn effect(self)->String {match self {
+        Self::FoolSleeve=>"唤影时有 35% 概率\n保留本次使用的影牌".into(),
+        Self::FoolCurtain=>"替身自然消散时\n将其剩余生命的 30% 化为护盾\n上限为自身最大生命的 25%\n持续 10 秒".into(),
+        Self::FoolImpostor=>"替身在场时大幅降低自身仇恨\n虚影潜行延长至 8 秒".into(),
+        Self::FoolSolo=>"可同时维持 2 个怪影替身\n唤影冷却缩短至 3 秒\n替身持续时间延长至 20 秒".into(),
+        Self::FoolRevenant=>"以首领形态击杀敌人时\n当前形态延长 4 秒\n每次变身最多延长 16 秒".into(),
+        Self::FoolFaceless=>"连续切换不同形态时获得 1 层\n每层降低形态技能专注消耗 15%\n最多 3 层，重复形态时清空".into(),
+        Self::FoolEcho=>"切换形态时，上一形态的残影\n留在原地战斗 5 秒\n冷却 12 秒".into(),
+        Self::FoolUsurper=>"首领形态持续时间耗尽后\n每秒消耗最大专注的 2% 维持变身\n专注耗尽时强制解除".into(),
+        Self::FoolApplause=>"支援招架成功后 8 秒内\n下一次形态专属技能\n不消耗精力和专注".into(),
+        Self::FoolJoke=>"受到致命伤害时随机消耗 1 张影牌\n免死并恢复最大生命的 35%\n进入虚影无敌 3 秒，每场限 1 次".into(),
+        Self::FoolWorld=>"依次用 4 个不同的上场形态命中敌人\n重置所有形态冷却，随后 12 秒内\n切换无冷却，形态技能不消耗专注\n冷却 45 秒".into(),
+        Self::FoolUpright=>"4 个上场形态的流派各不相同时\n同时激活这 4 个流派的二件套羁绊".into(),
+        Self::FoolReversed=>"仅装备 1 个形态时\n激活该流派的四件套羁绊\n形态冷却减半".into(),
+        Self::FoolScapegoat=>"替身在场时，替身为你分担\n所受伤害的 35%\n多个替身不会叠加".into(),
+        Self::OathCharge=>"每次格挡蓄势，最多 5 层\n下次防反每层伤害 +15%\n削韧 +20%".into(),
+        Self::OathShock=>"防御反击命中时引发冲击波\n对 5 米内敌人造成该次伤害的 60%".into(),
+        Self::OathReturn=>"储存格挡抵消伤害的 50%\n附加至下次防御反击".into(),
+        Self::ShadowMoon=>"翻滚后 1 秒内首次近战命中\n额外造成 40% 伤害".into(),
+        Self::ShadowKill=>"对生命高于 90% 的敌人\n伤害提高 60%".into(),
+        Self::ShadowDance=>"双持同类近战武器时\n每次近战命中增伤 5%，最多 10 层\n3 秒未命中或解除双持时清空".into(),
+        Self::ShadowVoid=>"致命一击结束后\n恢复全部精力，并获得 3 秒无敌".into(),
+        Self::ShadowMirror=>"翻滚留下诱敌残影，持续 5 秒\n消失时对 4 米内敌人造成最大生命\n10%伤害（Boss 1%）冷却10秒".into(),
+        Self::FoolLastCard=>"唤影消耗最后一张影牌时\n该替身的生命和攻击各提高 40%\n持续时间延长 50%".into(),
+        Self::AshLegacy=>"此后获得的可换战灰武器\n随机附带一枚适配的战灰".into(),
+        Self::Wellspring=>"职业自动回蓝速度翻倍\n每 0.5 秒回复一次专注".into(),
         Self::ShieldParry=>format!("举盾受到攻击时\n有 {SHIELD_PARRY_CHANCE_PERCENT}% 概率触发弹反\n抵消本次伤害与精力消耗\n并击破攻击者架势"),
         Self::Convergence=>format!("每秒自动回复 {} 点专注\n魔/火/雷/圣命中挂印记（{}秒）\n双属性引爆：伤+{}%，回{}%专注\n冷却{}秒，{}秒速咏且属性伤+{}%",
             CONVERGENCE_FP_PER_SEC as u32,CONVERGENCE_MARK_SECONDS,
@@ -333,6 +391,7 @@ impl Ember {
     }}
     /// 品质：余烬只有史诗（2）与传说（3），按强度定，决定抽到的概率与奖励卡的颜色
     pub fn quality(self)->u8 {match self {
+        Self::ShadowVoid|Self::ShadowMirror|Self::FoolSolo|Self::FoolUsurper|Self::FoolJoke|Self::FoolWorld|Self::FoolUpright|Self::FoolReversed=>3,
         Self::PhysicalArrow|Self::DestinedEye|Self::SilentEye|Self::Rise|Self::SpiritTwin|Self::SpiritKeeper|Self::Miquella|Self::Feast|Self::Chain|Self::Godslayer|Self::Meditation|Self::SpiritResonance|Self::Bulwark|Self::Breaker|Self::Harvest|Self::Battlemage|Self::Tent|Self::Capture|Self::Mind|Self::Unseen|Self::Plague|Self::Mikiri|Self::Convergence|Self::ShieldParry=>3,
         _=>2,
     }}
@@ -355,17 +414,19 @@ impl Ember {
             _=>return None,
         })
     }
-    pub fn affects_enemies(self)->bool {matches!(self,Self::Bloodlord|Self::Frost|Self::Deathflame|Self::Thorns|Self::HunterMark|Self::VenomFletch)}
+    pub fn affects_enemies(self)->bool {matches!(self,Self::Bloodlord|Self::Frost|Self::Deathflame|Self::Thorns|Self::OathShock|Self::HunterMark|Self::VenomFletch)}
     /// 召唤流余烬：只有身上带着骨灰时才会出现在奖励里
     pub fn needs_spirit(self)->bool {matches!(self,Self::SpiritLink|Self::SpiritBurst|Self::SpiritFeast|Self::SpiritCommand|Self::SpiritTwin|Self::SpiritKeeper|Self::SpiritResonance)}
     /// 法师余烬：只有身上带着法杖或圣印记时才会出现在奖励里
-    pub fn needs_casting(self)->bool {matches!(self,Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::HeavyCast|Self::Convergence)}
+    pub fn needs_casting(self)->bool {matches!(self,Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::HeavyCast|Self::Convergence|Self::Wellspring)}
     /// 这局的构筑能不能抽到它
     /// 职业专属余烬（余烬规则 3 起）：只有这些职业抽得到；None 为通用余烬，所有职业都能抽到
     pub fn classes(self)->Option<&'static [crate::Class]> {
         use crate::Class::*;
         match self {
-            Self::Bulwark=>Some(&[Vagabond]),
+            Self::FoolSleeve|Self::FoolCurtain|Self::FoolImpostor|Self::FoolSolo|Self::FoolRevenant|Self::FoolFaceless|Self::FoolEcho|Self::FoolUsurper|Self::FoolApplause|Self::FoolJoke|Self::FoolWorld|Self::FoolUpright|Self::FoolReversed|Self::FoolScapegoat|Self::FoolLastCard=>Some(&[Fool]),
+            Self::ShadowMoon|Self::ShadowKill|Self::ShadowDance|Self::ShadowVoid|Self::ShadowMirror=>Some(&[Samurai]),
+            Self::OathCharge|Self::OathShock|Self::OathReturn|Self::Bulwark=>Some(&[Vagabond]),
             Self::Thorns|Self::LastStand=>Some(&[Vagabond,Hero]),
             Self::Chain=>Some(&[Vagabond,Hero,Samurai]),
             Self::Mercy=>Some(&[Prophet,Confessor]),
@@ -373,12 +434,24 @@ impl Ember {
             Self::Frost|Self::Breaker=>Some(&[Samurai]),
             Self::Bloodlord|Self::Footwork=>Some(&[Samurai,DeadEye,Fool]),
             Self::HunterMark|Self::VenomFletch|Self::PhysicalArrow|Self::CrossFletch|Self::LightString|Self::HawkLeap|Self::DestinedEye|Self::SilentEye|Self::Seeker|Self::Featherfall|Self::Quiver=>Some(&[DeadEye]),
-            Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::Battlemage|Self::HeavyCast|Self::Convergence=>Some(&[Astrologer,Prophet]),
+            Self::Barrier|Self::Meditation|Self::Glintstone|Self::FullMoon|Self::Battlemage|Self::HeavyCast|Self::Convergence|Self::Wellspring=>Some(&[Astrologer,Prophet]),
+            Self::ShieldParry=>Some(&[Vagabond,Samurai]),
             Self::Glintblade|Self::Phalanx=>Some(&[Astrologer]),
             Self::SpiritLink|Self::SpiritBurst|Self::SpiritFeast|Self::SpiritCommand|Self::SpiritTwin|Self::SpiritKeeper|Self::SpiritResonance|Self::Capture=>Some(&[Confessor]),
             _=>None,
         }
     }
+    pub fn class_ember_allowed(self,run:&crate::Run)->bool {
+        match self {
+            Self::ShieldParry=>matches!(run.class,crate::Class::Vagabond|crate::Class::Samurai),
+            Self::AshLegacy=>run.ember_rules>=7,
+            Self::Wellspring=>run.ember_rules>=6 && !run.extensions.disable_base_passive && matches!(run.class,crate::Class::Astrologer|crate::Class::Prophet),
+            _=>true,
+        }
+    }
+    pub fn oath_only(self)->bool {matches!(self,Self::OathCharge|Self::OathShock|Self::OathReturn)}
+    pub fn shadow_only(self)->bool {matches!(self,Self::ShadowMoon|Self::ShadowKill|Self::ShadowDance|Self::ShadowVoid|Self::ShadowMirror)}
+    pub fn fool_only(self)->bool {self.classes()==Some(&[crate::Class::Fool][..])}
     pub fn excluded_for_shadowblade(self,class:crate::Class)->bool {
         class==crate::Class::Samurai && self.classes()==Some(&[crate::Class::DeadEye][..])
     }
@@ -406,14 +479,15 @@ pub enum Strike {
     Mark{slot:u8},
     /// 百毒淬羽：弓弩命中随机施加 25 点异常积累（0 中毒、1 猩红腐败、2 出血、3 冻伤）
     Venom{slot:u8,kind:u8},
+    Shock{slot:u8,damage:i32},
 }
 /// 荆棘之躯一次反弹按受到的伤害计，超过这个数视为无效请求
 pub const THORNS_TAKEN_LIMIT:i32=100_000;
 /// 汇报里最多带的敌人侧效果条数（最近的若干条；房主按序号执行没执行过的）
 pub const STRIKE_WINDOW:usize=32;
 impl Strike {
-    pub fn slot(self)->u8 {match self {Self::Buildup{slot,..}|Self::Wound{slot,..}|Self::Thorns{slot,..}|Self::Capture{slot}|Self::Mark{slot}|Self::Venom{slot,..}=>slot}}
-    pub fn ember(self)->Ember {match self {Self::Buildup{ember,..}|Self::Wound{ember,..}=>ember,Self::Thorns{..}=>Ember::Thorns,Self::Capture{..}=>Ember::Capture,Self::Mark{..}=>Ember::HunterMark,Self::Venom{..}=>Ember::VenomFletch}}
+    pub fn slot(self)->u8 {match self {Self::Buildup{slot,..}|Self::Wound{slot,..}|Self::Thorns{slot,..}|Self::Capture{slot}|Self::Mark{slot}|Self::Venom{slot,..}|Self::Shock{slot,..}=>slot}}
+    pub fn ember(self)->Ember {match self {Self::Buildup{ember,..}|Self::Wound{ember,..}=>ember,Self::Thorns{..}=>Ember::Thorns,Self::Capture{..}=>Ember::Capture,Self::Mark{..}=>Ember::HunterMark,Self::Shock{..}=>Ember::OathShock,Self::Venom{..}=>Ember::VenomFletch}}
     /// 成员确实带着这个余烬，且效果类型与余烬对得上
     pub fn valid(self,held:&[Ember])->bool {
         held.contains(&self.ember())&&match self {
@@ -421,13 +495,14 @@ impl Strike {
             Self::Wound{ember,..}=>wound_percent(ember).is_some(),
             Self::Thorns{taken,..}=>(1..=THORNS_TAKEN_LIMIT).contains(&taken),
             Self::Capture{..}|Self::Mark{..}=>true,
+            Self::Shock{damage,..}=>(1..=THORNS_TAKEN_LIMIT).contains(&damage),
             Self::Venom{kind,..}=>kind<4,
         }
     }
 }
 /// 按目标最大生命百分比扣血的余烬
 pub fn wound_percent(ember:Ember)->Option<u32> {match ember {
-    Ember::Deathflame=>Some(DEATHFLAME_PERCENT),_=>None,
+    Ember::ShadowMirror=>Some(10),Ember::Deathflame=>Some(DEATHFLAME_PERCENT),_=>None,
 }}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct StrikeRequest {pub seq:u32,pub strike:Strike}
@@ -565,6 +640,12 @@ fn run_pool(run:&crate::Run,version:RewardPool)->Vec<Ember> {
     let previous=version!=RewardPool::Current&&class==Some(crate::Class::Samurai);
     let mut options=pool(&run.embers,carries_spirit(run),carries_catalyst(run),
         if previous {None}else{class},version==RewardPool::BeforeStride);
+    if version!=RewardPool::Current||run.class!=crate::Class::Fool {
+        options.retain(|e|!e.fool_only());
+    }
+    options.retain(|e|e.class_ember_allowed(run)&&(!matches!(e,Ember::Wellspring|Ember::AshLegacy)||version==RewardPool::Current));
+    if version!=RewardPool::Current||run.ember_rules<5||run.class!=crate::Class::Vagabond {options.retain(|e|!e.oath_only());}
+    if version!=RewardPool::Current||run.ember_rules<4||run.class!=crate::Class::Samurai {options.retain(|e|!e.shadow_only());}
     if previous {
         // Preserve the old order so unrelated pending cards keep their original roll.
         options.retain(|e|matches!(e,Ember::HunterMark|Ember::VenomFletch)||e.fits(true,true,class));
@@ -574,7 +655,7 @@ fn run_pool(run:&crate::Run,version:RewardPool)->Vec<Ember> {
     options
 }
 pub fn reward(run:&crate::Run,node:usize)->Option<Ember> {
-    if run.class==crate::Class::Samurai {
+    if run.class==crate::Class::Samurai&&run.ember_rules<4 {
         let original=before_bow_removal(run,node)?;
         if !original.excluded_for_shadowblade(run.class) {return Some(original);}
     }
@@ -631,7 +712,9 @@ pub fn icon_talisman(ember:Ember)->u32 {match ember {
     Ember::Mind=>1010,
     Ember::Phalanx=>1010,
     Ember::HeavyCast=>1010,
-    Ember::Convergence=>1010,
+    Ember::Wellspring|Ember::Convergence=>1010,
+    Ember::FoolSleeve|Ember::FoolCurtain|Ember::FoolImpostor|Ember::FoolSolo|Ember::FoolRevenant|Ember::FoolFaceless|Ember::FoolEcho|Ember::FoolUsurper|Ember::FoolApplause|Ember::FoolJoke|Ember::FoolWorld|Ember::FoolUpright|Ember::FoolReversed|Ember::FoolScapegoat|Ember::FoolLastCard=>5000,
+    Ember::ShadowMoon|Ember::ShadowKill|Ember::ShadowDance|Ember::ShadowVoid|Ember::ShadowMirror|Ember::OathCharge|Ember::OathShock|Ember::OathReturn=>5050,
     Ember::ShieldParry=>4100,
     Ember::HunterMark=>2130,
     Ember::VenomFletch=>2160,
@@ -640,7 +723,7 @@ pub fn icon_talisman(ember:Ember)->u32 {match ember {
     Ember::DragonHeart=>4020,Ember::Revenge=>2060,Ember::Frenzy=>2080,Ember::Echo=>5000,Ember::Feast=>5030,Ember::Thorns=>1210,
     Ember::SpiritLink=>6090,Ember::SpiritBurst=>6020,Ember::SpiritFeast=>2210,Ember::SpiritCommand=>3060,Ember::SpiritTwin=>6090,
     Ember::SoulEater=>2050,Ember::Chain=>2090,Ember::Godslayer=>1001,Ember::SpiritKeeper=>2210,
-    Ember::Barrier=>3000,Ember::Meditation=>6020,Ember::Glintstone=>1010,Ember::FullMoon=>2110,Ember::Footwork=>5050,Ember::SpiritResonance=>3060,Ember::Pouch=>5000,Ember::Arts=>6020,Ember::Bulwark=>4100,Ember::Breaker=>2160,Ember::Harvest=>2090,Ember::LastStand=>1210,Ember::Martyr=>2010,Ember::Mercy=>2190,Ember::Battlemage=>1010,Ember::Stride=>1170,
+    Ember::Barrier=>3000,Ember::Meditation=>6020,Ember::Glintstone=>1010,Ember::FullMoon=>2110,Ember::Footwork=>5050,Ember::SpiritResonance=>3060,Ember::Pouch=>5000,Ember::Arts|Ember::AshLegacy=>6020,Ember::Bulwark=>4100,Ember::Breaker=>2160,Ember::Harvest=>2090,Ember::LastStand=>1210,Ember::Martyr=>2010,Ember::Mercy=>2190,Ember::Battlemage=>1010,Ember::Stride=>1170,
 }}
 /// 扣敌人生命的量：按目标最大生命的百分比，Boss 另有上限
 pub fn enemy_damage(max_hp:i32,percent:u32,boss:bool)->i32 {
@@ -795,7 +878,7 @@ mod tests {
     fn every_quality_has_embers_and_rolls_follow_the_odds() {
         assert!(Ember::ALL.iter().all(|e|matches!(e.quality(),2|3)),"embers are only epic or legendary");
         assert_eq!(Ember::SpiritKeeper.quality(),3);
-        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),24);
+        assert_eq!(Ember::ALL.iter().filter(|e|e.quality()==3).count(),32);
         assert_eq!(odds(crate::affixes::QUALITY_START),[0,0,85,15]);assert_eq!(odds(crate::affixes::QUALITY_END),[0,0,72,28]);
         let mut counts=[0u32;4];
         for seed in 0..20000u64 {counts[usize::from(offer_by_quality(seed,&[],true,true,None,[0,0,50,50]).unwrap().quality())]+=1;}
@@ -871,11 +954,30 @@ mod tests {
         assert_eq!(serde_json::to_string(&Stacks::default()).unwrap().contains("harvest"),false,"old saves stay unchanged");
     }
     #[test]
+    fn pending_fool_rewards_migrate_from_the_original_pool() {
+        use crate::{Class,Run,NodeKind,Phase,Reward};
+        let mut changed=0;
+        for seed in 0..24 {
+            let mut run=Run::new(seed,Class::Fool);
+            let Some(id)=run.nodes.iter().position(|n|n.kind==NodeKind::Elite) else{continue};
+            run.debug_jump(id).unwrap();run.enter(id).unwrap();run.win_combat().unwrap();
+            let old=before_bow_removal(&run,id).unwrap();
+            assert!(!old.fool_only());
+            if reward(&run,id)!=Some(old) {changed+=1;}
+            if let Phase::Reward{offers,..}=&mut run.phase {*offers.last_mut().unwrap()=Reward::Ember(old);}
+            let decoded=Run::decode(&serde_json::to_string(&run).unwrap()).unwrap();
+            let Phase::Reward{ref offers,..}=decoded.phase else{panic!()};
+            assert_eq!(*offers,decoded.offers_for_test(id));
+        }
+        assert!(changed>0);
+    }
+    #[test]
     fn pending_shadowblade_rewards_migrate_without_losing_owned_embers() {
         use crate::{Class,Run,NodeKind,Phase,Reward};
         let mut changed=0;
         for seed in 0..100 {
             let mut run=Run::new(seed,Class::Samurai);
+            run.ember_rules=3;
             run.embers.push(Ember::HunterMark);
             let Some(id)=run.nodes.iter().position(|n|n.kind==NodeKind::Elite) else{continue};
             run.debug_jump(id).unwrap();run.enter(id).unwrap();run.win_combat().unwrap();
@@ -922,10 +1024,54 @@ mod tests {
         }
     }
     #[test]
+    fn shadow_cards_are_exclusive_and_versioned() {
+        use crate::{Class,Run};
+        for class in [Class::Samurai,Class::Hero,Class::Fool] {
+            let mut r=Run::new(42,class);
+            let count=|r:&Run|run_pool(r,RewardPool::Current).iter().filter(|e|e.shadow_only()).count();
+            assert_eq!(count(&r),if class==Class::Samurai {5}else{0});
+            r.ember_rules=3;
+            assert_eq!(count(&r),0);
+        }
+    }
+    #[test]
+    fn fool_cards_have_stable_ids_and_class_gates() {
+        use crate::{Class,Run,NodeKind};
+        let cards=&Ember::ALL[61..76];
+        assert_eq!(cards.iter().filter(|e|e.quality()==3).count(),6);
+        for (i,&e) in cards.iter().enumerate() {
+            assert!(e.fool_only());
+            assert_eq!((e.index(),e.emblem_index(),e.icon_index()),(62+i,62+i,9));
+            for class in [Class::Fool,Class::Hero,Class::Samurai] {
+                let mut run=Run::new(42,class);
+                run.embers=Ember::ALL.into_iter().filter(|&v|v!=e).collect();
+                let expected=(class==Class::Fool).then_some(e);
+                for rules in [2,3] {
+                    run.ember_rules=rules;
+                    assert_eq!(crate::new_events::ember_furnace_offers(&run,0,None,false,false),expected.as_slice());
+                    for (id,node) in run.nodes.iter().enumerate() {
+                        if node.kind==NodeKind::Elite {assert_eq!(reward(&run,id),expected);}
+                        if node.kind==NodeKind::Chest {assert_eq!(chest_ember(&run,id),expected);}
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn class_embers_only_reach_their_own_classes() {
         use crate::Class;
         let general=Ember::ALL.iter().filter(|e|e.classes().is_none()).count();
         assert_eq!(general,24);
+        for class in Class::PLAYABLE {
+            let mut r=crate::Run::new(17,class);
+            assert_eq!(Ember::ShieldParry.class_ember_allowed(&r),matches!(class,Class::Vagabond|Class::Samurai));
+            assert_eq!(Ember::Wellspring.class_ember_allowed(&r),matches!(class,Class::Astrologer|Class::Prophet));
+            assert!(Ember::AshLegacy.class_ember_allowed(&r));
+            r.ember_rules=6;
+            assert!(!Ember::AshLegacy.class_ember_allowed(&r));
+            r.ember_rules=3;
+            assert!(!Ember::Wellspring.class_ember_allowed(&r));
+        }
         assert_eq!(Ember::Thorns.classes(),Some(&[Class::Vagabond,Class::Hero][..]));
         assert_eq!(Ember::LastStand.classes(),Some(&[Class::Vagabond,Class::Hero][..]));
         assert_eq!(Ember::Chain.classes(),Some(&[Class::Vagabond,Class::Hero,Class::Samurai][..]));
@@ -951,10 +1097,10 @@ mod tests {
         for _ in 0..Ember::ALL.iter().filter(|e|!e.retired()).count() {let e=offer(held.len() as u64*31,&held,true,true,None).unwrap();assert!(!held.contains(&e));held.push(e);}
         assert_eq!(offer(1,&held,true,true,None),None);
         assert_eq!(offer(5,&[],true,true,None),offer(5,&[],true,true,None));
-        // 没有骨灰、也没有法杖圣印记时只出 48 枚（不分职业时，含 9 枚死瞳专属），抽完就没有了
+        // 没有骨灰、也没有法杖圣印记时只出 72 枚（不分职业时），抽完就没有了
         let mut plain=vec![];
         while let Some(e)=offer(plain.len() as u64*17,&plain,false,false,None) {assert!(!e.needs_spirit()&&!e.needs_casting());plain.push(e);}
-        assert_eq!(plain.len(),48);
+        assert_eq!(plain.len(),72);
     }
     #[test]
     fn deathflame_checks_health_before_the_hit() {
@@ -986,7 +1132,7 @@ mod tests {
         assert!(!Strike::Thorns{slot:2,taken:0}.valid(&held)&&!Strike::Thorns{slot:2,taken:THORNS_TAKEN_LIMIT+1}.valid(&held));
         assert!(Strike::Mark{slot:3}.valid(&held)&&!Strike::Mark{slot:3}.valid(&[Ember::Bloodlord]));
         assert!(Strike::Venom{slot:4,kind:0}.valid(&held)&&Strike::Venom{slot:4,kind:3}.valid(&held)&&!Strike::Venom{slot:4,kind:4}.valid(&held)&&!Strike::Venom{slot:4,kind:1}.valid(&[Ember::Bloodlord]));
-        assert!(Ember::ALL.into_iter().filter(|e|e.affects_enemies()).all(|e|wound_percent(e).is_some()||matches!(e,Ember::Bloodlord|Ember::Frost|Ember::Thorns|Ember::HunterMark|Ember::VenomFletch)),"every enemy-side ember can be requested");
+        assert!(Ember::ALL.into_iter().filter(|e|e.affects_enemies()).all(|e|wound_percent(e).is_some()||matches!(e,Ember::Bloodlord|Ember::Frost|Ember::Thorns|Ember::OathShock|Ember::HunterMark|Ember::VenomFletch)),"every enemy-side ember can be requested");
     }
     #[test]
     fn embers_show_up_in_combat_rewards_and_persist() {
@@ -1176,6 +1322,17 @@ mod tests {
             let mut stacks=Stacks::default();stacks.gain(&[Ember::Harvest],Gain::CriticalKill{rank});
             assert!((stacks.rates(Ember::Harvest).unwrap().hp-expected).abs()<1e-6);
         }
+    }
+    #[test]
+    fn oath_rewards_and_shock_are_scoped() {
+        let mut run=crate::Run::new(1,crate::Class::Vagabond);
+        let count=|r:&crate::Run|run_pool(r,RewardPool::Current).into_iter().filter(|e|e.oath_only()&&e.quality()==2).count();
+        assert_eq!(count(&run),3);
+        run.ember_rules=4;
+        assert_eq!(count(&run),0);
+        let shock=Strike::Shock{slot:0,damage:600};
+        assert!(shock.valid(&[Ember::OathShock]));
+        assert!(!shock.valid(&[Ember::OathCharge]));
     }
     #[test]
     fn card_text_uses_the_tuned_numbers() {

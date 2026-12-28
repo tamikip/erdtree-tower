@@ -93,6 +93,10 @@ static class DeathblightAssets {
     static bool Outgoing(int id)=>id is 1789 or 1794 or >=6800 and <=6805 or >=108000 and <=108375
         or 1502000 or 1504000 or 1504001 or 9810067 or >=80000028 and <=80000035;
 
+    static bool ExpansionOutgoing(int id)=>id is >=6806 and <=6812 or 6820602 or 50000727
+        or 391332 or 1502101 or 1507002 or 1728303 or 1729210 or 21620005
+        or >=21621005 and <=21621008 or 21622005 or 21623005;
+
     static int PatchEffects(PARAM effects) {
         var lethal=effects.Rows.Single(r=>r.ID==70);
         if(Int(lethal,"stateInfo")!=117)throw new Exception("Unexpected player deathblight template");
@@ -107,17 +111,17 @@ static class DeathblightAssets {
             effects.Rows.Remove(old);
         }
         effects.Rows.Add(proc);
-        int count=0;
-        foreach(var row in effects.Rows.Where(r=>Outgoing(r.ID)&&Int(r,"curseAttackPower")>0)) {
+        int count=0,extra=0;
+        foreach(var row in effects.Rows.Where(r=>(Outgoing(r.ID)||ExpansionOutgoing(r.ID))&&Int(r,"curseAttackPower")>0)) {
             if(Int(row,"stateInfo")!=116||Int(row,"replaceSpEffectId") is not (70 or Debuff))
                 throw new Exception($"Unexpected buildup effect {row.ID}");
             Set(row,"changeHpRate",0f);Set(row,"effectEndurance",0.1f);Set(row,"motionInterval",1f);
             Set(row,"effectTargetPlayer",0);Set(row,"replaceSpEffectId",Debuff);
-            count++;
+            if(Outgoing(row.ID))count++;else extra++;
         }
         if(count!=228)throw new Exception($"Review outgoing deathblight effects: {count}");
         effects.Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));
-        return count;
+        return count+extra;
     }
 
     static void PatchNpcs(PARAM npcs,Dictionary<int,int> targets) {
@@ -135,7 +139,7 @@ static class DeathblightAssets {
         }
     }
 
-    public static void Patch(string input,string output,string defs) {
+    public static void Patch(string input,string output,string defs,string baseAssets=null) {
         string source=Path.GetFullPath(Path.Combine(input,"regulation.bin")),path=Path.GetFullPath(Path.Combine(output,"regulation.bin"));
         if(string.Equals(source,path,StringComparison.OrdinalIgnoreCase))throw new Exception("Separate staging output required");
         var reg=RegulationDecryptor.DecryptERRegulation(source);
@@ -145,7 +149,7 @@ static class DeathblightAssets {
         }
         var sf=FileOf("SpEffectParam");var nf=FileOf("NpcParam");
         var effects=Read(sf.Bytes,"SpEffect");var npcs=Read(nf.Bytes,"NpcParam");
-        var targets=Targets(input);
+        var targets=Targets(baseAssets??input);
         int count=PatchEffects(effects);PatchNpcs(npcs,targets);
         sf.Bytes=effects.Write();nf.Bytes=npcs.Write();
         Directory.CreateDirectory(output);

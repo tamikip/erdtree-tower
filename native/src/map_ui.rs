@@ -465,7 +465,7 @@ pub(crate) fn reward_description(run: &Run, reward: &Reward) -> String {
         ),
         Reward::TalismanBuff(id)=>format!("{}：直接生效，不占护符栏位，持续本局",erdtree_tower::rewards::lookup(0x20000000|id).map_or("护符效果",|i|i.name)),
         Reward::SacredTear=>"圣杯滴露 ×1：交给服务 NPC 提升红、蓝瓶恢复量".into(),
-        Reward::UpgradeStone=>"强化石 ×1：在营地铁匠或商店强化一次武器（也可升阶护符、调灵骨灰）；可保留".into(),
+        Reward::UpgradeStone=>"强化石 ×1：在营地铁匠或商店强化一次武器（也可调灵骨灰）；可保留".into(),
         Reward::Ammo(id)=>erdtree_tower::rewards::ammo(*id).map_or("未知弹药".into(),|(name,info)|format!("{name} ×{}：{info}",erdtree_tower::rewards::AMMO_QUANTITY)),
         Reward::PossessForm(id)=>erdtree_tower::possess_rewards::lookup(id).map_or_else(
             ||format!("变身形态「{id}」：按 N 变身，可在梅琳娜处编排 4 个上场槽位"),

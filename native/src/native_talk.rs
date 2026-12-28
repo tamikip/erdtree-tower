@@ -30,8 +30,6 @@ pub struct NativeTalk {
     event_menu: EventMenu,
     event_request: Option<EventRequest>,
     event_confirmation: Option<i32>,
-    talismans: Vec<super::smith::TalismanOffer>,
-    talisman: Option<super::smith::TalismanOffer>,
     spirit_session: Option<super::spirit_tune::Session>,
 }
 impl Drop for NativeTalk {
@@ -217,7 +215,7 @@ pub const CAMP_BACK:i32=REVIVE_OPTION+6;
 const CAMP_REFILLS:[(i32,i32);4]=[(1,9500000),(2,9500044),(3,9500106),(4,9500107)];
 const CAMP_REFILL_STATE:u8=40;
 pub const TUNE_OPTION:i32=9500155;
-/// 营地：身上没有强化石（铁匠强化、护符升阶、调灵、商店强化共用）
+/// 营地：身上没有强化石（铁匠强化、调灵、商店强化共用）
 pub const NO_STONE:i32=9500185;
 /// 营地：余烬「帐篷」免费补瓶，营地送的强化石保留
 pub const TENT_REFILL:i32=9500186;
@@ -290,10 +288,10 @@ impl NativeTalk {
         if service == 1 {
             tighten_smith_talk_range();
         }
-        Self { script: TalkScript::new(BlockId::from(block), 950000000 + service as i32, handle), service, state: 0, menu_kind: 0, choice: None, flask_upgrade: None, camp: CampInteraction::default(),revival_offers:vec![],revival_selected:None,revival_request:None,event_menu:Default::default(),event_request:None,event_confirmation:None,talismans:Vec::new(),talisman:None,spirit_session:None }
+        Self { script: TalkScript::new(BlockId::from(block), 950000000 + service as i32, handle), service, state: 0, menu_kind: 0, choice: None, flask_upgrade: None, camp: CampInteraction::default(),revival_offers:vec![],revival_selected:None,revival_request:None,event_menu:Default::default(),event_request:None,event_confirmation:None,spirit_session:None }
     }
     fn event(&mut self, id: i32, args: &[i32]) -> Result<(), String> {
-        if id==48 {super::whetblades::sync_owned()?;}
+        if id==48 {super::whetblades::unlock_all()?;}
         let args: Vec<_> = args.iter().copied().map(EzStateValue::Int32).collect();
         self.script.event((id, args)).map_err(|e| e.to_string())
     }
@@ -377,6 +375,15 @@ impl NativeTalk {
     pub fn take_event_request(&mut self)->Option<EventRequest>{self.event_request.take()}
     pub fn consume_key(&mut self)->Result<(),String>{self.event(52,&[3,8000,-1])}
     pub fn poll(&mut self) -> Result<(), String> {
+        #[cfg(feature="live-test")]
+        if self.service==5 && self.state==0 && super::live_test::affinity_open()? {
+            self.event(48,&[])?;
+            self.menu_kind=7;
+            OWNED_MENU_OPEN.store(true,Ordering::Release);
+            self.state=7;
+            super::log("LIVE_TEST affinity requested");
+            return Ok(());
+        }
         match self.state {
             0 => {
                 if self.query(56, &[if self.service==7 {6430}else if self.service == 1 {9500001} else {6000}])? == 0 { return Ok(()); }
@@ -481,10 +488,7 @@ impl NativeTalk {
                         self.event(19,&[choice,message,-1])?;
                     }
                 } else if self.service==1 {
-                    // 换战灰／质变只在梅琳娜（综合服务）那里提供，铁匠只管强化：选项编号保持 1、2（战斗法师仍是 4，变身强化为 5）
-                    for (choice,message) in [(1,9500001),(2,9500041)] {
-                        self.event(19,&[choice,message,-1])?;
-                    }
+                    self.event(19,&[1,9500001,-1])?;
                     if super::possess::fool_loadout_active() {
                         self.event(19,&[POSSESS_UPGRADE_CHOICE,super::custom_event_ui::POSSESS_UPGRADE_OPTION,-1])?;
                     }
@@ -543,21 +547,12 @@ impl NativeTalk {
                     self.event(10,&[1])?;self.state=21;return Ok(());
                 }
                 if self.service==1 {
-                    // 强化与护符升阶各用一块强化石；营地的一次服务用掉之后，身上还有强化石也能继续用
                     if smith_uses_allowance(choice) {
                         let player=unsafe {eldenring::cs::PlayerIns::local_player()}.map_err(|_|"角色未加载")?;
                         let data=unsafe {player.player_game_data.as_ref()};
                         let quantity=super::smith::remaining(data);
                         super::log(format!("Smith menu: choice={choice}, voucher={quantity}, equipped={:?}",data.equipment.chr_asm.equipment_param_ids));
                         if quantity==0 {return self.dialog(NO_STONE);}
-                    }
-                    if choice==2 {
-                        let player=unsafe {eldenring::cs::PlayerIns::local_player()}.map_err(|_|"角色未加载")?;
-                        self.talismans=super::smith::talisman_offers(unsafe {player.player_game_data.as_ref()})?;
-                        if self.talismans.is_empty(){return self.dialog(9500112);}
-                        self.event(110,&[])?;self.event(20,&[])?;
-                        for i in 0..self.talismans.len(){self.event(19,&[i as i32+1,self.talismans[i].text,-1])?;}
-                        self.event(19,&[999,9500003,-1])?;self.event(10,&[1])?;self.state=17;return Ok(());
                     }
                     if choice==POSSESS_UPGRADE_CHOICE && super::possess::fool_loadout_active() {
                         if super::possess::upgrade_level() >= erdtree_tower::possess_rewards::MAX_UPGRADE_LEVEL {
@@ -764,7 +759,7 @@ impl NativeTalk {
             },
             21 => if self.query(59,&[1,0])?==0 {
                 let choice=self.query(23,&[])?;self.state=0;
-                if matches!(choice,1|2) {
+                if choice==1 {
                     self.event(17,&confirmation_dialog(9500190+choice-1))?;
                     self.state=29+(choice-1) as u8;
                 }
@@ -849,19 +844,6 @@ impl NativeTalk {
                 clear_fool_loadout_menu();
                 self.state=0;
             },
-            17 => if self.query(59,&[1,0])?==0 {
-                let choice=self.query(23,&[])?;
-                self.talisman=usize::try_from(choice-1).ok().and_then(|i|self.talismans.get(i)).copied();
-                if self.talisman.is_some(){self.event(17,&confirmation_dialog(9500113))?;self.state=18;}else{self.state=0;}
-            },
-            18 => if self.query(58,&[0])?==0 {
-                let offer=self.talisman.take();self.state=0;
-                if !dialog_confirmed(self.query(22,&[])?) {return Ok(());}
-                let player=unsafe {eldenring::cs::PlayerIns::local_player_mut()}.map_err(|_|"角色未加载")?;
-                if player.chr_ins.modules.data.hp<=0{return Ok(());}
-                super::smith::upgrade_talisman(unsafe {player.player_game_data.as_mut()},offer.ok_or("护符选择已失效")?)?;
-                self.dialog(9500114)?;
-            },
             POSSESS_UPGRADE_CONFIRM_STATE => if self.query(58,&[0])?==0 {
                 self.state=0;
                 if !dialog_confirmed(self.query(22,&[])?) {return Ok(());}
@@ -877,7 +859,11 @@ impl NativeTalk {
             },
             5 => self.state=6,
             6 => if self.query(25,&[23])? == 0 {self.state=0;},
-            7 => self.state=8,
+            7 => {
+                #[cfg(feature="live-test")]
+                if self.menu_kind==7 && self.query(59,&[7,0])?!=0 {super::log("LIVE_TEST affinity menu open");}
+                self.state=8;
+            },
             8 => {
                 if self.query(59,&[self.menu_kind,0])?==0 && self.query(58,&[0])?==0 {
                     if self.service==2&&self.menu_kind==6 {
@@ -965,7 +951,7 @@ fn tighten_smith_talk_range() {
         }
     }
 }
-fn smith_uses_allowance(choice:i32)->bool {matches!(choice,1|2)}
+fn smith_uses_allowance(choice:i32)->bool {choice==1}
 fn dialog_confirmed(result:i32)->bool {result==1}
 // ER uses GR_Dialogues text IDs for the left/right labels: 1=OK, 2=Cancel.
 fn confirmation_dialog(text:i32)->[i32;5] {[8,text,1,2,2]}
@@ -1115,7 +1101,7 @@ mod tests {
     }
     #[test]
     fn only_left_confirm_button_accepts_consumable_services() {
-        for text in [9500047,22001000,9500113,9500109] {
+        for text in [9500047,22001000,9500109] {
             assert_eq!(super::confirmation_dialog(text),[8,text,1,2,2]);
         }
         for result in [-1,0,2,3] {assert!(!super::dialog_confirmed(result));}
@@ -1131,7 +1117,7 @@ mod tests {
         assert_eq!(super::attendant_menu(3),Some((28,vec![-1,-1],11)));
         assert_eq!(super::attendant_menu(6),Some((130,vec![],21)));
         assert_eq!(super::attendant_menu(super::STORAGE_CHOICE),Some((30,vec![],3)));
-        assert!(super::smith_uses_allowance(1));assert!(super::smith_uses_allowance(2));
+        assert!(super::smith_uses_allowance(1));assert!(!super::smith_uses_allowance(2));
         assert!(!super::smith_uses_allowance(3));assert!(!super::smith_uses_allowance(4));
     }
     #[test]

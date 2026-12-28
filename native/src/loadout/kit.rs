@@ -147,7 +147,7 @@ impl Kit {
         }
         if let Some(id)=self.great{crate::legacy::set_pending_great_rune(id&0xfffffff);crate::legacy::poll_equip_great_rune(data);}
         repair_item_icons(data);repair_weapon_slots(data)?;
-        crate::whetblades::sync_owned()?;
+        crate::whetblades::unlock_all()?;
         Ok(())
     }
     pub fn verify(&self,actual:&Self)->Result<(),String>{

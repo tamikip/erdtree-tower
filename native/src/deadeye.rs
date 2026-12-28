@@ -18,7 +18,7 @@
 //!   L2 放谁的战技由 c0000.hks 决定：单手时左手是弓（弩、弩炮）按 L2 直接双持那把弓；否则左手的战技是盾 / 弓类战技才用左手的，再不然用右手的。
 //!   武器类别与「武器 → 战技」是装备时缓存的（改 EquipParamWeapon 的类别、swordArtsParamId 都不生效，r40～r47 实测），
 //!   而 hks 每帧读的持握方式（GetWeaponSwitchState = ChrAsm.arm_style）是实时的：
-//!   单手拿着匕首 + 另一把武器（匕首在左手时右手空着也算）按下 L2（没按 L1）那一下，在角色行为更新之前（ChrIns_PreBehavior / PreBehaviorSafe）
+//!   单手拿着匕首 + 另一把武器（匕首在左手时右手空着也算）按下 L2那一下，在角色行为更新之前（ChrIns_PreBehavior / PreBehaviorSafe）
 //!   把持握方式临时改成「双手持匕首」，hks 就跳过弓的分支、用匕首的战技（碎步）；碎步一开始、或最多 FLIP_MAX 后改回单手；
 //!   从碎步起手到冷却结束，只拦截当前由死瞳匕首接管的 L2，避免输入转交另一只手。
 //!   万一游戏没按改过的参数走、照样放出了碎步，这一下也不算死瞳标记（不加速、不穿怪、不打伤害、不扣精力）；
@@ -409,9 +409,23 @@ fn mark_input(left:i32,right:i32,cooling:bool,_l1:bool)->MarkInput {
     if r&&!l&&left>0&&left/100*100!=UNARMED {return MarkInput::Right;}
     MarkInput::Pass
 }
+struct GripGuard {slots:(i32,i32),at:Instant}
+impl GripGuard {
+    fn correct(style:ChrAsmArmStyle,expected:Option<ChrAsmArmStyle>)->bool {
+        matches!(style,ChrAsmArmStyle::LeftBothHands|ChrAsmArmStyle::RightBothHands)&&expected!=Some(style)
+    }
+    fn cancelled(&self,slots:(i32,i32),manual:bool)->bool {
+        manual||slots!=self.slots
+    }
+}
+fn selected_ids(p:&PlayerIns)->(i32,i32) {
+    let asm=&p.chr_asm;
+    (asm.equipment_param_ids[asm.equipment.active_left_weapon_slot() as usize],
+     asm.equipment_param_ids[asm.equipment.active_right_weapon_slot() as usize])
+}
 /// 临时改的持握：(改成的持握, 什么时候改的)；latched = 这次按住 L2 已经改过 / 吞过（松开再按才再来）；swallowed = 这次按住吞过几帧（日志用）
-struct Flip {active:Option<(ChrAsmArmStyle,Instant)>,latched:bool,swallowed:u32}
-static FLIP:Mutex<Flip>=Mutex::new(Flip{active:None,latched:false,swallowed:0});
+struct Flip {guard:Option<GripGuard>,active:Option<(ChrAsmArmStyle,Instant)>,latched:bool,swallowed:u32}
+static FLIP:Mutex<Flip>=Mutex::new(Flip{guard:None,active:None,latched:false,swallowed:0});
 /// 改了持握后最多等多久（hks 在按下后的下一帧处理 L2，碎步一出来就提前改回）
 const FLIP_MAX:Duration=Duration::from_millis(250);
 fn current_anim(p:&PlayerIns)->i32 {let t=&p.chr_ins.modules.time_act;t.anim_queue.get(t.read_idx as usize).map_or(-1,|a|a.anim_id)}
@@ -429,20 +443,23 @@ fn unflip(f:&mut Flip,p:Option<&mut PlayerIns>,why:&str) {
     super::log(format!("DEADEYE L2 grip restored ({why}) after {}ms: style was {now:?}, anim {}",at.elapsed().as_millis(),current_anim(p)));
 }
 /// 离开死瞳的旅程时还原
-fn restore_flip(p:Option<&mut PlayerIns>) {if let Ok(mut f)=FLIP.lock() {unflip(&mut f,p,"leave");f.latched=false;}}
+fn restore_flip(p:Option<&mut PlayerIns>) {if let Ok(mut f)=FLIP.lock() {unflip(&mut f,p,"leave");f.guard=None;f.latched=false;}}
 /// 清掉这一帧的 L2 输入（以及伴随 Shift+右键 产生的同帧 L1，防止触发左手弓自动双持）
 fn swallow_l2(req:&mut eldenring::cs::CSChrActionRequestModule) {
-    for a in [&mut req.action_requests,&mut req.new_action_presses,&mut req.released_actions,&mut req.queued_action_inputs,&mut req.cancel_ready_actions,
+    for a in [&mut req.action_requests,&mut req.previous_action_requests,&mut req.new_action_presses,&mut req.released_actions,&mut req.queued_action_inputs,&mut req.cancel_ready_actions,
         &mut req.readback_new_presses,&mut req.readback_cancel_ready,&mut req.readback_queued_inputs] {
         a.set_l2(false);
         a.set_l1(false);
     }
+    req.action_timers.l1=0.0;
+    req.action_timers.l2=0.0;
 }
 fn clear_l1(req:&mut eldenring::cs::CSChrActionRequestModule) {
-    for a in [&mut req.action_requests,&mut req.new_action_presses,&mut req.queued_action_inputs,&mut req.cancel_ready_actions,
+    for a in [&mut req.action_requests,&mut req.previous_action_requests,&mut req.new_action_presses,&mut req.released_actions,&mut req.queued_action_inputs,&mut req.cancel_ready_actions,
         &mut req.readback_new_presses,&mut req.readback_cancel_ready,&mut req.readback_queued_inputs] {
         a.set_l1(false);
     }
+    req.action_timers.l1=0.0;
 }
 /// 角色行为更新之前（ChrIns_PreBehavior 与 ChrIns_PreBehaviorSafe 各跑一次）：单手拿匕首 + 另一把武器时按 L2，临时改成双手持匕首（见文件头）
 pub fn pre_behavior_early(_:&eldenring::fd4::FD4TaskData) {pre_behavior("pre")}
@@ -451,15 +468,44 @@ fn pre_behavior(tag:&str) {
     let Ok(mut f)=FLIP.try_lock() else{return};
     let Ok(world)=(unsafe {WorldChrMan::instance_mut()}) else{return};
     let Some(p)=world.main_player.as_mut().map(|p|&mut **p) else{
-        f.active=None;f.latched=false;f.swallowed=0;return;
+        f.active=None;f.guard=None;f.latched=false;f.swallowed=0;return;
     };
     let on=ACTIVE.load(Ordering::Relaxed);
-    let stepping=on&&quickstep(current_anim(p));
+    if !on {unflip(&mut f,Some(p),"off");f.guard=None;f.latched=false;return;}
+    let stepping=quickstep(current_anim(p));
+    let req=&p.chr_ins.modules.action_request;
+    let manual=req.action_requests.action()||req.new_action_presses.action()
+        ||req.action_requests.change_style_l()||req.action_requests.change_style_r()
+        ||(!req.action_requests.l2()&&!req.new_action_presses.l2()
+            &&(req.new_action_presses.l1()||req.new_action_presses.r1()));
+    let now=Instant::now();
+    if p.chr_ins.modules.data.hp<=0||f.guard.as_ref().map_or(manual,|g|g.cancelled(selected_ids(p),manual)) {
+        f.guard=None;
+        unflip(&mut f,Some(p),"cancel");
+        f.latched=false;
+        return;
+    }
+    if f.guard.as_ref().is_some_and(|g|now.saturating_duration_since(g.at)>=FLIP_MAX) {
+        f.guard=None;
+    }
+    if f.guard.is_some() {
+        // HKS can switch to the other weapon after the skill request was consumed.
+        let style=p.chr_asm.equipment.arm_style;
+        if GripGuard::correct(style,f.active.map(|(want,_)|want)) {
+            set_style(p,ChrAsmArmStyle::OneHanded);
+            f.active=None;
+            swallow_l2(&mut p.chr_ins.modules.action_request);
+            super::log(format!("DEADEYE L2 corrected delayed grip {style:?}"));
+            return;
+        }
+    }
     if let Some((_,at))=f.active {
-        let why=if !on {"off"} else if stepping {"quickstep"} else if at.elapsed()>=FLIP_MAX {"timeout"} else {return;};
+        let why=if stepping {"quickstep"} else if at.elapsed()>=FLIP_MAX {"timeout"} else {
+            clear_l1(&mut p.chr_ins.modules.action_request);
+            return;
+        };
         unflip(&mut f,Some(p),why);
     }
-    if !on {return;}
     let req=&p.chr_ins.modules.action_request;
     let l2=req.action_requests.l2()||req.new_action_presses.l2()||req.queued_action_inputs.l2();
     let buffered=req.cancel_ready_actions.l2()||req.readback_new_presses.l2()
@@ -472,7 +518,11 @@ fn pre_behavior(tag:&str) {
     let (left,right)=Hands::active_ids(p);
     let cooling=stepping||COOLDOWN_END.load(Ordering::Relaxed)>EPOCH.elapsed().as_millis() as u64;
     let l1=req.action_requests.l1()||req.new_action_presses.l1();
-    let want=match mark_input(left,right,cooling,l1) {
+    let input=mark_input(left,right,cooling,l1);
+    if input!=MarkInput::Pass&&l2&&!manual&&p.chr_asm.equipment.arm_style==ChrAsmArmStyle::OneHanded {
+        f.guard=Some(GripGuard{slots:(left,right),at:now});
+    }
+    let want=match input {
         MarkInput::Block=>{
             swallow_l2(&mut p.chr_ins.modules.action_request);
             f.swallowed+=1;f.latched=true;return;
@@ -494,7 +544,7 @@ fn pre_behavior(tag:&str) {
         }
         return;
     }
-    if l1 {clear_l1(&mut p.chr_ins.modules.action_request);}
+    clear_l1(&mut p.chr_ins.modules.action_request);
     set_style(p,want);
     f.active=Some((want,Instant::now()));f.latched=true;
     super::log(format!("DEADEYE L2 ({tag}): grip -> {want:?} for the skill"));
@@ -620,6 +670,25 @@ pub fn tune_stage2(stop:f32,rehit:f32)->usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_mark_recovers_offhand_without_cancelling_temporary_dagger_grip() {
+        use ChrAsmArmStyle::*;
+        assert!(!GripGuard::correct(RightBothHands,Some(RightBothHands)));
+        assert!(GripGuard::correct(LeftBothHands,Some(RightBothHands)));
+        assert!(GripGuard::correct(LeftBothHands,None));
+        assert!(GripGuard::correct(RightBothHands,None));
+        assert!(!GripGuard::correct(OneHanded,None));
+    }
+    #[test]
+    fn grip_guard_only_covers_the_same_loadout_after_mark_input() {
+        let now=Instant::now();
+        for slots in [(40000000,DAGGER),(DAGGER,40000000)] {
+            let g=GripGuard{slots,at:now};
+            assert!(!g.cancelled(slots,false));
+            assert!(g.cancelled(slots,true));
+            assert!(g.cancelled((slots.1,slots.0),false));
+        }
+    }
     #[test]
     fn mark_cooldown_blocks_followups_only_when_dagger_is_active() {
         use MarkInput::*;

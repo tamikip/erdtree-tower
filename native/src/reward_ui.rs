@@ -69,7 +69,7 @@ fn affixed_equipment_details_and_icons_cover_every_variant() {
             erdtree_tower::armor_prefix::for_item(item.id)
                 .and_then(|(prefix,_)|erdtree_tower::armor_prefix::replace_name(&item.name,prefix,0))
         }else{None};
-        assert_eq!(detail.name,expected.as_deref().unwrap_or(&item.name));assert!(!detail.info.is_empty());
+        assert_eq!(detail.name,expected.as_deref().unwrap_or(&item.name));assert!(!detail.info.is_empty(),"missing info {} {}",item.id,item.name);
         assert_eq!(item_quality(item.id),erdtree_tower::affixes::tier(item.id).unwrap());
         let base=erdtree_tower::affixes::base(item.id);
         assert_eq!(detail.icon,DETAILS[&base].icon);
@@ -197,11 +197,10 @@ static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
         let p:Vec<_>=line.split('\t').collect();
         result.insert(p[0].parse().unwrap(),Detail{icon:p[1].parse().unwrap(),name:p[2].into(),info:p[3].replace("\\n","\n"),caption:p[4].replace("\\n","\n"),stats:p[5].replace("\\n","\n"),skill:p[6].replace("\\n","\n")});
     }
-    result.insert(0x40000000|super::smith::VOUCHER,Detail{icon:990104,name:"强化石".into(),info:"在营地铁匠或商店强化武器，也可升阶护符、调灵骨灰".into(),caption:String::new(),stats:String::new(),skill:String::new()});
-    for (id,detail) in &mut result {
+    result.insert(0x40000000|super::smith::VOUCHER,Detail{icon:990104,name:"强化石".into(),info:"在营地铁匠或商店强化武器，也可调灵骨灰".into(),caption:String::new(),stats:String::new(),skill:String::new()});
+    for detail in result.values_mut() {
         // 原版没有战技的盾牌，默认战灰是“无技能”，中文名是占位的“DLC dummy”
         if detail.skill.starts_with("DLC dummy") {detail.skill="无\n这件装备原本没有战技，可在铁匠处安装战灰。".into();}
-        if super::random_ashes::eligible(*id){detail.skill="获得时独立随机战灰\n包含本体与 DLC，已放开武器类型限制；获得后固定，可在铁匠处更换。".into();}
     }
     // 防具主词条取代防具类型：名字、简介、说明里的类型换成主词条；属性页的减伤、重量已经变了，改成提示看装备面板
     for (id,detail) in &mut result {
@@ -480,7 +479,7 @@ fn item_id(run:&Run,reward:&Reward)->Option<u32> {
         _=>None,
     }
 }
-/// 余烬徽记（scene-builder/ember_art.py 生成的 990000 起 12 张）；缺任何一张就整套借用原版护符图标
+/// 余烬徽记（scene-builder/ember_art.py 生成的 990000 起）；缺任何一张就整套借用原版护符图标
 const EMBER_EMBLEMS:u32=990000;
 static EMBLEMS_READY:LazyLock<bool>=LazyLock::new(|| {
     let root=crate::LOG_PATH.with_file_name("scene-assets").join("reward-icons");
@@ -1035,7 +1034,7 @@ impl Panel {
                     Reward::Gold(n)=>("卢恩",format!("{n} 卢恩"),"获得卢恩".into()),
                     Reward::TalismanBuff(_)=>("护符赐福",detail.map_or("护符效果".into(),|v|v.name.clone()),format!("{}\n本局生效，不占护符栏位",detail.map_or("",|v|v.info.as_str()))),
                     Reward::SacredTear=>("强化材料","圣杯滴露 ×1".into(),"圣杯瓶恢复量 +1\n交给服务 NPC 使用，最高 +12".into()),
-                    Reward::UpgradeStone=>("强化材料","强化石 ×1".into(),"在营地铁匠或商店\n强化一次武器（追上最高等效等级）\n也可升阶护符、调灵骨灰；可保留".into()),
+                    Reward::UpgradeStone=>("强化材料","强化石 ×1".into(),"在营地铁匠或商店\n强化一次武器（追上最高等效等级）\n也可调灵骨灰；可保留".into()),
                     Reward::FlaskCapacity=>("增益","圣杯扩容".into(),"红、蓝瓶上限各 +1\n本局生效，不补瓶".into()),
                     Reward::MemorySlot=>("增益","记忆扩容".into(),"记忆栏位 +1\n魔法与祷告共用，本局生效".into()),
                     Reward::StarStream=>("增益","星流引导".into(),"彗星亚兹勒随视角左右瞄准\n光束保持水平".into()),
@@ -1454,6 +1453,21 @@ pub fn test_pad_frames(context:&mut hudhook::imgui::Context) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fool_card_art_is_unique_and_ready() {
+        use erdtree_tower::embers::Ember;
+        let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scene-assets/reward-icons");
+        let mut icons=std::collections::HashSet::new();
+        for ember in Ember::ALL {
+            let index=ember.emblem_index() as u32;
+            if !(62..=76).contains(&index) {continue;}
+            let bytes=std::fs::read(root.join(format!("{}.rgba",super::EMBER_EMBLEMS+index))).unwrap();
+            assert_eq!(bytes.len(),160*160*4);
+            assert!(bytes.chunks_exact(4).any(|pixel|pixel[3]>200));
+            assert!(icons.insert(bytes),"{ember:?} duplicates another card");
+        }
+        assert_eq!(icons.len(),15);
+    }
     // ImGui and the selected language are process-global; run this test separately.
     #[test]
     #[ignore = "run explicitly with --ignored --test-threads=1; optional ERDTREE_CARD_PREVIEW exports frames"]
@@ -1474,7 +1488,7 @@ mod tests {
             std::fs::write(path.join("font.size"),format!("{} {}",atlas.width,atlas.height)).unwrap();
         }
         let harvest=Ember::Harvest.effect();
-        assert_eq!(localization::translate_en(&harvest),"Killing with a critical hit raises max HP\nNormal enemy: 2%\nElite: 5%; boss: 10%\nEach bonus multiplies current max HP\nUncapped, retained for the entire run");
+        assert_eq!(localization::translate_en(&harvest),"Critical kills raise max HP:\nnormal 2%, elite 5%, boss 10%");
         for language in [Language::English,Language::Chinese] {
             localization::set(language);
             for (width,height) in [(1280,720),(1920,1080),(2560,1440),(3840,2160)] {
@@ -1553,7 +1567,8 @@ mod tests {
     }
     #[test]
     fn card_and_details_show_the_same_gem_used_by_delivery() {
-        let run=Run::new(42,erdtree_tower::Class::Samurai);
+        let mut run=Run::new(42,erdtree_tower::Class::Samurai);
+        run.embers.push(erdtree_tower::embers::Ember::AshLegacy);
         for (node,slot,id) in [(3,0,1000000),(3,1,1000000),(usize::MAX,2,33000000)] {
             let d=offer_detail(&run,node,slot,&Reward::Item(id)).unwrap();
             let gem=crate::random_ashes::preview(&run,node,slot,id);

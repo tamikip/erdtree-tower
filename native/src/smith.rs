@@ -158,60 +158,6 @@ pub unsafe fn install()->Result<(),String> {
 
 pub const VOUCHER:u32=7500100;
 const OLD_VOUCHER:u32=9500100;
-pub const SHOP_FIRST:i32=9510000;
-pub const SHOP_LAST:i32=9510099;
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub struct TalismanOffer {pub source:u32,pub target:u32,pub text:i32}
-fn eligible_offer(source:u32,target:u32,owned:&[u32])->bool {
-    source!=target&&owned.contains(&source)&&!owned.contains(&target)
-}
-pub fn talisman_offers(data:&PlayerGameData)->Result<Vec<TalismanOffer>,String> {
-    use eldenring::cs::{ShopLineupParam,EquipMtrlSetParam,EquipParamAccessory};
-    let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"护符参数未就绪")?;
-    let bag_owned:Vec<_>=data.equipment.equip_inventory_data.items_data.items()
-        .filter(|e|e.quantity>0&&e.item_id.category()==ItemCategory::Accessory).map(|e|e.item_id.param_id()).collect();
-    let all_owned:Vec<_>=std::iter::once(&data.equipment.equip_inventory_data)
-        .chain(data.storage.as_ref().map(|s|&**s))
-        .flat_map(|inv|inv.items_data.items())
-        .filter(|e|e.quantity>0&&e.item_id.category()==ItemCategory::Accessory)
-        .map(|e|e.item_id.param_id())
-        .collect();
-    let mut offers=Vec::new();
-    for row in SHOP_FIRST..=SHOP_LAST {
-        let Some(shop)=params.get::<ShopLineupParam>(row as u32) else{continue;};
-        let material=params.get::<EquipMtrlSetParam>(shop.mtrl_id() as u32).ok_or("护符兑换材料缺失")?;
-        let source=material.material_id02() as u32;let target=shop.equip_id() as u32;
-        if shop.equip_type()!=2||material.material_id01()!=VOUCHER as i32||material.item_num01()!=1||material.item_num02()!=1
-            ||material.material_cate02()!=2||params.get::<EquipParamAccessory>(source).is_none()||params.get::<EquipParamAccessory>(target).is_none(){return Err("护符兑换参数无效".into());}
-        if source!=target&&bag_owned.contains(&source)&&!all_owned.contains(&target){offers.push(TalismanOffer{source,target,text:9515000+row-SHOP_FIRST});}
-    }
-    Ok(offers)
-}
-pub fn upgrade_talisman(data:&mut PlayerGameData,offer:TalismanOffer)->Result<(),String> {
-    use eldenring::cs::{ItemId,EquipInventoryData};
-    let before=remaining(data);
-    if before==0||!talisman_offers(data)?.contains(&offer){return Err("护符或强化石已变化，请重新选择".into());}
-    if data.equipment.equip_inventory_data.items_data.is_normal_items_full() {
-        return Err("随身物品栏已满，请先清理空位后再升级护符".into());
-    }
-    let remove_fn=super::items::checked_function(0x24d1e0,&[0x48,0x89,0x5c,0x24,0x20,0x89,0x54,0x24,0x10,0x55,0x56,0x57,0x41,0x56,0x41,0x57])?;
-    let equip_fn=super::items::checked_function(0x249160,&[0x40,0x53,0x55,0x56,0x57,0x41,0x56,0x48,0x81,0xec,0x90,0,0,0])?;
-    let source=ItemId::new(ItemCategory::Accessory,offer.source).map_err(|e|e.to_string())?;
-    let target=ItemId::new(ItemCategory::Accessory,offer.target).map_err(|e|e.to_string())?;
-    let slots:Vec<_>=(17..=20).filter(|&i|data.equipment.chr_asm.equipment_param_ids[i]==offer.source as i32).collect();
-    super::items::give(&[((0x20000000|offer.target) as i32,1,-1)])?;
-    if data.equipment.equip_inventory_data.items_data.get_entry(target).is_none(){return Err("高阶护符未进入背包，未消耗材料".into());}
-    for slot in slots {super::loadout::equip(data,slot,Some(target),equip_fn)?;}
-    let remove:unsafe extern "C" fn(*mut EquipInventoryData,u32,i32)->usize=unsafe {std::mem::transmute(remove_fn)};
-    {
-        let inventory=&mut data.equipment.equip_inventory_data;
-        let index=inventory.items_data.find_item_idx(source).ok_or("护符兑换材料发生变化")?;
-        unsafe {remove(inventory,index,1);}
-    }
-    consume_one(data)?;
-    if remaining(data)+1!=before{return Err("强化石消耗未确认，请停止操作".into());}
-    super::log(format!("Talisman upgraded: {} -> {}, one upgrade stone consumed",offer.source,offer.target));Ok(())
-}
 pub fn configure_menu()->Result<(),String> {
     normalize_weapon_materials();
     if ORIGINAL.load(Ordering::Acquire)==0 {return Err("强化接口未加载，请检查日志".into());}
@@ -329,7 +275,7 @@ pub fn consume_one(data:&mut PlayerGameData)->Result<(),String> {
     Ok(())
 }
 
-/// 营地的一次服务用掉了：发放到账后强化石少于到账时的数量（强化、护符升阶、调灵各用一块）
+/// 营地的一次服务用掉了：发放到账后强化石少于到账时的数量（强化、调灵各用一块）
 pub fn spent(issued:bool,completed:bool,remaining:u32,target:u32)->bool {issued&&!completed&&remaining<target}
 #[cfg(test)]
 mod tests {
@@ -345,13 +291,6 @@ mod tests {
         entry.quantity=0;assert!(super::retain_stone_stack(&mut entry).is_err());
         entry.quantity=3;entry.item_id=ItemId::new(ItemCategory::Goods,250).unwrap();
         assert!(super::retain_stone_stack(&mut entry).is_err());assert_eq!(entry.quantity,3);
-    }
-    #[test]
-    fn talisman_choices_require_owned_lower_tier_and_reject_duplicates() {
-        assert!(super::eligible_offer(4000,4002,&[4000,6110]));
-        assert!(!super::eligible_offer(4000,4002,&[6110]));
-        assert!(!super::eligible_offer(4000,4002,&[4000,4002]));
-        assert!(!super::eligible_offer(4002,4002,&[4002]));
     }
     #[test]
     fn weapons_at_the_vanilla_cap_ask_the_native_menu_one_level_lower() {

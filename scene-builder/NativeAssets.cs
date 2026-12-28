@@ -43,10 +43,10 @@ static class NativeAssets {
         }
         if(service==1) {
             states[2].EntryCommands.Clear();states[2].EntryCommands.AddRange(new[]{Cmd(110),Cmd(20)});
-            foreach(var (choice,text) in new[]{(1,9500001),(2,9500041),(99,9500003)})states[2].EntryCommands.Add(Cmd(19,choice,text,-1));
+            foreach(var (choice,text) in new[]{(1,9500001),(99,9500003)})states[2].EntryCommands.Add(Cmd(19,choice,text,-1));
             states[4].Conditions.Clear();
-            foreach(int choice in new[]{1,2})states[4].Conditions.Add(Go(8,And(Eq(Fn(23),choice),Flag(basis+995))));
-            foreach(var (choice,state,command,menu) in new[]{(1,5,Cmd(24,0),9),(2,10,Cmd(22,SmithAssets.ShopFirst,SmithAssets.ShopFirst+99),5),(3,11,Cmd(48),7)}) {
+            states[4].Conditions.Add(Go(8,And(Eq(Fn(23),1),Flag(basis+995))));
+            foreach(var (choice,state,command,menu) in new[]{(1,5,Cmd(24,0),9),(3,11,Cmd(48),7)}) {
                 states[4].Conditions.Add(Go(state,Eq(Fn(23),choice)));
                 states[state]=new ESD.State();states[state].EntryCommands.Add(command);
                 states[state].Conditions.Add(Go(0,And(Eq(Fn(59,Num(menu),Num(0)),0),Eq(Fn(58,Num(0)),0))));
@@ -157,7 +157,6 @@ static class NativeAssets {
         var menu=BND4.Read(Path.Combine(cache,"menu_dlc02.msgbnd.dcx"));
         PartyStatusText.Add(menu);
         RecoveryText.Add(menu);
-        RecoveryText.AddTalismans(menu,regulation,messages);
         AddText(menu,33,new[]{(9500080,"捕捉粪金龟 · 500 卢恩"),(9500081,"询问规则"),(9500082,"稍等片刻。"),(9500083,"三次机会已用完，祝你一路顺风。"),(9500084,"需要 500 卢恩。")});
         AddText(menu,32,new[]{(9500004,"进入爬塔路线")});
         AddText(menu,32,new[]{(9500005,"打开宝箱")});
@@ -180,7 +179,7 @@ static class NativeAssets {
         campText.Entries.Single(e=>e.ID==9500000).Text="补给：2 红 1 蓝";
         campText.Entries.Single(e=>e.ID==9500044).Text="补给：1 红 2 蓝";
         menu.Files.Single(f=>f.ID==33).Bytes=campText.Write();
-        AddText(menu,33,new[]{(9500041,"强化护符"),(9500042,"免费更换战灰／质变"),(9500043,"记忆魔法／祷告")});
+        AddText(menu,33,new[]{(9500042,"免费更换战灰／质变"),(9500043,"记忆魔法／祷告")});
         var global=BND4.Read(Path.Combine(cache,"m00_00_00_00.talkesdbnd.dcx"));
         for(int service=0;service<3;service++) {
             var esd=Talk(service);var bytes=esd.Write();var verified=ESD.Read(bytes);
@@ -335,7 +334,7 @@ static class NativeAssets {
         }
         Console.WriteLine("Verified all ten original class attribute, equipment and starting spell rows");
         foreach(var id in Enumerable.Range(9500050,8))if(talkText.Entries.Count(e=>e.ID==id&&!string.IsNullOrWhiteSpace(e.Text))!=1)throw new Exception("Regional dialogue text missing");
-        foreach(var id in new[]{9500000,9500001,9500002,9500003,9500010,9500011,9500012,9500020,9500021,9500022,9500023,9500024,9500025,9500030,9500040,9500041,9500042,9500043,9500044}) {
+        foreach(var id in new[]{9500000,9500001,9500002,9500003,9500010,9500011,9500012,9500020,9500021,9500022,9500023,9500024,9500025,9500030,9500040,9500042,9500043,9500044}) {
             if(talkText.Entries.Count(e=>e.ID==id&&!string.IsNullOrWhiteSpace(e.Text))!=1)throw new Exception($"EventTextForTalk missing or duplicate: {id}");
         }
         var hub=EMEVD.Read(Path.Combine(output,"event","m11_10_00_00.emevd.dcx"));

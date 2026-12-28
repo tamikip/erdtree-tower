@@ -95,7 +95,7 @@ impl Panel {
             4=>training::spirits().iter().enumerate().filter(|(i,item)|(!self.expansion||training::is_imported_item(item.id))
                 &&erdtree_tower::dlc::item_allowed(item.id)&&SPIRIT_KEYS[*i].hit(query)).map(|(i,_)|i).collect(),
             5=>training::goods().iter().enumerate().filter(|(i,item)| {
-                let sub_ok=match self.sub {1=>item.kind==ItemKind::Crystal,2=>item.kind==ItemKind::Tool,3=>item.kind==ItemKind::Consumable,_=>true};
+                let sub_ok=match self.sub {1=>item.kind==ItemKind::Crystal,2=>item.kind==ItemKind::Consumable,_=>true};
                 sub_ok&&(!self.expansion||training::is_imported_item(item.id))
                     &&erdtree_tower::dlc::item_allowed(item.id)&&GOOD_KEYS[*i].hit(query)
             }).map(|(i,_)|i).collect(),
@@ -146,7 +146,7 @@ impl Panel {
                 vec![row]
             },
             5=>{
-                let mut row=vec![chip("全部",self.sub==0,Act::Sub(0)),chip("结晶露滴",self.sub==1,Act::Sub(1)),chip("砥石刀",self.sub==2,Act::Sub(2)),chip("消耗品",self.sub==3,Act::Sub(3))];
+                let mut row=vec![chip("全部",self.sub==0,Act::Sub(0)),chip("结晶露滴",self.sub==1,Act::Sub(1)),chip("消耗品",self.sub==2,Act::Sub(2))];
                 if has_imported(training::goods()) {row.push(chip("仅拓展包",self.expansion,Act::Expansion(!self.expansion)));}
                 vec![row]
             },

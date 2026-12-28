@@ -46,7 +46,8 @@ fn regen(chr:&mut ChrIns,run:Option<&Run>) {
     if !active {*last=None;return;}
     let now=std::time::Instant::now();
     let Some(at)=*last else{*last=Some(now);return};
-    if now.duration_since(at)<std::time::Duration::from_secs(1) {return;}
+    let interval=if run.is_some_and(|r|r.embers.contains(&erdtree_tower::embers::Ember::Wellspring)) {500}else{1000};
+    if now.duration_since(at)<std::time::Duration::from_millis(interval) {return;}
     *last=Some(now);
     let data=&mut chr.modules.data;data.fp=caster_regen(data.fp,data.max_fp);
 }

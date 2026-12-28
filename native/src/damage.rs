@@ -61,6 +61,11 @@ unsafe extern "C" fn before_hp(module:usize,packet:usize,hp:i32,attacker:usize) 
         if module!=0&&packet!=0&&hp>0 {
             let target=unsafe {((module+8) as *const usize).read_unaligned()};
             let value=unsafe {((packet+0x228) as *const i32).read_unaligned()};
+            #[cfg(feature="live-test")]
+            let value={let v=super::live_test::adjust(target,attacker,value);if v!=value{unsafe{((packet+0x228) as *mut i32).write_unaligned(v)};}v};
+            let protected=if value>0&&super::shadow_embers::ward(target) {0}else if value>0 {super::fool::protect_player(target,hp,value)} else {value};
+            if protected!=value {unsafe {((packet+0x228) as *mut i32).write_unaligned(protected)};}
+            let value=protected;
             if value>0&&let Ok(Some(v))=std::panic::catch_unwind(||super::tears::lethal(target,hp,value)) {
                 unsafe {((packet+0x228) as *mut i32).write_unaligned(v)};
             }
@@ -70,6 +75,11 @@ unsafe extern "C" fn before_hp(module:usize,packet:usize,hp:i32,attacker:usize) 
                 if cur>=hp {
                     unsafe {((packet+0x228) as *mut i32).write_unaligned(hp.saturating_sub(1))};
                 }
+            }
+            #[cfg(feature="live-test")]
+            if value>0&&value>=hp && super::live_test::is_target(target) {
+                let final_damage=unsafe {((packet+0x228) as *const i32).read_unaligned()};
+                super::log(format!("LIVE_TEST lethal hp={hp} damage={final_damage}"));
             }
         }
     }));
@@ -85,7 +95,7 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
     let phantom=super::fool::phantom_active();
     let puppet=super::fool_puppet::active();
     let ending_debuff=super::ending_relics::damage_active();
-    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!deathflame&&!convergence&&!shield_parry&&!revival&&!possess&&!phantom&&!puppet&&!ending_debuff&&!*TRACE&&!super::charms::filtering() {return;}
+    if module==0||packet==0||hp<=0||filter==0&&deadeye==0&&!deathflame&&!convergence&&!shield_parry&&!revival&&!possess&&!phantom&&!puppet&&!ending_debuff&&!*TRACE&&!super::oath::active()&&!super::shadow_embers::active()&&!super::charms::filtering() {return;}
     let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
     let Some(chr)=(unsafe {target.as_ref()}) else{return;};
     let value=unsafe {((packet+0x228) as *const i32).read_unaligned()};
@@ -100,11 +110,14 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
             return;
         }
         let from_friendly_summon = (possess && super::possess::active_vessel_handle() == Some(by))
-            || (phantom && super::fool::active_phantom_handle() == Some(by));
+            || (phantom && super::fool::is_phantom(by));
         if from_friendly_summon && matches!(chr.team_type, 0 | 1 | 2 | 3 | 4 | 5 | 19 | 26 | 47) {
             unsafe {((packet+0x228) as *mut i32).write_unaligned(0)};
             return;
         }
+    }
+    if super::oath::active()&&attacker!=0&&super::oath::watching(chr.field_ins_handle) {
+        super::oath::incoming(chr,value,unsafe {(packet as *const [f32;5]).read_unaligned()});
     }
     if shield_parry&&attacker!=0 {
         let by=unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()};
@@ -130,6 +143,7 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
         std::panic::catch_unwind(||callback(&hit)).ok().flatten()
     };
     let mut damage=reduced(value,request);
+    if super::shadow_embers::active() {damage=super::shadow_embers::damage(&hit,chr,damage);}
     if deathflame {damage=super::embers::deathflame_hit(&hit,chr.modules.data.max_hp,damage);}
     if convergence {damage=super::embers::convergence_hit(&hit,damage);}
     if revival&&let Some(v)=super::spirits::revival::damage(&hit,damage) {damage=v;}
@@ -142,6 +156,7 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
         let hit=Hit{damage,..hit};
         if let Some(v)=std::panic::catch_unwind(||callback(&hit)).ok().flatten() {damage=v.clamp(0,damage.saturating_mul(20));}
     }
+    if super::oath::active() {damage=super::oath::damage(&hit,chr,damage);}
     if damage!=value {unsafe {((packet+0x228) as *mut i32).write_unaligned(damage)};}
     if *TRACE&&LINES.fetch_add(1,Ordering::Relaxed)<256 {
         super::log(format!("DAMAGE_HIT target={} model={} hp={} power={:?} percent={:?} pure={:?} final={} applied={damage}",
@@ -168,7 +183,7 @@ unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
         let damage=hp.saturating_sub(chr.modules.data.hp);
         if damage<=0 {return;}
         let attacker_handle=if attacker==0 {None}else{Some(unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()})};
-        let _=std::panic::catch_unwind(||super::possess::record_coop_hit(attacker_handle,chr.event_entity_id,damage));
+        let _=std::panic::catch_unwind(||super::possess::record_coop_hit(attacker_handle,chr.event_entity_id,damage,chr.modules.data.hp<=0));
         let _=std::panic::catch_unwind(||super::dark_mechanics::observe_reckless_hit(attacker_handle,chr.field_ins_handle));
         super::charms::observe(attacker_handle,chr.field_ins_handle,ids(packet).1);
         if chr.modules.data.hp<=0&&ids(packet).1==super::charms::prism::ID {super::charms::prism::kill(attacker_handle,chr.field_ins_handle);}

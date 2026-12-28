@@ -79,6 +79,7 @@ pub fn bar_tag_test()->bool {BAR_TAG_TEST.load(std::sync::atomic::Ordering::Rela
 pub fn set_bar_tag_test(on:bool) {BAR_TAG_TEST.store(on,std::sync::atomic::Ordering::Relaxed);super::log(format!("Boss bar color tag test: {on}"));}
 /// text-update 写入带词条的血条名称时，同时在 regulation 中加入标记行；没有标记（或新组合还没生成名称）就沿用原名，避免名称缺失
 pub fn bar_name(affixes:&[Affix],name:i32)->i32 {
+    if let Some(id)=super::tarnished_foes::affixed(name,affixes) {return id;}
     if bar_tag_test() {return BAR_TAG_TEST_NAME;}
     if super::boss_phases::is_bar_name(name) || super::enemies::erte_text(name) {return name;}
     if affixes.is_empty() {return name;}
@@ -93,6 +94,7 @@ pub fn bar_name(affixes:&[Affix],name:i32)->i32 {
     erdtree_tower::boss_affixes::bar_name(affixes,name,super::enemies::BOSS_NAME_FIRST).unwrap_or(name)
 }
 pub fn elite_bar_name(affixes:&[Affix],name:i32)->i32 {
+    if let Some(id)=super::tarnished_foes::affixed(name,affixes) {return id;}
     let version=bar_names_version();
     if affixes.is_empty()||version<4 {return name;}
     if affixes.contains(&Affix::Adaptive)&&version<5 {return name;}

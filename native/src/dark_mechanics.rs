@@ -506,7 +506,7 @@ pub fn pre_physics(_: &FD4TaskData) {
     let vanilla = flags.dodging();
     VANILLA_DODGING.store(vanilla, Ordering::Relaxed);
     let leap_active = leap_ms > 0 && now_ms < LEAP_UNTIL_MS.load(Ordering::Relaxed);
-    if leap_active || CUSTOM_IFRAME.load(Ordering::Relaxed) || super::charms::ward() {
+    if leap_active || CUSTOM_IFRAME.load(Ordering::Relaxed) || super::charms::ward() || super::shadow_embers::ward(me) {
         flags.set_dodging(true);
     } else if STRIP_ROLL_IFRAME.load(Ordering::Relaxed) {
         flags.set_dodging(false);
@@ -1429,6 +1429,10 @@ fn repair_broken_magic_slots(
     let mut shooter_sp: Option<(u32, i32)> = None;
 
     match base_id {
+        // 十字辉光随光环给施法者挂本变体的回血效果。
+        2006701 if slots[0].0 == 1 && slots[0].1 > 0 && slots[2].0 == 2 && slots[2].1 > 0 => {
+            shooter_sp = Some((slots[0].1 as u32, slots[2].1));
+        }
         // 涌动大泡沫（a548：45010 触发 r2，45011 触发 r1；主伤害在 r1）
         7701 => {
             if slots[0].1 > 0 && slots[1] != slots[0] {
@@ -1784,11 +1788,17 @@ pub fn ensure_vanilla_weapon_scaling() {
         //    包括涌动大泡沫/扇形泡珠、12 个槽位错位/增益空转法术、梅蒂尔的类星体、熔炉巨人涡流、
         //    亚历山大的意志子爆炸缺攻击行，以及拓展包下 5 个漏重排法术与 13 个蓄力/左手挥空法术。
         let mut magic_fixed = 0usize;
+        let mut bloom_roots = std::collections::BTreeSet::new();
         let mut shooter_sp_patches: Vec<(u32, i32)> = Vec::new();
         for (id, row) in repo.rows_mut::<Magic>() {
             let base_id = erdtree_tower::spell_affixes::base(0x4000_0000 | id) & 0x0fff_ffff;
             let mut rt = row.ref_type();
             let mut slots = read_magic_refs(row);
+            if base_id == 7535 {
+                for &(kind, bid) in &slots[..2] {
+                    if kind == 1 && bid > 0 { bloom_roots.insert(bid as u32); }
+                }
+            }
             let (changed, sp_patch) = repair_broken_magic_slots(
                 base_id,
                 &mut rt,
@@ -1806,6 +1816,21 @@ pub fn ensure_vanilla_weapon_scaling() {
             }
         }
         let mut bullet_fixed = 0usize;
+        // 无拘绽放保留左右交错，取消竖向偏转，汇合后不再继承飞行速度。
+        for mut bid in bloom_roots {
+            for stage in 0..5 {
+                let Some(row) = repo.get_mut::<Bullet>(bid) else { break };
+                if row.sfx_id_bullet() != (if stage == 4 { 525854 } else { 525852 }) { break; }
+                row.set_is_penetrate_map(false);
+                row.set_shoot_angle_xz(0);
+                row.set_gravity_in_range(0.0);
+                row.set_gravity_out_range(0.0);
+                if stage >= 3 { row.set_is_inherit_speed_to_child(false); }
+                bullet_fixed += 1;
+                if row.hit_bullet_id() <= 0 { break; }
+                bid = row.hit_bullet_id() as u32;
+            }
+        }
         for (_, row) in repo.rows_mut::<Bullet>() {
             // 亚历山大的意志（4821）：周期子爆炸弹体 4490183 引用了不存在的 AtkParam_Pc 4490183，改为指向主爆炸攻击行 48221
             if row.atk_id_bullet() == 4_490_183 {
@@ -2412,6 +2437,17 @@ pub fn observe_combat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cruxlight_uses_variant_regen() {
+        for (root,heal) in [(210670100,2167101),(80015484,80000585)] {
+            let mut slots = [(0,0);10];
+            slots[0]=(1,root);
+            slots[2]=(2,heal);
+            assert_eq!(repair_broken_magic_slots(2006701,&mut 19,&mut slots,false,false),
+                (false,Some((root as u32,heal))));
+        }
+    }
 
     #[test]
     fn mikiri_ward_uses_ember_duration_without_stacking_armor() {

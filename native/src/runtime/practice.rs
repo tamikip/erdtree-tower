@@ -11,7 +11,7 @@ pub(super) fn shortcuts(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)
     use std::sync::atomic::Ordering::Relaxed;
     if !training::active() {return false;}
     RECOVER.store(false,Relaxed);
-    if crate::suspension::REQUEST.swap(false,Relaxed) {crate::suspension::notice("训练场不写存档，无法暂退；请在训练场面板里离开。");}
+    if crate::suspension::REQUEST.swap(false,Relaxed) {training::open();}
     if !active(state) {
         // 还在大赐福：hub 自己处理离开
         SKIP.store(false,Relaxed);
@@ -31,7 +31,7 @@ pub(super) fn shortcuts(state:&mut Runtime,world:&mut WorldChrMan,game:&GameMan)
 }
 fn fighting(state:&Runtime)->bool {state.pending.as_ref().is_some_and(|p|!p.completed)||state.travel.as_ref().is_some_and(|(t,..)|t.activated)}
 /// 站在场地里、符文还没按：可以随时换对手与强度
-fn waiting(state:&Runtime)->bool {state.travel.as_ref().is_some_and(|(t,..)|t.summon_stone_ready()&&!t.activated)}
+pub(super) fn waiting(state:&Runtime)->bool {state.travel.as_ref().is_some_and(|(t,..)|t.summon_stone_ready()&&!t.activated)}
 
 /// 面板里领取武器、护符、法术、骨灰、道具、卢恩与强化石（大赐福与场地里都能用）
 pub(in crate) fn supplies(data:&mut eldenring::cs::PlayerGameData) {
@@ -211,6 +211,7 @@ pub(super) fn leave(state:&mut Runtime,world:&mut WorldChrMan,message:&str) {
     report(state,message);
 }
 fn retreat(state:&mut Runtime,world:&mut WorldChrMan) {
+    if state.travel.is_some() {let _=crate::travel::clear_switch();}
     if let Some(mut room)=state.attendant.take() {let _=room.suspend_dialogues();room.retire(world);}
     clear_fight(state,world);stop_map_combat(state,world);
     if let Some((pending,_))=state.lingering.take() {retire_group(&pending,world);}

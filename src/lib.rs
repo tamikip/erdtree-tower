@@ -213,7 +213,7 @@ pub enum Reward {
     Ember(embers::Ember),
     /// 插件注册的自定义余烬（`mod_id:ember_name`），存入 `Run.extensions.custom_embers`
     CustomEmber(String),
-    /// 强化石（营地强化凭证 7500100）：在营地铁匠或商店强化一次武器（也可升阶护符、调灵骨灰）
+    /// 强化石（营地强化凭证 7500100）：在营地铁匠或商店强化一次武器（也可调灵骨灰）
     UpgradeStone,
     /// 死瞳的弹药：大箭类或异常状态箭，每次 rewards::AMMO_QUANTITY 支
     Ammo(u32),
@@ -896,7 +896,7 @@ impl Run {
             weapon_preferences: Vec::new(),
             ember_rewards: true,
             possess_rewards: true,
-            ember_rules: 3,
+            ember_rules: 7,
             stone_rewards: true,
             embers: vec![],
             battlemage: vec![],
@@ -1415,6 +1415,11 @@ impl Run {
         rewards::ensure_summoner_spirit(self,id,&mut offers);
         offers
     }
+    fn legacy_whetblade_offers(&self,id:usize)->Vec<Reward> {
+        let mut offers=self.finalize_offers(id,rewards::legacy_whetblade_offers(self,id));
+        rewards::ensure_summoner_spirit(self,id,&mut offers);
+        offers
+    }
     fn before_memory_catalyst_offers(&self, id: usize) -> Vec<Reward> {
         let mut offers=self.finalize_offers(id,rewards::before_memory_catalyst(self,id));
         rewards::ensure_summoner_spirit(self,id,&mut offers);
@@ -1708,7 +1713,7 @@ impl Run {
         let old_rewards=if let Phase::Reward{id,offers}=&run.phase {
             let mut previous=run.offers(*id);
             if let Some(ember)=embers::before_stride_removal(&run,*id) {if let Some(last)=previous.last_mut(){*last=Reward::Ember(ember);}}
-            if previous!=*offers && run.class==Class::Samurai {
+            if previous!=*offers && matches!(run.class,Class::Samurai|Class::Fool) {
                 if let (Some(ember),Some(last))=(embers::before_bow_removal(&run,*id),previous.last_mut()) {
                     *last=Reward::Ember(ember);
                 }
@@ -1769,7 +1774,7 @@ impl Run {
         }
         // 旧版规则生成的奖励换成当前规则；先比当前规则，相同就不用把每个旧版本都算一遍
         if let Phase::Reward{id,ref offers}=run.phase {
-            if *offers!=run.offers(id)&&(*offers==run.before_memory_catalyst_offers(id)||*offers==rewards::before_tool_rate(&run,id)||*offers==rewards::before_whetblades(&run,id)||*offers==rewards::before_claimed_bases(&run,id)||*offers==rewards::before_spirit_levels(&run,id)||*offers==rewards::before_currency_1500(&run,id)||*offers==rewards::before_chest_boosts(&run,id)||*offers==rewards::before_bosses(&run,id)||*offers==rewards::before_elites(&run,id)||*offers==rewards::before_base_talismans(&run,id)||*offers==rewards::before_spirit_weight(&run,id)||*offers==rewards::previous_offers(&run,id)||*offers==run.legacy_offers(id)||*offers==rewards::before_spirits(&run,id)||*offers==rewards::before_expansion(&run,id)) {
+            if *offers!=run.offers(id)&&(*offers==run.legacy_whetblade_offers(id)||*offers==run.before_memory_catalyst_offers(id)||*offers==rewards::before_tool_rate(&run,id)||*offers==rewards::before_whetblades(&run,id)||*offers==rewards::before_claimed_bases(&run,id)||*offers==rewards::before_spirit_levels(&run,id)||*offers==rewards::before_currency_1500(&run,id)||*offers==rewards::before_chest_boosts(&run,id)||*offers==rewards::before_bosses(&run,id)||*offers==rewards::before_elites(&run,id)||*offers==rewards::before_base_talismans(&run,id)||*offers==rewards::before_spirit_weight(&run,id)||*offers==rewards::previous_offers(&run,id)||*offers==run.legacy_offers(id)||*offers==rewards::before_spirits(&run,id)||*offers==rewards::before_expansion(&run,id)) {
                 run.phase=Phase::Reward{id,offers:run.offers(id)};
             }
         }
@@ -1787,7 +1792,7 @@ impl Run {
         if self.boss_test.is_some_and(|t|!self.debug||!(1..=3).contains(&t.act)||t.encounter>=4096){return fail();}
         if self.mausoleum_test.is_some_and(|(act,id)|!self.debug||!(1..=3).contains(&act)||act==self.act&&self.nodes.get(id).is_none_or(|n|n.kind!=NodeKind::Event)){return fail();}
         if self.event_test.is_some_and(|(act,id,_)|!self.debug||!(1..=3).contains(&act)||act==self.act&&self.nodes.get(id).is_none_or(|n|n.kind!=NodeKind::Event)){return fail();}
-        if !(1..=FINALE_SCHEMA).contains(&self.schema)||self.schema==8&&self.act<=3||self.schema>=9&&!self.in_finale()||self.affix_rules>5||self.boss_reward_rules>2||self.class_rules!=1||self.boss_affix_rules>2||self.ember_rules>3||self.battlemage.len()>embers::BATTLEMAGE_MAX_SLOTS||self.battlemage.iter().any(|(_,stat)|*stat>1)||self.scaling_rules>1
+        if !(1..=FINALE_SCHEMA).contains(&self.schema)||self.schema==8&&self.act<=3||self.schema>=9&&!self.in_finale()||self.affix_rules>5||self.boss_reward_rules>2||self.class_rules!=1||self.boss_affix_rules>2||self.ember_rules>7||self.battlemage.len()>embers::BATTLEMAGE_MAX_SLOTS||self.battlemage.iter().any(|(_,stat)|*stat>1)||self.scaling_rules>1
             || self.contract.as_ref().is_some_and(|c|!c.valid(self.act)&&!(self.debug&&c.act==self.act))
             || !self.larval_gift.valid(self.act)
             || self.elite_buffs.iter().any(|id|!elite::BUFFS.contains(id))
@@ -1869,7 +1874,7 @@ impl Run {
                     .nodes
                     .get(*id)
                     .is_some_and(|n| n.kind.combat() || n.kind == NodeKind::Chest)
-                    || (!previous_summoner && !previous_memory && *offers != self.offers(*id) && *offers != rewards::before_custom_spirits(self,*id) && *offers != rewards::before_enemy_spirits(self,*id) && *offers != rewards::before_tool_rate(self,*id) && *offers != rewards::before_whetblades(self,*id) && *offers != rewards::before_claimed_bases(self,*id) && *offers != rewards::before_spirit_levels(self,*id) && *offers != rewards::before_currency_1500(self,*id) && *offers != rewards::before_chest_boosts(self,*id) && *offers != rewards::before_bosses(self,*id) && *offers != rewards::before_elites(self,*id) && *offers != rewards::before_base_talismans(self,*id) && *offers != self.legacy_offers(*id) && *offers != rewards::previous_offers(self,*id) && *offers != rewards::before_spirits(self,*id) && *offers != rewards::before_expansion(self,*id) && *offers != rewards::before_spirit_weight(self,*id))
+                    || (!previous_summoner && !previous_memory && *offers != self.offers(*id) && *offers != self.legacy_whetblade_offers(*id) && *offers != rewards::before_custom_spirits(self,*id) && *offers != rewards::before_enemy_spirits(self,*id) && *offers != rewards::before_tool_rate(self,*id) && *offers != rewards::before_whetblades(self,*id) && *offers != rewards::before_claimed_bases(self,*id) && *offers != rewards::before_spirit_levels(self,*id) && *offers != rewards::before_currency_1500(self,*id) && *offers != rewards::before_chest_boosts(self,*id) && *offers != rewards::before_bosses(self,*id) && *offers != rewards::before_elites(self,*id) && *offers != rewards::before_base_talismans(self,*id) && *offers != self.legacy_offers(*id) && *offers != rewards::previous_offers(self,*id) && *offers != rewards::before_spirits(self,*id) && *offers != rewards::before_expansion(self,*id) && *offers != rewards::before_spirit_weight(self,*id))
                 {
                     return fail();
                 }

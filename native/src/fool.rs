@@ -14,11 +14,11 @@ use std::{
 };
 
 use eldenring::cs::{
-    ChrDebugSpawnRequest, FieldInsHandle, NpcThinkParam, SoloParamRepository, WorldChrMan,
+    ChrDebugSpawnRequest, ChrInsExt, FieldInsHandle, NpcThinkParam, SoloParamRepository, WorldChrMan,
 };
 use eldenring::rotation::Quaternion;
 use erdtree_tower::{
-    Class, NodeKind, Run,
+    Class, NodeKind, Run, embers::Ember,
     plugin_api::MAX_CUSTOM_STATE_VALUE_BYTES,
 };
 use fromsoftware_shared::{F32Vector4, FromStatic};
@@ -40,7 +40,6 @@ const TOAST_DURATION: Duration = Duration::from_secs(4);
 const HUD_SHOW_DURATION: Duration = Duration::from_secs(4);
 const HUD_FADE_SECS: f32 = 0.55;
 
-static ACTIVE_PHANTOM: Mutex<Option<FieldInsHandle>> = Mutex::new(None);
 static PHANTOM_ACTIVE: AtomicBool = AtomicBool::new(false);
 static VEIL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAST_CYCLE_AT: Mutex<Option<Instant>> = Mutex::new(None);
@@ -66,74 +65,48 @@ fn mark_cycle_now() {
 
 #[derive(Clone, Copy, Debug)]
 struct PhantomPower {
-    handle: Option<FieldInsHandle>,
+    handle: FieldInsHandle,
     atk_mult: f32,
     cut_mult: f32,
 }
 
-impl Default for PhantomPower {
-    fn default() -> Self {
-        Self {
-            handle: None,
-            atk_mult: 1.0,
-            cut_mult: 1.0,
-        }
-    }
-}
-
-static LIVE_PHANTOM_POWER: LazyLock<Mutex<PhantomPower>> =
-    LazyLock::new(|| Mutex::new(PhantomPower::default()));
+static LIVE_PHANTOM_POWER: Mutex<Vec<PhantomPower>> = Mutex::new(Vec::new());
 
 pub fn phantom_active() -> bool {
     PHANTOM_ACTIVE.load(Ordering::Acquire)
 }
 
-pub fn active_phantom_handle() -> Option<FieldInsHandle> {
-    ACTIVE_PHANTOM.try_lock().ok().and_then(|g| *g)
+pub fn is_phantom(handle: FieldInsHandle) -> bool {
+    phantom_active() && LIVE_PHANTOM_POWER.lock().is_ok_and(|v| v.iter().any(|p| p.handle == handle))
 }
 
-fn set_active_phantom(handle: Option<FieldInsHandle>) {
-    if let Ok(mut g) = ACTIVE_PHANTOM.lock() {
-        *g = handle;
-    }
-    if handle.is_none() {
-        PHANTOM_ACTIVE.store(false, Ordering::Release);
-        if let Ok(mut p) = LIVE_PHANTOM_POWER.lock() {
-            *p = PhantomPower::default();
-        }
+pub fn active_phantom_handles() -> Vec<FieldInsHandle> {
+    LIVE_PHANTOM_POWER.lock().map(|v| v.iter().map(|p| p.handle).collect()).unwrap_or_default()
+}
+
+fn publish_phantoms(active: &[ActivePhantom]) {
+    if let Ok(mut live) = LIVE_PHANTOM_POWER.lock() {
+        live.clear();
+        live.extend(active.iter().map(|a| a.power));
+        PHANTOM_ACTIVE.store(!live.is_empty(), Ordering::Release);
     }
 }
 
-fn set_phantom_power(handle: FieldInsHandle, atk_mult: f32, cut_mult: f32) {
-    if let Ok(mut g) = ACTIVE_PHANTOM.lock() {
-        *g = Some(handle);
-    }
-    if let Ok(mut p) = LIVE_PHANTOM_POWER.lock() {
-        *p = PhantomPower {
-            handle: Some(handle),
-            atk_mult,
-            cut_mult,
-        };
-    }
-    PHANTOM_ACTIVE.store(true, Ordering::Release);
-}
-
-/// 供 `damage.rs::before_hp_filters` 调用：让愚者唤出的一次性怪影替身攻防随角色属性、幽影树庇佑与幕数自适应缩放。
 pub fn scale_phantom_damage(hit: &crate::damage::Hit, damage: i32) -> i32 {
     if !phantom_active() || damage <= 0 {
         return damage;
     }
-    let Ok(p) = LIVE_PHANTOM_POWER.try_lock() else {
+    let Ok(live) = LIVE_PHANTOM_POWER.lock() else { return damage };
+    let Some(p) = live.iter().find(|p| hit.attacker == Some(p.handle) || hit.target == p.handle) else {
         return damage;
     };
-    let Some(handle) = p.handle else {
-        return damage;
-    };
+    let handle = p.handle;
     if hit.attacker == Some(handle) && hit.target != handle {
+        if p.atk_mult == 0.0 { return 0; }
         if (p.atk_mult - 1.0).abs() > 0.005 {
             return ((damage as f32) * p.atk_mult)
                 .round()
-                .clamp(1.0, (damage.saturating_mul(6)) as f32) as i32;
+                .clamp(1.0, (damage.saturating_mul(7)) as f32) as i32;
         }
     } else if hit.target == handle && hit.attacker != Some(handle) && (p.cut_mult - 1.0).abs() > 0.005 {
         return ((damage as f32) * p.cut_mult)
@@ -141,6 +114,106 @@ pub fn scale_phantom_damage(hit: &crate::damage::Hit, damage: i32) -> i32 {
             .clamp(1.0, (damage.saturating_mul(2)) as f32) as i32;
     }
     damage
+}
+
+const LOW_AGGRO: i32 = 296010;
+const ECHO_DURATION: Duration = Duration::from_secs(5);
+
+struct Echo {
+    model: i32,
+    pos: [f32; 3],
+    yaw: f32,
+    queued: Instant,
+}
+
+static ECHO: Mutex<Option<Echo>> = Mutex::new(None);
+
+pub fn queue_echo(model: i32, pos: [f32; 3], yaw: f32) {
+    if let Ok(mut q) = ECHO.lock() {
+        *q = Some(Echo { model, pos, yaw, queued: Instant::now() });
+    }
+}
+
+// 伤害回调只记账。下一次世界更新再改牌库、回复生命、向替身转移扣血。
+#[derive(Default)]
+struct Defense {
+    player: usize,
+    vessel: usize,
+    player_hp: i32,
+    shield: i32,
+    shield_until: Option<Instant>,
+    share_budget: i32,
+    share_due: i32,
+    can_save: bool,
+    saved: bool,
+    consume_due: bool,
+    immune_until: Option<Instant>,
+}
+
+static DEFENSE: LazyLock<Mutex<Defense>> = LazyLock::new(|| Mutex::new(Defense::default()));
+static DEFENDING: AtomicBool = AtomicBool::new(false);
+
+impl Defense {
+    fn curtain(&mut self, remaining: i32, cap: i32, now: Instant) {
+        let bonus = remaining.saturating_mul(3) / 10;
+        if bonus > 0 {
+            let prev = if self.shield_until.is_some_and(|t| now < t) { self.shield } else { 0 };
+            self.shield = (prev + bonus).min(cap.max(0) / 4);
+            self.shield_until = Some(now + Duration::from_secs(10));
+        }
+    }
+
+    fn protect(&mut self, target: usize, hp: i32, mut damage: i32, now: Instant) -> i32 {
+        if target == 0 || (self.player != target && self.vessel != target) || damage <= 0 {
+            return damage;
+        }
+        if self.immune_until.is_some_and(|t| now < t) {
+            return 0;
+        }
+        if self.shield_until.is_some_and(|t| now < t) {
+            let absorbed = self.shield.min(damage);
+            damage -= absorbed;
+            self.shield -= absorbed;
+        }
+        let shared = (damage.saturating_mul(35) / 100).min(self.share_budget);
+        self.share_budget -= shared;
+        self.share_due += shared;
+        damage -= shared;
+        // 附身容器使用超大血量锚点，实际伤害按帧同步回玩家。
+        let effective_hp = if target == self.vessel { self.player_hp } else { hp };
+        if self.can_save && !self.saved && effective_hp > 0 && damage >= effective_hp {
+            self.saved = true;
+            self.consume_due = true;
+            self.immune_until = Some(now + Duration::from_secs(3));
+            return effective_hp - 1;
+        }
+        self.player_hp = effective_hp.saturating_sub(damage);
+        damage
+    }
+}
+
+pub fn protect_player(target: usize, hp: i32, damage: i32) -> i32 {
+    if damage <= 0 || !DEFENDING.load(Ordering::Acquire) {
+        return damage;
+    }
+    DEFENSE.lock().map_or(damage, |mut d| d.protect(target, hp, damage, Instant::now()))
+}
+
+#[derive(Clone, Copy)]
+struct Summon {
+    echo: bool,
+    spent: bool,
+    last_card: bool,
+    duration: Duration,
+}
+
+impl Summon {
+    fn card(run: &Run, count: usize, roll: u64) -> Self {
+        let spent = !run.embers.contains(&Ember::FoolSleeve) || roll % 100 >= 35;
+        let last_card = spent && count == 1 && run.embers.contains(&Ember::FoolLastCard);
+        let base = if run.embers.contains(&Ember::FoolSolo) { Duration::from_secs(20) } else { PHANTOM_DURATION };
+        Self { echo: false, spent, last_card, duration: if last_card { base + base / 2 } else { base } }
+    }
 }
 
 pub fn is_fool(run: &Run) -> bool {
@@ -388,6 +461,9 @@ struct HudSnapshot {
     hud_visible_until: Option<Instant>,
     phantom_name: Option<String>,
     phantom_left_secs: f32,
+    phantom_duration: f32,
+    veil_duration: f32,
+    cooldown_duration: f32,
     cooldown_left_secs: f32,
     veil_left_secs: f32,
     player_fp: i32,
@@ -544,9 +620,14 @@ struct PendingPhantom {
     act: u8,
     requested_at: Instant,
     target_yaw: f32,
+    summon: Summon,
 }
 
 struct ActivePhantom {
+    last_position: Option<[f32; 3]>,
+    power: PhantomPower,
+    think: i32,
+    summon: Summon,
     name: String,
     handle: FieldInsHandle,
     address: usize,
@@ -559,14 +640,19 @@ pub struct Manager {
     run_seed: Option<u64>,
     deck: Vec<ShadowCard>,
     deck_dirty: bool,
+    stolen_this_fight: Vec<(i32, i32, i32)>,
     selected: usize,
     last_cycle_at: Option<Instant>,
     hud_visible_until: Option<Instant>,
     prev_v_down: bool,
     prev_b_down: bool,
     pending: Option<PendingPhantom>,
-    active: Option<ActivePhantom>,
-    saved_think: Option<SavedThink>,
+    active: Vec<ActivePhantom>,
+    saved_think: Vec<SavedThink>,
+    aggro_applied: bool,
+    in_combat: bool,
+    solo: bool,
+    impostor: bool,
     cooldown_until: Option<Instant>,
     veil_until: Option<Instant>,
     veil_last_hp: Option<i32>,
@@ -596,6 +682,7 @@ impl Manager {
             self.hud_visible_until = None;
             self.deck = match raw.as_deref() {
                 None => vec![ShadowCard::starter()],
+                Some("") => Vec::new(),
                 Some(s) => {
                     let d = decode_deck(s);
                     if d.is_empty() { vec![ShadowCard::starter()] } else { d }
@@ -730,7 +817,7 @@ impl Manager {
 
     fn restore_player_veil(&mut self, world: &mut WorldChrMan) {
         if self.veil_applied {
-            if let Some(player) = world.main_player.as_mut() {
+            if !crate::possess::active() && let Some(player) = world.main_player.as_mut() {
                 player.chr_ins.base_transparency = 1.0;
                 player.chr_ins.base_transparency_modifier = 1.0;
             }
@@ -756,8 +843,8 @@ impl Manager {
             let addr = std::ptr::from_ref(chr) as usize;
             let tracked = self
                 .active
-                .as_ref()
-                .is_some_and(|a| a.handle == handle && a.address == addr);
+                .iter()
+                .any(|a| a.handle == handle && a.address == addr);
             let is_current_pending = self.pending.as_ref().is_some_and(|p| {
                 chr.npc_id == p.card.model
                     && chr.npc_param_id == p.card.npc
@@ -784,7 +871,7 @@ impl Manager {
     }
 
     pub fn clear(&mut self, world: &mut WorldChrMan) {
-        if let Some(a) = self.active.take() {
+        for a in self.active.drain(..) {
             if let Some(chr) = world
                 .chr_ins_by_handle_mut(&a.handle)
                 .filter(|c| std::ptr::from_ref(&**c) as usize == a.address)
@@ -802,8 +889,18 @@ impl Manager {
             }
         }
         self.sweep_orphan_phantoms(world);
-        restore_phantom_think(&mut self.saved_think);
-        set_active_phantom(None);
+        self.restore_unused_thinks();
+        publish_phantoms(&[]);
+        self.apply_aggro(world, false);
+        self.in_combat = false;
+        self.stolen_this_fight.clear();
+        DEFENDING.store(false, Ordering::Release);
+        if let Ok(mut d) = DEFENSE.lock() {
+            *d = Defense::default();
+        }
+        if let Ok(mut q) = ECHO.lock() {
+            *q = None;
+        }
         crate::spawn_guard::set_fool_spawning(false);
         self.cooldown_until = None;
         self.restore_player_veil(world);
@@ -817,6 +914,9 @@ impl Manager {
         let mut added_last = None;
         for spec in specs {
             if let Some(card) = ShadowCard::from_enemy(spec) {
+                // 死亡名单逐帧重传，胜利时还会重放完整阵容。
+                if self.stolen_this_fight.contains(&card.key()) { continue; }
+                self.stolen_this_fight.push(card.key());
                 let name = card.name.clone();
                 if insert_card(&mut self.deck, card) {
                     added_last = Some(name);
@@ -833,7 +933,7 @@ impl Manager {
     }
 
     pub fn sync_idle(&mut self, world: &mut WorldChrMan, run: Option<&mut Run>) {
-        if self.active.is_some() || self.pending.is_some() || self.veil_applied {
+        if self.in_combat || !self.active.is_empty() || self.pending.is_some() || self.veil_applied {
             self.clear(world);
         } else {
             self.sweep_orphan_phantoms(world);
@@ -886,6 +986,86 @@ impl Manager {
         }
     }
 
+    fn apply_aggro(&mut self, world: &mut WorldChrMan, active: bool) {
+        if !active && !self.aggro_applied {
+            return;
+        }
+        let Some(player) = world.main_player.as_mut() else { return };
+        let chr = &mut player.chr_ins;
+        if active {
+            if !chr.special_effect.entries().any(|e| e.param_id == LOW_AGGRO) {
+                chr.apply_speffect(LOW_AGGRO, false);
+                self.aggro_applied = true;
+            }
+        } else {
+            chr.remove_speffect(LOW_AGGRO);
+            self.aggro_applied = false;
+        }
+    }
+
+    fn restore_unused_thinks(&mut self) {
+        let mut i = 0;
+        while i < self.saved_think.len() {
+            let id = self.saved_think[i].id as i32;
+            if self.active.iter().any(|a| a.think == id) || self.pending.as_ref().is_some_and(|p| p.card.think == id) {
+                i += 1;
+            } else {
+                restore_phantom_think(&mut Some(self.saved_think.swap_remove(i)));
+            }
+        }
+    }
+
+    fn settle_defense(&mut self, world: &mut WorldChrMan, run: &mut Run) {
+        let Ok(mut d) = DEFENSE.lock() else { return };
+        let mut due = std::mem::take(&mut d.share_due);
+        let consume = std::mem::take(&mut d.consume_due);
+        let immune = d.immune_until;
+        drop(d);
+        for a in self.active.iter().filter(|a| !a.summon.echo) {
+            if due <= 0 { break; }
+            if let Some(chr) = world.chr_ins_by_handle_mut(&a.handle)
+                .filter(|c| std::ptr::from_ref(&**c) as usize == a.address && c.modules.data.hp > 0)
+            {
+                let take = due.min(chr.modules.data.hp);
+                chr.modules.data.hp -= take;
+                due -= take;
+                if chr.modules.data.hp == 0 { chr.chr_flags1c5.set_death_flag(true); }
+            }
+        }
+        if consume && !self.deck.is_empty() {
+            let idx = crate::party::random_entropy().unwrap_or(run.seed) as usize % self.deck.len();
+            let card = self.deck.remove(idx);
+            self.selected = self.selected.min(self.deck.len().saturating_sub(1));
+            self.save_deck(run);
+            if let Some(player) = world.main_player.as_mut() {
+                let data = &mut player.chr_ins.modules.data;
+                if data.hp > 0 {
+                    data.hp = (data.hp + data.max_hp.saturating_mul(35) / 100).min(data.max_hp);
+                }
+            }
+            self.veil_until = self.veil_until.max(immune);
+            self.veil_last_hp = None;
+            self.set_toast(format!("命运的玩笑 · 消耗「{}」免死，虚影无敌 3 秒", card.name));
+        }
+    }
+
+    fn publish_defense(&self, world: &WorldChrMan, run: &Run) {
+        let vessel = crate::possess::active_vessel_handle()
+            .and_then(|h| world.chr_ins_by_handle(&h))
+            .map_or(0, |c| std::ptr::from_ref(c) as usize);
+        let Ok(mut d) = DEFENSE.lock() else { return };
+        d.player = world.main_player.as_ref().map_or(0, |p| std::ptr::from_ref(&p.chr_ins) as usize);
+        d.vessel = vessel;
+        d.player_hp = world.main_player.as_ref().map_or(0, |p| p.chr_ins.modules.data.hp);
+        d.can_save = !self.deck.is_empty() && run.embers.contains(&Ember::FoolJoke);
+        d.share_budget = if run.embers.contains(&Ember::FoolScapegoat) {
+            self.active.iter().filter(|a| !a.summon.echo)
+                .filter_map(|a| world.chr_ins_by_handle(&a.handle).filter(|c| std::ptr::from_ref(*c) as usize == a.address))
+                .map(|c| c.modules.data.hp.max(0)).sum::<i32>().saturating_sub(d.share_due).max(0)
+        } else { 0 };
+        DEFENDING.store(d.can_save || d.share_budget > 0 || d.shield > 0 || d.immune_until.is_some(), Ordering::Release);
+    }
+
     pub fn tick_combat(
         &mut self,
         world: &mut WorldChrMan,
@@ -893,34 +1073,41 @@ impl Manager {
         dead_specs: &[Enemy],
         player_dead: bool,
     ) {
-        if !is_fool(run) {
-            self.sweep_orphan_phantoms(world);
+        let mirror = crate::shadow_embers::mirror(run);
+        if !is_fool(run) && !mirror {
+            if self.in_combat { self.clear(world); } else { self.sweep_orphan_phantoms(world); }
             let _ = take_cmds();
             if let Ok(mut hud) = HUD_STATE.lock() {
                 hud.active = false;
             }
             return;
         }
-        self.ensure_deck(run);
-        if !dead_specs.is_empty() {
+        if !mirror { self.ensure_deck(run); }
+        self.in_combat = true;
+        self.solo = run.embers.contains(&Ember::FoolSolo);
+        self.impostor = run.embers.contains(&Ember::FoolImpostor);
+        if !mirror { self.settle_defense(world, run); }
+        if !mirror && !dead_specs.is_empty() {
             self.steal_from_specs(run, dead_specs);
         }
         let now = Instant::now();
         if player_dead {
             self.clear(world);
-            self.publish_hud(true, 0);
+            if !mirror { self.publish_hud(true, 0); }
             return;
         }
 
-        // 1. 维护 4 秒虚影潜行（半透明 + 30% 减伤）
+        // 1. 虚影潜行（半透明 + 30% 减伤）
         if let Some(until) = self.veil_until {
             if now >= until {
                 self.restore_player_veil(world);
             } else if let Some(player) = world.main_player.as_mut() {
                 VEIL_ACTIVE.store(true, Ordering::Release);
-                player.chr_ins.base_transparency = 0.34;
-                player.chr_ins.base_transparency_modifier = 0.34;
-                self.veil_applied = true;
+                if !crate::possess::active() {
+                    player.chr_ins.base_transparency = 0.34;
+                    player.chr_ins.base_transparency_modifier = 0.34;
+                    self.veil_applied = true;
+                }
                 let cur_hp = player.chr_ins.modules.data.hp;
                 let max_hp = player.chr_ins.modules.data.max_hp;
                 if let Some(prev) = self.veil_last_hp
@@ -938,7 +1125,8 @@ impl Manager {
         }
 
         // 2. 维护活跃替身生命周期 + 远离敌人时自动朝向/影袭拉近，避免发呆逛街
-        if let Some(act) = &mut self.active {
+        for i in (0..self.active.len()).rev() {
+            let act = &mut self.active[i];
             let expired = now >= act.expires;
             let live_pos = world
                 .chr_ins_by_handle(&act.handle)
@@ -954,14 +1142,32 @@ impl Manager {
                     let anim = ta.anim_queue.get(ta.read_idx as usize).map_or(-1, |a| a.anim_id);
                     ([p.0, p.1, p.2], anim)
                 });
+            if let Some((pos, _)) = live_pos { act.last_position = Some(pos); }
             if expired || live_pos.is_none() {
-                let old = self.active.take().unwrap();
+                let old = self.active.remove(i);
+                if mirror && old.summon.echo
+                    && let Some(c) = world.chr_ins_by_handle_mut(&old.handle)
+                    && std::ptr::from_ref(c) as usize == old.address
+                {
+                    let p = c.modules.physics.position;
+                    crate::shadow_embers::burst(Some([p.0,p.1,p.2]));
+                    crate::transmog::play_chr_sfx(c,450622);
+                } else if mirror && old.summon.echo {
+                    crate::shadow_embers::burst(old.last_position);
+                }
+                if expired && live_pos.is_some() && !old.summon.echo && run.embers.contains(&Ember::FoolCurtain) {
+                    let hp = world.chr_ins_by_handle(&old.handle).map_or(0, |c| c.modules.data.hp);
+                    let cap = world.main_player.as_ref().map_or(0, |p| p.chr_ins.modules.data.max_hp);
+                    if let Ok(mut d) = DEFENSE.lock() {
+                        d.curtain(hp, cap, now);
+                        self.set_toast(format!("谢幕演出 · 护盾 {}，持续 10 秒", d.shield));
+                    }
+                }
                 if expired {
                     dismiss_chr(world, &old.handle, old.address);
                 }
-                restore_phantom_think(&mut self.saved_think);
-                set_active_phantom(None);
-            } else if let Some((cpos, anim)) = live_pos
+                publish_phantoms(&self.active);
+            } else if !mirror && let Some((cpos, anim)) = live_pos
                 && now.duration_since(act.last_nudge) >= Duration::from_millis(900)
             {
                 let motion = anim % 1_000_000;
@@ -1025,13 +1231,13 @@ impl Manager {
                             c.event_entity_id == PHANTOM_ENTITY_TAG as u32
                                 && c.npc_id == pending.card.model
                                 && c.npc_param_id == pending.card.npc
-                                && !self.active.as_ref().is_some_and(|a| a.handle == c.field_ins_handle)
+                                && !self.active.iter().any(|a| a.handle == c.field_ins_handle)
                         })
                 });
             if let Some(chr) = live_created {
                 let handle = chr.field_ins_handle;
                 let address = std::ptr::from_ref(chr) as usize;
-                let dup = self.active.as_ref().is_some_and(|a| a.handle == handle);
+                let dup = self.active.iter().any(|a| a.handle == handle);
                 let loaded = matches!(
                     unsafe { chr.chr_set_entry.as_ref() }.chr_load_status,
                     eldenring::cs::ChrLoadStatus::Active | eldenring::cs::ChrLoadStatus::ReadyForActivation
@@ -1059,14 +1265,23 @@ impl Manager {
                         )
                     },
                 );
-                let (hp, atk_mult, cut_mult) =
+                let summon = pending.summon;
+                let (mut hp, mut atk_mult, cut_mult) =
                     adaptive_phantom_scales(act, card.tier, stats, scadu, p_max_hp);
+                if summon.last_card {
+                    hp = hp * 14 / 10;
+                    atk_mult *= 1.4;
+                }
                 let q = yaw_to_quat(target_yaw);
                 if let Some(chr) = world.chr_ins_by_handle_mut(&handle) {
                     chr.team_type = 47; // SpiritSummon：对所有敌对怪物主动进攻，对玩家与队友零友伤
                     chr.chr_flags1c6.set_had_dropped_item(true);
                     chr.chr_flags1c6.set_has_dropped_runes(true);
-                    chr.base_transparency = 0.78;
+                    if mirror {
+                        chr.apply_speffect(360500, false);
+                        atk_mult = 0.0;
+                    }
+                    chr.base_transparency = if mirror { 0.42 } else { 0.78 };
                     chr.base_transparency_modifier = 0.78;
                     chr.modules.physics.orientation = q;
                     chr.modules.physics.interpolated_orientation = q;
@@ -1079,19 +1294,33 @@ impl Manager {
                         card.name, card.model, card.npc, hp, atk_mult, cut_mult
                     ));
                 }
-                set_phantom_power(handle, atk_mult, cut_mult);
-                self.active = Some(ActivePhantom {
+                if !summon.echo && self.active.iter().filter(|a| !a.summon.echo).count() >= if self.solo { 2 } else { 1 }
+                    && let Some(i) = self.active.iter().position(|a| !a.summon.echo)
+                {
+                    let old = self.active.remove(i);
+                    dismiss_chr(world, &old.handle, old.address);
+                }
+                self.active.push(ActivePhantom {
+                    last_position: world.chr_ins_by_handle(&handle).map(|c| {
+                        let p = c.modules.physics.position;
+                        [p.0, p.1, p.2]
+                    }),
+                    power: PhantomPower { handle, atk_mult, cut_mult },
+                    think: card.think,
+                    summon,
                     name: card.name,
                     handle,
                     address,
-                    expires: now + PHANTOM_DURATION,
+                    expires: now + summon.duration,
                     last_nudge: now,
                 });
+                publish_phantoms(&self.active);
                 self.pending = None;
                 crate::spawn_guard::set_fool_spawning(false);
                 world.debug_chr_creator.last_created_chr = None;
             } else if now.duration_since(pending.requested_at) >= SPAWN_BIND_TIMEOUT {
-                let failed_card = self.pending.take().unwrap().card;
+                let failed = self.pending.take().unwrap();
+                let failed_card = failed.card;
                 if world.debug_chr_creator.init_data.npc_param_id == failed_card.npc
                     && world.debug_chr_creator.init_data.event_entity_id == PHANTOM_ENTITY_TAG
                 {
@@ -1099,19 +1328,28 @@ impl Manager {
                     world.debug_chr_creator.last_created_chr = None;
                 }
                 crate::spawn_guard::set_fool_spawning(false);
-                restore_phantom_think(&mut self.saved_think);
-                crate::log(format!("FOOL_SUMMON bind timed out: {}, refunding card", failed_card.name));
-                if insert_card(&mut self.deck, failed_card) {
+                crate::log(format!("FOOL_SUMMON bind timed out: {}", failed_card.name));
+                if failed.summon.spent && insert_card(&mut self.deck, failed_card) {
                     self.selected = self.deck.len().saturating_sub(1);
                     self.save_deck(run);
+                    self.set_toast("唤影未能响应，已退回该影牌");
+                } else if !failed.summon.echo {
+                    self.set_toast("唤影未能响应，影牌仍在牌库中");
                 }
-                self.set_toast("唤影未能响应，已退回该影牌");
             }
         }
+
+        self.restore_unused_thinks();
+        self.apply_aggro(world, if mirror { !self.active.is_empty() } else { self.impostor && self.active.iter().any(|a| !a.summon.echo) });
 
         // 3.5 每帧清扫任何超时或提前离场后异步落地的孤儿影怪
         self.sweep_orphan_phantoms(world);
 
+        if mirror {
+            let _ = take_cmds();
+            self.try_echo(world, run, now);
+            return;
+        }
         // 4. 处理 HUD / 快捷键指令
         for cmd in take_cmds() {
             match cmd {
@@ -1132,7 +1370,30 @@ impl Manager {
             .main_player
             .as_ref()
             .map_or(0, |p| p.chr_ins.modules.data.fp);
+        self.try_echo(world, run, now);
+        self.publish_defense(world, run);
         self.publish_hud(true, fp);
+    }
+
+    fn try_echo(&mut self, world: &mut WorldChrMan, run: &Run, now: Instant) {
+        if self.pending.is_some() || (!run.embers.contains(&Ember::FoolEcho) && !crate::shadow_embers::mirror(run)) || crate::spawn_guard::busy_for_fool(world) {
+            return;
+        }
+        let Some(e) = ECHO.lock().ok().and_then(|mut q| q.take()) else { return };
+        if now.saturating_duration_since(e.queued) >= ECHO_DURATION {
+            return;
+        }
+        let Some(form) = crate::possess::FORMS.iter().find(|f| f.model == e.model) else { return };
+        let card = ShadowCard {
+            name: format!("残响·{}", form.short_name),
+            model: form.model,
+            npc: form.npc,
+            think: form.think,
+            chara_init: 0,
+            tier: if erdtree_tower::possess_rewards::lookup(form.id).is_none_or(|d| d.is_boss()) { 2 } else { 1 },
+        };
+        let summon = Summon { echo: true, spent: false, last_card: false, duration: ECHO_DURATION };
+        self.spawn(world, PendingPhantom { card, act: run.act, requested_at: now, target_yaw: e.yaw, summon }, e.pos);
     }
 
     fn try_summon(&mut self, world: &mut WorldChrMan, run: &mut Run, now: Instant) {
@@ -1190,29 +1451,33 @@ impl Manager {
             )
         };
 
-        // 一次性消耗该影牌并立即持久化牌库
-        self.deck.remove(idx);
-        self.selected = self.selected.min(self.deck.len().saturating_sub(1));
-        self.save_deck(run);
-
-        // 遣散上一只替身并还原其 AI 参数
-        if let Some(old) = self.active.take() {
-            dismiss_chr(world, &old.handle, old.address);
-            set_active_phantom(None);
+        let roll = crate::party::random_entropy().unwrap_or(run.seed);
+        let summon = Summon::card(run, self.deck.len(), roll);
+        if summon.spent {
+            self.deck.remove(idx);
+            self.selected = self.selected.min(self.deck.len().saturating_sub(1));
+            self.save_deck(run);
         }
-
-        // 临时强化本次影牌对应的 NpcThinkParam 进攻欲望与全向视野（离场时还原）
-        boost_phantom_think(card.think, &mut self.saved_think);
-
-        // 扣除专注 + 开启 4 秒虚影潜行
         if let Some(player) = world.main_player.as_mut() {
             player.chr_ins.modules.data.fp = (cur_fp - cost).max(0);
             self.veil_last_hp = Some(player.chr_ins.modules.data.hp);
         }
-        self.veil_until = Some(now + VEIL_DURATION);
+        self.veil_until = Some(now + if self.impostor { VEIL_DURATION * 2 } else { VEIL_DURATION });
         VEIL_ACTIVE.store(true, Ordering::Release);
-        self.cooldown_until = Some(now + SUMMON_COOLDOWN);
+        self.cooldown_until = Some(now + if self.solo { SUMMON_COOLDOWN / 2 } else { SUMMON_COOLDOWN });
+        let label = if !summon.spent { "袖中藏牌 · 保留" } else if summon.last_card { "最后一张牌" } else { "消耗影牌唤影" };
+        self.set_toast(format!("★ {label}：「{}」（余 {} 张）", card.name, self.deck.len()));
+        self.spawn(world, PendingPhantom { card, act: run.act, requested_at: now, target_yaw: yaw, summon }, pos);
+    }
 
+    fn spawn(&mut self, world: &mut WorldChrMan, pending: PendingPhantom, pos: [f32; 3]) {
+        let card = &pending.card;
+        let yaw = pending.target_yaw;
+        if !self.saved_think.iter().any(|s| s.id as i32 == card.think) {
+            let mut saved = None;
+            boost_phantom_think(card.think, &mut saved);
+            self.saved_think.extend(saved);
+        }
         unsafe {
             let bytes = &mut world.debug_chr_creator.init_data as *mut _ as *mut u8;
             bytes
@@ -1236,21 +1501,12 @@ impl Manager {
                 pos_z: pos[2],
             },
         );
-        self.set_toast(format!(
-            "★ 消耗影牌唤影：「{}」（余 {} 张）",
-            card.name,
-            self.deck.len()
-        ));
-        self.pending = Some(PendingPhantom {
-            card,
-            act: run.act,
-            requested_at: now,
-            target_yaw: yaw,
-        });
+        self.pending = Some(pending);
         crate::spawn_guard::set_fool_spawning(true);
     }
 
     pub fn on_victory(&mut self, world: &mut WorldChrMan, run: &mut Run, specs: &[Enemy]) {
+        if is_fool(run) { self.settle_defense(world, run); }
         self.steal_from_specs(run, specs);
         self.clear(world);
         if is_fool(run) {
@@ -1263,7 +1519,6 @@ impl Manager {
     }
 
     fn publish_hud(&mut self, in_combat: bool, player_fp: i32) {
-        set_active_phantom(self.active.as_ref().map(|a| a.handle));
         let now = Instant::now();
         if self.toast.as_ref().is_some_and(|(_, exp)| now >= *exp) {
             self.toast = None;
@@ -1285,11 +1540,12 @@ impl Manager {
             hud.selected = self.selected.min(self.deck.len().saturating_sub(1));
             hud.last_cycle_at = self.last_cycle_at;
             hud.hud_visible_until = self.hud_visible_until;
-            hud.phantom_name = self.active.as_ref().map(|a| a.name.clone());
-            hud.phantom_left_secs = self
-                .active
-                .as_ref()
+            hud.phantom_name = self.active.last().map(|a| a.name.clone());
+            hud.phantom_left_secs = self.active.last()
                 .map_or(0.0, |a| a.expires.saturating_duration_since(now).as_secs_f32());
+            hud.phantom_duration = self.active.last().map_or(1.0, |a| a.summon.duration.as_secs_f32());
+            hud.veil_duration = if self.impostor { 8.0 } else { 4.0 };
+            hud.cooldown_duration = if self.solo { 3.0 } else { 6.0 };
             hud.cooldown_left_secs = self
                 .cooldown_until
                 .map_or(0.0, |c| c.saturating_duration_since(now).as_secs_f32());
@@ -1709,11 +1965,11 @@ pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible
             let bar_y = cy + 91.0 * s;
             let bar_h = 3.2 * s;
             let (prog, prog_col) = if snap.veil_left_secs > 0.05 {
-                ((snap.veil_left_secs / VEIL_DURATION.as_secs_f32()).clamp(0.0, 1.0), rgba(118, 210, 255, 235))
+                ((snap.veil_left_secs / snap.veil_duration).clamp(0.0, 1.0), rgba(118, 210, 255, 235))
             } else if snap.phantom_left_secs > 0.05 {
-                ((snap.phantom_left_secs / PHANTOM_DURATION.as_secs_f32()).clamp(0.0, 1.0), rgba(244, 206, 116, 235))
+                ((snap.phantom_left_secs / snap.phantom_duration).clamp(0.0, 1.0), rgba(244, 206, 116, 235))
             } else if snap.cooldown_left_secs > 0.05 {
-                ((snap.cooldown_left_secs / SUMMON_COOLDOWN.as_secs_f32()).clamp(0.0, 1.0), rgba(186, 152, 110, 195))
+                ((snap.cooldown_left_secs / snap.cooldown_duration).clamp(0.0, 1.0), rgba(186, 152, 110, 195))
             } else {
                 (0.0, rgba(214, 182, 120, 70))
             };
@@ -1861,6 +2117,64 @@ pub fn draw_hud(ui: &Ui, icon: &mut dyn FnMut(u32) -> Option<TextureId>, visible
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleeve_and_last_card_require_actual_consumption() {
+        let mut run = Run::new(1, Class::Fool);
+        run.embers.extend([Ember::FoolSleeve, Ember::FoolLastCard, Ember::FoolSolo]);
+        let retained = Summon::card(&run, 1, 34);
+        assert!(!retained.spent && !retained.last_card);
+        assert_eq!(retained.duration, Duration::from_secs(20));
+        let last = Summon::card(&run, 1, 35);
+        assert!(last.spent && last.last_card);
+        assert_eq!(last.duration, Duration::from_secs(30));
+        assert!(!Summon::card(&run, 2, 35).last_card);
+        run.embers.retain(|e| *e != Ember::FoolSolo);
+        assert_eq!(Summon::card(&run, 1, 99).duration, Duration::from_millis(22500));
+        run.extensions.set_state(DECK_STATE_KEY, "").unwrap();
+        let mut m = Manager::default();
+        m.ensure_deck(&mut run);
+        assert!(m.deck.is_empty());
+    }
+
+    #[test]
+    fn shield_then_share_then_joke_are_capped_and_once_only() {
+        let now = Instant::now();
+        let mut d = Defense { player: 1, vessel: 2, player_hp: 200, share_budget: 500, can_save: true, ..Default::default() };
+        d.curtain(2000, 1000, now);
+        assert_eq!(d.shield, 250);
+        assert_eq!(d.protect(9, 200, 700, now), 700);
+        assert_eq!(d.protect(1, 200, 350, now), 65);
+        assert_eq!(d.share_due, 35);
+        assert_eq!(d.protect(2, 90000, 300, now), 134);
+        assert!(d.consume_due && d.saved);
+        assert_eq!(d.protect(1, 1, 500, now), 0);
+        assert_eq!(d.protect(1, 350, 1000, now + Duration::from_secs(3)), 650);
+        assert_eq!(d.share_due, 490);
+        assert_eq!(d.protect(1, 350, 1000, now + Duration::from_secs(4)), 990);
+        d.curtain(200, 1000, now);
+        assert_eq!(d.shield, 60);
+        assert_eq!(d.protect(1, 350, 100, now + Duration::from_secs(10)), 100);
+    }
+
+    #[test]
+    fn consumed_cards_are_not_reissued_by_repeated_kill_reports() {
+        let mut run = Run::new(1, Class::Fool);
+        let mut m = Manager::default();
+        let enemy = Enemy {
+            name: "Elite", model: 3000, npc: 30000000, think: 30000000,
+            act: 1, kind: NodeKind::Elite, bar: 0, retired: false, dlc: false,
+            solo: false, appended: false, extended: false,
+        };
+        m.steal_from_specs(&mut run, &[enemy]);
+        assert_eq!(m.deck.pop().unwrap().model, 3000);
+        m.save_deck(&mut run);
+        m.steal_from_specs(&mut run, &[enemy]);
+        assert!(!m.deck.iter().any(|c| c.model == 3000));
+        m.stolen_this_fight.clear();
+        m.steal_from_specs(&mut run, &[enemy]);
+        assert_eq!(m.deck.pop().unwrap().model, 3000);
+    }
 
     #[test]
     fn deck_roundtrip_and_tier_eviction() {

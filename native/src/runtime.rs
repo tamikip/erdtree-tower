@@ -2450,6 +2450,8 @@ pub fn tick() {
                     ||member_live(&state)
                     ||state.party_scene.as_ref().is_some_and(|s|s.guards.is_some())
                     ||state.room.as_ref().is_some_and(|rm|rm.hunter.is_some()));
+            super::oath::sync(world,state.view.run.as_ref().filter(|_|active_combat&&!clear_fx));
+            super::shadow_embers::sync(world,state.view.run.as_ref().filter(|_|active_combat&&!clear_fx));
             super::spirits::revival::sync(world,in_active_run&&!clear_fx&&active_embers.contains(&erdtree_tower::embers::Ember::SpiritBurst));
             super::plugin_host::tick(world,state.view.run.as_mut(),phase_combat,in_active_run);
             {
@@ -2574,6 +2576,8 @@ fn tick_locked() {
     let action=UI.lock().ok().and_then(|mut ui|ui.take(&state.view,state.identity,state.command.is_some()));
     if let Some(action)=action {state.command=Some(action);state.view.busy=true;}
     let mut music=super::bgm::Frame::default();
+    #[cfg(feature="live-test")]
+    super::live_test::title_tick(super::title_info::active_on_title());
     state.pad_capture.update(super::input::active());
     SOLO.store(state.party.is_none(),std::sync::atomic::Ordering::Relaxed);
     super::options::sync_dlc(state.party.as_ref().map(|link|link.party_dlc()));
@@ -2642,6 +2646,7 @@ fn tick_locked() {
         }
         // HansFix 死瞳：射击动作替换、拉弓阶段、大弓战技行开关（旅程外也要跑一次，用来还原）
         trace_stage(Stage::Deadeye);
+        super::random_ashes::sync(run);
         let contacts=super::deadeye::tick(world,run);
         for (handle,amount) in contacts {
             if let Some(link)=runtime.party.as_mut().filter(|p|!p.host()) {
@@ -2840,6 +2845,7 @@ fn tick_locked() {
             else if !grounded {"not_grounded"}else if state.party.as_ref().is_some_and(|p|p.fighting&&p.bound&&!p.defeated){"combat_ready"}
             else if state.party.as_ref().is_some_and(|p|p.spawn&&!p.bound){"waiting_enemies"}
             else if state.party.as_ref().is_some_and(|p|p.arrived&&!p.fighting)&&state.view.travelling {"waiting_peers"}
+            else if practice::active(&state)&&practice::waiting(&state) {"room_ready"}
             else if state.view.travelling {"waiting_center"}else if state.pending.is_some(){"waiting_enemies"}
             else if state.room.as_ref().is_some_and(|r|r.view.loading){"room_loading"}else{"room_ready"};
         static MAP:Sample=Sample::new();
@@ -3447,6 +3453,15 @@ fn tick_locked() {
             Err(error)=>{state.hub_failed=Some((identity,Instant::now()));report(&mut state,format!("旅程存档加载失败，未重置角色：{error}"));return;},
         }
     }
+    #[cfg(feature="live-test")]
+    if state.party.is_none() && solo_session() && !game.warp_requested
+        && state.pending.as_ref().is_some_and(|p|p.retry_allowed && !p.completed && p.bound_at.is_some_and(|t|t.elapsed()>=Duration::from_secs(15)))
+        && let Some(p)=world.main_player.as_mut() && p.chr_ins.modules.data.hp>0
+        && state.view.run.as_ref().is_some_and(super::live_test::trigger_death) {
+        p.chr_ins.modules.data.hp=0;
+    }
+    #[cfg(feature="live-test")]
+    let player=world.main_player.as_ref().unwrap();
     let dead=player.chr_ins.modules.data.hp<=0||player.chr_ins.chr_flags1c5.death_flag();
     if dead||game.warp_requested {state.combat_scene=None;}
     if dead&&!state.death_retry&&practice::active(&state)&&state.view.run.as_ref().is_some_and(|r|r.retry_node.is_none())&&state.hub.as_ref().is_some_and(|h|!h.active) {
@@ -3851,9 +3866,17 @@ fn tick_locked() {
     let player = world.main_player.as_ref().unwrap();
     let player_data = unsafe { &mut *player.player_game_data.as_ptr() };
     let arena=state.view.run.as_ref().map_or_else(||super::arenas::for_act(1),|r|super::arenas::for_run(r,state.party.is_some()));
+    let practicing=practice::active(&state);
     if let Some((travel,started,_,_))=state.travel.as_mut() {
         let on_ground=if super::possess::active(){super::possess::vessel_grounded()}else{player.chr_ins.modules.physics.standing_on_solid_ground};
-        if !travel.unloaded_after_arrival && block==arena.block && !game.warp_requested {
+        if practicing && travel.saw_arena && !player_dead && block>=0 && !game.warp_requested && on_ground {
+            if block!=arena.block {
+                super::log(format!("PRACTICE exit from={:08x} to={block:08x}",arena.block));
+                practice::leave(&mut state,world,"离开训练场，正在返回大赐福。");
+                return;
+            }
+            travel.unloaded_after_arrival=false;
+        } else if !travel.unloaded_after_arrival && block==arena.block && !game.warp_requested {
             travel.saw_arena |= started.elapsed()>Duration::from_secs(1) && on_ground;
         }
         else if travel.saw_arena && !player_dead {
@@ -3922,7 +3945,14 @@ fn tick_locked() {
         let mut admission=None;
         let crossed=if arena.uses_circle() {
             let pressed=super::native_talk::flag(super::travel::SWITCH_PRESSED).unwrap_or(false);
+            #[cfg(feature="live-test")]
+            let pressed=pressed || (party_gate.is_none() && solo_session() && arrived && placed && grounded && local_ready
+                && travel.resources_restored && !travel.activated && super::live_test::activate(travel.node,started.elapsed()));
+            #[cfg(feature="live-test")]
+            let was_active=travel.activated;
             let frame=travel.switch_frame(arrived&&placed,grounded,local_ready,party_gate,pressed);
+            #[cfg(feature="live-test")]
+            if frame.begin && !was_active {super::live_test::activated(travel.node);}
             if let Err(error)=frame.publish(){report(&mut state,error);return;}
             notice=if party_gate.is_some_and(|(host,_)|!host) {"等待房主开启中央符文。"}
                 else if travel.activated {"挑战已开启，等待队员就绪。"}
@@ -4071,6 +4101,15 @@ fn tick_locked() {
                     state.summit_talk.reopen();
                 }
             }
+            #[cfg(feature="live-test")]
+            if super::live_test::night(&next) {
+                super::live_test::stop();
+                if summit && state.reward_portal.armed() && state.summit.answer().is_none(){
+                    state.summit.resolve(true);
+                    state.summit.pick(erdtree_tower::summit::Pick::Settle);
+                    super::log("LIVE_TEST nightlord portal settle");
+                }
+            }
             if state.summit.waiting() {
                 let ctx=super::summit_ui::SummitContext {
                     relics:next.ending_relics.clone(),
@@ -4181,6 +4220,8 @@ fn tick_locked() {
                     report(&mut state, error);
                     return;
                 }
+                #[cfg(feature="live-test")]
+                if super::live_test::night(&next){super::log(format!("LIVE_TEST nightlord result {:?}",next.phase));}
                 let newly_unlocked:Vec<_>=next.ending_relics.iter().copied().filter(|r|!before_relics.contains(r)).collect();
                 if !newly_unlocked.is_empty() {
                     let labels:Vec<_>=newly_unlocked.iter().map(|r|{
@@ -4275,6 +4316,11 @@ fn tick_locked() {
         let message=match debug_command(&mut state,world,command) {Ok(message)=>message,Err(error)=>format!("调试失败：{error}")};
         super::log(format!("DEBUG_MENU {message}"));report(&mut state,message);
     }
+    #[cfg(feature="live-test")]
+    if state.party.is_none() && solo_session() && state.command.is_none() && state.view.ready && !state.view.busy
+        && let Some(run)=state.view.run.as_mut() && let Some(action)=super::live_test::route(run) {
+        state.command=Some(action);
+    }
     if let Some(action) = state.command.take() {
         let journaled=state.party.is_some()&&matches!(action,Action::KeepCurrency|Action::Story(_)|Action::Claim(_)|Action::Camp(_));
         let story_message=if let Action::Story(choice)=action {
@@ -4342,7 +4388,10 @@ fn tick_locked() {
         if !member_fighting(&state) {
             let runtime=&mut *state;
             runtime.boss_summons.clear(world);
-            runtime.fool.sync_idle(world, runtime.view.run.as_mut());
+            let extra_fight=runtime.reward_wait.is_none()
+                &&(runtime.party_scene.as_ref().is_some_and(|s|s.guards.is_some())
+                    ||runtime.room.as_ref().is_some_and(|rm|rm.hunter.is_some()));
+            if !extra_fight {runtime.fool.sync_idle(world, runtime.view.run.as_mut());}
         }
         return;
     };
@@ -4393,6 +4442,17 @@ fn tick_locked() {
             runtime.boss_fight.tick(world,&handles,authority,runtime.party.is_some(),flasks,team.as_deref(),&hits);
             let party_players=runtime.party.as_ref().map_or(0,|p|p.gate.members().len());
             runtime.growth.tick(world,(run.seed,run.act,id),erdtree_tower::scaling::growth_step(run,id),&handles,party_players,corrupted);
+            #[cfg(feature="live-test")]
+            if runtime.party.is_none() && super::live_test::night(run)
+                && let Some(player)=world.main_player.as_ref()
+            {
+                if super::live_test::model()==7520 {
+                    super::live_test::triad(&player.chr_ins,world.chr_cam.map(|c|unsafe {c.as_ref()}.pers_cam.matrix),handles.iter().filter_map(|h|world.chr_ins_by_handle(h)));
+                } else if let Some(handle)=pending.foes.iter().find(|f|f.spec.model==super::live_test::model()).and_then(|f|f.fight.handle())
+                    && let Some(boss)=world.chr_ins_by_handle(&handle) {
+                    super::live_test::fight(&player.chr_ins,boss);
+                }
+            }
             super::scaling::trace_boss_hp(world,run,id,if runtime.party.is_some() {"host"} else {"solo"},&handles);
             runtime.view.boss_affixes=runtime.boss_fight.title();runtime.view.boss_alert=runtime.boss_fight.alert();runtime.view.boss_affix_list=runtime.boss_fight.affixes().to_vec();
             // Boss 房的 Boss 卡在 1 点生命太久：视为转阶段锁血，直接放行
@@ -5478,7 +5538,7 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
                 }
             } else {
                 super::possess::set_toast_for(
-                    format!("★ 已解锁「{form}」至备选池（4槽已满），请找梅琳娜「记忆变身形态」替换上场"),
+                    format!("★ 已解锁「{form}」至备选池，请找梅琳娜「记忆变身形态」替换上场"),
                     Duration::from_secs(8),
                 );
             }
@@ -7601,7 +7661,7 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
                             && !matches!(chr.team_type, 1 | 2 | 3 | 26 | 47)
                             && !super::fool_puppet::is_puppet(handle)
                             && super::possess::active_vessel_handle() != Some(handle)
-                            && super::fool::active_phantom_handle() != Some(handle)
+                            && !super::fool::is_phantom(handle)
                     })
                     .map(|chr| (chr.field_ins_handle, std::ptr::from_ref(chr) as usize, false));
             }
@@ -7732,6 +7792,10 @@ fn poll_group(pending: &mut Pending, world: &mut WorldChrMan, dead: bool, block:
             Some(_) => Observation::Alive,
             None => Observation::Missing,
         };
+        #[cfg(feature="live-test")]
+        if observation==Observation::Dead && super::live_test::night(&pending.next_run) && super::live_test::model()==7520 {
+            super::live_test::triad_dead(foe.spec.npc);
+        }
         let mut outcome = foe.fight.poll(false, observation, foe.requested.is_some_and(|t| t.elapsed() > SPAWN_TIMEOUT));
         let enemy_pos = enemy.map(|chr| {
             let p = chr.modules.physics.position;

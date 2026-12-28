@@ -1,0 +1,84 @@
+param([Parameter(Mandatory)][string]$Package,[switch]$Launch,[ValidateSet('detail','retry','affinity','nightlord','dreglord','4901','7500','7511','7561','7600','7620','7520')][string]$Scenario='retry',
+    [ValidateSet('ME3','YAFSML')][string]$Loader='ME3',[string]$FastLoadZip,[string]$AffinityZip,[switch]$InstalledPlugins)
+$ErrorActionPreference='Stop'
+$pkg=(Resolve-Path -LiteralPath $Package).Path
+$repo=Split-Path $PSScriptRoot -Parent
+$profileText=[IO.File]::ReadAllText("$pkg\preview.me3")
+if($profileText.Trim() -notmatch '(?s)^profileVersion = "v1"\s+savefile = "ER_TOWER_(?:ERTE|CONVERGENCE|ERC|ECS)\.sl2"\s+start_online = false\s+\[\[supports\]\]\s+game = "eldenring"\s+\[\[natives\]\]\s+path = ''(erdtree_tower_preview_v\d+\.dll)''\s+\[\[packages\]\]\s+path = ''scene-assets''$'){throw 'Expected supported offline expansion profile'}
+$dll=$Matches[1]
+if($Launch -and (Get-Process eldenring -ErrorAction SilentlyContinue)){throw 'Game already running'}
+[IO.Directory]::CreateDirectory("$repo\tmp") | Out-Null
+Push-Location "$repo\native"
+try {
+    $ErrorActionPreference="Continue"
+    cargo build --offline --profile fast --features live-test --target-dir "$repo\tmp\live-target" *> "$repo\tmp\live-separate.log"
+    $ErrorActionPreference="Stop"
+    if($LASTEXITCODE){throw "Build failed, see tmp/live-separate.log"}
+} finally {Pop-Location}
+$root=(New-Item -ItemType Directory -Path "$repo\tmp\tower-live-$([guid]::NewGuid().ToString('N'))").FullName
+foreach($name in 'scene-assets','loader'){
+    New-Item -ItemType Junction -Path "$root\$name" -Target "$pkg\$name" | Out-Null
+}
+foreach($name in 'Launch-Preview.ps1','Tower-Loader.ps1','Tower.IconCodec.dll','pack.id'){
+    Copy-Item -LiteralPath "$pkg\$name" -Destination $root
+}
+Copy-Item -LiteralPath "$repo\tmp\live-target\fast\erdtree_tower_preview.dll" -Destination "$root\$dll"
+function Add-TestPlugin($archive,$folder,$files) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip=[IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
+    try {
+        $dest=[IO.Directory]::CreateDirectory("$root\$(Split-Path $folder -Leaf)").FullName
+        foreach($file in $files){
+            $entry=$zip.GetEntry("$folder/$file")
+            if(!$entry){throw "Missing plugin file $file"}
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,"$dest\$file")
+        }
+    } finally {$zip.Dispose()}
+}
+if($InstalledPlugins){
+    if($FastLoadZip -or $AffinityZip){throw 'Select either installed plugins or ZIPs'}
+    $source=Join-Path (Split-Path (Split-Path $pkg -Parent) -Parent) 'plugins'
+    $manifest=[IO.File]::ReadAllText("$source\natives.toml")
+    $selected=foreach($entry in [regex]::Matches($manifest,'(?ms)^\s*\[\[natives\]\].*?(?=^\s*\[\[|\z)')){
+        if($entry.Value -match '(?m)^\s*path\s*=\s*[''"]plugins/(faster_startup_and_loading/er_fast_load|KnowYourAffinity/KnowYourAffinity)\.dll[''"]\s*$'){
+            $folder=$Matches[1].Split('/')[0]
+            [IO.Directory]::CreateDirectory("$root\plugins\$folder") | Out-Null
+            Copy-Item -LiteralPath "$source\$($Matches[1]).dll" -Destination "$root\plugins\$folder"
+            if($folder -eq 'faster_startup_and_loading'){Copy-Item -LiteralPath "$source\$folder\er_fast_load.ini" -Destination "$root\plugins\$folder"}
+            $entry.Value
+        }
+    }
+    if(@($selected).Count -ne 2){throw 'Expected both installed plugins'}
+    [IO.File]::WriteAllText("$root\plugins\natives.toml",($selected -join [Environment]::NewLine))
+}
+if($FastLoadZip){
+    Add-TestPlugin $FastLoadZip 'faster_startup_and_loading' @('er_fast_load.dll','er_fast_load.ini','LICENSE','README.md')
+    $profileText=$profileText.Replace('[[natives]]',"[[natives]]`r`npath = 'faster_startup_and_loading/er_fast_load.dll'`r`n`r`n[[natives]]")
+}
+if($AffinityZip){
+    Add-TestPlugin $AffinityZip 'Game/mods/KnowYourAffinity' @('KnowYourAffinity.dll','README.md','CHANGELOG.md','THIRD-PARTY-NOTICES.txt')
+    $profileText+="`r`n[[natives]]`r`npath = 'KnowYourAffinity/KnowYourAffinity.dll'`r`n"
+}
+[IO.File]::WriteAllText("$root\preview.me3",($profileText -replace 'ER_TOWER_(?:ERTE|CONVERGENCE|ERC|ECS)\.sl2','ER_TOWER_LIVEQA.sl2'))
+$checked=& "$root\Launch-Preview.ps1" -CheckOnly -Loader $Loader
+if($checked.PackageDirectory -ne $root){throw 'Test package mismatch'}
+Write-Output $root
+if(!$Launch){return}
+$saves=@(Get-ChildItem "$env:APPDATA\EldenRing" -Directory | ForEach-Object {Get-ChildItem -LiteralPath $_.FullName -File -Filter ER_TOWER_ERTE.sl2})
+if($saves.Count -ne 1){throw 'Expected one source save'}
+$save=$saves[0]
+$qa=Join-Path $save.DirectoryName 'ER_TOWER_LIVEQA.sl2'
+if(Test-Path -LiteralPath $qa){
+    if(!(Test-Path -LiteralPath "$qa.tower-test")){throw 'Unmanaged QA save'}
+}
+if(Get-Process eldenring -ErrorAction SilentlyContinue){throw 'Game already running'}
+$temp="$qa.$([guid]::NewGuid().ToString('N'))"
+[IO.File]::Copy($save.FullName,$temp)
+if(Test-Path -LiteralPath $qa){[IO.File]::Replace($temp,$qa,"$temp.previous");Remove-Item -LiteralPath "$temp.previous"}else{[IO.File]::Move($temp,$qa)}
+if((Get-FileHash $qa).Hash -ne (Get-FileHash $save.FullName).Hash){throw 'Save copy mismatch'}
+[IO.File]::WriteAllText("$qa.tower-test",$root)
+$env:TOWER_TEST_LOADER=$Loader
+$env:TOWER_TEST_ROOT=$root
+$env:TOWER_TEST_SCENARIO=$Scenario.ToLowerInvariant()
+python "$PSScriptRoot\live-retry.py" $root
+exit $LASTEXITCODE

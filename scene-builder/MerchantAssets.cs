@@ -1,10 +1,53 @@
 using SoulsFormats;
 
 static class MerchantAssets {
-    const int First=9500000,Base=37,Count=364,Bell=1130392;
+    const int First=9500000,Base=37,Count=371,Bell=1130392;
     public static void ExpandPots(string input,string output)=>ExpandSlots(input,output,357,359,45003968);
     public static void ExpandSupplies(string input,string output)=>ExpandSlots(input,output,359,363,45013800);
-    public static void ExpandNoSkill(string input,string output)=>ExpandSlots(input,output,363,Count,45013832);
+    public static void ExpandNoSkill(string input,string output)=>ExpandSlots(input,output,363,364,45013832);
+    public static void ExpandAshes(string input,string output) {
+        ExpandSlots(input,output,364,Count,45013840);
+        var path=Path.Combine(output,"regulation.bin");
+        var reg=SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(path);
+        var file=reg.Files.Single(f=>Path.GetFileNameWithoutExtension(f.Name)=="EquipParamGoods");
+        var goods=PARAM.Read(file.Bytes);
+        goods.ApplyParamdef(PARAMDEF.XmlDeserialize(Path.Combine(Environment.GetEnvironmentVariable("TOWER_PARAMDEFS")??"work/SoulsRandomizers/diste/Defs","EquipParamGoods.xml")));
+        const int display=9900086;
+        foreach(var mask in new[]{int.MaxValue,0x7fffff}) {
+            var template=goods.Rows.Single(r=>r.ID==(9900028&mask));
+            if(goods.Rows.Any(r=>r.ID==(display&mask)))throw new Exception("Ash ember ID collision");
+            goods.Rows.Add(new PARAM.Row(template){ID=display&mask,Name=template.Name.Replace(" Arts"," AshLegacy")});
+        }
+        goods.Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));
+        file.Bytes=goods.Write();
+        SoulsFormats.Cryptography.RegulationDecryptor.EncryptERRegulation(path,reg);
+        var check=SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(path);
+        if(!check.Files.Zip(reg.Files).All(p=>p.First.Bytes.SequenceEqual(p.Second.Bytes)))throw new Exception("Ash ember roundtrip failed");
+        foreach(var (lang,label,effect) in new[]{
+            ("zhocn","余烬：百战遗灰","此后获得的可换战灰武器\n随机附带一枚适配的战灰"),
+            ("zhotw","餘燼：百戰遺灰","此後獲得的可換戰灰武器\n隨機附帶一枚適配的戰灰"),
+            ("engus","Embers: Ashes of Battle","Newly acquired eligible weapons\ncome with a random compatible Ash of War.")}) {
+            var relative=Path.Combine("msg",lang,"item_dlc02.msgbnd.dcx");
+            var binder=BND4.Read(Path.Combine(input,relative));
+            int tables=0;
+            foreach(var f in binder.Files) {
+                var key=Path.GetFileNameWithoutExtension(f.Name).Split("_dlc")[0];
+                if(key is not ("GoodsName" or "GoodsInfo" or "GoodsCaption"))continue;
+                var text=FMG.Read(f.Bytes);
+                foreach(var id in new[]{display,display&0x7fffff}) {
+                    if(text.Entries.Any(e=>e.ID==id))throw new Exception("Ash ember text collision");
+                    text.Entries.Add(new FMG.Entry(id,key=="GoodsName"?label:effect));
+                }
+                text.Entries.Sort((a,b)=>a.ID.CompareTo(b.ID));
+                f.Bytes=text.Write();tables++;
+            }
+            if(tables<3)throw new Exception("Missing ember text tables");
+            var dest=Path.Combine(output,relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            binder.Write(dest);
+            if(!BND4.Read(dest).Files.Zip(binder.Files).All(p=>p.First.Bytes.SequenceEqual(p.Second.Bytes)))throw new Exception("Ember text roundtrip failed");
+        }
+    }
     static void ExpandSlots(string input,string output,int first,int end,int flagStart) {
         if(Path.GetFullPath(input)==Path.GetFullPath(output))throw new Exception("Separate staging required");
         var reg=SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(Path.Combine(input,"regulation.bin"));
@@ -66,7 +109,7 @@ static class MerchantAssets {
         PARAM Read(string name){var p=PARAM.Read(File_(name).Bytes);p.ApplyParamdef(PARAMDEF.XmlDeserialize($"work/SoulsRandomizers/diste/Defs/{name}.xml"));return p;}
         void Set(PARAM.Row row,string field,int value)=>row[field].Value=Convert.ChangeType(value,row[field].Value.GetType());
         var shops=Read("ShopLineupParam");var custom=Read("EquipParamCustomWeapon");var goods=Read("EquipParamGoods");
-        bool Reserved(uint flag)=>flag>=45005200&&flag<45006000||flag>=45015200&&flag<45016000||flag>=45025200&&flag<45026000||flag>=45002904&&flag<45003000||flag>=45003904&&flag<45003984||flag>=45013800&&flag<45013840;
+        bool Reserved(uint flag)=>flag>=45005200&&flag<45006000||flag>=45015200&&flag<45016000||flag>=45025200&&flag<45026000||flag>=45002904&&flag<45003000||flag>=45003904&&flag<45003984||flag>=45013800&&flag<45013896;
         foreach(var eventPath in Directory.GetFiles(Path.Combine(input,"event"),"*.emevd.dcx")) {
             foreach(var ins in EMEVD.Read(eventPath).Events.SelectMany(e=>e.Instructions).Where(i=>i.Bank==2003||i.Bank==3&&i.ID==0))for(int at=0;at+4<=ins.ArgData.Length;at+=4)
                 if(Reserved(BitConverter.ToUInt32(ins.ArgData,at)))throw new Exception($"Shop stock flag {BitConverter.ToUInt32(ins.ArgData,at)} collides with {ins.Bank}[{ins.ID}] in {eventPath}");

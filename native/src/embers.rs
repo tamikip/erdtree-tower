@@ -1216,6 +1216,9 @@ impl Fight {
         let mut wound=|origin:[f32;3],radius:f32,ember:Ember,foes:&[Foe]| {
             for (index,foe) in foes.iter().enumerate() {if foe.alive&&distance(foe.pos,origin)<=radius {strikes.push((index,Strike::Wound{slot:foe.slot,ember}));}}
         };
+        if has(Ember::ShadowMirror)&&let Some(pos)=super::shadow_embers::burst(None) {
+            wound(pos,4.0,Ember::ShadowMirror,&self.foes);
+        }
         if has(Ember::Deathflame) {
             for &(dead,_) in &deaths {
                 let foe=&self.foes[dead];
@@ -1227,6 +1230,13 @@ impl Fight {
         }
         // 圣杯余响：喝圣杯瓶后一段时间内的增益（挂在玩家身上，由 sync 按 echo_until 挂上 / 摘掉；再喝一口重新计时）
         if has(Ember::Echo)&&drank {self.echo_until=Some(Instant::now()+Duration::from_secs(embers::ECHO_SECONDS));}
+        if has(Ember::OathShock)&&let Some((origin,damage))=super::oath::shock() {
+            for (index,foe) in self.foes.iter().enumerate() {
+                if foe.alive&&distance(foe.pos,origin)<=5.0 {
+                    strikes.push((index,Strike::Shock{slot:foe.slot,damage}));
+                }
+            }
+        }
         if has(Ember::Thorns)&&taken>0 {
             let nearest=self.foes.iter().enumerate().filter(|(_,f)|f.alive).min_by(|(_,a),(_,b)|distance(a.pos,here).total_cmp(&distance(b.pos,here)));
             if let Some((index,foe))=nearest {strikes.push((index,Strike::Thorns{slot:foe.slot,taken:taken.min(embers::THORNS_TAKEN_LIMIT)}));}
@@ -1262,6 +1272,7 @@ impl Fight {
             },
             Strike::Venom{kind,..}=>{if let Some(effect)=venom_effect(kind){apply_buildup(chr,effect);}return;},
             Strike::Wound{ember,..}=>embers::enemy_damage(max,embers::wound_percent(ember).unwrap_or(0),foe.boss),
+            Strike::Shock{damage,..}=>damage,
             Strike::Thorns{taken,..}=>embers::thorns_damage(taken,max,foe.boss),
         };
         if damage<=0 {return;}

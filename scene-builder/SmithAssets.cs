@@ -1,11 +1,11 @@
 using SoulsFormats;
 
 static class SmithAssets {
-    public const int Voucher=7500100,ShopFirst=9510000,MaterialBase=700000;
+    public const int Voucher=7500100,MaterialBase=700000;
     // 强化石（原“营地强化凭证”）：可以叠放、离开营地保留；三选一奖励也会给。背包图标借用原版失色锻造石 [9] 的图标编号（只引用编号）
     public const int StoneMax=99,StoneIcon=2020;
     const string StoneName="强化石";
-    const string StoneInfo="在营地铁匠或商店强化一件武器，或在营地将一件护符升至同系列最高阶、调灵一个骨灰；每次用掉一块。\n低强化武器可追赶持有武器的最高等效等级。每到营地获得一块，在营地用它代替补充圣杯瓶。离开营地也会保留，新旅程开始时清空。";
+    const string StoneInfo="在营地铁匠或商店强化一件武器，或在营地调灵一个骨灰；每次用掉一块。\n低强化武器可追赶持有武器的最高等效等级。每到营地获得一块，在营地用它代替补充圣杯瓶。离开营地也会保留，新旅程开始时清空。";
     /// 已打过补丁的 regulation：只改强化石的叠放上限与图标（Linux 上也能运行）
     public static void PatchStone(string input,string output) {
         if(Path.GetFullPath(input)==Path.GetFullPath(output))throw new Exception("Separate staging output required");
@@ -52,7 +52,7 @@ static class SmithAssets {
     }
     public static void Build(Func<string,PARAM> read,Action<string,PARAM> save,BND4 item) {
         var goods=read("EquipParamGoods");var materials=read("EquipMtrlSetParam");
-        var weapons=read("EquipParamWeapon");var shops=read("ShopLineupParam");
+        var weapons=read("EquipParamWeapon");
         var voucher=new PARAM.Row(goods.Rows.Single(r=>r.ID==8000)){ID=Voucher,Name="Camp single reinforcement allowance"};
         foreach(var name in new[]{"refId_default","sellValue"})Set(voucher,name,-1);
         foreach(var name in new[]{"goodsType","isDiscard","isDeposit","isDrop"})Set(voucher,name,0);
@@ -70,35 +70,8 @@ static class SmithAssets {
         foreach(var row in weapons.Rows.Where(r=>Convert.ToInt32(r["reinforceShopCategory"].Value) is >=1 and <=4&&Enumerable.Range(1,25).Any(level=>Convert.ToInt32(r[$"originEquipWep{level}"].Value)>=0))) {
             Set(row,"materialSetId",MaterialBase);Set(row,"reinforcePrice",0);
         }
-        var accessories=read("EquipParamAccessory");
-        var names=FMG.Read(item.Files.Single(f=>f.ID==13).Bytes).Entries
-            .Where(e=>e.ID<5000&&!string.IsNullOrWhiteSpace(e.Text)&&accessories.Rows.Any(r=>r.ID==e.ID)).ToList();
-        int index=0;
-        foreach(var previous in names.OrderBy(e=>e.ID)) {
-            var family=previous.Text.EndsWith("＋１")||previous.Text.EndsWith("＋２")?previous.Text[..^2]:previous.Text;
-            var next=names.SingleOrDefault(e=>e.Text==family+"＋２")??names.SingleOrDefault(e=>e.Text==family+"＋１");
-            if(next==null||next.ID==previous.ID)continue;
-            if(index>=100)throw new Exception("Smith shop range overflow");
-            var material=new PARAM.Row(MaterialBase+256+index,"Talisman tier exchange",materials.AppliedParamdef);
-            Set(material,"materialId01",Voucher);Set(material,"itemNum01",1);Set(material,"materialCate01",4);
-            Set(material,"materialId02",previous.ID);Set(material,"itemNum02",1);Set(material,"materialCate02",2);
-            materials.Rows.Add(material);
-            var shop=new PARAM.Row(ShopFirst+index,"Camp talisman upgrade",shops.AppliedParamdef);
-            Set(shop,"equipId",next.ID);Set(shop,"equipType",2);Set(shop,"value",0);Set(shop,"costType",0);
-            Set(shop,"mtrlId",material.ID);Set(shop,"sellQuantity",-1);Set(shop,"setNum",1);
-            foreach(var field in new[]{"iconId","nameMsgId","menuTitleMsgId","menuIconId"})Set(shop,field,-1);
-            shop["value_Magnification"].Value=1f;
-            if(shops.Rows.Any(r=>r.ID==shop.ID))throw new Exception("Smith shop conflict");shops.Rows.Add(shop);index++;
-        }
-        if(index<6)throw new Exception("Native talisman tier names were not resolved");
-        foreach(var shop in shops.Rows.Where(r=>r.ID>=ShopFirst&&r.ID<ShopFirst+index)) {
-            var target=names.Single(e=>e.ID==Convert.ToInt32(shop["equipId"].Value));
-            if(target.Text.EndsWith("＋１")&&names.Any(e=>e.Text==target.Text[..^2]+"＋２"))throw new Exception("Talisman exchange must target the maximum tier");
-            var material=materials.Rows.Single(r=>r.ID==Convert.ToInt32(shop["mtrlId"].Value));
-            if(Convert.ToInt32(material["materialId02"].Value)==target.ID)throw new Exception("Talisman exchange consumes its own output");
-        }
-        save("EquipParamGoods",goods);save("EquipMtrlSetParam",materials);save("EquipParamWeapon",weapons);save("ShopLineupParam",shops);
-        Console.WriteLine($"Built native smith: one voucher per upgrade, {index} original talisman tier exchanges");
+        save("EquipParamGoods",goods);save("EquipMtrlSetParam",materials);save("EquipParamWeapon",weapons);
+        Console.WriteLine("Built native smith: one voucher per weapon upgrade");
     }
     public static void Verify(Func<string,PARAM> read) {
         var goods=read("EquipParamGoods").Rows.Single(r=>r.ID==Voucher);
@@ -112,12 +85,6 @@ static class SmithAssets {
                 var material=materials.Rows.Single(r=>r.ID==Convert.ToInt32(weapon["materialSetId"].Value)+offset);
                 if(Convert.ToInt32(material["materialId01"].Value)!=Voucher||Convert.ToInt32(material["itemNum01"].Value)!=1)throw new Exception("Weapon upgrade bypasses single allowance");
             }
-        }
-        var shops=read("ShopLineupParam").Rows.Where(r=>r.ID>=ShopFirst&&r.ID<ShopFirst+100).ToList();
-        if(shops.Count<6)throw new Exception("Talisman upgrade choices missing");
-        foreach(var shop in shops) {
-            var material=materials.Rows.Single(r=>r.ID==Convert.ToInt32(shop["mtrlId"].Value));
-            if(Convert.ToInt32(shop["equipType"].Value)!=2||Convert.ToInt32(shop["value"].Value)!=0||Convert.ToInt32(material["materialId01"].Value)!=Voucher||Convert.ToInt32(material["itemNum01"].Value)!=1||Convert.ToInt32(material["materialCate02"].Value)!=2||Convert.ToInt32(material["itemNum02"].Value)!=1)throw new Exception("Invalid native talisman exchange");
         }
     }
 }

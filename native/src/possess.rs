@@ -12,6 +12,7 @@ mod forms;
 
 pub use forms::{CameraProfile, EvadeAnims, FORMS, MoveSpec, PossessForm};
 
+use erdtree_tower::embers::Ember;
 use std::{
     collections::HashMap,
     ffi::c_void,
@@ -616,16 +617,108 @@ fn is_boss_form_idx(idx: usize) -> bool {
         .is_none_or(|d| d.is_boss())
 }
 
+static FORM_EMBERS: AtomicU32 = AtomicU32::new(0);
+const FORM_EFFECTS: [Ember; 8] = [
+    Ember::FoolRevenant, Ember::FoolFaceless, Ember::FoolEcho, Ember::FoolUsurper,
+    Ember::FoolApplause, Ember::FoolWorld, Ember::FoolUpright, Ember::FoolReversed,
+];
+
+fn has_form_ember(ember: Ember) -> bool {
+    let mask = FORM_EMBERS.load(Ordering::Acquire);
+    mask != 0 && FORM_EFFECTS.iter().position(|&e| e == ember).is_some_and(|i| mask & (1 << i) != 0)
+}
+
+pub(super) fn has_reversed() -> bool {
+    has_form_ember(Ember::FoolReversed)
+}
+
+fn solo_reversed() -> bool {
+    has_reversed() && active_loadout_slots().len() == 1
+}
+
 pub fn active_synergy() -> erdtree_tower::possess_rewards::SynergyBonuses {
     let models: Vec<i32> = active_loadout_slots()
         .into_iter()
         .filter_map(|idx| FORMS.get(idx).map(|f| f.model))
         .collect();
-    erdtree_tower::possess_rewards::compute_synergy_from_models(&models)
+    erdtree_tower::possess_rewards::compute_fool_synergy(&models, has_form_ember(Ember::FoolUpright), has_reversed())
+}
+
+#[derive(Default)]
+struct FormChain {
+    switches: Vec<usize>,
+    world_hits: Vec<usize>,
+    world_until: Option<Instant>,
+    world_ready: Option<Instant>,
+    applause_until: Option<Instant>,
+    echo_ready: Option<Instant>,
+    extensions: u8,
+    overtime: f32,
+}
+
+impl FormChain {
+    fn enter(&mut self, idx: usize, switched: bool) {
+        self.extensions = 0;
+        self.overtime = 0.0;
+        if !switched || self.switches.contains(&idx) {
+            self.switches.clear();
+        }
+        self.switches.push(idx);
+    }
+
+    fn skill_fp_rate(&self, now: Instant) -> f32 {
+        if self.world_active(now) {
+            return 0.0;
+        }
+        1.0 - 0.15 * self.switches.len().saturating_sub(1).min(3) as f32
+    }
+
+    fn use_applause(&mut self, now: Instant) -> bool {
+        self.applause_until.take().is_some_and(|until| now < until)
+    }
+
+    fn world_active(&self, now: Instant) -> bool {
+        self.world_until.is_some_and(|until| now < until)
+    }
+
+    fn world_hit(&mut self, idx: usize, slots: &[usize], now: Instant) -> bool {
+        if self.world_ready.is_some_and(|at| now < at)
+            || slots.len() != LOADOUT_SLOTS || !slots.contains(&idx) {
+            return false;
+        }
+        self.world_hits.retain(|i| slots.contains(i));
+        if !self.world_hits.contains(&idx) {
+            self.world_hits.push(idx);
+        }
+        if self.world_hits.len() < LOADOUT_SLOTS {
+            return false;
+        }
+        self.world_hits.clear();
+        self.world_until = Some(now + Duration::from_secs(12));
+        self.world_ready = Some(now + Duration::from_secs(45));
+        true
+    }
+
+    fn extend(&mut self, remaining: &mut f32) {
+        if self.extensions < 4 {
+            self.extensions += 1;
+            *remaining += 4.0;
+        }
+    }
+
+    fn sustain(&mut self, dt: f32, fp: &mut i32, max_fp: i32) -> bool {
+        self.overtime += dt;
+        while self.overtime >= 1.0 && *fp > 0 {
+            self.overtime -= 1.0;
+            *fp = (*fp - ((max_fp.max(1) as f32 * 0.02).round() as i32).max(1)).max(0);
+        }
+        *fp > 0
+    }
 }
 
 #[derive(Default)]
 struct CombatBalanceState {
+    chain: FormChain,
     boss_remaining: HashMap<usize, f32>,
     boss_warned: HashMap<usize, bool>,
     cooldown_until: HashMap<usize, Instant>,
@@ -648,6 +741,7 @@ struct CombatBalanceState {
 
 impl CombatBalanceState {
     fn reset_combat(&mut self) {
+        self.chain = FormChain::default();
         self.boss_remaining.clear();
         self.boss_warned.clear();
         self.cooldown_until.clear();
@@ -665,6 +759,10 @@ impl CombatBalanceState {
     }
 
     fn start_global_lockout(&mut self, secs: f32, now: Instant) {
+        if self.chain.world_active(now) {
+            return;
+        }
+        let secs = if solo_reversed() { secs * 0.5 } else { secs };
         let until = now + Duration::from_secs_f32(secs.max(0.0));
         self.global_lockout_until = Some(match self.global_lockout_until {
             Some(prev) if prev > until => prev,
@@ -697,6 +795,10 @@ impl CombatBalanceState {
             let early_max = (max_cd * 0.80).max(BOSS_EARLY_CD_MIN);
             (used_ratio * early_max).clamp(BOSS_EARLY_CD_MIN, early_max)
         };
+        if self.chain.world_active(now) {
+            return;
+        }
+        let cd_secs = if solo_reversed() { cd_secs * 0.5 } else { cd_secs };
         self.cooldown_until
             .insert(form_idx, now + Duration::from_secs_f32(cd_secs));
     }
@@ -726,6 +828,12 @@ impl CombatBalanceState {
             *warned = true;
         }
         (show_warn, depleted)
+    }
+
+    fn tick_boss_with_fp(&mut self, idx: usize, dt: f32, fp: &mut i32, max_fp: i32) -> (bool, bool) {
+        let before = self.boss_remaining.get(&idx).copied().unwrap_or_else(effective_boss_duration);
+        let (warn, depleted) = self.tick_boss_duration(idx, dt);
+        (warn, depleted && !self.chain.sustain((dt - before).max(0.0), fp, max_fp))
     }
 
     fn current_burst_atk(&self, now: Instant) -> f32 {
@@ -1120,7 +1228,7 @@ pub fn play_puppet_anim(chr: &mut ChrIns, anim_id: i32) {
     }
 }
 
-pub fn record_coop_hit(attacker: Option<FieldInsHandle>, entity_id: u32, damage: i32) {
+pub fn record_coop_hit(attacker: Option<FieldInsHandle>, entity_id: u32, damage: i32, lethal: bool) {
     if damage <= 0 {
         return;
     }
@@ -1135,11 +1243,29 @@ pub fn record_coop_hit(attacker: Option<FieldInsHandle>, entity_id: u32, damage:
             .is_some_and(|h| h == by);
     if from_vessel {
         VESSEL_HIT_EVENTS.fetch_add(1, Ordering::Relaxed);
+        let idx = ACTIVE_FORM_IDX.load(Ordering::Acquire);
+        if idx < FORMS.len() && IN_COMBAT_FLAG.load(Ordering::Acquire)
+            && !(959_999_777..=959_999_779).contains(&entity_id)
+            && (has_form_ember(Ember::FoolWorld) || (lethal && has_form_ember(Ember::FoolRevenant)))
+            && let Ok(mut bal) = COMBAT_BALANCE.try_lock()
+        {
+            if lethal && has_form_ember(Ember::FoolRevenant) && is_boss_form_idx(idx) {
+                let CombatBalanceState { chain, boss_remaining, .. } = &mut *bal;
+                chain.extend(boss_remaining.entry(idx).or_insert_with(effective_boss_duration));
+            }
+            if has_form_ember(Ember::FoolWorld)
+                && bal.chain.world_hit(idx, &active_loadout_slots(), Instant::now())
+            {
+                bal.cooldown_until.clear();
+                bal.global_lockout_until = None;
+                set_toast("世界 · 12 秒内形态无冷却、专属技能不消耗专注值");
+            }
+        }
     }
     if entity_id == 0 || (959_999_777..=959_999_779).contains(&entity_id) {
         return;
     }
-    let from_phantom = crate::fool::active_phantom_handle().is_some_and(|h| h == by);
+    let from_phantom = crate::fool::is_phantom(by);
     if !from_vessel && !from_phantom {
         return;
     }
@@ -1407,7 +1533,16 @@ pub fn increment_upgrade_level() -> u8 {
 
 /// 根据当前旅程同步已解锁变身形态与上场槽位（所有职业通用；新旅程需通过奖励池解锁）。
 pub fn sync_run_forms(run: Option<&erdtree_tower::Run>) {
-    let Some(run) = run.filter(|r| !matches!(r.phase, erdtree_tower::Phase::Dead | erdtree_tower::Phase::Won)) else {
+    let run = run.filter(|r| !matches!(r.phase, erdtree_tower::Phase::Dead | erdtree_tower::Phase::Won));
+    let mask = run.filter(|r| super::fool::is_fool(r)).map_or(0, |r| {
+        FORM_EFFECTS.iter().enumerate().fold(0, |mask, (i, e)| {
+            if r.embers.contains(e) { mask | (1 << i) } else { mask }
+        })
+    });
+    if FORM_EMBERS.swap(mask, Ordering::AcqRel) != mask {
+        FOOL_LOADOUT_GEN.fetch_add(1, Ordering::AcqRel);
+    }
+    let Some(run) = run else {
         UPGRADE_LEVEL.store(0, Ordering::Release);
         UNLOCK_RESTRICTED.store(false, Ordering::Release);
         ACTIVE_LOADOUT_LEN.store(LOADOUT_SLOTS, Ordering::Release);
@@ -1443,8 +1578,9 @@ pub fn sync_run_forms(run: Option<&erdtree_tower::Run>) {
                 }
             }
         }
+        let solo = has_reversed() && active_slots.len() == 1;
         for &idx in &unlocked {
-            if active_slots.len() >= LOADOUT_SLOTS {
+            if solo || active_slots.len() >= LOADOUT_SLOTS {
                 break;
             }
             if !active_slots.contains(&idx) {
@@ -1460,7 +1596,7 @@ pub fn sync_run_forms(run: Option<&erdtree_tower::Run>) {
             *g = unlocked;
             unlocked_changed = true;
         }
-        let mut padded = [0usize; LOADOUT_SLOTS];
+        let mut padded = [if solo { active_slots[0] } else { 0 }; LOADOUT_SLOTS];
         for (i, &idx) in active_slots.iter().enumerate() {
             padded[i] = idx;
         }
@@ -1480,7 +1616,14 @@ pub fn sync_run_forms(run: Option<&erdtree_tower::Run>) {
         run.extensions
             .custom_state
             .get(LOADOUT_STATE_KEY)
-            .map(|raw| decode_loadout(raw))
+            .map(|raw| {
+                let slots = decode_loadout(raw);
+                if has_reversed() && !raw.contains(',') && raw.parse::<i32>().ok() == Some(FORMS[slots[0]].model) {
+                    [slots[0]; LOADOUT_SLOTS]
+                } else {
+                    slots
+                }
+            })
             .unwrap_or_else(default_loadout_indices)
     });
     sync_fool_loadout(is_fool, slots);
@@ -1503,6 +1646,9 @@ pub fn sanitize_loadout_for_run(run: &erdtree_tower::Run, slots: &[usize; LOADOU
             if unlocked.contains(&idx) && !out.contains(&idx) {
                 out.push(idx);
             }
+        }
+        if out.len() == 1 && super::fool::is_fool(run) && run.embers.contains(&Ember::FoolReversed) {
+            return out;
         }
         for idx in unlocked {
             if out.len() >= LOADOUT_SLOTS {
@@ -1638,6 +1784,9 @@ pub fn sync_fool_loadout(is_fool: bool, slots: Option<[usize; LOADOUT_SLOTS]>) {
 pub fn set_fool_slot(slot: usize, form_idx: usize) -> [usize; LOADOUT_SLOTS] {
     let mut next = fool_loadout();
     if slot < LOADOUT_SLOTS && form_idx < FORMS.len() {
+        if has_reversed() && slot == 0 && (next[0] == form_idx || solo_reversed()) {
+            return set_fool_loadout([form_idx; LOADOUT_SLOTS]);
+        }
         if let Some(existing) = next.iter().position(|&idx| idx == form_idx) {
             if existing != slot {
                 next.swap(existing, slot);
@@ -2684,8 +2833,9 @@ fn restore_player(
     if std::ptr::from_ref(chr) as usize != saved.owner {
         return None;
     }
-    chr.base_transparency = saved.base_transparency;
-    chr.base_transparency_modifier = saved.base_transparency_modifier;
+    let veil_expired = saved.base_transparency == 0.34 && !super::fool::veil_active();
+    chr.base_transparency = if veil_expired { 1.0 } else { saved.base_transparency };
+    chr.base_transparency_modifier = if veil_expired { 1.0 } else { saved.base_transparency_modifier };
     set_suppressed_player_actions(&mut chr.modules.action_request.disabled_action_inputs, false);
     chr.debug_flags
         .set_disabled_movement(saved.disabled_movement);
@@ -2944,6 +3094,9 @@ impl Controller {
         // 4. 写入 6s +45% 招架反击爆发 & 精英减首领 CD 6 秒
         if let Ok(mut bal) = COMBAT_BALANCE.lock() {
             bal.last_assist_parry_at = Some(now);
+            if has_form_ember(Ember::FoolApplause) {
+                bal.chain.applause_until = Some(now + Duration::from_secs(8));
+            }
             bal.assist_parry_until = None;
             bal.tag_burst_atk = ASSIST_PARRY_ATK;
             bal.tag_burst_until = Some(now + ASSIST_PARRY_BUFF_DURATION);
@@ -3029,12 +3182,22 @@ impl Controller {
             return;
         }
 
+        if let Ok(mut bal) = COMBAT_BALANCE.lock() {
+            let switched = tag_pair.is_some_and(|(prev, next)| prev != next && next == form_idx);
+            bal.chain.enter(form_idx, switched && has_form_ember(Ember::FoolFaceless));
+        }
+
         if let Some((prev_idx, next_idx)) = tag_pair
             && prev_idx != next_idx
             && next_idx == form_idx
         {
             if let Ok(mut bal) = COMBAT_BALANCE.lock() {
                 bal.arm_assist_parry(vessel_addr, player_addr, now);
+                if has_form_ember(Ember::FoolEcho) && bal.chain.echo_ready.is_none_or(|at| now >= at) {
+                    bal.chain.echo_ready = Some(now + Duration::from_secs(12));
+                    let yaw = self.active.as_ref().map_or(0.0, |a| a.yaw);
+                    crate::fool::queue_echo(FORMS[prev_idx].model, vessel_pos, yaw);
+                }
             }
             // Path 1：切怪瞬间敌方正处于原生可弹反攻击帧 → 立即弹刀！
             let parry_target = Self::scan_parryable_foes(world, vessel_handle, vessel_pos, now);
@@ -3446,6 +3609,7 @@ impl Controller {
         lethal: bool,
         keep_parked: bool,
     ) {
+        self.pending_tag_switch = None;
         self.cancel_pending(world);
         if let Some(act) = self.active.take() {
             let name = act.form.name;
@@ -3773,6 +3937,9 @@ impl Controller {
                     clear_vessel_bullet_aim();
                     restore_camera_profile();
                     self.start_spawn(world, keep_combat, switch_req);
+                    if self.pending.is_none() {
+                        self.pending_tag_switch = None;
+                    }
                     return;
                 }
             } else {
@@ -4046,6 +4213,7 @@ impl Controller {
                 PENDING_FLAG.store(false, Ordering::Release);
                 SPAWNING_BUSY.store(false, Ordering::Release);
                 set_toast(format!("「{fail_name}」附身加载超时，请重试"));
+                self.pending_tag_switch = None;
                 crate::log(format!("POSSESS spawn timed out: {fail_name}"));
             }
             return;
@@ -4083,28 +4251,38 @@ impl Controller {
                 )
             }) && is_boss_form_idx(f_idx)
             {
-                let (warn, depleted) = COMBAT_BALANCE
-                    .lock()
-                    .map(|mut bal| bal.tick_boss_duration(f_idx, step_dt))
-                    .unwrap_or((false, false));
+                let usurper = has_form_ember(Ember::FoolUsurper);
+                let (warn, depleted) = COMBAT_BALANCE.lock().map(|mut bal| {
+                    if usurper && let Some(player) = world.main_player.as_mut() {
+                        let data = &mut player.chr_ins.modules.data;
+                        let max_fp = data.max_fp;
+                        return bal.tick_boss_with_fp(f_idx, step_dt, &mut data.fp, max_fp);
+                    }
+                    bal.tick_boss_duration(f_idx, step_dt)
+                }).unwrap_or((false, false));
                 if warn {
-                    set_toast(format!(
-                        "⏳ 「{f_name}」仅剩 5 秒！及时切怪以免超时退回人形并禁变 10 秒"
-                    ));
+                    if usurper {
+                        set_toast(format!("僭越王权 · 「{f_name}」剩余 5 秒，超时后每秒消耗 2% 最大专注值"));
+                    } else {
+                        set_toast(format!("⏳ 「{f_name}」仅剩 5 秒！及时切怪以免超时退回人形"));
+                    }
                 }
                 if depleted {
+                    let mut lockout = String::new();
                     if let Ok(mut bal) = COMBAT_BALANCE.lock() {
                         bal.start_boss_cooldown(f_idx, true, now);
                         bal.start_global_lockout(BOSS_TIMEOUT_LOCKOUT_SECS, now);
+                        if let Some(secs) = bal.global_lockout_left(now) {
+                            lockout = format!("，{secs:.0} 秒内不可变身");
+                        }
                     }
                     self.queued_switch = None;
                     SWITCH_FORM_REQUESTED.store(usize::MAX, Ordering::Release);
                     TOGGLE_REQUESTED.store(false, Ordering::Release);
                     self.clear_internal(world, true, false, true);
                     trigger_switch_flash([0.94, 0.22, 0.22], true);
-                    set_toast(format!(
-                        "※ 「{f_name}」超时消散！强制退回人形，惩罚 10 秒内不可变身"
-                    ));
+                    let reason = if usurper { "专注值耗尽" } else { "超时消散" };
+                    set_toast(format!("※ 「{f_name}」{reason}！强制退回人形{lockout}"));
                     return;
                 }
             }
@@ -4340,8 +4518,17 @@ impl Controller {
             let st_cost = ((base_st as f32) * action_stamina_mult(action) * st_mult)
                 .round()
                 .max(1.0) as i32;
-            let fp_cost = if base_fp > 0 {
-                ((base_fp as f32) * power.fp_rate).round().max(1.0) as i32
+            let mut rate = 1.0;
+            if matches!(action, Action::Skill1 | Action::Skill2 | Action::Skill3 | Action::Skill4)
+                && let Ok(mut bal) = COMBAT_BALANCE.lock()
+            {
+                if bal.chain.use_applause(now) {
+                    return true;
+                }
+                rate = bal.chain.skill_fp_rate(now);
+            }
+            let fp_cost = if base_fp > 0 && rate > 0.0 {
+                ((base_fp as f32) * power.fp_rate * rate).round().max(1.0) as i32
             } else {
                 0
             };
@@ -5245,7 +5432,11 @@ pub fn draw_hud(ui: &Ui, allowed: bool, _ready: bool) {
                 .ok()
                 .and_then(|bal| bal.boss_remaining.get(&idx).copied())
                 .unwrap_or_else(effective_boss_duration);
-            format!("剩余 {:.1}s", rem.max(0.0))
+            if rem <= 0.001 && has_form_ember(Ember::FoolUsurper) {
+                "僭越王权 · 每秒 −2% FP".to_owned()
+            } else {
+                format!("剩余 {:.1}s", rem.max(0.0))
+            }
         } else {
             "精英常驻 · 命中+4蓝".to_owned()
         };
@@ -5383,6 +5574,58 @@ mod tests {
         let (id, assist) = pick_evade_anim(crucible.evade, 0.0, Some([0.0, -1.0]), false);
         assert_eq!(id, 6002);
         assert!(assist);
+    }
+
+    #[test]
+    fn usurper_drains_only_after_extended_duration() {
+        let mut bal = CombatBalanceState::default();
+        let idx = form_index_by_id("malenia").unwrap();
+        let mut duration = 25.0;
+        for _ in 0..5 {
+            bal.chain.extend(&mut duration);
+        }
+        assert_eq!(duration, 41.0);
+        bal.boss_remaining.insert(idx, duration);
+        let mut fp = 4;
+        assert!(!bal.tick_boss_with_fp(idx, 40.5, &mut fp, 100).1);
+        assert!(!bal.tick_boss_with_fp(idx, 1.25, &mut fp, 100).1);
+        assert_eq!(fp, 4);
+        assert!(!bal.tick_boss_with_fp(idx, 0.25, &mut fp, 100).1);
+        assert_eq!(fp, 2);
+        assert!(bal.tick_boss_with_fp(idx, 1.0, &mut fp, 100).1);
+        assert_eq!(fp, 0);
+        bal.chain.enter(idx, true);
+        assert_eq!(bal.chain.extensions, 0);
+    }
+
+    #[test]
+    fn fool_switches_and_world_require_distinct_forms() {
+        let mut bal = CombatBalanceState::default();
+        let chain = &mut bal.chain;
+        let now = Instant::now();
+        for idx in 0..4 {
+            chain.enter(idx, idx != 0);
+        }
+        assert!((chain.skill_fp_rate(now) - 0.55).abs() < 0.001);
+        chain.enter(1, true);
+        assert_eq!(chain.skill_fp_rate(now), 1.0);
+        chain.applause_until = Some(now + Duration::from_secs(8));
+        assert!(chain.use_applause(now));
+        assert!(!chain.use_applause(now));
+        let slots = [0, 1, 2, 3];
+        for idx in [0, 1, 1, 2, 4] {
+            assert!(!chain.world_hit(idx, &slots, now));
+        }
+        assert!(chain.world_hit(3, &slots, now));
+        assert_eq!(chain.skill_fp_rate(now), 0.0);
+        assert!(!chain.world_active(now + Duration::from_secs(12)));
+        for idx in slots {
+            assert!(!chain.world_hit(idx, &slots, now + Duration::from_secs(44)));
+        }
+        assert!(chain.world_hits.is_empty());
+        bal.reset_combat();
+        assert!(!bal.chain.world_active(now));
+        assert!(bal.chain.world_ready.is_none());
     }
 
     #[test]

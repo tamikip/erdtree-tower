@@ -140,6 +140,8 @@ pub fn apply_cheats(party:bool) {
     if party||!enabled() {GOD.store(false,Ordering::Relaxed);ONE_SHOT.store(false,Ordering::Relaxed);BOUT_PROTECT.store(false,Ordering::Relaxed);INSTANT_BREAK.store(false,Ordering::Relaxed);}
     if let Ok(world)=unsafe {eldenring::cs::WorldChrMan::instance_mut()}{sync_player_hit(world);}
     let want=(GOD.load(Ordering::Relaxed),ONE_SHOT.load(Ordering::Relaxed));
+    #[cfg(feature="live-test")]
+    let want=(want.0 || (!party && super::live_test::triad_active()),want.1);
     let Ok(mut applied)=APPLIED.lock() else{return};
     if *applied==Some(want)||applied.is_none()&&want==(false,false) {return;}
     let Ok(flags)=(unsafe {eldenring::cs::WorldChrManDbgFlags::instance_mut()}) else{return};

@@ -64,7 +64,15 @@ fn choose_with(weapon:u32,entropy:u64,deadeye:bool)->i32 {
     if let Some(pool)=deadeye_extra(weapon,deadeye) {return pool[(entropy%pool.len() as u64) as usize];}
     PROTECTED.get(&(weapon/100*100)).map_or_else(||choose(entropy),|pool|pool[(entropy%pool.len() as u64) as usize])
 }
+static ACTIVE:AtomicBool=AtomicBool::new(false);
+pub fn enabled(run:&erdtree_tower::Run)->bool {
+    run.embers.contains(&erdtree_tower::embers::Ember::AshLegacy)
+}
+pub fn sync(run:Option<&erdtree_tower::Run>) {
+    ACTIVE.store(run.is_some_and(enabled),Ordering::Relaxed);
+}
 pub fn preview(run:&erdtree_tower::Run,node:usize,slot:usize,weapon:u32)->i32 {
+    if !enabled(run){return -1;}
     let deadeye=run.has_class_passive(erdtree_tower::Class::DeadEye);
     if !eligible_with(weapon,deadeye){return -1;}
     let mut n=run.reward_seed()^u64::from(run.act).wrapping_mul(0x9e3779b97f4a7c15)^(node as u64).wrapping_mul(0xbf58476d1ce4e5b9)^(slot as u64).wrapping_mul(0x94d049bb133111eb)^u64::from(weapon/100*100)^0x4153485052455631;
@@ -90,16 +98,15 @@ fn plan(id:i32,quantity:i32,gem:i32,random:bool,draw:&mut impl FnMut()->Result<i
 pub fn give(entries:&[(i32,i32,i32)])->Result<(),String> {
     if entries.len()>2{return Err("无效物品请求".into());}
     let mut grants=Vec::new();
-    for &(id,qty,gem) in entries {grants.extend(plan(id,qty,gem,eligible(id as u32),&mut ||draw(id as u32))?);}
+    for &(id,qty,gem) in entries {grants.extend(plan(id,qty,gem,ACTIVE.load(Ordering::Relaxed)&&eligible(id as u32),&mut ||draw(id as u32))?);}
     let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"战灰参数未加载")?;
     for &(_,_,gem) in &grants {if gem>=0&&params.get::<EquipParamGem>(gem as u32).is_none(){return Err("随机战灰参数缺失，未发放装备".into());}}
     for batch in grants.chunks(2){super::items::give(batch)?;}
     Ok(())
 }
 fn custom_fields(weapon:u32,gem:i32)->(i32,u8,i32) {((weapon/100*100) as i32,(weapon%100) as u8,gem)}
-pub fn shop_weapon(params:&mut SoloParamRepository,slot:u32,weapon:u32)->Result<i32,String> {
+pub fn shop_weapon(params:&mut SoloParamRepository,slot:u32,weapon:u32,gem:i32)->Result<i32,String> {
     if slot>=super::native_shop::MAX_STOCK{return Err("无效商店槽位".into());}
-    let gem=draw(weapon)?;
     if gem<0{return Err("该武器没有兼容随机战灰".into());}
     if params.get::<EquipParamGem>(gem as u32).is_none(){return Err("随机战灰参数缺失".into());}
     let row=params.get_mut::<EquipParamCustomWeapon>(SHOP_FIRST+slot).ok_or("随机战灰商店参数缺失，请完整更新模组")?;
@@ -130,7 +137,8 @@ mod tests {
     fn ordinary_weapons_never_roll_bow_skills_but_bows_keep_them() {
         let bows=[40000,40100,40200,40400,40500,40600,548000];
         assert!(POOL.iter().all(|gem|!bows.contains(gem)),"ordinary weapons still draw bow-only skills");
-        let run=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
+        let mut run=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
+        run.embers.push(erdtree_tower::embers::Ember::AshLegacy);
         for weapon in [1000000,1000025,2000000] {for entropy in 0..1000 {
             assert!(!bows.contains(&choose_for(weapon,entropy)));
             assert!(!bows.contains(&preview(&run,entropy as usize,0,weapon)));
@@ -162,7 +170,8 @@ mod tests {
     }
     #[test]
     fn bow_and_crossbow_skills_never_cross_in_previews_or_grants() {
-        let run=erdtree_tower::Run::new(42,erdtree_tower::Class::DeadEye);
+        let mut run=erdtree_tower::Run::new(42,erdtree_tower::Class::DeadEye);
+        run.embers.push(erdtree_tower::embers::Ember::AshLegacy);
         let bow_skills=[40000,40100,40200,40400,40500,40600,548000,905360,905600];
         for (&row,&kind) in RANGED.iter() {
             let allowed=|gem|match kind {
@@ -178,8 +187,9 @@ mod tests {
     }
     #[test]
     fn deadeye_rolls_fixed_bows_but_keeps_native_crossbow_and_ballista_skills() {
-        let deadeye=erdtree_tower::Run::new(42,erdtree_tower::Class::DeadEye);
-        let other=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
+        let mut deadeye=erdtree_tower::Run::new(42,erdtree_tower::Class::DeadEye);
+        let mut other=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
+        for run in [&mut deadeye,&mut other] {run.embers.push(erdtree_tower::embers::Ember::AshLegacy);}
         let shots=[40000,40100,40200,40400,40500,40600,548000,905360,905600];
         for (&weapon,&kind) in RANGED.iter().filter(|(_,kind)|matches!(**kind,55|56)) {
             assert!(deadeye_pool(kind).is_empty());
@@ -209,7 +219,8 @@ mod tests {
     }
     #[test]
     fn shield_and_bow_previews_never_leave_their_native_pool() {
-        let run=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
+        let mut run=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
+        run.embers.push(erdtree_tower::embers::Ember::AshLegacy);
         for line in include_str!("../../scene-assets/protected-ash-pools.tsv").lines() {
             let p:Vec<_>=line.split('\t').collect();let id:u32=p[0].parse().unwrap();
             let pool:Vec<i32>=p[2].split(',').filter(|s|!s.is_empty()).map(|s|s.parse().unwrap()).filter(|gem:&i32|rollable(*gem)).collect();
@@ -224,7 +235,8 @@ mod tests {
     }
     #[test]
     fn preview_survives_reload_and_varies_by_reward_slot_and_act() {
-        let run=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
+        let mut run=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
+        run.embers.push(erdtree_tower::embers::Ember::AshLegacy);
         let loaded=erdtree_tower::Run::decode(&run.encode().unwrap()).unwrap();
         assert_eq!(preview(&run,3,0,1000000),preview(&loaded,3,0,1000000));
         let choices:HashSet<_>=(0..100).map(|node|preview(&run,node,0,1000000)).collect();
@@ -235,6 +247,16 @@ mod tests {
         assert_eq!(preview(&run,3,0,1000000),preview(&run,3,0,1000025));
         assert_eq!(preview(&run,3,0,0x40000000|8590),-1);
         for gem in POOL.iter(){let (name,description)=description(*gem).unwrap();assert!(!name.is_empty()&&!description.is_empty());}
+    }
+    #[test]
+    fn default_and_removed_ember_preserve_native_skill() {
+        let mut run=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);
+        assert_eq!(preview(&run,3,0,1000000),-1);
+        run.embers.push(erdtree_tower::embers::Ember::AshLegacy);
+        assert!(preview(&run,3,0,1000000)>0);
+        run.embers.clear();
+        assert_eq!(preview(&run,3,0,1000000),-1);
+        assert_eq!(plan(1000000,1,-1,enabled(&run),&mut ||panic!()).unwrap(),[(1000000,1,-1)]);
     }
     #[test]
     fn each_acquisition_draws_again_and_explicit_gems_are_preserved() {

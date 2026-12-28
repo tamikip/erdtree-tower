@@ -93,6 +93,10 @@ pub fn close_training() {
     screens.retain(|s|!matches!(s,Screen::Training));ACTIVE.store(!screens.is_empty(),Ordering::Relaxed);
 }
 /// 角色卸载（返回标题画面）或被拉入战斗/传送时自动收起会接管输入的界面，避免输入死锁
+fn keep_during_combat(s:&Screen,training:bool)->bool {
+    matches!(s,Screen::Notice{..}|Screen::TrialRewards{..}|Screen::Summary{from_archive:false,..})
+        || (training && matches!(s,Screen::Training))
+}
 pub fn dismiss_on_combat_or_unload(in_combat_or_travel:bool,player_ready:bool) {
     if player_ready && !in_combat_or_travel {return;}
     if !ACTIVE.load(Ordering::Relaxed) {return;}
@@ -104,7 +108,8 @@ pub fn dismiss_on_combat_or_unload(in_combat_or_travel:bool,player_ready:bool) {
         if let Ok(mut s)=CLASS_START.lock(){*s=None;}
         if let Ok(mut s)=TRAINING_CLASS.lock(){*s=None;}
     } else if in_combat_or_travel {
-        screens.retain(|s|matches!(s,Screen::Notice{..}|Screen::TrialRewards{..}|Screen::Summary{from_archive:false,..}));
+        let training=crate::training::active();
+        screens.retain(|s|keep_during_combat(s,training));
     }
     ACTIVE.store(!screens.is_empty(),Ordering::Relaxed);
 }
@@ -861,6 +866,12 @@ thread_local! {static SUMMARY_GLYPHS:std::cell::RefCell<Vec<(String,[f32;2],[f32
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn practice_panel_survives_travel_and_combat_only_in_training() {
+        assert!(keep_during_combat(&Screen::Training,true));
+        assert!(!keep_during_combat(&Screen::Training,false));
+        assert!(!keep_during_combat(&Screen::Seed{input:String::new(),error:String::new(),digit:0,opened:None},true));
+    }
     use super::*;
     #[test]
     #[ignore = "run explicitly with --ignored --test-threads=1; optional ERDTREE_SUMMARY_PREVIEW exports frames"]

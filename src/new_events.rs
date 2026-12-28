@@ -30,6 +30,10 @@ pub fn ember_furnace_offers(
             e != Ember::Stride
                 && !excluded.contains(&e)
                 && !e.excluded_for_shadowblade(run.class)
+                && e.class_ember_allowed(run)
+                && (!e.oath_only() || (run.ember_rules>=5 && run.class==crate::Class::Vagabond))
+                && (!e.shadow_only() || (run.ember_rules>=4 && run.class==crate::Class::Samurai))
+                && (!e.fool_only() || run.class == crate::Class::Fool)
                 && e.fits_build(spirits, casting, class)
         })
         .collect();

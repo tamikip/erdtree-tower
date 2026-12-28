@@ -190,6 +190,7 @@ pub fn erte_bar_label(id:i32)->Option<&'static str> {
     None
 }
 pub fn bar_text(spec:&Enemy)->Option<i32> {
+    if spec.model==0 && let Some(id)=crate::tarnished_foes::bar_id(spec) {return Some(id);}
     if spec.npc==988008500{return Some(ERTE_NAME_FIRST+8500);}
     if roster_extra(spec).is_some()||ERTE.iter().any(|e|e.npc==spec.npc && e.model==spec.model) {return Some(ERTE_NAME_FIRST+spec.model);}
     if spec.bar>0 {return Some(BOSS_NAME_FIRST+spec.bar as i32-1);}

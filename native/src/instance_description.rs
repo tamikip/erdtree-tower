@@ -75,13 +75,17 @@ fn selection(base: usize, query: u32) -> Option<(u32, u32, u32)> {
     }
     let entry = ptr(bag + offset_of!(InventoryItemsData, normal_items_head))? + normal as usize * size_of::<EquipInventoryDataListEntry>();
     let id = word(entry + offset_of!(EquipInventoryDataListEntry, item_id))?;
-    if id != (category | param) || word(entry + offset_of!(EquipInventoryDataListEntry, quantity))? == 0 {
+    if !matches_selection(id, category, param) || word(entry + offset_of!(EquipInventoryDataListEntry, quantity))? == 0 {
         return None;
     }
     let character = word(player + offset_of!(PlayerGameData, character_id))?;
     let sort = word(entry + offset_of!(EquipInventoryDataListEntry, sort_id))?;
     let (character, sort) = super::card_affixes::identity(character, id, sort);
     Some((character, id, sort))
+}
+
+fn matches_selection(item: u32, category: u32, param: u32) -> bool {
+    item & 0xf0000000 == category && same_description_item(item, param)
 }
 
 fn exact_description_item(item: u32, query: u32) -> bool {
@@ -206,9 +210,6 @@ struct CachedInventorySnapshot {
 static INVENTORY_CACHE: std::sync::Mutex<Option<CachedInventorySnapshot>> = std::sync::Mutex::new(None);
 
 fn inventory_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> {
-    if !pause_equipment_menu_open(base) && !super::native_talk::owned_menu_open() {
-        return None;
-    }
     let game = ptr(base + 0x3d64fb8)?;
     let player = ptr(game + 8)?;
     let equip = player + offset_of!(PlayerGameData, equipment);
@@ -271,10 +272,24 @@ fn inventory_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> {
     None
 }
 
-fn shop_fallback(query: u32) -> Option<(u32, u32, u32)> {
-    if !super::native_talk::shop_menu_open() {
-        return None;
+fn detail_fallback(base: usize, id: u32, is_note: bool) -> Option<(u32, u32, u32)> {
+    if super::native_talk::shop_menu_open() && let Some(offer) = shop_fallback(id) {
+        return Some(offer);
     }
+    // A recent pickup must not break ties between different copies in an open inventory.
+    if pause_equipment_menu_open(base) || super::native_talk::owned_menu_open() {
+        return inventory_fallback(base, id);
+    }
+    recent_grant_fallback(id).or_else(|| {
+        if is_note {
+            inventory_fallback(base, id)
+        } else {
+            equipped_weapon_fallback(base, id)
+        }
+    })
+}
+
+fn shop_fallback(query: u32) -> Option<(u32, u32, u32)> {
     let item = if erdtree_tower::talisman_passives::variant(query | 0x20000000).is_some() {
         query | 0x20000000
     } else {
@@ -455,6 +470,8 @@ type Lookup = unsafe extern "C" fn(usize, i32) -> *const u16;
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 type TextKey = (usize, u32, u32, u32);
+// Keep transient name lookups and negative cache entries out of the description budget.
+static DETAILS: LazyLock<Mutex<HashMap<TextKey, Box<[u16]>>>> = LazyLock::new(Default::default);
 static TEXT: LazyLock<Mutex<HashMap<TextKey, Box<[u16]>>>> = LazyLock::new(Default::default);
 
 fn is_spirit_name(text: &str) -> bool {
@@ -787,7 +804,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if let Some(text) = super::plugin_host::fmg_text(query) {
         return text;
     }
-    if let Some(text) = super::boss_phases::fmg_text(query) {
+    if let Some(text) = super::tarnished_foes::bar_label(query).map(|s| s.as_ptr()).or_else(|| super::boss_phases::fmg_text(query)) {
         return text;
     }
     if let Some(text) = super::ending_relics::item_text_hook(table, query, &|t, q| unsafe { original(t, q) }) {
@@ -818,6 +835,8 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if let Some(text) = super::ember_notice::item_text_hook(query, raw) {
         return text;
     }
+    #[cfg(feature="live-test")]
+    if query == 401002 { super::live_test::boot_screen(); }
     if let Some(text) = super::title_info::text_hook(query, raw) {
         return text;
     }
@@ -865,9 +884,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
             None
         } else {
             selection(base, id)
-                .or_else(|| shop_fallback(id))
-                .or_else(|| inventory_fallback(base, id))
-                .or_else(|| recent_grant_fallback(id))
+                .or_else(|| detail_fallback(base, id, true))
                 .filter(|&(_, item, _)| item == (0x20000000 | id))
         };
         let (character, item, sort) = roll.unwrap_or((0, 0x20000000 | id, 0));
@@ -920,37 +937,25 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
         return raw;
     }
     let base = BASE.load(Ordering::Relaxed);
-    let selected = selection(base, id).or_else(|| {
-        let len = (0..8192).position(|i| unsafe { *raw.add(i) == 0 })?;
-        let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
-        let is_note = ["随机附加词条 ×", "隨機附加詞條 ×", "Random affixes: "]
-            .iter()
-            .any(|s| text.contains(s));
-        let is_name = is_weapon && is_weapon_name_text(&text);
-        let is_note = is_note || (is_weapon && erdtree_tower::weapon_rolls::has_scaling_line(&text));
-        if !is_note && !is_name {
-            return None;
-        }
-        shop_fallback(id)
-            .or_else(|| inventory_fallback(base, id))
-            .or_else(|| recent_grant_fallback(id))
-            .or_else(|| is_name.then(|| equipped_weapon_fallback(base, id)).flatten())
-    });
+    let Some(text) = (unsafe { fmg_string(raw) }) else { return raw };
+    let is_name = is_weapon && is_weapon_name_text(&text);
+    let is_note = ["随机附加词条 ×", "隨機附加詞條 ×", "Random affixes: "]
+        .iter()
+        .any(|s| text.contains(s))
+        || (is_weapon && erdtree_tower::weapon_rolls::has_scaling_line(&text));
+    if !is_note && !is_name {
+        return raw;
+    }
+    let selected = selection(base, id).or_else(|| detail_fallback(base, id, is_note));
     let Some((character, item, sort)) = selected else {
         return if is_weapon { without_scaling(raw) } else { raw };
     };
-    let Ok(mut cache) = TEXT.lock() else {
-        return raw;
-    };
+    let store = if is_note { &DETAILS } else { &TEXT };
+    let Ok(mut cache) = store.lock() else { return raw };
     let key = (raw as usize, character, item, sort);
     if let Some(text) = cache.get(&key) {
         return text.as_ptr();
     }
-    // Native FMG entries are NUL-terminated UTF-16 strings.
-    let Some(len) = (0..8192).position(|i| unsafe { *raw.add(i) == 0 }) else {
-        return raw;
-    };
-    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
     let Some(value) = replace_note(&text, character, item, sort) else {
         drop(cache);
         return if is_weapon { without_scaling(raw) } else { raw };
@@ -1034,6 +1039,30 @@ mod tests {
             row[off..off + 4].copy_from_slice(&value.to_le_bytes());
         }
         row
+    }
+
+    #[test]
+    fn selected_weapon_keeps_identity_after_reinforcement_and_affinity_change() {
+        assert!(matches_selection(194070109, 0, 194070000));
+        assert!(!matches_selection(194080109, 0, 194070000));
+        assert!(!matches_selection(537971123, 0, 1100211));
+        assert!(matches_selection(537971123, 0x20000000, 1100211));
+        assert!(!matches_selection(537971123, 0x20000000, 1100212));
+    }
+
+    #[test]
+    fn fallback_renders_equipped_talisman_but_skips_ambiguous_pairs() {
+        let mut rows = make_row(537971123, 1, 2868);
+        rows.extend(make_row(537971123, 1, 2869));
+        let mut slots = [u32::MAX; 22];
+        slots[20] = 385;
+        let resolve = |slots: &[u32; 22]| resolve_fallback(&rows, 384, slots, 1100211, 0, |c, _, s| (c, s));
+        let (c, item, sort) = resolve(&slots).unwrap();
+        assert_eq!(sort, 2869);
+        let note = replace_note("随机附加词条 ×3", c, item, sort).unwrap();
+        assert_eq!(note, roll_lines(c, item, sort, 0).unwrap().join("\n"));
+        slots[17] = 384;
+        assert_eq!(resolve(&slots), None);
     }
 
     #[test]

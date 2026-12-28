@@ -417,7 +417,6 @@ pub fn reset(data: &mut PlayerGameData, archetype: u8, custom:Option<&CustomClas
         super::items::give(&[(0x40000000|2_009_500,10,-1)])?;
     }
     data.equipment.physick_tears[0]=ItemId::new(ItemCategory::Goods,tear&0x0fffffff).map_err(|e|e.to_string())?.into();
-    super::items::give(&[(0x40000000|8590,1,-1)])?;
     // 开局护符（每个职业有自己的默认护符，职业传承可以更换）在大赐福开局时发放
     super::items::give(&[(0x40000000|8158,1,-1)])?;
     if kit.is_none() {super::passives::give_starting(data,super::class_from_archetype(archetype).unwrap())?;}

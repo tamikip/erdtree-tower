@@ -8,9 +8,9 @@ pub enum ClassAction {Pick(usize),Back}
 pub struct Role {pub name:&'static str,pub role:&'static str,pub mechanic:(&'static str,&'static str),pub kit:&'static str,pub bias:&'static str,pub accent:(u8,u8,u8)}
 /// 顺序与 erdtree_tower::Class::PLAYABLE 一致
 pub const ROLES:[Role;8]=[
-    Role{name:"守誓骑士",role:"坦克 · 举盾防守",mechanic:("誓守","举盾时受到的伤害降低 25%，格挡消耗的精力降低 30%。"),kit:"长剑、斧枪、鸢形盾",bias:"直剑、大剑、斧枪、中盾与大盾",accent:(196,160,96)},
+    Role{name:"守誓骑士",role:"坦克 · 举盾防守",mechanic:("誓守","举盾减伤 25%，格挡耗精降低 30%。不动如山：防反时霸体、减伤 50%。守护者：提高仇恨，8 米内队友和召唤物减伤 15%。"),kit:"长剑、斧枪、鸢形盾",bias:"直剑、大剑、斧枪、中盾与大盾",accent:(196,160,96)},
     Role{name:"狂战士",role:"重武器 · 硬抗",mechanic:("狂血","受击削韧量 -30%。生命低于 50% 时，受到的伤害降低 15%。"),kit:"巨斧、战斧、大皮盾",bias:"斧、大斧、槌、大槌、特大武器",accent:(200,84,64)},
-    Role{name:"影刃",role:"敏捷 · 致命一击",mechanic:("影步","精力恢复加快。致命一击后，伤害提高 20%。弓的射速翻倍，射击不再消耗箭。"),kit:"打刀、慈悲短剑、长弓、红棘木盾",bias:"刀、匕首、曲剑、弓",accent:(150,172,190)},
+    Role{name:"影刃",role:"敏捷 · 致命一击",mechanic:("影步","精力恢复加快，处决后增伤 20%。弓射速翻倍且不耗箭。影袭：翻滚或后撤步后 2 秒内首次近战命中增伤 30%、削韧提高 80%。背刺：从背后攻击增伤 20%。"),kit:"打刀、慈悲短剑、长弓、红棘木盾",bias:"刀、匕首、曲剑、弓",accent:(150,172,190)},
     Role{name:"星辉术士",role:"远程法术",mechanic:("星涌","每秒回复最大专注的 1%。魔法命中可叠层增伤。交替使用不同魔法叠满时，该次施法每次命中都会引发爆炸。"),kit:"辉石杖、短剑、辉石魔砾、辉石彗星",bias:"法杖与魔法",accent:(110,140,220)},
     Role{name:"祷誓者",role:"祷告 · 治疗 · 辅助",mechanic:("圣誓","祷告消耗的专注降低 15%。每秒回复最大专注的 1%，战斗胜利时回复最大生命的 10%。"),kit:"短矛、指头圣印记、治疗、燃火",bias:"圣印记、祷告",accent:(226,196,120)},
     Role{name:"召唤师",role:"召唤物为核心",mechanic:("群灵","召唤物阵亡后可再次召唤其余召唤物。胜利时，每组只要还有成员存活，返还该组骨灰。"),kit:"短剑、熨斗形盾、圣印记、离群野狼与骸骨民兵的骨灰",bias:"骨灰、轻武器",accent:(140,196,170)},

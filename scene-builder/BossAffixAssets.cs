@@ -102,6 +102,12 @@ static class BossAffixAssets {
         var vfx=PARAM.Read(vfxFile.Bytes);vfx.ApplyParamdef(vfxDef);
         vfx.Rows.RemoveAll(r=>ShieldVfx.Any(v=>v.id==r.ID));
         foreach(var (id,source,priority) in ShieldVfx) {var row=new PARAM.Row(vfx.Rows.Single(r=>r.ID==source)){ID=id,Name="Tower boss golden shield"};row["playPriority"].Value=priority;vfx.Rows.Add(row);}
+        const int nightId=9640021;
+        vfx.Rows.RemoveAll(r=>r.ID==nightId && r.Name=="Tower night erosion");
+        var night=new PARAM.Row(vfx.Rows.Single(r=>r.ID==53500)){ID=nightId,Name="Tower night erosion"};
+        night["midstDmyId"].Value=(short)-1;
+        night["midstSeId"].Value=-1;
+        vfx.Rows.Add(night);
         vfx.Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));vfxFile.Bytes=vfx.Write();
         var others=reg.Files.Where(f=>f!=file&&f!=vfxFile).ToDictionary(f=>f.Name,f=>f.Bytes.ToArray());
         Directory.CreateDirectory(output);var path=Path.Combine(output,"regulation.bin");

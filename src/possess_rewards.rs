@@ -251,9 +251,22 @@ pub fn lookup_by_model(model: i32) -> Option<&'static PossessFormReward> {
 
 /// 根据上场 1..=4 槽形态标签统计并计算全局羁绊增益。
 pub fn compute_synergy_from_tags(tags: &[FormTag]) -> SynergyBonuses {
+    synergy_from_tags(tags, false, false)
+}
+
+fn synergy_from_tags(tags: &[FormTag], upright: bool, reversed: bool) -> SynergyBonuses {
     let mut counts = [0u8; 5];
     for &tag in tags.iter().take(MAX_LOADOUT_SLOTS) {
         counts[tag.index()] = counts[tag.index()].saturating_add(1);
+    }
+    synergy_with_embers(counts, upright, reversed)
+}
+
+fn synergy_with_embers(mut counts: [u8; 5], upright: bool, reversed: bool) -> SynergyBonuses {
+    if upright && counts.iter().filter(|&&n| n == 1).count() == MAX_LOADOUT_SLOTS {
+        counts = counts.map(|n| if n == 1 { 2 } else { n });
+    } else if reversed && counts.iter().sum::<u8>() == 1 {
+        counts = counts.map(|n| n * 4);
     }
     let mut out = SynergyBonuses::default();
     for tag in FormTag::ALL {
@@ -315,6 +328,10 @@ pub fn compute_synergy_from_tags(tags: &[FormTag]) -> SynergyBonuses {
 }
 
 pub fn compute_synergy_from_models(models: &[i32]) -> SynergyBonuses {
+    compute_fool_synergy(models, false, false)
+}
+
+pub fn compute_fool_synergy(models: &[i32], upright: bool, reversed: bool) -> SynergyBonuses {
     let mut seen = Vec::with_capacity(MAX_LOADOUT_SLOTS);
     let mut tags = Vec::with_capacity(MAX_LOADOUT_SLOTS);
     for &model in models {
@@ -328,7 +345,7 @@ pub fn compute_synergy_from_models(models: &[i32]) -> SynergyBonuses {
             tags.push(def.tag);
         }
     }
-    compute_synergy_from_tags(&tags)
+    synergy_from_tags(&tags, upright, reversed)
 }
 
 /// 读取当前旅程上场槽位中各流派标签的数量（用于奖励卡「★ 凑齐 2/4 件羁绊」实时提示）。
@@ -416,6 +433,10 @@ pub fn grant_with_displaced(run: &mut Run, id: &str) -> RuleResult<Option<&'stat
                 .collect()
         })
         .unwrap_or_default();
+    // 逆位单形态编队领取新形态时只解锁，避免强制破坏羁绊。
+    if loadout.len() == 1 && is_fool(run) && run.embers.contains(&crate::embers::Ember::FoolReversed) {
+        return Ok(None);
+    }
     let mut displaced = None;
     if !loadout.contains(&def.model) {
         if loadout.len() < MAX_LOADOUT_SLOTS {
@@ -622,6 +643,23 @@ mod tests {
             grant(&mut fool_run, f.id).unwrap();
         }
         assert_eq!(offer(&fool_run, first_node), None);
+    }
+
+    #[test]
+    fn fool_synergies_require_exact_lineups_and_keep_reserves() {
+        let four = synergy_with_embers([1,1,1,1,0], true, true);
+        assert_eq!(four.active.len(), 4);
+        assert!(four.active.iter().all(|&(_, tier)| tier == 2));
+        assert_eq!(synergy_with_embers([1,1,2,0,0], true, true).active, vec![(FormTag::Cosmic,2)]);
+        assert_eq!(synergy_with_embers([0,0,0,1,0], false, true).active, vec![(FormTag::Crimson,4)]);
+        assert!(synergy_with_embers([0,0,0,1,0], true, false).active.is_empty());
+
+        let mut run = Run::new_personal(33, Class::Fool, 42);
+        run.embers.push(crate::embers::Ember::FoolReversed);
+        grant(&mut run, CATALOG[0].id).unwrap();
+        grant(&mut run, CATALOG[1].id).unwrap();
+        assert_eq!(run_loadout_count(&run), 1);
+        assert!(has_unlocked(&run, CATALOG[1].id));
     }
 
     #[test]

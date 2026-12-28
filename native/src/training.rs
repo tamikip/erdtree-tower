@@ -130,7 +130,7 @@ pub fn spirits()->&'static [&'static Item] {
     &LIST
 }
 pub fn goods()->&'static [&'static Item] {
-    static LIST:LazyLock<Vec<&'static Item>>=LazyLock::new(||CATALOG.iter().filter(|i|matches!(i.kind,ItemKind::Crystal|ItemKind::Tool|ItemKind::Consumable)).collect());
+    static LIST:LazyLock<Vec<&'static Item>>=LazyLock::new(||CATALOG.iter().filter(|i|matches!(i.kind,ItemKind::Crystal|ItemKind::Consumable)).collect());
     &LIST
 }
 pub fn is_imported_item(id:u32)->bool {erdtree_tower::rewards::IMPORTED.contains(&id)}

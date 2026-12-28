@@ -333,10 +333,16 @@ fn reward_spirit_level(run:&Run,id:u32,entropy:u64,cap:u32)->u32 {
 }
 
 pub const RUNE_ARC:u32=0x40000000|190;
-pub fn offers(run:&Run,node:usize)->Vec<Reward> {offers_with(run,node,true)}
+pub fn offers(run:&Run,node:usize)->Vec<Reward> {
+    without_tools(run,node,true)
+}
+pub(crate) fn legacy_whetblade_offers(run:&Run,node:usize)->Vec<Reward> {offers_with(run,node,true)}
 pub(crate) fn before_memory_catalyst(run:&Run,node:usize)->Vec<Reward> {offers_with(run,node,false)}
 fn offers_with(run:&Run,node:usize,memory_needs_catalyst:bool)->Vec<Reward> {
     if crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^0x746f6f6c)%100<10{return before_tool_rate_with(run,node,memory_needs_catalyst);}
+    without_tools(run,node,memory_needs_catalyst)
+}
+fn without_tools(run:&Run,node:usize,memory_needs_catalyst:bool)->Vec<Reward> {
     let mut limited=run.clone();limited.claimed_items.extend(CATALOG.iter().filter(|i|i.kind==ItemKind::Tool).map(|i|i.id));
     before_tool_rate_with(&limited,node,memory_needs_catalyst)
 }
@@ -851,6 +857,23 @@ mod tests {
         assert_eq!(spirit_tune_target(ash+39,3),None);
         let weapon=CATALOG.iter().find(|i|i.kind==ItemKind::Weapon).unwrap().id;
         assert_eq!(spirit_tune_target(weapon,0),None);assert_eq!(spirit_level(weapon),None);
+    }
+    #[test]
+    fn pending_whetblade_is_replaced_on_load() {
+        let tool=|r:&Reward|matches!(r,Reward::Item(id) if lookup(*id).is_some_and(|i|i.kind==ItemKind::Tool));
+        for seed in 0..5000 {
+            let mut run=Run::new(seed,Class::Samurai);
+            let id=run.start_nodes()[0];run.enter(id).unwrap();run.win_combat().unwrap();
+            let offers=run.legacy_whetblade_offers(id);
+            if !offers.iter().any(tool){continue;}
+            run.phase=crate::Phase::Reward{id,offers};
+            let loaded=Run::decode(&run.encode().unwrap()).unwrap();
+            let offers=run.offers(id);
+            assert!(!offers.iter().any(tool));
+            assert_eq!(loaded.phase,crate::Phase::Reward{id,offers});
+            return;
+        }
+        panic!("no legacy whetblade reward found");
     }
     #[test]
     fn pending_rewards_from_before_whetblades_still_load() {

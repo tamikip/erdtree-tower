@@ -103,14 +103,18 @@ fn balance_nightlord_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
             row.set_resist_sleep(adjust(row.resist_sleep()));
             row.set_resist_madness(adjust(row.resist_madness()));
         }
-        // 仅移除对应原包的额外倍率，保留阶段和技能标记。
+        // 按原包槽位和效果编号匹配，避免误改其他版本。
         match id {
             75110010=>{
                 if row.sp_effect_id15()==7361 {row.set_sp_effect_id15(-1);}
                 if row.sp_effect_id16()==7331 {row.set_sp_effect_id16(-1);}
             }
+            // 独立出场的亚尼姆斯带 47145 时无法正常交战。
+            75210000 if row.sp_effect_id21()==47145=>row.set_sp_effect_id21(-1),
             75802010 if row.sp_effect_id20()==7352=>row.set_sp_effect_id20(-1),
             76100010=>{
+                // 史柴格斯的开场状态会让致命伤停在 1 HP（stateInfo 143）。
+                if row.sp_effect_id16()==60500 {row.set_sp_effect_id16(-1);}
                 if row.sp_effect_id24()==7392 {row.set_sp_effect_id24(-1);}
                 if row.sp_effect_id25()==7397 {row.set_sp_effect_id25(-1);}
             }
@@ -165,6 +169,11 @@ fn move_convergence_boss(row:&mut eldenring::param::NPC_PARAM_ST,from:u8,to:u8)-
     if row.get_soul()==runes(from) {row.set_get_soul(runes(to));}
     true
 }
+fn balance_harmonia_phase_two(row:&mut eldenring::param::SP_EFFECT_PARAM_ST) {
+    if row.state_info()==413 && row.max_hp_rate()==3.75 {
+        row.set_max_hp_rate(1.0);
+    }
+}
 pub fn apply_pool_balance() {
     use std::sync::atomic::{AtomicBool,Ordering};
     static DONE:AtomicBool=AtomicBool::new(false);
@@ -186,6 +195,9 @@ pub fn apply_pool_balance() {
         if let Some(row)=repo.get_mut::<NpcParam>(id) {
             nightlords+=usize::from(balance_nightlord_row(id,row));
         }
+    }
+    if let Some(row)=repo.get_mut::<SpEffectParam>(60606) {
+        balance_harmonia_phase_two(row);
     }
     let mut fire_fixed=0;
     for id in FIRE_IMMUNE_ROWS {
@@ -228,9 +240,10 @@ fn promoted_act3_tier(current_tier:i32,npc_id:i32)->Option<i32> {
         _=>None,
     }
 }
-fn write_extra_enemy_effect(hp:f32,cut:f32,atk:f32)->bool {
+fn write_extra_enemy_effect(hp:f32,cut:f32,atk:f32,vfx:i32)->bool {
     let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return false;};
     let Some(row)=params.get_mut::<SpEffectParam>(ENDLESS_EFFECT as u32) else{return false;};
+    row.set_vfx_id(vfx);
     row.set_max_hp_rate(hp);
     row.set_slash_damage_cut_rate(cut);
     row.set_blow_damage_cut_rate(cut);
@@ -249,11 +262,11 @@ fn write_extra_enemy_effect(hp:f32,cut:f32,atk:f32)->bool {
 }
 fn sync_endless_effect(act:u8)->bool {
     let Some((hp,cut,atk))=erdtree_tower::scaling::endless_effect_params(act) else{return false;};
-    write_extra_enemy_effect(hp,cut,atk)
+    write_extra_enemy_effect(hp,cut,atk,-1)
 }
 /// 1~3 幕「黑夜侵蚀」强化精英：复用 ENDLESS_EFFECT 行（1~3 幕无尽未启用），统一提升生命 +35%、减伤 8%、攻击 +20%，房主与客机同步生效
 fn sync_corrupted_elite_effect()->bool {
-    write_extra_enemy_effect(1.35,0.92,1.20)
+    write_extra_enemy_effect(1.35,0.92,1.20,9640021)
 }
 /// Seamless Co-op 2.0.x 运行时写入 SoloParamRepository 的多人缩放 SpEffect 段（复制自原版 7800，spCategory=140, stateInfo=282）：
 /// - 2147200000+ / 2147201000+：普通敌人（mpc 100/200/10000100/10000200）
@@ -445,6 +458,20 @@ mod tests {
         }
     }
     #[test]
+    fn nightlord_harmonia_keeps_phase_without_hp_multiplier() {
+        let mut row:eldenring::param::SP_EFFECT_PARAM_ST=unsafe {std::mem::zeroed()};
+        row.set_max_hp_rate(3.75);
+        balance_harmonia_phase_two(&mut row);
+        assert_eq!(row.max_hp_rate(),3.75);
+        row.set_state_info(413);
+        balance_harmonia_phase_two(&mut row);
+        assert_eq!(row.max_hp_rate(),1.0);
+        assert_eq!(row.state_info(),413);
+        row.set_max_hp_rate(1.25);
+        balance_harmonia_phase_two(&mut row);
+        assert_eq!(row.max_hp_rate(),1.25);
+    }
+    #[test]
     fn nightlord_targets_cover_solo_and_party_rosters_once() {
         for party in [false,true] {
             let groups=crate::enemies::nightlord_candidates(party);
@@ -474,6 +501,19 @@ mod tests {
         }
     }
     #[test]
+    fn animus_only_removes_known_passive() {
+        for (effect,expected) in [(47145,-1),(47146,47146)] {
+            let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+            row.set_hp(27500);
+            row.set_sp_effect_id3(7120);
+            row.set_sp_effect_id21(effect);
+            row.set_sp_effect_id22(47176);
+            row.set_sp_effect_id27(47119);
+            assert!(balance_nightlord_row(75210000,&mut row));
+            assert_eq!((row.sp_effect_id21(),row.sp_effect_id22(),row.sp_effect_id27()),(expected,47176,47119));
+        }
+    }
+    #[test]
     fn nightlord_overrides_only_known_rows_and_modifiers() {
         let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
         row.set_sp_effect_id3(20007020);
@@ -497,10 +537,20 @@ mod tests {
         assert_eq!(row.sp_effect_id20(),-1);
         row.set_hp(15000);
         row.set_sp_effect_id3(7140);
+        row.set_sp_effect_id16(60500);
+        row.set_sp_effect_id18(60525);
+        row.set_sp_effect_id19(60575);
+        row.set_sp_effect_id20(60548);
         row.set_sp_effect_id24(7392);
         row.set_sp_effect_id25(7397);
         assert!(balance_nightlord_row(76100010,&mut row));
         assert_eq!((row.sp_effect_id24(),row.sp_effect_id25()),(-1,-1));
+        assert_eq!((row.sp_effect_id16(),row.sp_effect_id18(),row.sp_effect_id19(),row.sp_effect_id20()),(-1,60525,60575,60548));
+        row.set_hp(15000);
+        row.set_sp_effect_id3(7140);
+        row.set_sp_effect_id16(60501);
+        assert!(balance_nightlord_row(76100010,&mut row));
+        assert_eq!(row.sp_effect_id16(),60501);
     }
     #[test]
     fn pool_balance_changes_only_expected_rows_once() {

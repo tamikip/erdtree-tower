@@ -54,7 +54,7 @@ static class RecoveryText {
     // 篝火营地：营地送一块强化石，「用它强化一次」和「补一次瓶」二选一（补瓶会收回这块石头）；升级、换战灰、记忆法术等不限次数。
     // 编号与 NativeAssets / native_talk.rs 一致；9500185、9500186 是新增的提示
     static readonly (int,string)[] CampEntries=[
-        (9500001,"强化武器"),(9500041,"升阶护符"),
+        (9500001,"强化武器"),
         (9500040,"提升等级"),(9500100,"查看圣杯瓶"),(9500101,"查看即将挑战的敌人"),(9500102,"现在没有即将挑战的敌人。"),
         (9500010,"补瓶完成。营地送的强化石已经收回，这个营地不能再补瓶；升级、换战灰等其他服务照常可用。"),
         (9500011,"这个营地已经补过瓶，或者已经用营地送的强化石强化过，不能再补瓶了。\n升级、换战灰、记忆法术等其他服务照常可用。"),
@@ -66,31 +66,6 @@ static class RecoveryText {
         var file=menu.Files.Single(f=>f.ID==33);var fmg=FMG.Read(file.Bytes);
         foreach(var (id,text) in chestOnly?ChestEntries:Entries.Concat(CampEntries).Concat(EndEntries).Concat(StormEntries).Concat(TrialEntries).Concat(GambleEntries).Concat(TuneEntries).Concat(PriceEntries).Concat(MausoleumEntries)){fmg.Entries.RemoveAll(e=>e.ID==id);fmg.Entries.Add(new FMG.Entry(id,text));}
         file.Bytes=fmg.Write();
-    }
-    public static void AddTalismans(BND4 menu,BND4 regulation,BND4 item) {
-        PARAM Read(string name) {var p=PARAM.Read(regulation.Files.Single(f=>Path.GetFileNameWithoutExtension(f.Name)==name).Bytes);p.ApplyParamdef(PARAMDEF.XmlDeserialize($"work/SoulsRandomizers/diste/Defs/{name}.xml"));return p;}
-        var materials=Read("EquipMtrlSetParam").Rows.ToDictionary(r=>r.ID);
-        var names=FMG.Read(item.Files.Single(f=>f.ID==13).Bytes).Entries.ToDictionary(e=>e.ID,e=>e.Text);
-        var file=menu.Files.Single(f=>f.ID==33);var text=FMG.Read(file.Bytes);
-        void Set(int id,string value){text.Entries.RemoveAll(e=>e.ID==id);text.Entries.Add(new FMG.Entry(id,value));}
-        Set(9500112,"没有可强化的护符。需要持有低阶护符，且尚未持有其强化目标。");
-        Set(9500113,"用掉一块强化石，将所选护符兑换为高阶版本？已装备的护符会在原栏位替换。");
-        Set(9500114,"护符强化完成。");
-        foreach(var row in Read("ShopLineupParam").Rows.Where(r=>r.ID>=SmithAssets.ShopFirst&&r.ID<SmithAssets.ShopFirst+100)) {
-            var material=materials[Convert.ToInt32(row["mtrlId"].Value)];
-            Set(9515000+row.ID-SmithAssets.ShopFirst,$"{names[Convert.ToInt32(material["materialId02"].Value)]} → {names[Convert.ToInt32(row["equipId"].Value)]}");
-        }
-        file.Bytes=text.Write();
-    }
-    public static void PatchTalismans(string input,string output) {
-        const string name="msg/zhocn/menu_dlc02.msgbnd.dcx";
-        var menu=BND4.Read(Path.Combine(input,name));
-        AddTalismans(menu,SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(Path.Combine(input,"regulation.bin")),BND4.Read(Path.Combine(input,"msg/zhocn/item_dlc02.msgbnd.dcx")));
-        var path=Path.Combine(output,name);Directory.CreateDirectory(Path.GetDirectoryName(path)!);menu.Write(path);
-        var expected=FMG.Read(menu.Files.Single(f=>f.ID==33).Bytes).Entries;
-        var actual=FMG.Read(BND4.Read(path).Files.Single(f=>f.ID==33).Bytes).Entries;
-        if(expected.Count!=actual.Count||expected.Any(e=>actual.Single(a=>a.ID==e.ID).Text!=e.Text))throw new Exception("Talisman menu text mismatch");
-        Console.WriteLine("Verified talisman choice and confirmation text roundtrip");
     }
     public static void Patch(string input,string output,bool chestOnly=false) {
         var entries=chestOnly?ChestEntries:Entries.Concat(CampEntries).Concat(EndEntries).Concat(StormEntries).Concat(TrialEntries).Concat(GambleEntries).Concat(TuneEntries).Concat(PriceEntries).Concat(MausoleumEntries).ToArray();

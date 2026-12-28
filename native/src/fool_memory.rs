@@ -515,6 +515,9 @@ impl Session {
                 picked.push(form_idx);
             }
         }
+        if let [only] = picked.as_slice() && possess::has_reversed() {
+            return [*only; LOADOUT_SLOTS];
+        }
         let previous = possess::fool_loadout();
         resolve_selected_slots(&picked, &previous, &self.available_forms)
     }

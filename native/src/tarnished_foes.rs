@@ -129,6 +129,58 @@ pub fn enemy_at(idx: usize, act: u8, kind: NodeKind) -> Enemy {
     e
 }
 
+const BAR_FIRST: i32 = 96_800_000;
+const STRIDE: i32 = TARNISHED.len() as i32;
+use erdtree_tower::boss_affixes::{Affix, combos};
+
+pub fn bar_id(e: &Enemy) -> Option<i32> {
+    TARNISHED.iter().position(|t| t.npc == e.npc).map(|i| BAR_FIRST + i as i32)
+}
+
+pub fn is_bar(id: i32) -> bool {
+    id >= BAR_FIRST && id < BAR_FIRST + STRIDE * (1 + combos().len() as i32)
+}
+
+pub fn affixed(id: i32, affixes: &[Affix]) -> Option<i32> {
+    if !(BAR_FIRST..BAR_FIRST + STRIDE).contains(&id) { return None; }
+    let row = combos().iter().position(|a| a == affixes).map_or(0, |i| i as i32 + 1);
+    Some(id + row * STRIDE)
+}
+
+pub fn bar_label(id: i32) -> Option<&'static [u16]> {
+    if !is_bar(id) { return None; }
+    static LABELS: std::sync::LazyLock<Vec<Vec<u16>>> = std::sync::LazyLock::new(|| {
+        std::iter::once(&[][..]).chain(combos().iter().map(Vec::as_slice)).flat_map(|affixes| {
+            let prefix = affixes.iter().map(|a| crate::i18n::t(a.name())).collect::<Vec<_>>().join("·");
+            TARNISHED.iter().map(move |t| {
+                let name = crate::i18n::t(t.name);
+                let label = if prefix.is_empty() { name } else { format!("{prefix} {name}") };
+                label.encode_utf16().chain([0]).collect()
+            })
+        }).collect()
+    });
+    Some(&LABELS[(id - BAR_FIRST) as usize])
+}
+
+#[test]
+fn tarnished_boss_labels_keep_identity_with_affixes() {
+    let mut ids = std::collections::HashSet::new();
+    for i in boss_indices_for(3, true) {
+        let boss = enemy_at(i, 3, NodeKind::Boss);
+        let id = crate::enemies::bar_text(&boss).unwrap();
+        assert_ne!(id, crate::enemies::BOSS_NAME_FIRST);
+        assert!(ids.insert(id));
+        let tagged = crate::boss_affixes::bar_name(&combos()[0], id);
+        assert_ne!(id, tagged);
+        for key in [id, tagged] {
+            let label = bar_label(key).unwrap();
+            let text = String::from_utf16_lossy(&label[..label.len()-1]);
+            assert!(text.contains(&crate::i18n::t(boss.name)));
+        }
+    }
+    assert!(ids.len() >= 3);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -62,6 +62,8 @@ mod flasks;
 mod physick;
 mod input;
 mod hub;
+#[cfg(feature="live-test")]
+mod live_test;
 mod items;
 mod loot;
 mod loadout;
@@ -158,6 +160,8 @@ mod seamless;
 mod steam_messages;
 mod passives;
 mod shadow_archery;
+mod oath;
+mod shadow_embers;
 mod deadeye_lab;
 mod deadeye;
 mod deadeye_mark;
@@ -1045,6 +1049,8 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
             log("Render-only diagnostic: tower gameplay callbacks and character resets disabled; remain at title screen");
             return;
         }
+        #[cfg(feature="live-test")]
+        live_test::install_pad();
         if let Err(error) = unsafe { input::install() } {
             log(error);
         }

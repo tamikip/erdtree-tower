@@ -11,7 +11,7 @@ use eldenring::cs::{FieldInsHandle,WorldChrMan};
 /// 玩家句柄（每帧更新），钩子里用来判断攻击者是不是玩家
 static PLAYERS:Mutex<Vec<u64>>=Mutex::new(Vec::new());
 /// 这一帧玩家命中的敌人：(敌人, 命中那一刻的失衡值)
-static HITS:Mutex<Vec<(FieldInsHandle,f32)>>=Mutex::new(Vec::new());
+static HITS:Mutex<Vec<(FieldInsHandle,f32,f32)>>=Mutex::new(Vec::new());
 /// 上一帧每个敌人的失衡值
 static LAST:Mutex<Option<HashMap<u64,f32>>>=Mutex::new(None);
 const FLOOR:f32=1.0;
@@ -22,7 +22,7 @@ fn bits(handle:&FieldInsHandle)->u64 {unsafe {std::mem::transmute_copy::<FieldIn
 /// 伤害钩子里调用（不阻塞：拿不到锁就放弃这一次）
 pub fn on_hit(attacker:FieldInsHandle,target:FieldInsHandle,stance_now:f32) {
     if !PLAYERS.try_lock().is_ok_and(|p|p.contains(&bits(&attacker))&&!p.contains(&bits(&target))) {return;}
-    if let Ok(mut hits)=HITS.try_lock()&&hits.len()<64 {hits.push((target,stance_now));}
+    if let Ok(mut hits)=HITS.try_lock()&&hits.len()<64 {hits.push((target,stance_now,if crate::shadow_embers::poise(attacker,target){0.8}else{crate::oath::poise(attacker,target)}));}
 }
 
 /// 每帧在战斗里调用：foes 是这场战斗的敌人
@@ -35,7 +35,7 @@ pub fn tick(world:&mut WorldChrMan,foes:&[FieldInsHandle]) {
     let hits=HITS.lock().map(|mut h|std::mem::take(&mut *h)).unwrap_or_default();
     let Ok(mut last)=LAST.lock() else{return};
     let last=last.get_or_insert_with(HashMap::new);
-    for (target,at_hit) in &hits {
+    for (target,at_hit,bonus) in &hits {
         let Some(chr)=world.chr_ins_by_handle_mut(target) else{continue};
         if chr.modules.data.hp<=0 {continue;}
         let armor=&mut chr.modules.super_armor;
@@ -43,6 +43,7 @@ pub fn tick(world:&mut WorldChrMan,foes:&[FieldInsHandle]) {
         if !now.is_finite()||!max.is_finite()||max<=0.0||armor.poise_broken_state||now<=BREAK {continue;}
         // 命中前的失衡值：上一帧记的值和命中那一刻的值里取大的（命中那一刻可能已经扣过了）
         let before=last.get(&bits(target)).copied().unwrap_or(*at_hit).max(*at_hit);
+        if *bonus>0.0 {armor.sa_durability=now.min((before-(before-now).max(FLOOR)*(1.0+bonus)).max(BREAK));continue;}
         if before-now>=FLOOR {continue;}
         let want=(before-FLOOR).max(BREAK);
         if want<now {armor.sa_durability=want;}
