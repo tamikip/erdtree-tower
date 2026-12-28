@@ -3,6 +3,37 @@ using Xunit;
 
 public class ExpansionTests {
  [Fact]
+ public void ErteChecksAllFourTiersInsteadOfTheLegacyRowThreshold() {
+    var root=Directory.CreateTempSubdirectory();
+    try {
+        var pack=Expansion.Folder(root.FullName,"erte");
+        var dir=Directory.CreateDirectory(Path.Combine(pack,"scene-assets")).FullName;
+        var catalog=Path.Combine(dir,"affix-v2-catalog.txt");
+        File.WriteAllLines(Path.Combine(pack,"changes.tsv"),Enumerable.Range(1,317).Select(i=>$"weapon|{i}|test"));
+        File.WriteAllText(catalog,"");
+        Assert.True(Expansion.NeedsQualityRowRepair(pack));
+        File.WriteAllLines(catalog,Enumerable.Range(0,1268).Select(i=>$"weapon|{200000000+i*10000}|{1+i/4}|{i%4}|test|0"));
+        Assert.False(Expansion.NeedsQualityRowRepair(pack));
+        File.WriteAllText(catalog,File.ReadAllText(catalog).Replace("|317|3|","|317|2|"));
+        Assert.True(Expansion.NeedsQualityRowRepair(pack));
+    } finally {root.Delete(true);}
+ }
+
+ [Fact]
+ public void TitleRepairLeavesOtherAnimationVersionsAlone() {
+    var root=Directory.CreateTempSubdirectory();
+    try {
+        var pack=Expansion.Folder(root.FullName,"erte");
+        Assert.False(Expansion.RepairTitleAnimation(root.FullName,pack));
+        var dir=Directory.CreateDirectory(Path.Combine(pack,"scene-assets","chr"));
+        var file=Path.Combine(dir.FullName,"c0000_a00_hi.anibnd.dcx");
+        File.WriteAllText(file,"custom");
+        Assert.False(Expansion.RepairTitleAnimation(root.FullName,pack));
+        Assert.Equal("custom",File.ReadAllText(file));
+    } finally {root.Delete(true);}
+ }
+
+ [Fact]
  public void CoopFiltersCombinationsAndDifferentDataBeforeJoining() {
     var root=Directory.CreateTempSubdirectory();
     try {

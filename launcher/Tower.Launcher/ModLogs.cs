@@ -25,7 +25,8 @@ namespace Tower.Launcher
                 var expRoot=Path.Combine(root,"expansions");
                 if(Directory.Exists(expRoot)) {
                     foreach(var expDir in Directory.GetDirectories(expRoot))
-                        list.AddRange(DirectoriesForRoot(expDir));
+                        if((Expansion.Ids.Contains(Path.GetFileName(expDir)) || (Expansion.IsValidId(Path.GetFileName(expDir)) && File.Exists(Path.Combine(expDir,"pack.id")))) && (File.GetAttributes(expDir)&FileAttributes.ReparsePoint)==0)
+                            list.AddRange(DirectoriesForRoot(expDir));
                 }
             } catch(IOException) { }
             catch(UnauthorizedAccessException) { }
@@ -47,18 +48,36 @@ namespace Tower.Launcher
             public string InfoText { get; set; } = "";
         }
 
-        public static string? Export(string root,string output,string version)
+        static FileInfo[] ConversionLogs(string? folder)
+        {
+            try {
+                if(folder!=null && Directory.Exists(folder))
+                    return new DirectoryInfo(folder).EnumerateDirectories()
+                        .Where(d=>(d.Attributes&FileAttributes.ReparsePoint)==0 &&
+                            Regex.IsMatch(d.Name,@"^(?:combine|convert-[a-z0-9_]+)-\d{8}-\d{6}$"))
+                        .SelectMany(d=>new[]{"stdout.log","stderr.log"}.Select(n=>new FileInfo(Path.Combine(d.FullName,n))))
+                        .Where(f=>f.Exists && f.Length>0 && (f.Attributes&FileAttributes.ReparsePoint)==0 &&
+                            f.LastWriteTimeUtc>=DateTime.UtcNow.AddDays(-7))
+                        .OrderByDescending(f=>f.LastWriteTimeUtc).GroupBy(f=>f.DirectoryName).FirstOrDefault()?.ToArray()
+                        ?? Array.Empty<FileInfo>();
+            } catch(IOException) { }
+            catch(UnauthorizedAccessException) { }
+            return Array.Empty<FileInfo>();
+        }
+
+        public static string? Export(string root,string output,string version,string? launchLogs=null)
         {
             var names=new[]{"tower-preview.log","crash-trace.txt","tower-preview.1.log"};
             var logs=Directories(root).SelectMany(dir=>names.Select(name=>new FileInfo(Path.Combine(dir,name))))
                 .Where(f=>f.Exists && f.Length>0 && (f.Attributes&FileAttributes.ReparsePoint)==0)
                 .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray();
-            if(logs.Length==0)return null;
-            return BuildZip(root,output,version,null,null,logs).ZipPath;
+            var conversion=ConversionLogs(launchLogs);
+            if(logs.Length==0 && conversion.Length==0)return null;
+            return BuildZip(root,output,version,null,null,logs,conversion).ZipPath;
         }
 
         /// <param name="maxZipBytes">在线提交的上限：超过就把每份日志从尾部截短一半再打包，直到放得下，不让反馈丢掉日志。0 表示不限。</param>
-        public static FeedbackPackage ExportFeedback(string root,string output,string version,string? description,string? qq,bool includeLogs,long maxZipBytes=0)
+        public static FeedbackPackage ExportFeedback(string root,string output,string version,string? description,string? qq,bool includeLogs,long maxZipBytes=0,string? launchLogs=null)
         {
             var names=new[]{"tower-preview.log","crash-trace.txt","tower-preview.1.log"};
             var logs=includeLogs
@@ -66,10 +85,11 @@ namespace Tower.Launcher
                     .Where(f=>f.Exists && f.Length>0 && (f.Attributes&FileAttributes.ReparsePoint)==0)
                     .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray()
                 : Array.Empty<FileInfo>();
+            var conversion=includeLogs?ConversionLogs(launchLogs):Array.Empty<FileInfo>();
             var tail=LogTailBytes;
             while(true)
             {
-                var pkg=BuildZip(root,output,version,description,qq,logs,tail);
+                var pkg=BuildZip(root,output,version,description,qq,logs,conversion,tail);
                 if(maxZipBytes<=0 || new FileInfo(pkg.ZipPath!).Length<=maxZipBytes || tail<=64*1024)return pkg;
                 File.Delete(pkg.ZipPath!);
                 tail/=2;
@@ -95,7 +115,7 @@ namespace Tower.Launcher
             return text.Substring(start,end-start).TrimEnd();
         }
 
-        static FeedbackPackage BuildZip(string root,string output,string version,string? description,string? qq,FileInfo[] logs,int tail=LogTailBytes)
+        static FeedbackPackage BuildZip(string root,string output,string version,string? description,string? qq,FileInfo[] logs,FileInfo[] conversion,int tail=LogTailBytes)
         {
             var pkg=new FeedbackPackage();
             Directory.CreateDirectory(output);
@@ -106,6 +126,21 @@ namespace Tower.Launcher
                     using var zip=new ZipArchive(file,ZipArchiveMode.Create);
                     using var info=new StringWriter();
                     info.WriteLine(version);
+                    foreach(var log in conversion)
+                    {
+                        try {
+                            using var input=new FileStream(log.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                            var length=(int)Math.Min(input.Length,Math.Min(tail,512*1024));
+                            input.Seek(-length,SeekOrigin.End);
+                            using var reader=new BinaryReader(input);
+                            var text=Private.Replace(Encoding.UTF8.GetString(reader.ReadBytes(length)),"[redacted]");
+                            var entry=log.Directory!.Name+"/"+log.Name;
+                            using var writer=new StreamWriter(zip.CreateEntry(entry).Open());
+                            writer.Write(text);
+                            info.WriteLine($"{entry} {log.LastWriteTimeUtc:u}");
+                        } catch(IOException) { }
+                        catch(UnauthorizedAccessException) { }
+                    }
                     if(logs.Length>0)
                     {
                         var latest=logs[0];
@@ -117,6 +152,18 @@ namespace Tower.Launcher
                                 ? latestDir.Substring(fullRoot.Length+1).Replace('\\','/')
                                 : latest.Directory!.Name;
                         info.WriteLine("Runtime: "+relDir);
+                        foreach(var asset in new[]{"chr/c0000_a00_hi.anibnd.dcx","script/aicommon.luabnd.dcx","roster.tsv"})
+                        {
+                            try {
+                                var assetPath=Path.Combine(latestDir,"scene-assets",asset);
+                                if(!File.Exists(assetPath) || (File.GetAttributes(assetPath)&FileAttributes.ReparsePoint)!=0)continue;
+                                using var input=File.OpenRead(assetPath);
+                                if(input.Length>64*1024*1024)continue;
+                                using var sha=System.Security.Cryptography.SHA256.Create();
+                                info.WriteLine($"{asset} SHA256 {BitConverter.ToString(sha.ComputeHash(input)).Replace("-","")}");
+                            } catch(IOException) { }
+                            catch(UnauthorizedAccessException) { }
+                        }
                         foreach(var log in logs.Where(f=>f.DirectoryName==latest.DirectoryName && latest.LastWriteTimeUtc-f.LastWriteTimeUtc<TimeSpan.FromDays(1)))
                         {
                             using var input=new FileStream(log.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
@@ -133,7 +180,7 @@ namespace Tower.Launcher
                             info.WriteLine($"{log.Name} {log.LastWriteTimeUtc:u}"+(truncated?" (tail)":""));
                         }
                     }
-                    else
+                    else if(conversion.Length==0)
                     {
                         info.WriteLine("Logs: none attached");
                     }

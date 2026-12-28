@@ -6,6 +6,30 @@ namespace Tower.Update.Tests;
 public sealed class HistoryAndLogsTests
 {
     [Fact]
+    public void Feedback_includes_merge_failure_without_game_and_respects_opt_out()
+    {
+        var dir=Directory.CreateTempSubdirectory();
+        try {
+            var root=dir.FullName;
+            var merge=dir.CreateSubdirectory("combine-20261228-150101");
+            File.WriteAllText(Path.Combine(merge.FullName,"stderr.log"),"AI failed\npassword=secret");
+            File.WriteAllText(Path.Combine(dir.CreateSubdirectory("expansions/erte.backup").FullName,"tower-preview.log"),"stale");
+            foreach(var enabled in new[]{true,false}){
+                var pkg=ModLogs.ExportFeedback(root,Path.Combine(root,enabled.ToString()),"test",null,null,enabled,launchLogs:root);
+                using var zip=System.IO.Compression.ZipFile.OpenRead(pkg.ZipPath!);
+                Assert.Null(zip.GetEntry("tower-preview.log"));
+                var error=zip.GetEntry(merge.Name+"/stderr.log");
+                Assert.Equal(enabled,error!=null);
+                if(error==null)continue;
+                using var reader=new StreamReader(error.Open());
+                var text=reader.ReadToEnd();
+                Assert.Contains("AI failed",text);
+                Assert.DoesNotContain("secret",text);
+            }
+        } finally {dir.Delete(true);}
+    }
+
+    [Fact]
     public void Feedback_exports_latest_live_game_logs_only_and_masks_private_fields()
     {
         var dir=Directory.CreateTempSubdirectory();
@@ -19,6 +43,8 @@ public sealed class HistoryAndLogsTests
         File.SetLastWriteTimeUtc(Path.Combine(root,"crash-trace.txt"),DateTime.UtcNow.AddDays(-2));
         File.WriteAllText(Path.Combine(party,"ersc_settings.ini"),"secret");
         File.WriteAllText(Path.Combine(party,"crash-trace.txt"),"trace");
+        Directory.CreateDirectory(Path.Combine(party,"scene-assets"));
+        File.WriteAllBytes(Path.Combine(party,"scene-assets","roster.tsv"),new byte[]{97,98,99});
         var path=Path.Combine(party,"tower-preview.log");
         File.WriteAllText(path,@"战斗 C:\Users\Alice\game 76561198000000000
 cooppassword=secret value");
@@ -28,6 +54,7 @@ cooppassword=secret value");
         string Read(string name) {using var reader=new StreamReader(zip.GetEntry(name)!.Open());return reader.ReadToEnd();}
         Assert.Equal(3,zip.Entries.Count);
         Assert.Contains("v145",Read("info.txt"));
+        Assert.Contains("roster.tsv SHA256 BA7816BF",Read("info.txt"));
         Assert.Equal("trace",Read("crash-trace.txt"));
         var log=Read("tower-preview.log");
         Assert.Contains("战斗",log);

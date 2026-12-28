@@ -420,6 +420,32 @@ namespace Tower.Launcher
             catch (UnauthorizedAccessException) { return null; }
         }
 
+        internal static bool RepairTitleAnimation(string root,string packDir)
+        {
+            const string bad="B10540EAB2C585F75C71C682A74B883B2EC514844733198E3312D6CDE1255609";
+            var rel=Path.Combine("scene-assets","chr","c0000_a00_hi.anibnd.dcx");
+            var target=Path.Combine(packDir,rel);
+            if(!File.Exists(target))return false;
+            using var sha=SHA256.Create();
+            string Hash(string path) {
+                using var input=File.OpenRead(path);
+                return BitConverter.ToString(sha.ComputeHash(input)).Replace("-","");
+            }
+            if(Hash(target)!=bad)return false;
+            foreach(var path in new[]{packDir,Path.Combine(packDir,"scene-assets"),Path.GetDirectoryName(target)!,target})
+                if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked animation path");
+            var source=Path.Combine(root,rel);
+            var expected=Hash(source);
+            if(expected==bad || new FileInfo(source).Length==0)throw new IOException("Invalid base animation");
+            var temp=target+"."+Guid.NewGuid().ToString("N");
+            try {
+                File.Copy(source,temp);
+                if(Hash(temp)!=expected || Hash(target)!=bad)throw new IOException("Animation changed during repair");
+                File.Replace(temp,target,null);
+                return true;
+            } finally {File.Delete(temp);}
+        }
+
         private static bool FilesEqual(string a, string b)
         {
             if (!File.Exists(a) || !File.Exists(b)) return false;
@@ -443,6 +469,28 @@ namespace Tower.Launcher
             {
                 var catalog = Path.Combine(packDir, "scene-assets", "affix-v2-catalog.txt");
                 if (!File.Exists(catalog)) return false;
+                var changes = Path.Combine(packDir, "changes.tsv");
+                if (Path.GetFileName(packDir) == "erte" && File.Exists(changes))
+                {
+                    var tiers = new Dictionary<string, int>();
+                    foreach (var line in File.ReadLines(changes))
+                        if (line.StartsWith("weapon|", StringComparison.Ordinal)) tiers[line.Split('|')[1]] = 0;
+                    var types = Path.Combine(packDir, "scene-assets", "weapon-types.tsv");
+                    if (File.Exists(types))
+                        foreach (var line in File.ReadLines(types))
+                        {
+                            var fields = line.Split('\t');
+                            if (fields.Length >= 2 && fields[1] is "81" or "83" or "85" or "86") tiers.Remove(fields[0]);
+                        }
+                    foreach (var line in File.ReadLines(catalog))
+                    {
+                        if (!line.StartsWith("weapon|", StringComparison.Ordinal)) continue;
+                        var fields = line.Split('|');
+                        if (fields.Length >= 4 && tiers.ContainsKey(fields[2]) && int.TryParse(fields[3], out int tier) && tier is >= 0 and <= 3)
+                            tiers[fields[2]] |= 1 << tier;
+                    }
+                    return tiers.Values.Any(mask => mask != 15);
+                }
                 int count = 0;
                 foreach (var line in File.ReadLines(catalog))
                 {

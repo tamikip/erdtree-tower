@@ -1943,6 +1943,8 @@ namespace Tower.Launcher
                 var logs = Path.Combine(paths.LaunchLogs,"combine-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
                 try {
                     var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
+                    if(id.Split('-').Contains("erte"))
+                        await Task.Run(()=>Expansion.RepairTitleAnimation(paths.InstallDir,Expansion.Folder(paths.InstallDir,"erte")));
                     var userCombine = Path.Combine(paths.InstallDir,"extensions","Combine-User.ps1");
                     var useUserCombine = Expansion.HasUserRuntime(paths.InstallDir) && File.Exists(userCombine);
                     var script = useUserCombine ? userCombine : Path.Combine(paths.InstallDir,"extensions","Combine.ps1");
@@ -2000,6 +2002,9 @@ namespace Tower.Launcher
             if (!File.Exists(script)) { Toast("缺少 Start-Tower.ps1：请在设置 → 更新里「校验并修复文件」", "error", 6000); return; }
             var gameDir = GameDir() ?? FindGameDir() ?? ChooseGameDir(true);
             if (gameDir == null) return;
+                if (expanded && pack.Split('-').Contains("erte") &&
+                    await Task.Run(()=>Expansion.RepairTitleAnimation(paths.InstallDir,launchDir)))
+                    Log.Write("Repaired legacy ERTE title animation in "+pack);
                 if (expanded && Expansion.NeedsQualityRowRepair(launchDir))
                 {
                     var rtDir = Path.Combine(paths.InstallDir, "extensions", "runtime");
@@ -2010,9 +2015,9 @@ namespace Tower.Launcher
                     if (File.Exists(converter) && File.Exists(qualityDll) && File.Exists(weaponDef))
                     {
                         Toast(LauncherLanguage.Pick(
-                            "检测到旧版拓展包武器变体超限，正在自动原地修复（约 30 秒，无需重下）…",
-                            "檢測到舊版拓展包武器變體超限，正在自動原地修復（約 30 秒，無需重下）…",
-                            "Detected oversized weapon variants in legacy pack; repairing in place (~30s, no re-download)…"),
+                            "检测到拓展包武器品质数据异常，正在自动原地修复（约 30 秒，无需重下）…",
+                            "檢測到拓展包武器品質資料異常，正在自動原地修復（約 30 秒，無需重下）…",
+                            "Detected inconsistent expansion weapon quality data; repairing in place (~30s, no re-download)…"),
                             "info", 8000);
                         var repairLogs = Path.Combine(paths.LaunchLogs, "repair-quality-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
                         Directory.CreateDirectory(repairLogs);
@@ -2640,7 +2645,7 @@ namespace Tower.Launcher
                 var endpoint = localOnly ? null : ReadFeedbackUrl();
                 var pkg = await Task.Run(() =>
                     ModLogs.ExportFeedback(paths.InstallDir, Path.Combine(paths.DataDir, "Feedback"), envSummary, description, qq, includeLogs,
-                        endpoint == null ? 0 : FeedbackZipLimit));
+                        endpoint == null ? 0 : FeedbackZipLimit, paths.LaunchLogs));
 
                 if (string.IsNullOrEmpty(endpoint))
                 {
@@ -2734,7 +2739,7 @@ namespace Tower.Launcher
                     var state=InstallState.Load(paths.InstallDir);
                     var version=state==null?"unknown":Label(state)+" (v"+state.Version+")";
                     return ModLogs.Export(paths.InstallDir,Path.Combine(paths.DataDir,"Feedback"),
-                        $"Mod: {version}\r\nLauncher: {LauncherVersionLabel(state)}");
+                        $"Mod: {version}\r\nLauncher: {LauncherVersionLabel(state)}",paths.LaunchLogs);
                 });
                 if(path==null){Toast("未找到游戏日志，请进入游戏后再试","warn",6000);return;}
                 try {Process.Start("explorer.exe","/select,"+Quote(path))?.Dispose();}
