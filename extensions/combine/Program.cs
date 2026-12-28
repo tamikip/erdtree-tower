@@ -4,6 +4,39 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
+if(args.Length>=3 && args[0]=="goals"){
+ var dest=args[1];
+ var bundle=BND4.Read(args[2]);
+ var registry=bundle.Files.Single(f=>f.ID==1000);
+ var known=new Dictionary<string,string>();
+ var additions=new StringBuilder();
+ foreach(var path in args.Skip(2).Distinct()){
+  var input=path==args[2]?bundle:BND4.Read(path);
+  if(input!=bundle)foreach(var helper in input.Files.Where(f=>f.ID is >=9112 and <=9146 or 9149 or 9151 or 9152)){
+   bundle.Files.RemoveAll(f=>f.ID==helper.ID||f.Name==helper.Name);
+   bundle.Files.Add(helper);
+  }
+  var bytes=input.Files.Single(f=>f.ID==1000).Bytes;
+  var text=bytes[0]==27?Encoding.UTF8.GetString(bytes,30,checked((int)BitConverter.ToInt64(bytes,22)-1)):Encoding.UTF8.GetString(bytes);
+  if(!text.StartsWith("GOAL_")||text.Contains('\0'))throw new InvalidDataException("Invalid AI registry "+path);
+  foreach(Match m in Regex.Matches(text,@"(?m)^(GOAL_\w+)\s*=\s*(\d+)")){
+   var key=m.Groups[1].Value;var value=m.Groups[2].Value;
+   if(known.TryGetValue(key,out var old)){
+    if(old!=value)throw new InvalidDataException("Conflicting AI goal "+key);
+   }else{
+    known.Add(key,value);
+    if(path!=args[2])additions.Append($"\n{key} = {value}");
+   }
+  }
+  if(path==args[2])additions.Append(text);
+ }
+ registry.Bytes=Encoding.UTF8.GetBytes(additions.Append('\n').ToString());
+ bundle.Files.Sort((a,b)=>a.ID.CompareTo(b.ID));
+ bundle.Write(dest);
+ if(!BND4.Read(dest).Files.Single(f=>f.ID==1000).Bytes.SequenceEqual(registry.Bytes))throw new IOException("AI registry readback failed");
+ Console.WriteLine($"Verified {known.Count} AI constants");
+ return;
+}
 if(args.Length==3 && args[0]=="hound"){
  HoundAssault.Apply(args[1],args[2]);
  return;
@@ -231,6 +264,13 @@ foreach(string file in new[]{"reward-details.tsv","weapon-types.tsv","random-ash
  }
  if(file=="reward-details.tsv"&&lines.Count!=delta.Count)throw new Exception("Missing details");
  File.AppendAllLines(dst+"/"+file,lines);
+}
+if(File.Exists(src+"/convergence-spell-remaps.tsv")){
+ var spellMap=File.ReadLines(src+"/convergence-spell-remaps.tsv").Select(l=>l.Split('\t'))
+  .Select(v=>$"{v[0]}\t{v[1]}\t{Map(v[0],int.Parse(v[2]))}").ToList();
+ foreach(int effect in new[]{1506004,5832})
+  if(Map(S,effect)!=effect)spellMap.Add($"{S}\t{effect}\t{Map(S,effect)}");
+ File.WriteAllLines(dst+"/convergence-spell-remaps.tsv",spellMap);
 }
 if(File.Exists(src+"/convergence-armor-passives.tsv")){
  var mapped=new List<string>();

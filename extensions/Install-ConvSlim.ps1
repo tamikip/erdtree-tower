@@ -282,6 +282,23 @@ try {
             Remove-Item -LiteralPath $qualOut -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+    $motionsOut = Join-Path $stage '.motions'
+    & $Converter run 'Pools.dll' 'convergence' $stage $BaseAssets '-' $defsDir $motionsOut 'motions'
+    if ($LASTEXITCODE -ne 0) { throw '施法动作兼容性校验失败' }
+    foreach ($file in Get-ChildItem -LiteralPath $motionsOut -File -Recurse) {
+        $target = Join-Path $stageAssets $file.FullName.Substring($motionsOut.Length + 1)
+        if ([IO.File]::Exists($target)) {
+            [IO.File]::Replace($file.FullName, $target, [NullString]::Value)
+        } else {
+            [IO.File]::Move($file.FullName, $target)
+        }
+    }
+    $deathOut = Join-Path $stage '.deathblight'
+    & $Converter run 'Quality.dll' $stage $defsDir $deathOut 'deathblight' $BaseAssets
+    if ($LASTEXITCODE -ne 0) { throw '咒死参数适配失败' }
+    [IO.File]::Replace((Join-Path $deathOut 'regulation.bin'), (Join-Path $stageAssets 'regulation.bin'), [NullString]::Value)
+    [IO.Directory]::Delete($deathOut)
+
     [WinLinkConv]::RefreshArenaManifest($BaseAssets, $stageAssets)
     Write-Host '[5/5] 正在执行启动前自检...' -ForegroundColor Cyan
     $global:LASTEXITCODE = 0

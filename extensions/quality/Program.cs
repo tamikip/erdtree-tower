@@ -2,6 +2,10 @@ using SoulsFormats;
 using SoulsFormats.Cryptography;
 using System.Reflection;
 string pack=args[0],dir=pack+"/scene-assets",defs=args[1];
+if(args.Length==5 && args[3]=="deathblight"){
+ DeathblightAssets.Patch(dir,args[2],defs,args[4]);
+ return;
+}
 List<string> ReadLinesOrEmbedded(string name){
  string path=dir+"/"+name;
  if(File.Exists(path))return File.ReadAllLines(path).ToList();
@@ -35,17 +39,22 @@ if(args.Length==2){
  Console.WriteLine($"{f.ID}: "+string.Join(" ",entries.Where(r=>r.ID is 160030000 or 19980000).Select(r=>$"{r.ID}={r.Text?.Substring(0,Math.Min(80,r.Text.Length))}")));
  }
  var variants=ReadLinesOrEmbedded("affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>l.Split('|')).ToLookup(p=>int.Parse(p[2]));
- if(eligible.Any(i=>variants[i].Count()<4))throw new Exception($"Missing quality for {eligible.Count(i=>variants[i].Count()<4)} weapons");
+ int missing=eligible.Count(i=>!Enumerable.Range(0,4).All(t=>variants[i].Any(p=>int.Parse(p[3])==t&&by.TryGetValue(int.Parse(p[1]),out var row)&&I(row,"rarity")==t)));
+ if(missing>0)throw new Exception($"Missing quality for {missing} weapons");
  return;
 }
-const int MaxSafeWeaponRows = 59250;
+var packName=Path.GetFileName(Path.TrimEndingDirectorySeparator(pack));
+bool erte=packName=="erte"||packName.StartsWith("erte.partial-",StringComparison.Ordinal);
+int MaxSafeWeaponRows = erte ? 62064 : 59250;
 bool repair = args.Length >= 3 && args[2] == "--repair";
-if (repair && weapons.Rows.Count <= MaxSafeWeaponRows) {
+bool trim = repair && weapons.Rows.Count > MaxSafeWeaponRows;
+if (repair && !trim && !erte) {
  Console.WriteLine($"OK: {weapons.Rows.Count} <= {MaxSafeWeaponRows}");
  return;
 }
 var removeIds = new HashSet<int>();
-if (repair) {
+if (trim && erte) throw new Exception($"ERTE weapon rows exceed {MaxSafeWeaponRows}; refusing to remove existing IDs");
+if (trim) {
  var addedSet = added.ToHashSet();
  foreach (var line in ReadLinesOrEmbedded("affix-v2-catalog.txt")) {
   if (!line.StartsWith("weapon|")) continue;
@@ -70,7 +79,6 @@ if (repair) {
 }
 var dst = repair ? Path.Combine(pack, ".quality-repair") : args[2];
 if (repair && Directory.Exists(dst)) Directory.Delete(dst, true);
-Directory.CreateDirectory(dst);
 if(Path.GetFullPath(dst)==Path.GetFullPath(dir))throw new Exception("Use a staging directory");
 string[] quality={"普通","稀有","史诗","传说"};
 var colors=File.ReadLines(dir+"/equipment-colors.txt").Select(l=>l.Split('|')[1]).ToArray();
@@ -86,9 +94,11 @@ List<string> ReadBaseLines(string name) {
   return cols.Length <= col || !removeIdStrings.Contains(cols[col]);
  }).ToList();
 }
-var current=ReadBaseLines("affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>int.Parse(l.Split('|')[2])).ToHashSet();
-var pending=eligible.Where(id=>!current.Contains(id)).ToArray();
-if(!repair && pending.Length==0){Console.WriteLine($"{Path.GetFileName(pack)} already has quality variants for all {eligible.Length} weapons");return;}
+var current=ReadBaseLines("affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>l.Split('|')).ToLookup(p=>int.Parse(p[2]));
+bool HasTier(int id,int tier)=>current[id].Any(p=>int.Parse(p[3])==tier&&(p.Length<6||p[5]=="0"));
+var pending=eligible.Where(id=>erte ? Enumerable.Range(0,4).Any(t=>!HasTier(id,t)) : !current.Contains(id)).ToArray();
+if(!trim && pending.Length==0){Console.WriteLine($"{packName} already has quality variants for all {eligible.Length} weapons");return;}
+Directory.CreateDirectory(dst);
 var created=new List<(int id,int origin,int tier,int slots)>();
 var output=new Dictionary<string,List<string>>();
 void Add(string name,string text){
@@ -110,14 +120,16 @@ var ice=File.Exists(dir+"/weapon-instance-ice.tsv")?File.ReadLines(dir+"/weapon-
 int ordinal=0;
 while(by.Keys.Any(k=>k>=200000000+ordinal*10000))ordinal=(by.Keys.Where(k=>k>=200000000).Max()-200000000)/10000+1;
 int budget = Math.Max(0, MaxSafeWeaponRows - by.Count);
-if (!repair && budget < 4) {
+if(erte && pending.Sum(id=>Enumerable.Range(0,4).Count(t=>!HasTier(id,t)))>budget)
+ throw new Exception($"ERTE quality variants exceed the {MaxSafeWeaponRows} row budget");
+if (!erte && !repair && budget < 4) {
  Console.WriteLine($"{Path.GetFileName(pack)} weapon row budget reached ({by.Count}/{MaxSafeWeaponRows}); keeping base weapon rows for {pending.Length} pending weapons");
  return;
 }
-int profiles = (8 * pending.Length <= budget && by.Count + 8 * pending.Length <= 59000) ? 2 : 1;
-if (budget < 4) {
+int profiles = (!erte && 8 * pending.Length <= budget && by.Count + 8 * pending.Length <= 59000) ? 2 : 1;
+if (!erte && budget < 4) {
  pending = Array.Empty<int>();
-} else if (4 * pending.Length > budget) {
+} else if (!erte && 4 * pending.Length > budget) {
  int origPending = pending.Length;
  pending = pending.Take(budget / 4).ToArray();
  Console.WriteLine($"Capped quality variants to {pending.Length}/{origPending} weapons to stay within engine param limit ({MaxSafeWeaponRows} rows)");
@@ -127,6 +139,7 @@ foreach(var origin in pending){
  if(I(src,"throwAtkRate")>=100)Set(src,"throwAtkRate",Math.Clamp(I(src,"throwAtkRate")-100,0,45));
  if(origin%10000!=0||d.Length!=7||!File.Exists($"{dir}/reward-icons/{d[1]}.rgba"))throw new Exception("Bad reward "+origin);
  for(int profile=0;profile<profiles;profile++)for(int tier=0;tier<4;tier++){
+ if(erte && HasTier(origin,tier))continue;
  int id=200000000+ordinal++*10000;
  if(groups[id].Any()||id>=0x10000000)throw new Exception("Reserved ID occupied "+id);
  var r=new PARAM.Row(src){ID=id};

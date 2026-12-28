@@ -42,7 +42,7 @@ partial class Roster {
   foreach(var group in actors.GroupBy(a=>a.Pack)){
    var pack=group.Key;
    var data=new Tables(donors[pack],defs,true);
-   bool converted=pack=="convergence"&&File.Exists(donors[pack]+"/roster.tsv");
+   bool converted=File.Exists(donors[pack]+"/roster.tsv");
    int SourceNpc(Actor x)=>converted?x.Npc:x.Source;
    int SourceThink(Actor x)=>converted?x.Ai:x.Think;
    var n=data.Get("NpcParam",group.Select(SourceNpc).ToHashSet());
@@ -151,8 +151,8 @@ partial class Roster {
       }
      }
      if(x.Model==5835){Set(thought,"battleGoalID",583500);Set(thought,"logicId",10000);}
-     var original=x.Model switch{5252=>52500,8610=>86100,8530=>85300,9452=>94520,_=>N(row,"behaviorVariationId")};
-     if(x.Model is 7110 or 7111){
+     var original=converted?N(row,"behaviorVariationId"):x.Model switch{5252=>52500,8610=>86100,8530=>85300,9452=>94520,_=>N(row,"behaviorVariationId")};
+     if(!converted&&x.Model is 7110 or 7111){
       original=x.Model*10;
       Set(row,"behaviorVariationId",Claws(x.Model));
       Set(thought,"logicId",10000);Set(thought,"battleGoalID",x.Model*100);
@@ -160,7 +160,7 @@ partial class Roster {
       foreach(var field in new[]{"hitHeight","chrHitHeight"})Set(row,field,tall?2.8f:1.5f);
       foreach(var field in new[]{"hitRadius","chrHitRadius"})Set(row,field,tall?0.68f:0.38f);
      }else if(x.Entity!=Core)Set(row,"behaviorVariationId",Actions(original));
-     if(x.Model==9300){
+     if(!converted&&x.Model==9300){
       var orb=actions[93010].Single(b=>N(b,"refType")==1&&N(b,"behaviorJudgeId")==700);
       var family=N(row,"behaviorVariationId");
       var shot=Shot(N(orb,"refId"));Check(shot>0,"Missing floating chaos");
@@ -188,7 +188,7 @@ partial class Roster {
       var reinforcement=Placements.Single(t=>t.Slot==720);
       var ally=npc.Add(row,reinforcement.Npc,"深渊监视者·援军");Set(ally,"hp",reinforcement.Hp);Set(ally,"getSoul",0);
      }
-     trace.Add($"{x.Label}|{x.Npc}|{x.Ai}|{N(thought,"logicId")}|{N(thought,"battleGoalID")}|{original}|{N(row,"behaviorVariationId")}|{(x.Model is 7110 or 7111?6:actions[original].Count()+(x.Model==9300?1:0))}");
+     trace.Add($"{x.Label}|{x.Npc}|{x.Ai}|{N(thought,"logicId")}|{N(thought,"battleGoalID")}|{original}|{N(row,"behaviorVariationId")}|{(x.Model is 7110 or 7111?6:actions[original].Count()+(!converted&&x.Model==9300?1:0))}");
     }catch(Exception ex){throw new Exception($"Import {pack} {x.Label} {x.Name}",ex);}
    }
    var ids=group.Select(x=>x.Src).ToHashSet();

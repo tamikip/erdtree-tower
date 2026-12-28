@@ -99,23 +99,23 @@ if ($actualSrcHash -notin $ExpectedPackHashes[$Pack]) {
 $isShs046 = ($Pack -eq 'shs' -and $actualSrcHash -eq 'FA61822BEE1BAAE902C6C404296566BD1DCBD64EEF944AE05F472E12CBEDA16B')
 
 $ExpRoot = Join-Path $Tower 'expansions'
-New-Item -ItemType Directory -Path $ExpRoot -Force | Out-Null
 $final = Join-Path $ExpRoot $Pack
-if (Test-Path -LiteralPath $final) {
-    if (!$Overwrite) {
-        throw "拓展包目录已存在：$final。如需重新转换，请先备份存档并移走该目录。"
-    }
-    $backup = "$final.backup-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
-    Move-Item -LiteralPath $final -Destination $backup
-    Write-Host "已备份旧目录至：$backup"
+$normFinal = [IO.Path]::GetFullPath($final).TrimEnd('\') + '\'
+$comparison = [StringComparison]::OrdinalIgnoreCase
+# Game 只读取指定文件，允许启动器安装在 Game 内。
+if (($Game.TrimEnd('\') + '\').StartsWith($normFinal, $comparison)) {
+    throw "输出目录 $final 不能覆盖游戏目录 $Game。请调整启动器安装位置。"
 }
-
-foreach ($inputRoot in $Source, $Game, (Join-Path $Tower 'scene-assets'), (Join-Path $Tower 'loader')) {
+foreach ($inputRoot in $Source, (Join-Path $Tower 'scene-assets'), (Join-Path $Tower 'loader')) {
     $normInput = [IO.Path]::GetFullPath($inputRoot).TrimEnd('\') + '\'
-    if ($final.StartsWith($normInput, [StringComparison]::OrdinalIgnoreCase)) {
-        throw '输出目录不能嵌套在输入目录内。'
+    if ($normFinal.StartsWith($normInput, $comparison) -or $normInput.StartsWith($normFinal, $comparison)) {
+        throw "输出目录 $final 与输入目录 $inputRoot 重叠。请将原 Mod 单独解压到拓展包目录之外，再选择原 Mod 目录。"
     }
 }
+if (!$Overwrite -and (Test-Path -LiteralPath $final)) {
+    throw "拓展包目录已存在：$final。如需重新转换，请先备份存档并移走该目录。"
+}
+New-Item -ItemType Directory -Path $ExpRoot -Force | Out-Null
 
 function Copy-Tree([string]$from, [string]$to, [switch]$Move) {
     $argsList = @($from, $to, '/E', '/XJ', '/IS', '/IT', '/MT:16', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
@@ -362,13 +362,29 @@ try {
     if (!(Select-String -LiteralPath (Join-Path $stage 'changes.tsv') -Pattern '^weapon\|')) { throw '武器转换结果为空' }
     if ($Pack -ne 'shs' -and !(Select-String -LiteralPath (Join-Path $stage 'changes.tsv') -Pattern '^(sorcery|incantation)\|')) { throw '法术转换结果为空' }
 
+    $deathOut = Join-Path $stage '.deathblight'
+    Invoke-Converter @('run', 'Quality.dll', $stage, $Defs, $deathOut, 'deathblight', $baseAssets) '咒死参数适配失败'
+    [IO.File]::Replace((Join-Path $deathOut 'regulation.bin'), (Join-Path $stageAssets 'regulation.bin'), [NullString]::Value)
+    [IO.Directory]::Delete($deathOut)
+
     [ArenaManifestSyncConvert]::Refresh($baseAssets, $stageAssets)
     $dedupeScript = Join-Path $PSScriptRoot 'Dedupe-ExpansionAssets.ps1'
     if (Test-Path -LiteralPath $dedupeScript -PathType Leaf) {
         try { & $dedupeScript -BaseAssets $baseAssets -ExpRoot $ExpRoot -TargetAssets $stageAssets } catch {}
     }
     [IO.File]::WriteAllText((Join-Path $stage 'pack.id'), $Pack, $utf)
-    [IO.Directory]::Move($stage, $final)
+    $backup = $null
+    if ($Overwrite -and (Test-Path -LiteralPath $final)) {
+        $backup = "$final.backup-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
+        [IO.Directory]::Move($final, $backup)
+    }
+    try {
+        [IO.Directory]::Move($stage, $final)
+    } catch {
+        if ($backup -and !(Test-Path -LiteralPath $final)) { [IO.Directory]::Move($backup, $final) }
+        throw
+    }
+    if ($backup) { Write-Host "已备份旧目录至：$backup" }
     Write-Output "Ready: $final"
 }
 catch {

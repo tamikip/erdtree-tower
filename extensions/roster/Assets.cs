@@ -82,6 +82,16 @@ partial class Roster {
      Check(BND4.Read(path).Files.All(f=>!f.Name.Contains(from)),dest);
     }
    }
+   if(group.Key=="erte"&&File.Exists(dir+"/roster.tsv")){
+    foreach(var rel in File.ReadLines(dir+"/roster-files.txt")){
+     Check(Regex.IsMatch(rel,@"\A(?:chr|sfx|action/script|script)/[\w .-]+\.(?:dcx|hks)\z")&&!rel.Contains("..")&&rel!=common,"Unexpected roster asset "+rel);
+     if(!files.Add(rel))continue;
+     var source=Path.Combine(dir,rel);
+     Check((File.GetAttributes(source)&FileAttributes.ReparsePoint)==0,"Linked roster file");
+     File.Copy(source,Dest(rel));
+    }
+    continue;
+   }
    var aiCommon=BND4.Read(dir+"/"+common);
    var sourceGoals=aiCommon.Files.Single(f=>f.ID==1000).Bytes;
    var wanted=group.Select(x=>int.Parse(links[x.Label][4])/100).ToHashSet();
@@ -181,7 +191,7 @@ partial class Roster {
    }
   }
   if(actors.Any(x=>x.Entity==Core))CoreAssets(donors["convergence"],files);
-  file.Bytes=Encoding.UTF8.GetBytes(goals+"\n");bundle.Write(Dest(common));
+  file.Bytes=Encoding.UTF8.GetBytes(goals.EndsWith('\n')?goals:goals+"\n");bundle.Write(Dest(common));
   var verified=BND4.Read(Dest(common));
   Check(bundle.Files.All(f=>verified.Files.Single(r=>r.ID==f.ID).Bytes.SequenceEqual(f.Bytes)),"GOAL readback");
   File.WriteAllLines(Dest("roster-files.txt"),files.Order());

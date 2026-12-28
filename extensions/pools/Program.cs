@@ -4,7 +4,7 @@ using System.Text;
 
 if(args.Length!=7)throw new ArgumentException("Pools <pack> <source pack> <base assets> <donor> <defs> <output assets> <build|check|supplies|switch|motions>");
 if(args[6]=="switch"){ChallengeSwitch.Build(Path.Combine(args[1],"scene-assets"),args[4],args[5],args[0]=="erte-convergence-shs");return;}
-if(args[6]=="motions"){Motions.Build(Path.Combine(args[1],"scene-assets"),args[2],args[4],args[5]);return;}
+if(args[6]=="motions"){Motions.Build(Path.Combine(args[1],"scene-assets"),args[2],args[4],args[5]);SpellEvents.Build(Path.Combine(args[1],"scene-assets"),args[5],args[0]!="convergence");return;}
 var ctx=new Pools(args[0],args[1],args[2],args[3],args[4],args[5]);
 if(args[6]=="supplies"){ctx.BuildSupplies(args[3]);return;}
 if(args[6]=="check"){ctx.Verify();return;}

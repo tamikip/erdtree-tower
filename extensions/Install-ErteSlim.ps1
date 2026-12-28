@@ -183,6 +183,20 @@ try {
     & robocopy $DiffDir $stage /E /XJ /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "复制拓展包内容失败 (robocopy=$LASTEXITCODE)" }
 
+    # v146 Slim 的这份动画包会在标题界面加载时崩溃。只替换已确认的版本。
+    $animRel = 'chr/c0000_a00_hi.anibnd.dcx'
+    $anim = Join-Path $stageAssets $animRel
+    $badHash = 'B10540EAB2C585F75C71C682A74B883B2EC514844733198E3312D6CDE1255609'
+    if ((Test-Path -LiteralPath $anim -PathType Leaf) -and (Get-FileHash -LiteralPath $anim).Hash -eq $badHash) {
+        $baseAnim = Join-Path $BaseAssets $animRel
+        $baseHash = (Get-FileHash -LiteralPath $baseAnim).Hash
+        if (!$baseHash -or $baseHash -eq $badHash) { throw '基础包主角动画异常，请先修复基础包。' }
+        [IO.File]::Delete($anim)
+        [IO.File]::Copy($baseAnim, $anim)
+        if ((Get-FileHash -LiteralPath $anim).Hash -ne $baseHash) { throw '主角动画校验失败。' }
+        Write-Host '  已使用基础包主角动画修复旧版 ERTE 标题界面崩溃。'
+    }
+
     & robocopy (Join-Path $Tower 'loader') (Join-Path $stage 'loader') /E /XJ /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "复制 loader 失败 (robocopy=$LASTEXITCODE)" }
     foreach ($f in 'Tower.IconCodec.dll', 'Launch-Preview.ps1', 'Tower-Loader.ps1', $DllName, 'tower_transmog.dll') {
@@ -272,6 +286,23 @@ try {
             Remove-Item -LiteralPath $qualOut -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+    $motionsOut = Join-Path $stage '.motions'
+    & $Converter run 'Pools.dll' 'erte' $stage $BaseAssets '-' $defsDir $motionsOut 'motions'
+    if ($LASTEXITCODE -ne 0) { throw '施法动作兼容性校验失败' }
+    foreach ($file in Get-ChildItem -LiteralPath $motionsOut -File -Recurse) {
+        $target = Join-Path $stageAssets $file.FullName.Substring($motionsOut.Length + 1)
+        if ([IO.File]::Exists($target)) {
+            [IO.File]::Replace($file.FullName, $target, [NullString]::Value)
+        } else {
+            [IO.File]::Move($file.FullName, $target)
+        }
+    }
+    $deathOut = Join-Path $stage '.deathblight'
+    & $Converter run 'Quality.dll' $stage $defsDir $deathOut 'deathblight' $BaseAssets
+    if ($LASTEXITCODE -ne 0) { throw '咒死参数适配失败' }
+    [IO.File]::Replace((Join-Path $deathOut 'regulation.bin'), (Join-Path $stageAssets 'regulation.bin'), [NullString]::Value)
+    [IO.Directory]::Delete($deathOut)
+
     [WinLinkErte]::RefreshArenaManifest($BaseAssets, $stageAssets)
     Write-Host '[5/5] 正在执行启动前自检...' -ForegroundColor Cyan
     $global:LASTEXITCODE = 0

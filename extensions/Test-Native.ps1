@@ -57,8 +57,12 @@ try {
         }
         if([IO.File]::ReadAllText("$stage/pack.id").Trim() -cne $pack){throw "Wrong pack identity: $pack"}
         $kind=if($pack.Split('-') -contains 'convergence'){'combined'}else{'erte'}
-        if((Get-FileHash -LiteralPath "$stage/scene-assets/script/aicommon.luabnd.dcx").Hash -ne
-           (Get-FileHash -LiteralPath "$Tower/extensions/goals-$kind.dcx").Hash){throw "AI registry mismatch: $pack"}
+        $expected=@((Get-FileHash -LiteralPath "$Tower/extensions/goals-$kind.dcx").Hash)
+        if($pack -eq 'erte'){$expected+='FEBC5CB3A067961CCF9B39B41DF7749A63308E7C92E11E772169FD38B61D7515'}
+        if($pack -in 'convergence','convergence-shs'){$expected+='9C964B897E0097C032A12E2DB56E6334288DF9D23879162BF4E9111EE8529927'}
+        if($pack -eq 'erte-shs'){$expected+='0D4CE158074137289ABD0421B63DDB96C14F7536842334F2D68C48688FE6C1A0'}
+        if($pack -in 'erte-convergence','erte-convergence-shs'){$expected+='4659177A01236A9A42BBA9EE36D7B76372BD7CB7309E11664209FFB237C83167'}
+        if((Get-FileHash -LiteralPath "$stage/scene-assets/script/aicommon.luabnd.dcx").Hash -notin $expected){throw "AI registry mismatch: $pack"}
     }
     if($Offline){$env:CARGO_NET_OFFLINE='true'}
     if(!$env:CARGO_BUILD_JOBS){$env:CARGO_BUILD_JOBS=[Math]::Max(1,[Math]::Min(4,[int][Math]::Floor([Environment]::ProcessorCount/$Jobs)))}

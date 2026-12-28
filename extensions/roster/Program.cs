@@ -76,12 +76,20 @@ partial class Roster {
   if(File.Exists(p.root+"/remaps.tsv"))foreach(var line in File.ReadLines(p.root+"/remaps.tsv")){
     var v=line.Split('\t');p.remap[(v[0],v[1],int.Parse(v[2]))]=int.Parse(v[3]);
   }
-  if(a[6]=="convergence-bosses"){
-   using var reader=new StreamReader(typeof(Roster).Assembly.GetManifestResourceStream("actors.tsv"));
-   p.actors=reader.ReadToEnd().Split('\n',StringSplitOptions.TrimEntries).Where(l=>l.StartsWith("convergence|"))
-    .Select(Actor.Parse).Where(x=>x.Tier is "boss" or "phase" or "add" or "core").OrderBy(x=>x.Tier=="core").ToArray();
-   Check(p.actors.Length==12&&p.actors.Count(x=>x.Tier=="boss")==8,"Unexpected Convergence boss set");
-   Check(!File.Exists(p.src+"/roster.tsv")&&!File.Exists(p.src+"/roster-links.tsv"),"Expected fresh stage; cannot replace existing roster");
+  if(a[6] is "convergence-bosses" or "erte-roster"){
+   if(a[6]=="convergence-bosses"){
+    using var reader=new StreamReader(typeof(Roster).Assembly.GetManifestResourceStream("actors.tsv"));
+    p.actors=reader.ReadToEnd().Split('\n',StringSplitOptions.TrimEntries).Where(l=>l.StartsWith("convergence|"))
+     .Select(Actor.Parse).Where(x=>x.Tier is "boss" or "phase" or "add" or "core").OrderBy(x=>x.Tier=="core").ToArray();
+    Check(p.actors.Length==12&&p.actors.Count(x=>x.Tier=="boss")==8,"Unexpected Convergence boss set");
+   }else p.actors=[];
+   if(File.Exists(a[4]+"/roster.tsv")){
+    var erte=File.ReadAllLines(a[4]+"/roster.tsv").Select(Actor.Parse).ToArray();
+    Check(erte.Length>0&&erte.All(x=>x.Pack=="erte"),"Invalid ERTE roster");
+    p.actors=erte.Concat(p.actors).ToArray();
+   }
+   if(File.Exists(p.src+"/roster.tsv")||File.Exists(p.src+"/roster-links.tsv"))
+    Check(File.Exists(a[4]+"/roster.tsv")&&File.ReadLines(p.src+"/roster.tsv").SequenceEqual(File.ReadLines(a[4]+"/roster.tsv")),"Unexpected existing roster");
   }else p.actors=File.ReadAllLines(a[6]).Where(l=>l.Length>0&&!l.StartsWith('#')).Select(Actor.Parse).Where(x=>a[0].Split('-').Contains(x.Pack)).ToArray();
   Check(p.actors.Length>0&&p.actors.DistinctBy(x=>x.Model).Count()==p.actors.Length,"Duplicate model");
   var live=p.Placements.Where(x=>x.Slot>0).ToArray();
@@ -91,7 +99,7 @@ partial class Roster {
   Console.WriteLine($"{a[0]}: total {p.actors.Length}, random {p.actors.Count(x=>x.Tier is "boss" or "weak" or "strong" or "elite")}, variants {p.actors.Count(x=>x.Tier=="variant")}, trials {p.actors.Count(x=>x.Tier=="trial")}, linked {p.Placements.Count(x=>x.Tier is "phase" or "add")}, test {p.actors.Count(x=>x.Slot==0)}");
   switch(a[7]){
    case "install":
-    Check(a[6]=="convergence-bosses"&&!Directory.EnumerateFileSystemEntries(p.dst).Any(),"Fresh boss stage required");
+    Check((a[6] is "convergence-bosses" or "erte-roster")&&!Directory.EnumerateFileSystemEntries(p.dst).Any(),"Fresh boss stage required");
     p.Maps();
     p.Parameters();
     p.Assets();

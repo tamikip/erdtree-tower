@@ -208,10 +208,13 @@ try {
     Copy-Tree $motionsOut $stageAssets -Move
     Remove-Item -LiteralPath $motionsOut -Recurse -Force -ErrorAction SilentlyContinue
 
-    & (Join-Path $PSScriptRoot 'InstallGoals.ps1') -Stage $stage -Pack $Pack
-    if ('convergence' -in $packs -and ((Test-Path -LiteralPath "$convSource/roster.tsv") -or !(Test-Path -LiteralPath "$convSource/expansion-encounters.tsv"))) {
+    & (Join-Path $PSScriptRoot 'InstallGoals.ps1') -Stage $stage -Pack $Pack -InputsRoot $inputs
+    $erteSource = if ('erte' -in $packs) { Join-Path $inputs 'erte/scene-assets' } else { '-' }
+    $bosses = 'convergence' -in $packs -and ((Test-Path -LiteralPath "$convSource/roster.tsv") -or !(Test-Path -LiteralPath "$convSource/expansion-encounters.tsv"))
+    if ($bosses -or ('erte' -in $donors -and (Test-Path -LiteralPath "$erteSource/roster.tsv"))) {
+        $mode = if ($bosses) { 'convergence-bosses' } else { 'erte-roster' }
         $bossOut = Join-Path $stage '.convergence-bosses'
-        Invoke-Converter @('run', 'Roster.dll', 'convergence', $stage, $bossOut, $Defs, '-', $convSource, 'convergence-bosses', 'install') '组合法魂首领及阶段生成失败'
+        Invoke-Converter @('run', 'Roster.dll', 'convergence', $stage, $bossOut, $Defs, $erteSource, $convSource, $mode, 'install') '组合敌人及阶段生成失败'
         Copy-Tree $bossOut $stageAssets -Move
     }
 
@@ -223,6 +226,11 @@ try {
             Remove-Item -LiteralPath $qualOut -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+
+    $deathOut = Join-Path $stage '.deathblight'
+    Invoke-Converter @('run', 'Quality.dll', $stage, $Defs, $deathOut, 'deathblight', $baseAssets) '咒死参数适配失败'
+    [IO.File]::Replace((Join-Path $deathOut 'regulation.bin'), (Join-Path $stageAssets 'regulation.bin'), [NullString]::Value)
+    [IO.Directory]::Delete($deathOut)
 
     Write-Output 'PACK_STEP verify'
     $legacyDllAlias = Join-Path $stage 'erdtree_tower_preview_v146.dll'

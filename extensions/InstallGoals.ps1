@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Stage,[Parameter(Mandatory)][string]$Pack)
+param([Parameter(Mandatory)][string]$Stage,[Parameter(Mandatory)][string]$Pack,[string]$InputsRoot)
 $ErrorActionPreference='Stop'
 if($Stage -notlike '*.partial-*'){throw 'Only unpublished expansion stages can receive battle goals'}
 $dir=Get-Item -LiteralPath "$Stage/scene-assets/script"
@@ -11,8 +11,26 @@ if($Pack.Split('-') -contains 'convergence'){
     $kind='combined'
     $ids+=@(210500,250100,315500,340100,348000,365500,390020,391100,392000,516500,565100,710100,710200)
 }
+$registries=@()
+if($InputsRoot -and $Pack.Contains('-')){
+    foreach($part in $Pack.Split('-')){
+        $src=Join-Path $InputsRoot "$part/scene-assets"
+        $registries+=Join-Path $src 'script/aicommon.luabnd.dcx'
+        if(Test-Path -LiteralPath "$src/roster-files.txt"){
+            foreach($line in [IO.File]::ReadLines("$src/roster-files.txt")){
+                if($line -match '^script/\d+_(battle|logic)\.luabnd\.dcx$' -and !(Test-Path -LiteralPath "$src/$line" -PathType Leaf)){throw "Missing roster AI: $line"}
+            }
+        }
+        foreach($file in Get-ChildItem -LiteralPath "$src/script" -File){
+            if($file.Name -notmatch '^\d+_(battle|logic)\.luabnd\.dcx$'){continue}
+            $target=Join-Path $dir.FullName $file.Name
+            if(!$file.Length -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw "Invalid AI: $file"}
+            if(!(Test-Path -LiteralPath $target)){[IO.File]::Copy($file.FullName,$target)}
+            elseif((Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash){throw "Conflicting AI: $file"}
+        }
+    }
+}
 $present=@(Get-ChildItem -LiteralPath $dir.FullName -File -Filter '*_battle.luabnd.dcx')
-if($present.Count -ne $ids.Count){throw "Unexpected battle script count for $Pack"}
 foreach($id in $ids){
     $f=Get-Item -LiteralPath (Join-Path $dir.FullName "${id}_battle.luabnd.dcx")
     if(!$f.Length){throw "Missing battle script $id"}
@@ -24,10 +42,29 @@ $hashes=@{
 $source=Join-Path $PSScriptRoot "goals-$kind.dcx"
 $dest=Join-Path $dir.FullName 'aicommon.luabnd.dcx'
 if((Get-FileHash -LiteralPath $source).Hash -ne $hashes[$kind]){throw "Invalid battle goals for $Pack"}
-if(Test-Path -LiteralPath $dest){
-    if(((Get-Item -LiteralPath $dest).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        (Get-FileHash -LiteralPath $dest).Hash -notin $hashes.Values){throw 'Unknown AI override; refusing to overwrite'}
+$allowed=@($hashes.Values)+@('9C964B897E0097C032A12E2DB56E6334288DF9D23879162BF4E9111EE8529927','FEBC5CB3A067961CCF9B39B41DF7749A63308E7C92E11E772169FD38B61D7515')
+if(Test-Path -LiteralPath $dest){$registries+=$dest}
+$extra=@(foreach($path in $registries){
+    $hash=(Get-FileHash -LiteralPath $path).Hash
+    if(((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) -or $hash -notin $allowed){throw "Unknown AI override: $path ($hash)"}
+    if($hash -notin $hashes.Values){
+        $required=if($hash.StartsWith('FEBC5CB3')){137}else{35}
+        if($path -ne $dest -and @(Get-ChildItem -LiteralPath (Split-Path $path) -File -Filter '*_battle.luabnd.dcx').Count -ne $required){throw "Incomplete battle scripts: $path"}
+        $path
+    }
+})
+if($present.Count -gt $ids.Count -and !$extra.Count){throw "Missing expanded AI registry for $Pack"}
+$tmp="$dest.$([guid]::NewGuid().ToString('N'))"
+if($extra.Count -and $registries.Count -gt 1){
+    if(Test-Path -LiteralPath "$PSScriptRoot/runtime/TowerConverter.exe"){
+        & "$PSScriptRoot/runtime/TowerConverter.exe" run Combine.dll goals $tmp $source @extra
+    }else{
+        dotnet "$PSScriptRoot/combine/bin/Release/net10.0/Combine.dll" goals $tmp $source @extra
+    }
+    if($LASTEXITCODE){throw "Battle goal merge failed: $Pack"}
+}else{
+    if($extra.Count){$source=$extra[0]}
+    [IO.File]::Copy($source,$tmp)
 }
-Copy-Item -LiteralPath $source -Destination $dest -Force
-if((Get-FileHash -LiteralPath $dest).Hash -ne $hashes[$kind]){throw 'Battle goal readback failed'}
-Write-Output "Registered $($ids.Count) battle scripts: $Pack"
+if([IO.File]::Exists($dest)){[IO.File]::Replace($tmp,$dest,"$tmp.old");[IO.File]::Delete("$tmp.old")}else{[IO.File]::Move($tmp,$dest)}
+Write-Output "Registered $($present.Count) battle scripts: $Pack"

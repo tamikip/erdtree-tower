@@ -210,6 +210,7 @@ if(pack=="convergence"){
   Console.WriteLine($"Convergence vanilla armor passives exported: {passiveLines.Count}");
  }
 }
+if(pack=="convergence")ConvergenceSpells.Repair(regs[1],regs[2],defs,dst,checkedIds,clashes,extra["reward-catalog.txt"]);
 RegulationDecryptor.EncryptERRegulation(dst+"/regulation.bin",regs[2]);
 var check=RegulationDecryptor.DecryptERRegulation(dst+"/regulation.bin");
 foreach(var (name,ids) in checkedIds)
