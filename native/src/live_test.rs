@@ -370,7 +370,7 @@ pub fn title_tick(on_title: bool) {
 static NIGHT: LazyLock<bool> = LazyLock::new(|| {
     matches!(
         std::env::var("TOWER_TEST_SCENARIO").as_deref(),
-        Ok("nightlord" | "dreglord" | "4901" | "7500" | "7511" | "7561" | "7600" | "7620" | "7520")
+        Ok("2500" | "9190" | "8580" | "8500" | "nightlord" | "dreglord" | "4901" | "7500" | "7511" | "7561" | "7600" | "7620" | "7520")
     )
 });
 fn relic() -> erdtree_tower::ending::EndingRelic {
@@ -392,7 +392,13 @@ fn select_relic() -> erdtree_tower::ending::EndingRelic {
     }
 }
 pub fn model() -> i32 {
-    relic().nightlord_lead_model().unwrap()
+    fx_model().unwrap_or_else(|| relic().nightlord_lead_model().unwrap())
+}
+pub fn fx_model() -> Option<i32> {
+    static FX: LazyLock<Option<i32>> = LazyLock::new(|| {
+        std::env::var("TOWER_TEST_SCENARIO").ok()?.parse().ok().filter(|m| matches!(*m,2500|9190|8580|8500))
+    });
+    *FX
 }
 fn prepare(run: &mut Run) -> Result<(), String> {
     use erdtree_tower::NodeKind;
@@ -555,12 +561,13 @@ pub fn fight(player: &eldenring::cs::ChrIns, boss: &eldenring::cs::ChrIns) {
     let lock=if model()==7520 { !player.is_locked_on && ms>3000 && ms%1500<170 } else {(3500..3750).contains(&ms)};
     let button = if lock {
         0x80
-    } else if ms > 4000 && dist < 4.0 && ms % 650 < 180 {
+    } else if ms > (if fx_model().is_some(){14000}else{4000}) && dist < 4.0 && ms % 650 < 180 {
         0x200
     } else {
         0
     };
-    let forward = if ms > 3800 && dist > 1.3 {
+    let approach = if model()==9190 && ms<13500 { 16.0 } else { 1.3 };
+    let forward = if ms > 3800 && dist > approach {
         0x80000000
     } else {
         0

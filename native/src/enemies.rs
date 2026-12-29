@@ -1199,6 +1199,17 @@ pub fn ending_relic_roster(relic:erdtree_tower::ending::EndingRelic,party:bool)-
 
 pub fn node_roster(run:&erdtree_tower::Run,id:usize)->Vec<Enemy> {
     let node=&run.nodes[id];
+    #[cfg(feature="live-test")]
+    if run.in_finale() && node.kind==NodeKind::Boss && !party()
+        && let Some(model)=super::live_test::fx_model()
+        {
+        if model==2500 {
+            return vec![BOSSES.iter().find(|(_,e)|e.model==2500 && e.npc==950000074).unwrap().1];
+        }
+        if let Some(entry)=ROSTER.iter().find(|x|x.spec.model==model && x.pack=="erte") {
+            return vec![entry.spec];
+        }
+    }
     if run.debug&&node.kind==NodeKind::Boss&&let Some(test)=run.boss_test.filter(|t|t.act==run.act) {
         let group=debug_encounters().get(usize::from(test.encounter)).cloned().unwrap_or_default();
         if party()||!party_only_group(&group){return expand(group);}

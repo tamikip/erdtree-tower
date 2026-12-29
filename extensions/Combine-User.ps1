@@ -231,6 +231,17 @@ try {
     Invoke-Converter @('run', 'Quality.dll', $stage, $Defs, $deathOut, 'deathblight', $baseAssets) '咒死参数适配失败'
     [IO.File]::Replace((Join-Path $deathOut 'regulation.bin'), (Join-Path $stageAssets 'regulation.bin'), [NullString]::Value)
     [IO.Directory]::Delete($deathOut)
+    if ('erte' -in $packs) {
+        $fxOut = Join-Path $stage '.boss-effects'
+        Invoke-Converter @('run', 'Roster.dll', 'boss-effects', $Defs, $BaseAssets, $stageAssets, $fxOut) 'Boss 攻击特效适配失败'
+        if (Test-Path -LiteralPath $fxOut -PathType Container) {
+            foreach ($file in Get-ChildItem -LiteralPath $fxOut -File -Recurse) {
+                $target = Join-Path $stageAssets $file.FullName.Substring($fxOut.Length + 1)
+                [IO.File]::Replace($file.FullName, $target, [NullString]::Value)
+            }
+            Remove-Item -LiteralPath $fxOut -Recurse -Force
+        }
+    }
 
     Write-Output 'PACK_STEP verify'
     $legacyDllAlias = Join-Path $stage 'erdtree_tower_preview_v146.dll'

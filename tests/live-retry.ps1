@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Package,[switch]$Launch,[ValidateSet('detail','retry','affinity','nightlord','dreglord','4901','7500','7511','7561','7600','7620','7520')][string]$Scenario='retry',
+param([Parameter(Mandatory)][string]$Package,[switch]$Launch,[ValidateSet('detail','retry','affinity','nightlord','dreglord','4901','7500','7511','7561','7600','7620','7520','2500','9190','8580','8500')][string]$Scenario='retry',
     [ValidateSet('ME3','YAFSML')][string]$Loader='ME3',[string]$FastLoadZip,[string]$AffinityZip,[switch]$InstalledPlugins)
 $ErrorActionPreference='Stop'
 $pkg=(Resolve-Path -LiteralPath $Package).Path

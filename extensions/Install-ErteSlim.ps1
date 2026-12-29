@@ -302,6 +302,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw '咒死参数适配失败' }
     [IO.File]::Replace((Join-Path $deathOut 'regulation.bin'), (Join-Path $stageAssets 'regulation.bin'), [NullString]::Value)
     [IO.Directory]::Delete($deathOut)
+    $fxOut = Join-Path $stage '.boss-effects'
+    & $Converter run 'Roster.dll' 'boss-effects' $defsDir $BaseAssets $stageAssets $fxOut
+    if ($LASTEXITCODE -ne 0) { throw 'Boss 攻击特效适配失败' }
+    if (Test-Path -LiteralPath $fxOut -PathType Container) {
+        foreach ($file in Get-ChildItem -LiteralPath $fxOut -File -Recurse) {
+            $target = Join-Path $stageAssets $file.FullName.Substring($fxOut.Length + 1)
+            [IO.File]::Replace($file.FullName, $target, [NullString]::Value)
+        }
+        Remove-Item -LiteralPath $fxOut -Recurse -Force
+    }
 
     [WinLinkErte]::RefreshArenaManifest($BaseAssets, $stageAssets)
     Write-Host '[5/5] 正在执行启动前自检...' -ForegroundColor Cyan

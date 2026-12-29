@@ -48,8 +48,10 @@ scenario = os.environ.get("TOWER_TEST_SCENARIO", "retry")
 trio = (75200020, 75300010, 75210000)
 targets = {"nightlord":75802010, "dreglord":76100010, "4901":49010010, "7500":75000084,
            "7511":75110010, "7561":75610000, "7600":76000010, "7620":76200000, "7520":75200020}
+fx_models = {2500, 9190, 8580, 8500}
+targets.update({str(m): (950000074 if m == 2500 else 987000000 + m) for m in fx_models})
 npc = targets.get(scenario, 0)
-model = npc // 10000
+model = int(scenario) if scenario in {str(m) for m in fx_models} else npc // 10000
 
 
 def checkpoint(s, completed=None):
@@ -175,6 +177,7 @@ def run(root):
     capture = next(frames)
     started = time.monotonic()
     deadline = started + (130 if scenario == "affinity" else 360)
+    fx_frames = 0
     stage = "boot"
     last = None
     exhausted = None
@@ -203,6 +206,12 @@ def run(root):
         if "LIVE_TEST preparation failed" in s:
             return "preparation failed"
         stage = checkpoint(s)
+        if model in fx_models and hwnd and "LIVE_TEST bound model=" in s and fx_frames < 36:
+            try:
+                affinity_frame(hwnd, root / f"boss-{fx_frames:02}.png")
+            except Exception as exc:
+                print("capture failed", exc)
+            fx_frames += 1
         if scenario == "detail" and "LIVE_TEST detail shield" in s:
             if hwnd:
                 return detail_frames(root, hwnd)
