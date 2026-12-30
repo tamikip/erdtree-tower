@@ -400,6 +400,9 @@ const UNARMED:i32=110000;
 #[derive(Debug,PartialEq,Eq)]
 enum MarkInput {Pass,Block,Left,Right}
 
+fn buckler_parry(left:i32,right:i32)->bool {
+    left/100==erdtree_tower::Class::DEADEYE_SHIELD as i32/100 && Hands::is_dagger(right)
+}
 fn mark_input(left:i32,right:i32,cooling:bool,_l1:bool)->MarkInput {
     let (l,r)=(Hands::is_dagger(left),Hands::is_dagger(right));
     if cooling&&(l||r) {return MarkInput::Block;}
@@ -518,6 +521,8 @@ fn pre_behavior(tag:&str) {
     let (left,right)=Hands::active_ids(p);
     let cooling=stepping||COOLDOWN_END.load(Ordering::Relaxed)>EPOCH.elapsed().as_millis() as u64;
     let l1=req.action_requests.l1()||req.new_action_presses.l1();
+    // Let the buckler parry without switching to the dagger.
+    if p.chr_asm.equipment.arm_style==ChrAsmArmStyle::OneHanded && buckler_parry(left,right) {return;}
     let input=mark_input(left,right,cooling,l1);
     if input!=MarkInput::Pass&&l2&&!manual&&p.chr_asm.equipment.arm_style==ChrAsmArmStyle::OneHanded {
         f.guard=Some(GripGuard{slots:(left,right),at:now});
@@ -688,6 +693,12 @@ mod tests {
             assert!(g.cancelled(slots,true));
             assert!(g.cancelled((slots.1,slots.0),false));
         }
+    }
+    #[test]
+    fn buckler_keeps_parry_but_bow_keeps_mark() {
+        assert!(buckler_parry(30_000_000,DAGGER));
+        assert!(buckler_parry(30_000_025,DAGGER+1));
+        assert!(!buckler_parry(41_070_000,DAGGER));
     }
     #[test]
     fn mark_cooldown_blocks_followups_only_when_dagger_is_active() {

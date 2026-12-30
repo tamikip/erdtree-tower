@@ -229,6 +229,14 @@ fn clear_inventory(inventory: &mut EquipInventoryData, function: usize) -> Resul
     Ok(())
 }
 #[test]
+fn deadeye_starts_with_buckler_in_second_left_slot() {
+    use erdtree_tower::Class;
+    let mut gear=[0;16];
+    starting_weapons(Class::DeadEye,&mut gear);
+    assert_eq!(gear,[41_070_000,1_095_000,30_000_000,-1,-1,-1,50_000_000,52_000_000,50_020_000,52_010_000,-1,-1,930_000,230_100,100_200,220_300]);
+}
+
+#[test]
 fn shadowblade_keeps_the_uchigatana_and_sidearm() {
     let mut gear=[41_000_000,9_000_000,30_070_000,-1,-1,-1,50_000_000,-1,50_100_000,-1,-1,-1,870000,871100,870200,870300];
     let mut expected=gear;
@@ -243,11 +251,12 @@ fn starting_weapons(class:erdtree_tower::Class,gear:&mut [i32;16]) {
         erdtree_tower::Class::Hero=>{gear[3]=gear[1];gear[1]=15000000;},
         erdtree_tower::Class::Samurai=>gear[3]=1_030_000,
         erdtree_tower::Class::Confessor=>{gear[1]=2010000;},
-        // HansFix 死瞳：左手黑弓、右手死瞳匕首，不带盾和副手武器；主/副箭格普通箭与毒蛇箭，主/副弩箭格普通弩箭与雷电弩箭；亡骨面具、黑夜骑兵铠甲、旅行手套、随从长裤
+        // HansFix 死瞳：左手黑弓、右手死瞳匕首，左手第二格小圆盾；主/副箭格普通箭与毒蛇箭，主/副弩箭格普通弩箭与雷电弩箭；亡骨面具、黑夜骑兵铠甲、旅行手套、随从长裤
         erdtree_tower::Class::DeadEye=>{
             use erdtree_tower::Class as C;
             *gear=[-1;16];
             gear[0]=C::DEADEYE_BOW as i32;gear[1]=C::DEADEYE_DAGGER as i32;
+            gear[2]=C::DEADEYE_SHIELD as i32;
             gear[6]=C::DEADEYE_ARROWS[0].0 as i32;gear[8]=C::DEADEYE_ARROWS[1].0 as i32;
             gear[7]=C::DEADEYE_BOLTS[0].0 as i32;gear[9]=C::DEADEYE_BOLTS[1].0 as i32;
             for (i,id) in C::DEADEYE_ARMOR.iter().enumerate() {gear[12+i]=*id as i32;}
@@ -356,6 +365,52 @@ fn empty_inventory(data:&mut PlayerGameData)->Result<usize,String>{
     if let Some(storage)=data.storage.as_mut() {clear_inventory(storage,remove_fn)?;}
     Ok(equip_fn)
 }
+#[cfg(feature="live-test")]
+pub fn check_spells(data:&PlayerGameData)->Result<(),String> {
+    let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"missing params")?;
+    let p=params.get::<CharaInitParam>(3000+data.archetype as u32).ok_or("missing class")?;
+    let extra=if super::class_from_archetype(data.archetype)==Some(erdtree_tower::Class::Prophet) {super::tears::SPELL} else {-1};
+    for id in [p.equip_spell_01(),p.equip_spell_02(),p.equip_spell_03(),p.equip_spell_04(),extra] {
+        if id>=0 {
+            let item=ItemId::new(ItemCategory::Goods,id as u32).map_err(|e|e.to_string())?;
+            super::log(format!("LIVE_TEST retained spell={id} in_bag={}",spell_in_bag(data,item)));
+        }
+    }
+    Ok(())
+}
+
+fn spell_in_bag(data:&PlayerGameData,item:ItemId)->bool {
+    use fromsoftware_shared::NonEmptyIteratorExt;
+    let bag=&data.equipment.equip_inventory_data.items_data;
+    bag.normal_entries().iter().chain(bag.key_entries()).chain(bag.multiplay_key_entries())
+        .non_empty().any(|e|e.item_id==item&&e.quantity>0)
+}
+
+fn starting_spell(data:&PlayerGameData,id:i32)->Result<bool,String> {
+    let item=ItemId::new(ItemCategory::Goods,id as u32).map_err(|e|e.to_string())?;
+    let owned=||spell_in_bag(data,item);
+    let attempts=deliver_spell(owned,||super::items::give(&[(id|0x40000000,1,-1)]))?;
+    super::log(format!("STARTING_SPELL id={id} grants={} in_bag={}",attempts.unwrap_or(2),attempts.is_some()));
+    Ok(attempts.is_some())
+}
+
+fn deliver_spell(mut owned:impl FnMut()->bool,mut give:impl FnMut()->Result<(),String>)->Result<Option<u8>,String> {
+    for attempts in 0..=2 {
+        if owned(){return Ok(Some(attempts));}
+        if attempts<2 {give()?;}
+    }
+    Ok(None)
+}
+
+#[test]
+fn starting_spells_only_retry_missing_grants() {
+    for (after,expected) in [(0,Some(0)),(1,Some(1)),(2,Some(2)),(3,None)] {
+        let grants=std::cell::Cell::new(0);
+        assert_eq!(deliver_spell(||grants.get()>=after,||{grants.set(grants.get()+1);Ok(())}).unwrap(),expected);
+        assert_eq!(grants.get(),after.min(2));
+    }
+}
+
 pub fn reset(data: &mut PlayerGameData, archetype: u8, custom:Option<&CustomClassDef>) -> Result<(), String> {
     if super::class_from_archetype(archetype).is_none() {return Err("无效初始职业".into());}
     let params = unsafe {SoloParamRepository::instance()}.map_err(|_|"初始职业参数未加载")?;
@@ -396,12 +451,11 @@ pub fn reset(data: &mut PlayerGameData, archetype: u8, custom:Option<&CustomClas
     }
     repair_weapon_slots(data)?;
     for (slot,&id) in spells.iter().enumerate().filter(|(_,id)|**id>=0) {
-        super::items::give(&[(id|0x40000000,1,-1)])?;
-        data.equipment.equip_magic_data.entries[slot].param_id=id;
+        if starting_spell(data,id)? {data.equipment.equip_magic_data.entries[slot].param_id=id;}
     }
     // 祷誓者开局自带惜别泪滴：放进背包；有空的记忆格就直接装上（原版两格已被两个起手祷告占满）
-    if kit.is_none()&&super::class_from_archetype(archetype)==Some(erdtree_tower::Class::Prophet) {
-        super::items::give(&[(super::tears::ITEM as i32,1,-1)])?;
+    if kit.is_none()&&super::class_from_archetype(archetype)==Some(erdtree_tower::Class::Prophet)
+        &&starting_spell(data,super::tears::SPELL)? {
         let open=data.unlocked_magic_slots as usize;
         if let Some(entry)=data.equipment.equip_magic_data.entries.iter_mut().take(open).find(|e|e.param_id<0) {entry.param_id=super::tears::SPELL;}
     }

@@ -39,6 +39,10 @@ def launch(root):
     if os.environ.get("TOWER_TEST_LOADER") == "YAFSML":
         cmd = cmd.replace("-Loader ME3", "-Loader YAFSML")
     env = os.environ.copy()
+    if env.get("TOWER_TEST_HEAP") == "auto":
+        env.pop("ERDTREE_TOWER_NATIVE_HEAP", None)
+    else:
+        env["ERDTREE_TOWER_NATIVE_HEAP"] = "1" if env.get("TOWER_TEST_HEAP") == "game" else "0"
     env["PSModulePath"] = str(Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/Modules")
     win32process.CreateProcess(None, cmd, None, None, False, 0x08000400, env, str(root), info)
     return desktop
@@ -73,6 +77,35 @@ def checkpoint(s, completed=None):
         pos = match.end()
         if completed is not None:
             completed[stage] = s[s.rfind("\n", 0, match.start()) + 1:match.start()].strip()
+    if scenario in ("camp", "camp4", "mage4"):
+        if scenario != "camp":
+            cls = "Prophet" if scenario == "camp4" else "Astrologer"
+            spells = set(re.findall(r"STARTING_SPELL id=(\d+) grants=[012] in_bag=true", s))
+            if f"CONTRACT class={cls}" not in s or re.search(r"(?:STARTING_SPELL|LIVE_TEST retained).*in_bag=false", s):
+                return "starting spells missing"
+            expected = {"6421", "6000", "6990"} if scenario == "camp4" else {"4000", "4070"}
+            if not expected <= spells:
+                return "starting spells missing"
+        visits = ["Shop", "Camp"] if scenario != "camp" else ["Camp", "Shop"] * 4 + ["Camp"]
+        for i, kind in enumerate(visits, 1):
+            visit = re.search(rf"LIVE_TEST visit {i} {kind} node=(\d+)", s[pos:])
+            if not visit:
+                return f"visit {i}"
+            pos += visit.end()
+            for label, marker in [("arrival", f"Native room {visit[1]} arrived; event handshake received"),
+                                  ("portal", f"LIVE_TEST portal {i} node={visit[1]}")]:
+                idx = s.find(marker, pos)
+                if idx < 0:
+                    return f"{label} {i}"
+                if completed is not None:
+                    completed[f"{label} {i}"] = s[s.rfind("\n", 0, idx)+1:idx].strip()
+                pos = idx + len(marker)
+            if scenario != "camp":
+                end = s.find("LIVE_TEST visit ", pos)
+                retained = set(re.findall(r"LIVE_TEST retained spell=(\d+) in_bag=true", s[pos:end if end >= 0 else None]))
+                if retained != spells:
+                    return f"spell retention {i}"
+        return "pass" if "LIVE_TEST camp complete" in s[pos:] else "return to map"
     if scenario in targets:
         for stage, pattern in [
             ("finale", "LIVE_TEST nightlord act=4 node=2"),
@@ -182,6 +215,7 @@ def run(root):
     last = None
     exhausted = None
     low_since = None
+    completed_at = None
     while time.monotonic() < deadline:
         s = log.read_text(encoding="utf-8-sig", errors="replace") if log.exists() else ""
         head = re.search(r"LOG_CONTEXT .*? pid=(\d+) seq=1 ", s)
@@ -192,6 +226,10 @@ def run(root):
             continue
         if f'log="{log}"' not in s:
             return "test package mismatch"
+        if scenario in ("camp", "camp4", "mage4"):
+            crash = root / "crash-trace.txt"
+            if crash.exists() and "11b2f1a" in crash.read_text(errors="replace").lower():
+                return "camp crash signature"
         if re.search(r"HEALTH .*stalled=true", s):
             return "stall"
         pid = int(head[1])
@@ -203,6 +241,8 @@ def run(root):
         if exited:
             return "process exited at " + stage
         hwnd = game_window(pid)
+        if scenario in ("camp4", "mage4") and re.search(r"(?:STARTING_SPELL|LIVE_TEST retained).*in_bag=false", s):
+            return "spell missing from inventory"
         if "LIVE_TEST preparation failed" in s:
             return "preparation failed"
         stage = checkpoint(s)
@@ -250,6 +290,10 @@ def run(root):
                     return "repeated 1 HP lock"
         if stage == "boot" and time.monotonic() > started + 150:
             return "incomplete: boot"
+        if stage == "pass" and scenario in ("camp", "camp4", "mage4"):
+            completed_at = completed_at or time.monotonic()
+            if time.monotonic() - completed_at < 10:
+                stage = "post-route observation"
         if stage in ("pass", "wrong retry count", "foreground title input"):
             return stage
         if stage == "waiting for character" and "LIVE_TEST title confirm 8 " in s:
@@ -273,11 +317,19 @@ if __name__ == "__main__":
         user.SetProcessDPIAware()
     desktop = launch(root)
     result = run(root)
-    record = {scenario: result, "desktop": root.name}
+    record = {scenario: result, "desktop": root.name, "loader": os.environ.get("TOWER_TEST_LOADER", "ME3"),
+              "heap": os.environ.get("TOWER_TEST_HEAP", "loader")}
     log = root / "tower-preview.log"
     trace = ""
     if log.exists():
         trace = log.read_text(encoding="utf-8-sig", errors="replace")
+        record["plugins"] = re.findall(r"PLUGINS loaded=([^\r\n]+)", trace)
+        launch_log = root / "launch.out"
+        if launch_log.exists() and record["loader"] == "ME3":
+            data = launch_log.read_bytes()
+            args = data.decode("utf-16" if data.startswith(b"\xff\xfe") else "utf-8", errors="replace")
+            if "ME3 arguments:" in args:
+                record["effective_heap"] = "game" if "--no-mem-patchtrue" in "".join(args.split()) else "loader"
         checkpoint(trace, record.setdefault("completed", {}))
         record["title_foreground"] = re.findall(r"LIVE_TEST title confirm \d+ foreground=(\w+)", trace)
     if scenario in targets:
@@ -295,6 +347,10 @@ if __name__ == "__main__":
     elif scenario == "affinity":
         record.update(menu_open="LIVE_TEST affinity menu open" in trace,
                       frames=[f.name for f in root.glob("menu-*.png")])
+    elif scenario in ("camp", "camp4", "mage4"):
+        record.update(visits=re.findall(r"LIVE_TEST visit (.*)", trace),
+                      grants=re.findall(r"STARTING_SPELL (.*)", trace),
+                      retained=re.findall(r"LIVE_TEST retained (.*)", trace))
     elif result == "pass":
         record.update(title="loaded", contract=0, gear=0, death="forced", retry_consumed=1)
     if trace and result != "test package mismatch" and not result.startswith("process "):
@@ -302,9 +358,15 @@ if __name__ == "__main__":
         if head and f'log="{log}"' in trace and (hwnd := game_window(int(head[1]))):
             import win32api
             import win32event
-            handle = win32api.OpenProcess(0x100000, False, int(head[1]))
+            handle = win32api.OpenProcess(0x101000, False, int(head[1]))
+            record["close_requested_at"] = time.time()
             user.PostMessageW(hwnd, 16, 0, 0)
             record["closed"] = win32event.WaitForSingleObject(handle, 45000) == 0
+            if record["closed"]:
+                import win32process
+                code = win32process.GetExitCodeProcess(handle) & 0xffffffff
+                record["exit_code"] = f"0x{code:08x}"
+                record["clean_exit"] = code == 0
     (root / "result.json").write_text(json.dumps(record), encoding="utf8")
     print(record)
-    sys.exit(result not in ("pass", "captured") or not record.get("closed"))
+    sys.exit(result not in ("pass", "captured") or not record.get("clean_exit"))

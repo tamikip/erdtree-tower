@@ -131,7 +131,7 @@ pub fn validate(empowered:bool)->Result<(),String> {
 struct Foe {handle:FieldInsHandle,hp:i32,hurt:Instant,proud:bool,reborn:bool}
 /// 联机：各端记录本机玩家的实际受击，房主按新增命中结算对应 Boss 的吸血。
 #[derive(Default)]
-pub struct Fight {key:Option<(u64,u8,usize)>,affixes:Vec<Affix>,custom_affix:Option<erdtree_tower::plugin_api::CustomBossAffixDef>,empowered:bool,foes:Vec<Foe>,flasks:Option<u8>,shield_at:Option<Instant>,shield_until:Option<Instant>,rot_at:Option<Instant>,dd_at:Option<Instant>,missing:bool,
+pub struct Fight {key:Option<(u64,u8,usize)>,affixes:Vec<Affix>,custom_affix:Option<erdtree_tower::plugin_api::CustomBossAffixDef>,empowered:bool,foes:Vec<Foe>,flasks:Option<u8>,shield_at:Option<Instant>,shield_until:Option<Instant>,rot_at:Option<Instant>,dd_at:Option<Instant>,missing:bool,reported_death_lock:bool,
     leech:super::leech::Tracker,leech_deltas:erdtree_tower::leech::Deltas,rot_deltas:erdtree_tower::leech::Deltas,dd_deltas:erdtree_tower::leech::Deltas,drinks:erdtree_tower::party_law::DrinkDeltas,
     /// 荆棘：最近的自己（与自己召唤物）弹体的位置，用来判断伤害是不是远程打的
     bullets:Vec<(Instant,[f32;3])>,adaptation:super::adaptation::Tracker}
@@ -173,6 +173,20 @@ impl Fight {
     }
     /// authority：房主或单人（只有它改 Boss 的状态）；party：联机（荆棘只按自己与自己召唤物的伤害反弹）；team：联机时全队的喝药次数
     pub fn tick(&mut self,world:&mut WorldChrMan,handles:&[FieldInsHandle],authority:bool,party:bool,flasks:Option<u8>,team:Option<&[(u64,u64)]>,hits:&[(u64,erdtree_tower::leech::Hits)]) {
+        // Training can spawn the Dreglord without any affixes.
+        for handle in handles {
+            let Some(chr)=world.chr_ins_by_handle_mut(handle) else{continue};
+            if chr.npc_param_id!=76100010 || chr.modules.data.hp<=0 || chr.chr_flags1c5.death_flag(){continue;}
+            if chr.special_effect.entries().any(|e|e.param_id==60500)
+                && unsafe {SoloParamRepository::instance()}.is_ok_and(|p|p.get::<SpEffectParam>(60500).is_some_and(|r|r.state_info()==143)) {
+                chr.remove_speffect(60500);
+                if !self.reported_death_lock {
+                    let (hp,max)=(chr.modules.data.hp,chr.modules.data.max_hp);
+                    super::log(format!("BOSS_DEATH_LOCK npc=76100010 removed=60500 hp={hp}/{max} authority={authority}"));
+                    self.reported_death_lock=true;
+                }
+            }
+        }
         if self.affixes.is_empty()&&self.custom_affix.is_none(){return;}
         if let Err(error)=validate(self.empowered){if !self.missing{super::log(error);self.missing=true;}return;}
         if self.affixes.contains(&Affix::Adaptive) {

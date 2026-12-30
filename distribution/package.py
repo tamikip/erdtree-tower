@@ -25,6 +25,7 @@ import os
 import xml.etree.ElementTree as ET
 from atlas_parts import restore as restore_atlases
 from native_build import build_native
+from extension_build import build_converters
 from release_pack import build as build_release
 from resource_filter import include_scene_asset
 from bundle_seamless import stage_component
@@ -167,6 +168,7 @@ for sub in ('defs', 'runtime'):
     copy_tree(ext_dir, 'extensions/' + sub)
 if not (stage / 'extensions/runtime/TowerConverter.exe').is_file() or not (stage / 'extensions/defs/EquipParamWeapon.xml').is_file():
     raise SystemExit('Expansion converter bundle is incomplete (missing TowerConverter.exe or defs)')
+build_converters(project, ext_dir, stage / 'extensions/runtime')
 for name in ['ErdtreeTowerLauncher.exe', 'ErdtreeTowerLauncher.exe.config']:
     copy_file(launcher_build / name, name)
 for library in sorted(launcher_build.glob('*.dll')):

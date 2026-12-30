@@ -1,8 +1,24 @@
-param([Parameter(Mandatory)][string]$Package,[switch]$Launch,[ValidateSet('detail','retry','affinity','nightlord','dreglord','4901','7500','7511','7561','7600','7620','7520','2500','9190','8580','8500')][string]$Scenario='retry',
-    [ValidateSet('ME3','YAFSML')][string]$Loader='ME3',[string]$FastLoadZip,[string]$AffinityZip,[switch]$InstalledPlugins)
+param([Parameter(Mandatory)][string]$Package,[switch]$Launch,[ValidateSet('camp-suite','camp','camp4','mage4','detail','retry','affinity','nightlord','dreglord','4901','7500','7511','7561','7600','7620','7520','2500','9190','8580','8500')][string]$Scenario='retry',
+    [ValidateSet('ME3','YAFSML')][string]$Loader='ME3',[string]$FastLoadZip,[string]$AffinityZip,[switch]$InstalledPlugins,[ValidateSet('Both','Affinity','FastLoad')][string]$PluginSet='Both',[switch]$UseLoaderHeap,[switch]$UseGameHeap)
 $ErrorActionPreference='Stop'
+if($UseLoaderHeap -and $UseGameHeap){throw 'Choose only one heap override'}
 $pkg=(Resolve-Path -LiteralPath $Package).Path
 $repo=Split-Path $PSScriptRoot -Parent
+if($Scenario -eq 'camp-suite'){
+    if(!$Launch){throw 'camp-suite requires -Launch'}
+    $options=@{} + $PSBoundParameters
+    $failed=@()
+    foreach($case in 'camp','camp4','mage4'){
+        $options['Scenario']=$case
+        & $PSCommandPath @options
+        if($LASTEXITCODE){
+            $failed+=$case
+            if(Get-Process eldenring -ErrorAction SilentlyContinue){break}
+        }
+    }
+    if($failed.Count){throw "Failed live scenarios: $($failed -join ', ')"}
+    exit 0
+}
 $profileText=[IO.File]::ReadAllText("$pkg\preview.me3")
 if($profileText.Trim() -notmatch '(?s)^profileVersion = "v1"\s+savefile = "ER_TOWER_(?:ERTE|CONVERGENCE|ERC|ECS)\.sl2"\s+start_online = false\s+\[\[supports\]\]\s+game = "eldenring"\s+\[\[natives\]\]\s+path = ''(erdtree_tower_preview_v\d+\.dll)''\s+\[\[packages\]\]\s+path = ''scene-assets''$'){throw 'Expected supported offline expansion profile'}
 $dll=$Matches[1]
@@ -19,9 +35,11 @@ $root=(New-Item -ItemType Directory -Path "$repo\tmp\tower-live-$([guid]::NewGui
 foreach($name in 'scene-assets','loader'){
     New-Item -ItemType Junction -Path "$root\$name" -Target "$pkg\$name" | Out-Null
 }
-foreach($name in 'Launch-Preview.ps1','Tower-Loader.ps1','Tower.IconCodec.dll','pack.id'){
+Copy-Item -LiteralPath "$repo\Launch-Preview.ps1" -Destination $root
+foreach($name in 'Tower.IconCodec.dll','pack.id'){
     Copy-Item -LiteralPath "$pkg\$name" -Destination $root
 }
+Copy-Item -LiteralPath "$repo\distribution\Tower-Loader.ps1" -Destination $root
 Copy-Item -LiteralPath "$repo\tmp\live-target\fast\erdtree_tower_preview.dll" -Destination "$root\$dll"
 function Add-TestPlugin($archive,$folder,$files) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -35,20 +53,22 @@ function Add-TestPlugin($archive,$folder,$files) {
         }
     } finally {$zip.Dispose()}
 }
-if($InstalledPlugins){
+if($InstalledPlugins -or $PluginSet -ne 'Both'){
     if($FastLoadZip -or $AffinityZip){throw 'Select either installed plugins or ZIPs'}
     $source=Join-Path (Split-Path (Split-Path $pkg -Parent) -Parent) 'plugins'
     $manifest=[IO.File]::ReadAllText("$source\natives.toml")
     $selected=foreach($entry in [regex]::Matches($manifest,'(?ms)^\s*\[\[natives\]\].*?(?=^\s*\[\[|\z)')){
         if($entry.Value -match '(?m)^\s*path\s*=\s*[''"]plugins/(faster_startup_and_loading/er_fast_load|KnowYourAffinity/KnowYourAffinity)\.dll[''"]\s*$'){
             $folder=$Matches[1].Split('/')[0]
+            if(($PluginSet -eq 'Affinity' -and $folder -ne 'KnowYourAffinity') -or ($PluginSet -eq 'FastLoad' -and $folder -ne 'faster_startup_and_loading')){continue}
             [IO.Directory]::CreateDirectory("$root\plugins\$folder") | Out-Null
             Copy-Item -LiteralPath "$source\$($Matches[1]).dll" -Destination "$root\plugins\$folder"
             if($folder -eq 'faster_startup_and_loading'){Copy-Item -LiteralPath "$source\$folder\er_fast_load.ini" -Destination "$root\plugins\$folder"}
             $entry.Value
         }
     }
-    if(@($selected).Count -ne 2){throw 'Expected both installed plugins'}
+    $expected=if($PluginSet -eq 'Both'){2}else{1}
+    if(@($selected).Count -ne $expected){throw 'Missing requested installed plugins'}
     [IO.File]::WriteAllText("$root\plugins\natives.toml",($selected -join [Environment]::NewLine))
 }
 if($FastLoadZip){
@@ -78,6 +98,7 @@ if(Test-Path -LiteralPath $qa){[IO.File]::Replace($temp,$qa,"$temp.previous");Re
 if((Get-FileHash $qa).Hash -ne (Get-FileHash $save.FullName).Hash){throw 'Save copy mismatch'}
 [IO.File]::WriteAllText("$qa.tower-test",$root)
 $env:TOWER_TEST_LOADER=$Loader
+$env:TOWER_TEST_HEAP=if($UseLoaderHeap){'loader'}elseif($UseGameHeap){'game'}else{'auto'}
 $env:TOWER_TEST_ROOT=$root
 $env:TOWER_TEST_SCENARIO=$Scenario.ToLowerInvariant()
 python "$PSScriptRoot\live-retry.py" $root

@@ -2693,7 +2693,7 @@ fn tick_locked() {
     PLAYER_READY.store(world.main_player.is_some()&&game.save_slot>=0,std::sync::atomic::Ordering::Relaxed);
     // HansFix：调试台发物品不必等开战（营地、准备区、测伤人偶房也能领）。
     // 旅程中进房、开战前的准备区里 view.travelling 也为真（直到开战才清），所以这里只看角色是否已站在场景里、没有在传送
-    let placed=!game.warp_requested&&game.save_slot>=0&&world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)>=0);
+    let placed=!game.warp_requested&&game.save_slot>=0&&state.room.as_ref().is_none_or(|r|!r.view.loading)&&world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)>=0);
     if placed&&let Some(player)=world.main_player.as_mut() {super::deadeye_lab::tick(player);}
     super::charms::grant(placed&&state.view.run.is_some()&&!state.view.travelling);
     super::charms::melee::tick(world,placed&&state.view.run.is_some());
@@ -2710,7 +2710,7 @@ fn tick_locked() {
             game.save_slot,player.current_block_id,game.warp_requested,state.party.is_some(),state.room.as_ref().map(|r|(r.kind,r.node,r.view.loading)),state.view.run.as_ref().map(|r|(r.seed,r.act,&r.phase))),false);
     }
     clear_ailments_under_overlay(&mut state,world,game);
-    super::debug_menu::tick_enemies(world);
+    if placed&&!state.view.travelling {super::debug_menu::tick_enemies(world);}
     super::spirits::landing::tick(world,game.warp_requested);
     super::spawn_guard::tick(world,game);
     if state.view.resource_alert.is_none()&&let Some(bad)=resource_check().filter(|bad|!bad.is_empty()) {
@@ -2883,14 +2883,16 @@ fn tick_locked() {
                 physics.chr_proxy_pos_update_requested,physics.adjust_to_hi_collision,p.chr_ins.debug_flags.character_disabled())
         });
         let arrival_flags=state.travel.as_ref().map(|_|[45007990,45007992,45007993].map(|id|super::native_talk::flag(id).ok()));
-        let signature=format!("trace=3 player={player:?} grounded={grounded} physics={physics:?} arrival_flags={arrival_flags:?} target_block={:08x} entry={} ui_created={created:x?} ui_visible={visible:x?} party={party:?}",i32::from(game.move_map_target),game.initial_area_entity_id);
-        let trigger=game.warp_requested||state.view.travelling;
+        let loading=state.room.as_ref().filter(|r|r.view.loading);
+        let room=loading.map(|r|(r.node,r.kind,r.block,r.loading_ready(block,game.warp_requested)));
+        let signature=format!("trace=4 room={room:?} player={player:?} grounded={grounded} physics={physics:?} arrival_flags={arrival_flags:?} target_block={:08x} entry={} ui_created={created:x?} ui_visible={visible:x?} party={party:?}",i32::from(game.move_map_target),game.initial_area_entity_id);
+        let trigger=game.warp_requested||state.view.travelling||loading.is_some();
         let detail=if state.load_trace.needs_detail(now,trigger,super::diagnostics::verbose()) {
             format!("{signature} position={pos:?} block_position={block_pos:?} loading_screen=unverified seamless_release=unverified")
         } else {
             let player=player.map(|(block,dead)|format!("{block:08x}/{}",if dead{"dead"}else{"alive"})).unwrap_or_else(||"-".into());
             let pos=pos.map(|p|format!("[{:.2},{:.2},{:.2}]",p[0],p[1],p[2])).unwrap_or_else(||"-".into());
-            format!("player={player} target_block={:08x} entry={} grounded={grounded} position={pos} party={}",i32::from(game.move_map_target),game.initial_area_entity_id,party.as_deref().unwrap_or("-"))
+            format!("room={room:?} player={player} target_block={:08x} entry={} grounded={grounded} position={pos} party={}",i32::from(game.move_map_target),game.initial_area_entity_id,party.as_deref().unwrap_or("-"))
         };
         if let Some(line)=state.load_trace.observe_state(now,trigger,stage,&signature,&detail){super::log(line);}
         let landing=state.travel.as_ref().filter(|_|state.view.run.as_ref().is_some_and(|r|super::arenas::for_run(r,state.party.is_some()).uses_circle())).map(|(travel,start,_,_)|(travel.node,*start));
@@ -3221,6 +3223,7 @@ fn tick_locked() {
     // 营地的服务 NPC 用的是地图实体，不占用调试生成接口
     let camp=!game.warp_requested&&state.room.as_ref().is_some_and(|r|r.kind==erdtree_tower::NodeKind::Camp&&!r.view.loading);
     let outside_combat=!game.warp_requested&&!state.view.travelling&&!member_fighting(&state)
+        &&state.room.as_ref().is_none_or(|r|!r.view.loading)
         &&state.hub.as_ref().is_none_or(|h|!h.active)
         &&state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Combat{..}|Phase::Dead|Phase::Won));
     let practice=outside_combat&&state.pending.is_none();
@@ -3237,9 +3240,7 @@ fn tick_locked() {
         // 星辉术士：营地的测伤人偶不交给 starsurge；商人房、宝箱房等名单外的战斗靠它扫身边的敌人（联机也算）
         // 联机成员：名单外的敌人没有转发通道，打满只出特效、不在本机扣额外的血（扣了也会被房主同步盖掉）；叠层照常
         let member=state.party.as_ref().is_some_and(|p|!p.host());
-        // 房间还在加载（刚开始切图、地图正在卸载）时不扫：这时场上的角色、弹体可能正在销毁
-        let settled=state.room.as_ref().is_none_or(|r|!r.view.loading);
-        if settled {if member {super::starsurge::fight_unsynced(world);}else{super::starsurge::fight(world,&[],state.party.is_some(),None);}}
+        if member {super::starsurge::fight_unsynced(world);}else{super::starsurge::fight(world,&[],state.party.is_some(),None);}
         super::frost_shackle::observe(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::FrostShackle));
         super::spirit_affixes::tick(world,&foes,!member,|_| false);
         super::armor_mechanics::observe(world,&foes,!member);
@@ -5559,6 +5560,7 @@ fn contract_action(state:&mut Runtime,world:&mut WorldChrMan,action:Action)->Res
     match action {
         Action::Contract(index)=>{
             contract.choose(index,reward_seed,run.class)?;
+            super::log(format!("CONTRACT class={:?} oath={:?} gear={:?} deepened={}",run.class,contract.chosen,contract.gear,contract.deepened));
             if run.contract.as_ref().is_some_and(|c|c.deepened) {
                 record_checked(run)?;
                 super::contracts::deliver_deepen(unsafe {player.player_game_data.as_mut()},run)?;
@@ -5957,6 +5959,15 @@ fn tick_room(state: &mut Runtime, world: &mut WorldChrMan, game: &mut GameMan, d
                 super::log(format!("Native shop blessings applied: {pending:?}"));
             }
         }
+        #[cfg(feature="live-test")]
+        if state.party.is_none() && solo_session() && !game.warp_requested && !room.view.loading
+            && super::live_test::leave_room(room.node) {
+            if super::live_test::final_camp() {
+                let player=world.main_player.as_mut().ok_or("角色未加载")?;
+                super::loadout::check_spells(unsafe {player.player_game_data.as_ref()})?;
+            }
+            flags.virtual_memory_flag.set_flag(base + 994,true);
+        }
         if flags.virtual_memory_flag.get_flag(base + 994) {
             flags.virtual_memory_flag.set_flag(base + 994, false);
             if room.scarabs.active()||state.party.as_ref().is_some_and(|p|p.event.pending()) {return Ok(false);}
@@ -6188,6 +6199,7 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                 });
             }
             Draw::Naidan if run.regional_event.opened==0 => {
+                super::log(format!("NAIDAN open act={} node={} party={} host={}",run.act,room.node,state.party.is_some(),state.party.as_ref().is_some_and(|p|p.host())));
                 ui::open_naidan_offer(ui::NaidanOfferState {
                     key,
                 });
@@ -6218,6 +6230,9 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
             |ui::Request::ArenaBet{key,..}|ui::Request::ArenaFightBoth{key}|ui::Request::ArenaSkip{key}
             |ui::Request::EndingRelicTake{key,..}|ui::Request::EndingEchoSkip{key,..}=>*key,
         };
+        if matches!(&req,ui::Request::NaidanWeapon{..}|ui::Request::NaidanCharm{..}|ui::Request::NaidanRunes{..}) {
+            super::log(format!("NAIDAN confirmed act={} node={} key_match={}",run.act,room.node,req_key==key));
+        }
         if req_key==key {
             let mut next=run.clone();
             match req {
@@ -6386,10 +6401,11 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                     let owned:Vec<u32>=next.claimed_items.iter().copied().filter(|&id|id>>28==0).map(|id|id/100*100).collect();
                     let base=erdtree_tower::new_events::naidan_weapon(&next,room.node,&owned);
                     let id=super::smith::reward_id(data,base).unwrap_or(base);
-                    super::items::check_reward(data,base)?;
-                    next.resolve_naidan(0,Some(base))?;
-                    super::items::give_reward(data,base)?;
-                    record_checked(&next)?;
+                    let failed=|stage:&'static str|move |error:&String|super::log(format!("NAIDAN weapon failed stage={stage} id={base} error={error}"));
+                    super::items::check_reward(data,base).inspect_err(failed("check"))?;
+                    next.resolve_naidan(0,Some(base)).inspect_err(failed("resolve"))?;
+                    super::items::give_reward(data,base).inspect_err(failed("grant"))?;
+                    record_checked(&next).inspect_err(failed("save"))?;
                     let name=super::terra_legendary::summary(base).map(|g|g.name).unwrap_or_else(||"泰拉瑞亚武器".into());
                     state.view.run=Some(next);
                     room.view.message=format!("奶蛋：已领取「{name}」。请从传送门离开。");
@@ -6402,10 +6418,11 @@ fn tick_custom_event(state:&mut Runtime,world:&mut WorldChrMan,room:&mut super::
                     let owned:Vec<u32>=next.claimed_items.iter().copied().filter(|&id|id>>28==2).map(|id|id&0x0fffffff).collect();
                     let charm=erdtree_tower::new_events::naidan_charm(&next,room.node,&owned);
                     let tagged=0x2000_0000|charm;
-                    super::items::check_reward(data,tagged)?;
-                    next.resolve_naidan(0,Some(tagged))?;
-                    super::items::give_reward(data,tagged)?;
-                    record_checked(&next)?;
+                    let failed=|stage:&'static str|move |error:&String|super::log(format!("NAIDAN charm failed stage={stage} id={tagged} error={error}"));
+                    super::items::check_reward(data,tagged).inspect_err(failed("check"))?;
+                    next.resolve_naidan(0,Some(tagged)).inspect_err(failed("resolve"))?;
+                    super::items::give_reward(data,tagged).inspect_err(failed("grant"))?;
+                    record_checked(&next).inspect_err(failed("save"))?;
                     let name=super::terra_legendary::summary(tagged).map(|g|g.name).unwrap_or_else(||"泰拉瑞亚护符".into());
                     state.view.run=Some(next);
                     room.view.message=format!("奶蛋：已领取「{name}」。请从传送门离开。");

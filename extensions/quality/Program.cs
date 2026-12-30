@@ -97,7 +97,12 @@ List<string> ReadBaseLines(string name) {
 var current=ReadBaseLines("affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>l.Split('|')).ToLookup(p=>int.Parse(p[2]));
 bool HasTier(int id,int tier)=>current[id].Any(p=>int.Parse(p[3])==tier&&(p.Length<6||p[5]=="0"));
 var pending=eligible.Where(id=>erte ? Enumerable.Range(0,4).Any(t=>!HasTier(id,t)) : !current.Contains(id)).ToArray();
-if(!trim && pending.Length==0){Console.WriteLine($"{packName} already has quality variants for all {eligible.Length} weapons");return;}
+const string diversions="/action/script/modules/convergence/Diversions.hks";
+const string markerLine="    -- Tower quality forms";
+bool convergence=packName=="convergence"||packName.StartsWith("convergence.partial-",StringComparison.Ordinal);
+var script=convergence && !repair && File.Exists(dir+diversions) ? File.ReadAllText(dir+diversions) : "";
+bool addForms=script.Length>0 && !script.Contains(markerLine);
+if(!trim && pending.Length==0 && !addForms){Console.WriteLine($"{packName} already has quality variants for all {eligible.Length} weapons");return;}
 Directory.CreateDirectory(dst);
 var created=new List<(int id,int origin,int tier,int slots)>();
 var output=new Dictionary<string,List<string>>();
@@ -134,14 +139,7 @@ if (!erte && budget < 4) {
  pending = pending.Take(budget / 4).ToArray();
  Console.WriteLine($"Capped quality variants to {pending.Length}/{origPending} weapons to stay within engine param limit ({MaxSafeWeaponRows} rows)");
 }
-foreach(var origin in pending){
- var src=by[origin];var d=details[origin];
- if(I(src,"throwAtkRate")>=100)Set(src,"throwAtkRate",Math.Clamp(I(src,"throwAtkRate")-100,0,45));
- if(origin%10000!=0||d.Length!=7||!File.Exists($"{dir}/reward-icons/{d[1]}.rgba"))throw new Exception("Bad reward "+origin);
- for(int profile=0;profile<profiles;profile++)for(int tier=0;tier<4;tier++){
- if(erte && HasTier(origin,tier))continue;
- int id=200000000+ordinal++*10000;
- if(groups[id].Any()||id>=0x10000000)throw new Exception("Reserved ID occupied "+id);
+PARAM.Row QualityRow(PARAM.Row src,int id,int tier){
  var r=new PARAM.Row(src){ID=id};
  Set(r,"rarity",tier);
  foreach(var cell in r.Cells.Where(c=>c.Def.InternalName.StartsWith("originEquipWep") && Convert.ToInt32(c.Value)>=0))cell.Value=id;
@@ -150,6 +148,17 @@ foreach(var origin in pending){
  Set(r,k,Math.Clamp(Math.Round(I(src,k)*(1+tier*0.08)),0,65535));
  }
  foreach(string k in stat)Set(r,k,Convert.ToDouble(src[k].Value)*(1+tier*0.06));
+ return r;
+}
+foreach(var origin in pending){
+ var src=by[origin];var d=details[origin];
+ if(I(src,"throwAtkRate")>=100)Set(src,"throwAtkRate",Math.Clamp(I(src,"throwAtkRate")-100,0,45));
+ if(origin%10000!=0||d.Length!=7||!File.Exists($"{dir}/reward-icons/{d[1]}.rgba"))throw new Exception("Bad reward "+origin);
+ for(int profile=0;profile<profiles;profile++)for(int tier=0;tier<4;tier++){
+ if(erte && HasTier(origin,tier))continue;
+ int id=200000000+ordinal++*10000;
+ if(groups[id].Any()||id>=0x10000000)throw new Exception("Reserved ID occupied "+id);
+ var r=QualityRow(src,id,tier);
  var free=resident.Where(k=>I(src,k)<=0).Take(Math.Max(1,tier)).ToArray();
  var effects=Enumerable.Range(0,free.Length).Select(j=>9850000+((origin/10000+j*7+profile*3)%21)*10+tier).ToArray();
  for(int j=0;j<effects.Length;j++){
@@ -169,7 +178,46 @@ foreach(var origin in pending){
  if(ice.Contains(origin))Add("weapon-instance-ice.tsv",id.ToString());
  }
 }
-if (!repair && (created.Count == 0 || weapons.Rows.Count > MaxSafeWeaponRows))
+var forms=new Dictionary<int,(int parent,int source)>();
+if(addForms){
+ const string init="function InitializeTrickWeapons()";
+ if(!script.Contains(init))throw new Exception("Missing trick weapon initializer");
+ var nl=script.Contains("\r\n")?"\r\n":"\n";
+ var calls=new List<string>{markerLine};
+ var rows=weapons.Rows.ToDictionary(r=>r.ID);
+ foreach(var origin in new[]{10200000,11190000}){
+  int[] offsets=origin==10200000 ? [0,5000] : [0,1000,2000,3000];
+  var parents=current[origin].Select(p=>int.Parse(p[1])).Concat(created.Where(v=>v.origin==origin).Select(v=>v.id)).Distinct();
+  foreach(int parent in parents){
+   var baseRow=rows[parent];
+   for(int i=0;i<offsets.Length;i++){
+    int offset=offsets[i], next=offsets[(i+1)%offsets.Length];
+    int trigger=origin==10200000 ? 4000210+i : 4000051;
+    string cooldown=origin==10200000 ? "DKTwinblade_Cooldown" : "PerfumerMace_Cooldown";
+    if(!script.Contains($"TrickWeaponHandler({trigger}, {origin+offset}, {origin+next}, {cooldown})"))
+     throw new Exception("Unexpected trick weapon script "+origin);
+    calls.Add($"    TrickWeaponHandler({trigger}, {parent+offset}, {parent+next}, {cooldown})");
+    if(offset==0)continue;
+    int id=parent+offset, source=origin+offset;
+    if(rows.ContainsKey(id))throw new Exception("Form ID occupied "+id);
+    var form=QualityRow(by[source],id,I(baseRow,"rarity"));
+    foreach(var k in resident){
+     if(I(form,k)>0 && I(form,k)!=I(baseRow,k))throw new Exception("Form passive conflict "+source);
+     form[k].Value=baseRow[k].Value;
+    }
+    forms.Add(id,(parent,source));
+    weapons.Rows.Add(form);
+   }
+  }
+ }
+ if(forms.Count>0){
+  Directory.CreateDirectory(Path.GetDirectoryName(dst+diversions)!);
+  var encoding=new System.Text.UTF8Encoding(File.ReadAllBytes(dir+diversions).AsSpan().StartsWith(System.Text.Encoding.UTF8.Preamble));
+  File.WriteAllText(dst+diversions,script.Replace(init,init+nl+string.Join(nl,calls)),encoding);
+ }
+}
+if(!repair && created.Count==0 && forms.Count==0)return;
+if (weapons.Rows.Count > MaxSafeWeaponRows)
  throw new Exception("Invalid weapon row count: " + weapons.Rows.Count);
 weapons.Rows.Sort((x,y)=>x.ID.CompareTo(y.ID));
 file.Bytes=weapons.Write();
@@ -178,13 +226,19 @@ var checkReg=RegulationDecryptor.DecryptERRegulation(dst+"/regulation.bin");
 var check=PARAM.Read(checkReg.Files.Single(f=>Path.GetFileName(f.Name)=="EquipParamWeapon.param").Bytes);
 check.ApplyParamdef(PARAMDEF.XmlDeserialize(defs+"/EquipParamWeapon.xml"));
 var after=check.Rows.ToDictionary(r=>r.ID);
-if(after.Count!=by.Count+created.Count)throw new Exception("Incomplete table");
+if(after.Count!=by.Count+created.Count+forms.Count)throw new Exception("Incomplete table");
 foreach(var (id,origin,tier,slots) in created){
  var row=after[id];
  if(I(row,"rarity")!=tier||I(row,"originEquipWep1")>=0&&I(row,"originEquipWep1")!=id)throw new Exception("Bad tier or upgrade "+id);
  foreach(var k in new[]{"swordArtsParamId","behaviorVariationId","equipModelId","reinforceTypeId","iconId","gemMountType","spEffectBehaviorId0","spEffectBehaviorId1","spEffectBehaviorId2"})
  if(I(row,k)!=I(by[origin],k))throw new Exception("Unexpected change "+k+" "+id);
  foreach(var k in resident)if(I(by[origin],k)>0&&I(row,k)!=I(by[origin],k))throw new Exception("Lost passive "+origin);
+}
+foreach(var (id,(parent,source)) in forms){
+ foreach(var k in resident.Append("rarity"))
+  if(I(after[id],k)!=I(after[parent],k))throw new Exception("Form quality mismatch "+id);
+ foreach(var k in new[]{"swordArtsParamId","behaviorVariationId","equipModelId","reinforceTypeId","wepType"})
+  if(I(after[id],k)!=I(by[source],k))throw new Exception("Form behavior mismatch "+id);
 }
 foreach(string lang in new[]{"zhocn","zhotw","engus"}){
  var rel="/msg/"+lang+"/item_dlc02.msgbnd.dcx";
@@ -203,14 +257,19 @@ foreach(string lang in new[]{"zhocn","zhotw","engus"}){
  string text=f==11?labels[tier]+(lang=="engus"?" · ":"·")+original:note;
  text=$"<font color=\"#{colors[tier]}\">{text}</font>";
  if(f!=11&&original.Length>0)text+="\n\n"+original;
+ texts.Add(id,text);
  fm.Entries.Add(new FMG.Entry(id,text));
+ }
+ foreach(var (id,form) in forms){
+ if(texts.ContainsKey(id))throw new Exception("Form FMG collision "+id);
+ fm.Entries.Add(new FMG.Entry(id,texts[form.parent]));
  }
  fm.Entries.Sort((a,b)=>a.ID.CompareTo(b.ID));part.Bytes=fm.Write();
  }
  Directory.CreateDirectory(Path.GetDirectoryName(dst+rel)!);b.Write(dst+rel);
  foreach(var part in BND4.Read(dst+rel).Files.Where(e=>e.ID is 11 or 21 or 25)){
  var read=FMG.Read(part.Bytes).Entries.Where(e=>!string.IsNullOrWhiteSpace(e.Text)).Select(e=>e.ID).ToHashSet();
- if(created.Any(v=>!read.Contains(v.id)))throw new Exception("FMG readback "+lang);
+ if(created.Any(v=>!read.Contains(v.id))||forms.Keys.Any(id=>!read.Contains(id)))throw new Exception("FMG readback "+lang);
  }
 }
 foreach(var (fileName,lines) in output)File.WriteAllLines(dst+"/"+fileName,lines);
@@ -225,5 +284,5 @@ if (repair) {
  try { Directory.Delete(dst, true); } catch { }
  Console.WriteLine($"REPAIRED: {Path.GetFileName(pack)} removed={removeIds.Count} created={created.Count} total={after.Count}");
 } else {
- Console.WriteLine($"{Path.GetFileName(pack)} weapons={eligible.Length} tiers={created.Count} total={after.Count} slots0={created.Count(v=>v.slots==0)}");
+ Console.WriteLine($"{Path.GetFileName(pack)} weapons={eligible.Length} tiers={created.Count} forms={forms.Count} total={after.Count} slots0={created.Count(v=>v.slots==0)}");
 }

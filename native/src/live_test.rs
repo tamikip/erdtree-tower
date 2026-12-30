@@ -12,6 +12,8 @@ enum Step {
     Map,
     Contract,
     Gear,
+    Room(u8, usize, Option<std::time::Instant>),
+    Departed(u8),
     Gate(usize, u8, bool),
 }
 static STEP: LazyLock<Mutex<Step>> = LazyLock::new(|| {
@@ -48,10 +50,14 @@ pub fn start() -> bool {
     true
 }
 
+pub fn final_camp()->bool {
+    matches!(std::env::var("TOWER_TEST_SCENARIO").as_deref(),Ok("camp4"|"mage4"))
+}
+
 pub fn route(run: &mut Run) -> Option<Action> {
     let mut step = STEP.lock().ok()?;
-    if !matches!(*step, Step::Map | Step::Contract | Step::Gear)
-        || run.seed != SEED
+    if !matches!(*step, Step::Map | Step::Contract | Step::Gear | Step::Departed(_))
+        || (run.seed != SEED && !matches!(*step, Step::Departed(_)))
         || run.phase != Phase::Map
         || run.retries == 0
     {
@@ -73,6 +79,46 @@ pub fn route(run: &mut Run) -> Option<Action> {
         super::log("LIVE_TEST gear 0");
         return Some(Action::Gear(0));
     }
+    if final_camp() {
+        let round=match *step {Step::Departed(n)=>n+1,_=>1};
+        if round==3 {
+            *step=Step::Disabled;
+            super::log("LIVE_TEST camp complete");
+            return None;
+        }
+        if round==1 && let Err(e)=prepare_finale(run) {
+            super::log(format!("LIVE_TEST preparation failed {e}"));
+            *step=Step::Disabled;
+            return None;
+        }
+        let id=usize::from(round-1);
+        *step=Step::Room(round,id,None);
+        super::log(format!("LIVE_TEST visit {round} {:?} node={id} act={}",run.nodes[id].kind,run.act));
+        return Some(Action::Enter(id));
+    }
+    if std::env::var("TOWER_TEST_SCENARIO").as_deref()==Ok("camp") {
+        use erdtree_tower::NodeKind;
+        let round=match *step {Step::Departed(n)=>n+1,_=>1};
+        if round>9 {
+            *step=Step::Disabled;
+            super::log("LIVE_TEST camp complete");
+            return None;
+        }
+        let kind=if round%2==1 {NodeKind::Camp} else {NodeKind::Shop};
+        let Some(id)=run.nodes.iter().position(|n|n.kind==kind) else {
+            super::log("LIVE_TEST preparation failed missing room");
+            *step=Step::Disabled;
+            return None;
+        };
+        if let Err(e)=run.debug_jump(id) {
+            super::log(format!("LIVE_TEST preparation failed {e}"));
+            *step=Step::Disabled;
+            return None;
+        }
+        *step=Step::Room(round,id,None);
+        super::log(format!("LIVE_TEST visit {round} {kind:?} node={id}"));
+        return Some(Action::Enter(id));
+    }
     if *NIGHT {
         let mut next = run.clone();
         if let Err(e) = prepare(&mut next) {
@@ -93,6 +139,15 @@ pub fn route(run: &mut Run) -> Option<Action> {
     *step = Step::Gate(id, 0, false);
     super::log(format!("LIVE_TEST enter node={id} retries={}", run.retries));
     Some(Action::Enter(id))
+}
+
+pub fn leave_room(node:usize)->bool {
+    let Ok(mut step)=STEP.lock() else{return false};
+    let Step::Room(round,id,ready)=&mut *step else{return false};
+    if *id!=node||ready.get_or_insert_with(std::time::Instant::now).elapsed()<Duration::from_secs(5) {return false;}
+    super::log(format!("LIVE_TEST portal {round} node={node}"));
+    *step=Step::Departed(*round);
+    true
 }
 
 pub fn activate(node: usize, elapsed: Duration) -> bool {
@@ -400,7 +455,7 @@ pub fn fx_model() -> Option<i32> {
     });
     *FX
 }
-fn prepare(run: &mut Run) -> Result<(), String> {
+fn prepare_finale(run: &mut Run) -> Result<(), String> {
     use erdtree_tower::NodeKind;
     run.debug_act(3)?;
     if let Some(c) = run.contract.as_mut().filter(|c| c.selection_pending()) {
@@ -420,6 +475,10 @@ fn prepare(run: &mut Run) -> Result<(), String> {
     if let Some(c) = run.contract.as_mut().filter(|c| c.selection_pending()) {
         c.skip()?;
     }
+    run.validate()
+}
+fn prepare(run: &mut Run) -> Result<(), String> {
+    prepare_finale(run)?;
     run.enter(0)?;
     run.leave_shop()?;
     run.enter(1)?;

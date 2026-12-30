@@ -89,12 +89,11 @@ mod tests {
     }
 }
 
-/// 卡关保险：Boss 房的 Boss 连续 STUCK_SECONDS 秒停在正好 1 点生命，视为被转阶段的锁血卡住（原版由地图事件接手，爬塔没有这些事件），
-/// 直接让它死并记日志。正常战斗里生命正好停在 1 很少见。只由房主（或单人）执行
-pub const STUCK_SECONDS:u64=10;
+fn lock_timeout(npc:i32)->Duration {
+    if npc==76100010 {Duration::from_millis(250)} else {Duration::from_secs(10)}
+}
 #[derive(Default)]
 pub struct LockGuard {key:Option<(u64,u8,usize)>,since:Vec<(FieldInsHandle,Instant)>,released:Vec<FieldInsHandle>}
-fn stuck(since:Option<Instant>,now:Instant)->bool {since.is_some_and(|at|now.duration_since(at)>=Duration::from_secs(STUCK_SECONDS))}
 impl LockGuard {
     pub fn tick(&mut self,world:&mut WorldChrMan,key:(u64,u8,usize),bosses:&[(FieldInsHandle,&'static str)],authority:bool) {
         if self.key!=Some(key) {*self=Self{key:Some(key),..Default::default()};}
@@ -107,7 +106,8 @@ impl LockGuard {
             match (locked,index) {
                 (false,Some(i))=>{self.since.remove(i);}
                 (true,None)=>self.since.push((*handle,now)),
-                (true,Some(i)) if stuck(Some(self.since[i].1),now)=>{
+                (true,Some(i)) if now.duration_since(self.since[i].1)>=lock_timeout(chr.npc_param_id)=>{
+                    let elapsed=now.duration_since(self.since[i].1).as_millis();
                     self.since.remove(i);
                     if self.released.contains(handle) {
                         // 设成 0 也被锁回 1：藏起来并标记死亡，让这场战斗按胜利结束
@@ -115,7 +115,7 @@ impl LockGuard {
                         super::log(format!("TOWER_BOSS_GUARD {name} still locked at 1 HP; hidden and counted as defeated"));
                     } else {
                         chr.modules.data.hp=0;self.released.push(*handle);
-                        super::log(format!("TOWER_BOSS_GUARD {name} sat at 1 HP for {STUCK_SECONDS} s; released (likely a phase lock waiting for a map event)"));
+                        super::log(format!("TOWER_BOSS_GUARD {name} sat at 1 HP for {elapsed} ms; released npc={} immortality={}",chr.npc_param_id,chr.modules.action_flag.action_modifiers_flags.set_immortality()));
                     }
                 }
                 _=>{}
@@ -126,10 +126,11 @@ impl LockGuard {
 #[cfg(test)]
 mod guard_tests {
     #[test]
-    fn only_a_long_stay_at_one_hp_counts_as_stuck() {
-        let now=std::time::Instant::now();
-        assert!(!super::stuck(None,now));
-        assert!(!super::stuck(Some(now),now+std::time::Duration::from_secs(super::STUCK_SECONDS-1)));
-        assert!(super::stuck(Some(now),now+std::time::Duration::from_secs(super::STUCK_SECONDS)));
+    fn fast_release_only_for_dreglord() {
+        use std::time::Duration;
+        assert_eq!(super::lock_timeout(76100010),Duration::from_millis(250));
+        for npc in [76100000,76100011,75000084,76000010] {
+            assert_eq!(super::lock_timeout(npc),Duration::from_secs(10));
+        }
     }
 }

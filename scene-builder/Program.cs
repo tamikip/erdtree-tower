@@ -289,9 +289,9 @@ if(args.Length==4&&args[3]=="v103-service-audit") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
     ReleaseSourceAudit.Verify(args[2]);return;
 }
-if(args.Length==4&&args[3]=="ember-pickup-patch") {
+if(args.Length==4&&args[3] is "ember-pickup-patch" or "ember-icons-patch") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));
-    EmberPickupAssets.Build(args[2],args[1]);return;
+    EmberPickupAssets.Build(args[2],args[1],args[3]=="ember-icons-patch");return;
 }
 if(args.Length==4&&args[3]=="spirit-icon-menu") {
     Oodle.Oodle6Ptr=System.Runtime.InteropServices.NativeLibrary.Load(Path.Combine(args[0],"oo2core_6_win64.dll"));

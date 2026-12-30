@@ -358,6 +358,7 @@ if ([IO.Path]::GetFullPath($root) -ine [IO.Path]::GetFullPath($install)) { $plug
 foreach ($pluginRoot in $pluginRoots) {
     foreach ($section in @(Get-TowerPluginSections $pluginRoot)) {
         $key = Get-NativeProfileKey $section
+        if (Test-TowerSkipPlugin $root $key) { continue }
         if (!$knownNatives.ContainsKey($key)) {
             $config += "`r`n" + $section
             $knownNatives[$key] = $true

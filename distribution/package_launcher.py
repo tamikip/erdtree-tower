@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 
+from extension_build import build_converters
 from release_pack import build, collect
 
 
@@ -19,9 +20,11 @@ def is_launcher(path):
                     'launch-preview.ps1', 'launch-seamless-tower.ps1', 'start-tower.cmd',
                     'start-solo.cmd', 'start-seamless.cmd',
                     'extensions/install-erteslim.ps1', 'extensions/install-convslim.ps1',
-                    'extensions/convert-user.ps1', 'extensions/combine-user.ps1',
+                    'extensions/installgoals.ps1', 'extensions/convert-user.ps1', 'extensions/combine-user.ps1',
+                    'extensions/goals-erte.dcx', 'extensions/goals-combined.dcx',
                     'extensions/runtime/quality.dll', 'extensions/runtime/pools.dll',
-                    'extensions/runtime/import.dll', 'extensions/runtime/combine.dll') or name.startswith(('launcher/', 'loader/yafsml/'))
+                    'extensions/runtime/import.dll', 'extensions/runtime/combine.dll',
+                    'extensions/runtime/roster.dll') or name.startswith(('launcher/', 'loader/yafsml/'))
 
 
 def build_update(stage, previous, version, launcher_version, output, notes=''):
@@ -99,13 +102,13 @@ def main():
             '@echo off\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" '
             '-NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Tower.ps1" %*\n', encoding='ascii')
         (stage / 'extensions' / 'runtime').mkdir(parents=True, exist_ok=True)
-        for name in ('Install-ErteSlim.ps1', 'Install-ConvSlim.ps1', 'Convert-User.ps1', 'Combine-User.ps1'):
+        for name in ('Install-ErteSlim.ps1', 'Install-ConvSlim.ps1', 'InstallGoals.ps1',
+                     'goals-erte.dcx', 'goals-combined.dcx', 'Convert-User.ps1', 'Combine-User.ps1'):
             shutil.copy2(project / 'extensions' / name, stage / 'extensions' / name)
         ext_rt = project / 'extensions' / 'runtime'
         if not ext_rt.is_dir():
             ext_rt = project.parent / 'extensions' / 'runtime'
-        for dll in ('Quality.dll', 'Pools.dll', 'Import.dll', 'Combine.dll'):
-            shutil.copy2(ext_rt / dll, stage / 'extensions' / 'runtime' / dll)
+        build_converters(project, ext_rt, stage / 'extensions/runtime')
         shutil.copytree(project / 'loader/yafsml', stage / 'loader/yafsml')
         release = build_update(stage, args.previous, args.build_number, version, args.output,
                                args.notes.read_text(encoding='utf-8') if args.notes else '')

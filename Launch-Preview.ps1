@@ -148,6 +148,7 @@ try {
         foreach ($sec in @(Get-TowerPluginSections $pluginRoot)) {
             $pm = [regex]::Match($sec, '(?m)^\s*path\s*=\s*[''"]([^''"\r\n]+)[''"]')
             $pk = if ($pm.Success) { [IO.Path]::GetFullPath($pm.Groups[1].Value).ToUpperInvariant() } else { $sec }
+            if (Test-TowerSkipPlugin $packageRoot $pk) { continue }
             if (-not $seenPlugins.ContainsKey($pk)) {
                 $seenPlugins[$pk] = $true
                 [void]$plugins.Add($sec)

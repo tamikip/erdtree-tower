@@ -64,7 +64,7 @@ fn rotate(path:&Path,limit:u64)->std::io::Result<()> {
     std::fs::rename(path,backup(path,1))
 }
 fn batchable(message:&str)->bool {
-    message.len()<=4096 && ["PACING_TRACE ","STANCE_TRACE "].iter().any(|p|message.starts_with(p))
+    message.len()<=4096 && ["PACING_TRACE ","STANCE_TRACE ","DEADEYE_SPEFFECT ","DEADEYE_ANIM ","DEADEYE_HIT ","DEADEYE_BULLET ","DEADEYE L2 swallowed "].iter().any(|p|message.starts_with(p))
 }
 impl Writer {
     fn flush(&mut self) {
@@ -273,6 +273,9 @@ mod tests {
 
 #[test]
 fn traces_batch_but_critical_lines_flush_in_order(){
+    assert!(batchable("DEADEYE_ANIM anim=1"));
+    assert!(batchable("DEADEYE L2 swallowed during cooldown"));
+    assert!(!batchable("DEADEYE_RUNE debug give: failed"));
     let mut w=Writer::default();
     assert!(!w.enqueue(SystemTime::default(),1,"PACING_TRACE x".into()));
     assert!(w.enqueue(SystemTime::default(),2,"SESSION_START x".into()));

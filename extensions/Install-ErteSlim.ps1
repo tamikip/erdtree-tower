@@ -300,7 +300,11 @@ try {
     $deathOut = Join-Path $stage '.deathblight'
     & $Converter run 'Quality.dll' $stage $defsDir $deathOut 'deathblight' $BaseAssets
     if ($LASTEXITCODE -ne 0) { throw '咒死参数适配失败' }
-    [IO.File]::Replace((Join-Path $deathOut 'regulation.bin'), (Join-Path $stageAssets 'regulation.bin'), [NullString]::Value)
+    $patched = Join-Path $deathOut 'regulation.bin'
+    $target = Join-Path $stageAssets 'regulation.bin'
+    if (![IO.File]::Exists($patched) -or !(Get-Item -LiteralPath $patched).Length) { throw 'Missing deathblight output. Repair extensions/runtime/Quality.dll.' }
+    if ([IO.File]::Exists($target)) { [IO.File]::Replace($patched, $target, [NullString]::Value) }
+    else { [IO.File]::Move($patched, $target) }
     [IO.Directory]::Delete($deathOut)
     $fxOut = Join-Path $stage '.boss-effects'
     & $Converter run 'Roster.dll' 'boss-effects' $defsDir $BaseAssets $stageAssets $fxOut

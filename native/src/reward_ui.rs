@@ -213,6 +213,7 @@ static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
             }
             if detail.stats.contains("防具类型") {detail.stats=format!("{line}\n减伤与重量随品质提高，以装备面板为准。");}
         }
+        if detail.info.is_empty() {detail.info.clone_from(&detail.stats);}
         if let Some(conv)=super::armor_mechanics::convergence_armor_note(*id,0) {
             if !detail.info.contains(conv) {
                 detail.info.push_str(&format!("\n【法魂】{conv}"));
@@ -479,14 +480,27 @@ fn item_id(run:&Run,reward:&Reward)->Option<u32> {
         _=>None,
     }
 }
-/// 余烬徽记（scene-builder/ember_art.py 生成的 990000 起）；缺任何一张就整套借用原版护符图标
+/// 只对缺失或尺寸异常的徽记借用原版护符图标。
 const EMBER_EMBLEMS:u32=990000;
-static EMBLEMS_READY:LazyLock<bool>=LazyLock::new(|| {
+fn available_emblems(mut size:impl FnMut(u32)->Option<u64>)->std::collections::HashSet<u32> {
+    use erdtree_tower::embers::Ember;
+    let mut ids=Ember::ALL.into_iter().chain([Ember::Stride])
+        .map(|e|EMBER_EMBLEMS+e.emblem_index() as u32).collect::<std::collections::HashSet<_>>();
+    ids.retain(|&id|size(id)==Some(160*160*4));
+    ids
+}
+static EMBLEMS:LazyLock<std::collections::HashSet<u32>>=LazyLock::new(|| {
     let root=crate::LOG_PATH.with_file_name("scene-assets").join("reward-icons");
-    erdtree_tower::embers::Ember::ALL.into_iter().all(|e|std::fs::metadata(root.join(format!("{}.rgba",EMBER_EMBLEMS+e.emblem_index() as u32))).is_ok_and(|m|m.len()==160*160*4))
+    available_emblems(|id| {
+        let path=root.join(format!("{id}.rgba"));
+        let size=std::fs::metadata(&path).ok().filter(|m|m.is_file()).map(|m|m.len());
+        if size!=Some(160*160*4) {crate::log(format!("Ember icon fallback: {} bytes={size:?}",path.display()));}
+        size
+    })
 });
 pub fn ember_icon(ember:erdtree_tower::embers::Ember)->Option<u32> {
-    if *EMBLEMS_READY {return Some(EMBER_EMBLEMS+ember.emblem_index() as u32);}
+    let id=EMBER_EMBLEMS+ember.emblem_index() as u32;
+    if EMBLEMS.contains(&id) {return Some(id);}
     DETAILS.get(&(0x20000000|erdtree_tower::embers::icon_talisman(ember))).map(|detail|detail.icon)
 }
 /// 插件余烬的图标：插件用 set_ember_icon 设了就用插件的，否则借「见切·时隙」的徽记
@@ -1453,6 +1467,30 @@ pub fn test_pad_frames(context:&mut hudhook::imgui::Context) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_or_truncated_emblems_only_affect_their_own_icons() {
+        use erdtree_tower::embers::Ember;
+        let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scene-assets/reward-icons");
+        let ids=super::available_emblems(|id|match id {
+            990084=>None,
+            990085=>Some(102399),
+            _=>Some(std::fs::metadata(root.join(format!("{id}.rgba"))).unwrap().len()),
+        });
+        for ember in Ember::ALL.into_iter().chain([Ember::Stride]) {
+            let id=super::EMBER_EMBLEMS+ember.emblem_index() as u32;
+            assert_eq!(ids.contains(&id),!matches!(id,990084|990085),"{ember:?}");
+        }
+        let mut art=std::collections::HashSet::new();
+        let mut native=std::collections::HashSet::new();
+        for ember in Ember::ALL {
+            assert!(native.insert(ember.icon_index()));
+            assert!(matches!(ember.icon_index(),0..=69|81..=99));
+            let bytes=std::fs::read(root.join(format!("{}.rgba",super::EMBER_EMBLEMS+ember.emblem_index() as u32))).unwrap();
+            assert_eq!(bytes.len(),160*160*4);
+            assert!(art.insert(bytes),"{ember:?} duplicates another emblem");
+        }
+        assert!([990017,990027,990044].iter().all(|id|ids.contains(id)));
+    }
     #[test]
     fn fool_card_art_is_unique_and_ready() {
         use erdtree_tower::embers::Ember;

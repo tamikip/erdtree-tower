@@ -81,6 +81,12 @@ fn balance_tarnished_row(row:&mut eldenring::param::NPC_PARAM_ST,tower_tier:i32)
 }
 fn balance_nightlord_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
     let mut changed=false;
+    if id==76100010 {
+        // 史柴格斯的开场状态会让致命伤停在 1 HP（stateInfo 143）。
+        if row.sp_effect_id16()==60500 {row.set_sp_effect_id16(-1);changed=true;}
+        if row.sp_effect_id24()==7392 {row.set_sp_effect_id24(-1);changed=true;}
+        if row.sp_effect_id25()==7397 {row.set_sp_effect_id25(-1);changed=true;}
+    }
     if id==75610000 && row.team_type()==6 {row.set_team_type(33);changed=true;}
     if let Some(&(_,hp,tier,target))=NIGHTLORDS.iter().find(|r|r.0==id) {
         if row.hp()!=hp || row.sp_effect_id3()!=tier {return changed;}
@@ -112,12 +118,6 @@ fn balance_nightlord_row(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
             // 独立出场的亚尼姆斯带 47145 时无法正常交战。
             75210000 if row.sp_effect_id21()==47145=>row.set_sp_effect_id21(-1),
             75802010 if row.sp_effect_id20()==7352=>row.set_sp_effect_id20(-1),
-            76100010=>{
-                // 史柴格斯的开场状态会让致命伤停在 1 HP（stateInfo 143）。
-                if row.sp_effect_id16()==60500 {row.set_sp_effect_id16(-1);}
-                if row.sp_effect_id24()==7392 {row.set_sp_effect_id24(-1);}
-                if row.sp_effect_id25()==7397 {row.set_sp_effect_id25(-1);}
-            }
             _=>{}
         }
         return true;
@@ -179,6 +179,12 @@ pub fn apply_pool_balance() {
     static DONE:AtomicBool=AtomicBool::new(false);
     if DONE.load(Ordering::Relaxed) {return;}
     let Ok(repo)=(unsafe {SoloParamRepository::instance_mut()}) else{return};
+    let mut nightlords=0;
+    for id in NIGHTLORDS.iter().map(|r|r.0).chain(OTHER_BOSS_TIERS.iter().map(|r|r.0)) {
+        if let Some(row)=repo.get_mut::<NpcParam>(id) {
+            nightlords+=usize::from(balance_nightlord_row(id,row));
+        }
+    }
     let mut changed=0;
     for id in POOL_HP.iter().map(|r|r.0).chain(POOL_TIERS) {
         let Some(row)=repo.get_mut::<NpcParam>(id) else{return};
@@ -188,12 +194,6 @@ pub fn apply_pool_balance() {
     for (id,from,to) in super::enemies::convergence_boss_moves() {
         if let Some(row)=repo.get_mut::<NpcParam>(id) {
             convergence+=usize::from(move_convergence_boss(row,from,to));
-        }
-    }
-    let mut nightlords=0;
-    for id in NIGHTLORDS.iter().map(|r|r.0).chain(OTHER_BOSS_TIERS.iter().map(|r|r.0)) {
-        if let Some(row)=repo.get_mut::<NpcParam>(id) {
-            nightlords+=usize::from(balance_nightlord_row(id,row));
         }
     }
     if let Some(row)=repo.get_mut::<SpEffectParam>(60606) {
@@ -546,8 +546,15 @@ mod tests {
         assert!(balance_nightlord_row(76100010,&mut row));
         assert_eq!((row.sp_effect_id24(),row.sp_effect_id25()),(-1,-1));
         assert_eq!((row.sp_effect_id16(),row.sp_effect_id18(),row.sp_effect_id19(),row.sp_effect_id20()),(-1,60525,60575,60548));
-        row.set_hp(15000);
         row.set_sp_effect_id3(7140);
+        row.set_hp(18000);
+        row.set_sp_effect_id16(60500);
+        row.set_sp_effect_id24(7392);
+        row.set_sp_effect_id25(7398);
+        assert!(balance_nightlord_row(76100010,&mut row));
+        assert_eq!((row.hp(),row.sp_effect_id3(),row.sp_effect_id16(),row.sp_effect_id24(),row.sp_effect_id25()),(18000,7140,-1,-1,7398));
+        assert!(!balance_nightlord_row(76100010,&mut row));
+        row.set_hp(15000);
         row.set_sp_effect_id16(60501);
         assert!(balance_nightlord_row(76100010,&mut row));
         assert_eq!(row.sp_effect_id16(),60501);

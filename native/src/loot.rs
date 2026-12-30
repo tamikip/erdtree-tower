@@ -108,10 +108,14 @@ pub fn in_chest_blast(slot:usize,position:[f32;3])->bool {
     let center_x=(slot as f32-1.0)*5.0;
     (position[0]-center_x).powi(2)+(position[1]-0.15).powi(2)+position[2].powi(2)<=25.0
 }
-pub fn choose(seed:u64,node:usize)->Loot {
+fn loot_roll(seed:u64,node:usize)->u64 {
     let mut n=seed.wrapping_add((node as u64).wrapping_mul(0x9e3779b97f4a7c15));
     n=(n^(n>>30)).wrapping_mul(0xbf58476d1ce4e5b9);
     n=(n^(n>>27)).wrapping_mul(0x94d049bb133111eb);n^=n>>31;
+    n
+}
+pub fn choose(seed:u64,node:usize)->Loot {
+    let n=loot_roll(seed,node);
     let kinds=[ItemKind::Weapon,ItemKind::Talisman,ItemKind::Sorcery,ItemKind::Incantation,ItemKind::Spirit];
     let roll=n as usize%21;
     let kind=kinds[if roll==20 {4}else{roll/5}];
@@ -139,6 +143,18 @@ fn weapon_preference_chests_preserve_category_and_increase_selected_type() {
     }
     assert!(new_count>old_count*3/2,"{old_count} -> {new_count}");
 }
+#[test]
+fn scarab_slots_roll_distinct_base_spells_with_category_preference() {
+    use erdtree_tower::weapon_training::{Preference,KIND_INCANTATION};
+    let mut run=erdtree_tower::Run::new(42,erdtree_tower::Class::Prophet);
+    run.affix_equipment=false;
+    run.weapon_preference=Some(Preference{kind:KIND_INCANTATION,level:5});
+    let rolls=|| (3..12).map(|slot|choose_for_run(&run,42^0x5ca4ab,16+slot).id as u32).collect::<Vec<_>>();
+    let items=rolls();
+    assert_eq!(items,rolls());
+    let spells=items.into_iter().filter(|&id|erdtree_tower::rewards::lookup(id).is_some_and(|i|i.kind==ItemKind::Incantation)).collect::<std::collections::HashSet<_>>();
+    assert!(spells.len()>1);
+}
 fn choose_for_run(run:&erdtree_tower::Run,seed:u64,node:usize)->Loot {
     let mut item=choose(seed,node);
     if erdtree_tower::weapon_training::has_any_category_preference(run.preferences())
@@ -151,7 +167,7 @@ fn choose_for_run(run:&erdtree_tower::Run,seed:u64,node:usize)->Loot {
             (ItemKind::Spirit,if run.law.lone_wolf(){0}else{erdtree_tower::weapon_training::category_weight(run.preferences(),ItemKind::Spirit)}),
         ];
         let total:u64=weights.iter().map(|(_,w)|*w).sum();
-        let n=seed.wrapping_mul(0x9e3779b97f4a7c15)^(node as u64).wrapping_mul(7919)^0xca7e_c4e5;
+        let n=loot_roll(seed^0xca7e_c4e5,node);
         let mut ticket=n%total.max(1);
         let mut kind=ItemKind::Weapon;
         for (candidate,w) in weights {

@@ -235,15 +235,10 @@ impl Ember {
         Self::FoolSleeve=>62,Self::FoolCurtain=>63,Self::FoolImpostor=>64,Self::FoolSolo=>65,Self::FoolRevenant=>66,Self::FoolFaceless=>67,Self::FoolEcho=>68,Self::FoolUsurper=>69,Self::FoolApplause=>70,Self::FoolJoke=>71,Self::FoolWorld=>72,Self::FoolUpright=>73,Self::FoolReversed=>74,Self::FoolScapegoat=>75,Self::FoolLastCard=>76,
         Self::ShadowMoon=>77,Self::ShadowKill=>78,Self::ShadowDance=>79,Self::ShadowVoid=>80,Self::ShadowMirror=>81,Self::OathCharge=>82,Self::OathShock=>83,Self::OathReturn=>84,Self::Wellspring=>85,Self::AshLegacy=>86,
         _=>Self::ALL.iter().position(|e|*e==self).unwrap()}}
-    /// 每枚余烬都有自己的徽记（奖励卡 990000+序号）与原生物品图标（65000+序号，由 ember-pickup-patch 打进菜单图集）。
-    pub fn emblem_index(self)->usize {if self==Self::AshLegacy {Self::Arts.index()}else{self.index()}}
-    pub fn icon_index(self)->usize {match self {
-        // 万法交汇与灵盾弹反的原生拾取弹窗图集（65000+）暂沿用相近图标，待下次跑 ember-pickup-patch 时再合入菜单图集；卡片/构筑徽记已各自独立（990060/990061）
-        Self::Convergence=>23,
-        Self::ShieldParry=>29,
-        e if e.fool_only()=>9,
-        Self::ShadowMoon=>24,Self::ShadowKill=>0,Self::ShadowDance=>18,Self::ShadowVoid=>49,Self::ShadowMirror=>9,Self::OathCharge=>25,Self::OathShock=>18,Self::OathReturn=>11,Self::Wellspring=>23,Self::AshLegacy=>28,
-        _=>self.index()}}
+    /// 每枚余烬都有自己的徽记（奖励卡 990000+序号）与原生物品图标（65000+图集索引，由 ember-pickup-patch 打进菜单图集）。
+    pub fn emblem_index(self)->usize {self.index()}
+    // 65070–65080 are reserved for relics.
+    pub fn icon_index(self)->usize {let i=self.index();if i>=70 {i+11}else{i}}
     pub fn name(self)->&'static str {match self {
         Self::FoolSleeve=>"袖中藏牌",
         Self::FoolCurtain=>"谢幕演出",
@@ -1041,7 +1036,7 @@ mod tests {
         assert_eq!(cards.iter().filter(|e|e.quality()==3).count(),6);
         for (i,&e) in cards.iter().enumerate() {
             assert!(e.fool_only());
-            assert_eq!((e.index(),e.emblem_index(),e.icon_index()),(62+i,62+i,9));
+            assert_eq!((e.index(),e.emblem_index(),e.icon_index()),(62+i,62+i,if i<8 {62+i}else{73+i}));
             for class in [Class::Fool,Class::Hero,Class::Samurai] {
                 let mut run=Run::new(42,class);
                 run.embers=Ember::ALL.into_iter().filter(|&v|v!=e).collect();

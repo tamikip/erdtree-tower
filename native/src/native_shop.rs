@@ -431,18 +431,60 @@ fn shop_catalog()->Vec<Stock> {
     }).filter(|s|offered(s)&&!is_no_skill(s)).collect()
 }
 fn ash_price(rarity:u8)->i32 {match rarity {0|1=>1500,2=>2500,_=>4000}}
-fn fill_ashes(stock:&mut Vec<Stock>,catalog:&[Stock],seed:u64,visit:usize) {
+// v154 expansion packs predate the seven extra ash slots.
+const LEGACY_SLOTS:u32=364;
+fn lineup_capacity(mut present:impl FnMut(u32)->bool)->Result<u32,String> {
+    let count=(0..MAX_STOCK).find(|&i|!present(GOODS+i)).unwrap_or(MAX_STOCK);
+    if count<LEGACY_SLOTS || (count+1..MAX_STOCK).any(|i|present(GOODS+i)) {
+        return Err(format!("缺少原生商店参数 {}，请更新拓展包或使用完整启动包",GOODS+count));
+    }
+    Ok(count)
+}
+fn shop_capacity(params:&SoloParamRepository)->Result<u32,String> {
+    lineup_capacity(|id|params.get::<ShopLineupParam>(id).is_some())
+}
+
+#[test]
+fn legacy_shop_accepts_only_contiguous_rows() {
+    for count in [364,371] {
+        assert_eq!(lineup_capacity(|id|id<GOODS+count),Ok(count));
+    }
+    for missing in [0,363,366] {
+        assert!(lineup_capacity(|id|id!=GOODS+missing).is_err());
+    }
+    assert!(lineup_capacity(|id|id<GOODS+363).is_err());
+}
+
+#[test]
+fn legacy_shop_reserves_bells_before_extra_ashes() {
+    let mut run=Run::new(77,erdtree_tower::Class::Samurai);
+    let legacy=|run:&Run|stock_for_capacity(run,erdtree_tower::rewards::spirit_cap(run),364);
+    assert_eq!(legacy(&run),stock(&run));
+    run.bells.counts=[64,0,0];
+    let full=stock(&run);
+    let old=legacy(&run);
+    assert_eq!(old.len(),364);
+    assert_eq!(&old[44..],&full[51..]);
+    assert!(old.iter().any(is_no_skill));
+    let mut saved=old.clone();
+    saved[0].quantity=0;
+    let before=saved.clone();
+    fill_ashes(&mut saved,&shop_catalog(),run.seed,0,364);
+    assert_eq!(saved,before);
+}
+
+fn fill_ashes(stock:&mut Vec<Stock>,catalog:&[Stock],seed:u64,visit:usize,limit:usize) {
     let mut seen:std::collections::HashSet<_>=stock.iter().filter(|s|s.kind==4&&!is_no_skill(s)&&!withdrawn(s)).map(|s|s.id).collect();
-    let count=9usize.saturating_sub(seen.len()).min((MAX_STOCK as usize).saturating_sub(stock.len()));
+    let count=9usize.saturating_sub(seen.len()).min(limit.saturating_sub(stock.len()));
     if count==0 {return;}
     let pool:Vec<_>=catalog.iter().filter(|s|s.kind==4&&seen.insert(s.id)).cloned().collect();
     let count=count.min(pool.len());
     stock.extend(select(pool,count,seed^0x61736837,visit));
 }
-fn restore_no_skill_stock(stock:&mut Vec<Stock>) {
+fn restore_no_skill_stock(stock:&mut Vec<Stock>,capacity:usize) {
     if let Some(item)=stock.iter_mut().find(|item|is_no_skill(item)) {
         item.price=NO_SKILL_STOCK.price;
-    } else if stock.len()<MAX_STOCK as usize {
+    } else if stock.len()<capacity {
         stock.push(NO_SKILL_STOCK);
     }
 }
@@ -450,7 +492,9 @@ fn restore_no_skill_stock(stock:&mut Vec<Stock>) {
 #[cfg(test)]
 fn stock(run:&Run)->Vec<Stock> {stock_capped(run,erdtree_tower::rewards::spirit_cap(run))}
 /// spirit_cap：骨灰最高等级（进店时按当前骨灰等级：本局骨灰记录、背包里的骨灰与武器等价强化中最高的；更早的存档按旧规则 +1）
-fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
+#[cfg(test)]
+fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {stock_for_capacity(run,spirit_cap,MAX_STOCK as usize)}
+fn stock_for_capacity(run:&Run,spirit_cap:u32,capacity:usize)->Vec<Stock> {
     use erdtree_tower::{Class,rewards::{CATALOG,ItemKind}};
     let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
     let catalog=shop_catalog();
@@ -528,7 +572,9 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     result.extend(select(extras("grease"),3,run.reward_seed()^0x677265617365,visit));
     result.extend(additional_stock(run,visit,&result));
     result.push(NO_SKILL_STOCK);
-    fill_ashes(&mut result,&catalog,run.seed,visit);
+    let ash_start=result.len();
+    fill_ashes(&mut result,&catalog,run.seed,visit,MAX_STOCK as usize);
+    let ash_end=result.len();
     for (kind,count) in run.bells.counts.iter().enumerate() {
         let pool:Vec<Stock>=match kind {
             0=>catalog.iter().filter(|s|s.kind==0).cloned().collect(),
@@ -552,8 +598,11 @@ fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {
     }
     affix_stock(run,visit,&mut result);
     withdraw_goods(&mut result);
+    // Roll bell items at their usual indices before removing overflow bonus ashes.
+    let overflow=result.len().saturating_sub(capacity).min(ash_end-ash_start);
+    result.drain(ash_end-overflow..ash_end);
     for custom in super::plugin_host::pick_shop_items(run,visit) {
-        if result.len()>=erdtree_tower::merchant::MAX_STOCK {break;}
+        if result.len()>=capacity {break;}
         if !result.iter().any(|s|s.kind==custom.item_kind&&s.id==custom.item_id) {
             result.push(Stock{kind:custom.item_kind,id:custom.item_id,price:custom.price,quantity:custom.quantity});
         }
@@ -743,6 +792,7 @@ fn saved_shop_spell_migration_preserves_sold_stock_and_does_not_reroll() {
 }
 pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) -> Result<erdtree_tower::ShopStock, String> {
     let params = unsafe { SoloParamRepository::instance_mut() }.map_err(|_| "商店参数未加载")?;
+    let capacity=shop_capacity(params)? as usize;
     let saved=run.shop_stock.as_ref().filter(|saved|!refresh&&saved.node==node&&(37..=MAX_STOCK as usize).contains(&saved.items.len()));
     let mut stock=if let Some(saved)=saved {saved.items.iter().map(|[kind,id,price,quantity]|Stock{kind:*kind as u8,id:*id,price:*price,quantity:*quantity as i16}).collect()}else{
         let tools=super::loot::casting_tools(data);
@@ -754,7 +804,7 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
             },
             None=>live.weapon_peak=Some(super::smith::inventory_peak(data,params).clamp(0,i32::from(erdtree_tower::contracts::MAX_PEAK)) as u8),
         }
-        let mut stock = stock_capped(run,erdtree_tower::rewards::spirit_cap(&live));
+        let mut stock = stock_for_capacity(run,erdtree_tower::rewards::spirit_cap(&live),capacity);
         let effective_tools=[
             tools[0]||erdtree_tower::weapon_training::has_category_preference(run.preferences(),erdtree_tower::rewards::ItemKind::Sorcery),
             tools[1]||erdtree_tower::weapon_training::has_category_preference(run.preferences(),erdtree_tower::rewards::ItemKind::Incantation),
@@ -773,9 +823,9 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
         for item in &mut stock {item.price=final_price(run,item.price);}
         stock
     };
-    restore_no_skill_stock(&mut stock);
+    restore_no_skill_stock(&mut stock,capacity);
     if saved.is_some() {
-        if stock.len()+5<=MAX_STOCK as usize&&!has_great_arrow(&stock) {
+        if stock.len()+5<=capacity&&!has_great_arrow(&stock) {
             let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
             let mut added=additional_stock(run,visit,&stock);
             affix_stock(run,visit,&mut added);
@@ -786,7 +836,7 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
             stock.extend(added);
         }
         let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
-        fill_ashes(&mut stock,&shop_catalog(),run.seed,visit);
+        fill_ashes(&mut stock,&shop_catalog(),run.seed,visit,capacity);
         let supplies:Vec<_>=extras("knife").into_iter().chain(extras("pot")).map(|i|i.id).collect();
         for item in &mut stock {if item.kind==0&&(50000000..54000000).contains(&item.id)||item.kind==3&&supplies.contains(&item.id){item.quantity=-1;}}
     }
@@ -821,12 +871,7 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
             super::log(format!("SHOP_EMBER unavailable {old}; replaced with {} quantity={}",item.id,item.quantity));
         }
     }
-    if stock.len()>MAX_STOCK as usize {return Err("商店货单数量与原生商品槽位不符".into());}
-    for i in 0..MAX_STOCK {
-        if params.get::<ShopLineupParam>(GOODS + i).is_none() {
-            return Err("缺少原生商店参数，请使用完整启动包".into());
-        }
-    }
+    if stock.len()>capacity {return Err(format!("商店货单需要 {} 个槽位，当前只有 {capacity} 个，请更新拓展包",stock.len()));}
     for item in &stock {
         let category=match item.kind {
             0=>ItemCategory::Weapon,1=>ItemCategory::Protector,2=>ItemCategory::Accessory,3=>ItemCategory::Goods,4=>ItemCategory::Gem,
@@ -873,7 +918,7 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
         row.set_value_add(0);
         row.set_value_magnification(1.0);
     }
-    for i in stock.len() as u32..MAX_STOCK {params.get_mut::<ShopLineupParam>(GOODS+i).unwrap().set_equip_id(-1);}
+    for i in stock.len() as u32..capacity as u32 {params.get_mut::<ShopLineupParam>(GOODS+i).unwrap().set_equip_id(-1);}
     let offers=shop_offers(run,node,&stock);
     super::card_affixes::set_shop_offers(offers);
     super::log(format!("Native rune shop stock: {stock:?}"));
@@ -1076,12 +1121,13 @@ fn native_shop_probe_reference_matches_verified_stock_abi() {
     assert_eq!(std::mem::offset_of!(CounterRow,quantity),0x14);
     assert_eq!(std::mem::offset_of!(StockUpdateContext,row),0x60);
 }
-pub fn refresh_weapon_levels(data:&PlayerGameData)->Result<(),String> {
+pub fn refresh_weapon_levels(data:&PlayerGameData)->Result<u32,String> {
     let params=unsafe {SoloParamRepository::instance_mut()}.map_err(|_|"商店参数未加载")?;
     let peak=super::smith::effective_peak(data,params);
     let mut updates=Vec::new();
     let mut custom_updates=Vec::new();
-    for id in GOODS..GOODS+MAX_STOCK {
+    let end=GOODS+shop_capacity(params)?;
+    for id in GOODS..end {
         let row=params.get::<ShopLineupParam>(id).ok_or("商店货单尚未就绪")?;
         if row.equip_type()==5&&row.equip_id()>=super::random_ashes::SHOP_FIRST as i32&&row.equip_id()<(super::random_ashes::SHOP_FIRST+MAX_STOCK) as i32 {
             let custom=params.get::<EquipParamCustomWeapon>(row.equip_id() as u32).ok_or("随机战灰商品参数缺失")?;
@@ -1098,8 +1144,8 @@ pub fn refresh_weapon_levels(data:&PlayerGameData)->Result<(),String> {
         let custom=params.get_mut::<EquipParamCustomWeapon>(id).unwrap();
         custom.set_base_wep_id((weapon/100*100) as i32);custom.set_reinforce_lv((weapon%100) as u8);
     }
-    super::log(format!("Shop weapon levels refreshed: bag_peak={peak}"));
-    Ok(())
+    super::log(format!("Shop weapon levels refreshed: bag_peak={peak} slots={}",end-GOODS));
+    Ok(end-1)
 }
 fn filter_spells(stock:&mut [Stock],tools:[bool;2],seed:u64) {
     use erdtree_tower::rewards::{CATALOG,ItemKind,castable};
@@ -1230,24 +1276,24 @@ mod tests {
         let mut rows:Vec<_>=catalog.iter().filter(|s|s.kind==4).take(2).cloned().collect();
         rows[0].quantity=0;
         let old=rows.clone();
-        super::fill_ashes(&mut rows,&catalog,42,1);
+        super::fill_ashes(&mut rows,&catalog,42,1,super::MAX_STOCK as usize);
         assert_eq!(rows.len(),9);
         assert_eq!(rows[..2],old);
         let expanded=rows.clone();
-        super::fill_ashes(&mut rows,&catalog,42,1);
+        super::fill_ashes(&mut rows,&catalog,42,1,super::MAX_STOCK as usize);
         assert_eq!(rows,expanded);
     }
     #[test]
     fn saved_shops_keep_existing_slots_and_no_skill_purchase_state() {
         let old=super::Stock{kind:4,id:40000,price:1200,quantity:0};
         let mut rows=vec![old.clone();super::MAX_STOCK as usize-1];
-        super::restore_no_skill_stock(&mut rows);
+        super::restore_no_skill_stock(&mut rows,super::MAX_STOCK as usize);
         assert_eq!(rows.len(),super::MAX_STOCK as usize);
         assert_eq!(rows[0],old);
         let last=rows.last_mut().unwrap();
         assert_eq!(*last,super::NO_SKILL_STOCK);
         last.quantity=0;
-        super::restore_no_skill_stock(&mut rows);
+        super::restore_no_skill_stock(&mut rows,super::MAX_STOCK as usize);
         assert_eq!(rows.len(),super::MAX_STOCK as usize);
         assert_eq!(rows.last().unwrap().quantity,0);
     }

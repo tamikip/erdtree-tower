@@ -542,7 +542,12 @@ impl Hub {
         let training_available=self.training_available(party_ready,guard);super::training::offer(training_available);
         #[cfg(feature="live-test")]
         if training_available && super::live_test::start() {
-            self.begin(Class::Fool,Some(super::live_test::SEED),erdtree_tower::law::Law::parse("000000B").unwrap_or_default());
+            let class=match std::env::var("TOWER_TEST_SCENARIO").as_deref() {
+                Ok("mage4")=>Class::Astrologer,
+                Ok("camp4")=>Class::Prophet,
+                _=>Class::Fool,
+            };
+            self.begin(class,Some(super::live_test::SEED),erdtree_tower::law::Law::parse("000000B").unwrap_or_default());
             return Ok(None);
         }
         let room=self.room.as_mut().unwrap();
@@ -644,7 +649,18 @@ impl Hub {
     }
 }
 
-/// 大赐福内移除原版 NPC（11100700..=11100799、11100900），仅保留爬塔自有服务 NPC（45001800 / 45001801）与系统隐藏脚本载体。
+fn suppress_hub_entity(id:u32)->bool {
+    // 11100775 是化妆台的隐藏交互实体，Talk 608001110 使用动作按钮 6380。
+    id!=11100775 && ((11100700..=11100799).contains(&id) || id==11100900)
+}
+
+#[test]
+fn hub_keeps_mirror_and_tower_services() {
+    for id in 11100700..=11100799 {assert_eq!(suppress_hub_entity(id),id!=11100775);}
+    assert!(suppress_hub_entity(11100900));
+    for id in [11100950,45001800,45001801] {assert!(!suppress_hub_entity(id));}
+}
+
 /// 必须在房间就绪（!room.view.loading）且 NPC 已完成加载（Active / ReadyForActivation）后执行，且不设 disabled_updates / force_unloaded，
 /// 避免读图期间阻塞引擎加载完成判定导致卡在 100% 加载画面。
 pub fn suppress_vanilla_hub_npcs(world:&mut WorldChrMan) {
@@ -653,7 +669,7 @@ pub fn suppress_vanilla_hub_npcs(world:&mut WorldChrMan) {
     if block!=BLOCK {return;}
     for chr in world.chr_sets.iter_mut().flatten().flat_map(|set|set.characters()) {
         let id=chr.event_entity_id;
-        if !(11100700..=11100799).contains(&id) && id!=11100900 {continue;}
+        if !suppress_hub_entity(id) {continue;}
         let status=unsafe {chr.chr_set_entry.as_ref()}.chr_load_status;
         if !matches!(status, ChrLoadStatus::Active | ChrLoadStatus::ReadyForActivation) {continue;}
         chr.debug_flags.set_disabled_hit(true);

@@ -96,9 +96,10 @@ impl Class {
     }}
     pub fn from_archetype(archetype:u8)->Option<Self> {Self::PLAYABLE.into_iter().find(|c|c.archetype()==archetype)}
     /// HansFix 死瞳的开局装备（参数编号）：死瞳匕首由 scene-builder 的 deadeye-patch 从单刃小刀 1090000 复制；
-    /// 黑弓、箭 ×20、毒蛇箭 ×20、亡骨面具、黑夜骑兵铠甲、旅行手套、随从长裤
+    /// 黑弓、小圆盾、箭 ×20、毒蛇箭 ×20、亡骨面具、黑夜骑兵铠甲、旅行手套、随从长裤
     pub const DEADEYE_DAGGER:u32=1_095_000;
     pub const DEADEYE_BOW:u32=41_070_000;
+    pub const DEADEYE_SHIELD:u32=30_000_000;
     pub const DEADEYE_ARROWS:[(u32,i32);2]=[(50_000_000,20),(50_020_000,20)];
     pub const DEADEYE_BOLTS:[(u32,i32);2]=[(52_000_000,20),(52_010_000,20)];
     pub const DEADEYE_ARMOR:[u32;4]=[930_000,230_100,100_200,220_300];

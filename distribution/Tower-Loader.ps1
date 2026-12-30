@@ -135,7 +135,8 @@ function ConvertTo-TowerYafsmlConfig([string]$Text,[string]$BaseDirectory) {
         if($null -eq $next){throw 'Circular native dependencies'}
         [void]$ordered.Add($next);$remaining=@($remaining | Where-Object {$_.id -ne $next.id})
     }
-    $lines=@('game=eldenring','','[patch]','skip_intro=1','prevent_regulation_save_write=1','patch_mem=1','patch_mem_dedicated_heap=1','patch_mem_heap_size=0','boot_boost=1','disable_arxan=0',"replace_save_filename=$save",'replace_seamless_coop_save_filename=','enable_ime=0','','[tweak]','cpu_affinity=0','','[log]','console=0','log_file=1','log_level=info','','[dll]')
+    $memPatch = if ($env:ERDTREE_TOWER_NATIVE_HEAP -eq '1') { 0 } else { 1 }
+    $lines=@('game=eldenring','','[patch]','skip_intro=1','prevent_regulation_save_write=1',"patch_mem=$memPatch","patch_mem_dedicated_heap=$memPatch",'patch_mem_heap_size=0','boot_boost=1','disable_arxan=0',"replace_save_filename=$save",'replace_seamless_coop_save_filename=','enable_ime=0','','[tweak]','cpu_affinity=0','','[log]','console=0','log_file=1','log_level=info','','[dll]')
     for($i=0;$i -lt $ordered.Count;$i++){
         $line="native$i=$($ordered[$i].path)"
         if($i -gt 0){$line+='|after,native'+($i-1)}
@@ -226,6 +227,20 @@ function Write-TowerLaunchDiagnostics([string]$GameExe,[string]$Loader) {
         Write-Host ("DIAG_SKIPPED=" + $_.Exception.Message)
     }
 }
+function Test-TowerLargeExpansion([string]$Root) {
+    $file=Join-Path $Root 'pack.id'
+    return ([IO.File]::Exists($file) -and [IO.File]::ReadAllText($file).Trim() -match '^(erte|convergence|erte-convergence)(-shs)?$')
+}
+function Test-TowerSkipPlugin([string]$Root,[string]$Path) {
+    if($Path -notmatch '[\\/]er_fast_load\.dll$'){return $false}
+    if(!(Test-TowerLargeExpansion $Root)){return $false}
+    Write-Warning 'ERTE / 法魂拓展退出时可能出现堆损坏，本次跳过 er_fast_load.dll。'
+    return $true
+}
+function Test-TowerGameHeap([string]$Root) {
+    if($env:ERDTREE_TOWER_NATIVE_HEAP -in @('0','1')){return $env:ERDTREE_TOWER_NATIVE_HEAP -eq '1'}
+    return Test-TowerLargeExpansion $Root
+}
 function Invoke-TowerLoader([string]$Root,[string]$Loader,[string]$GameExe,[string]$Profile) {
     $exe=Get-TowerLoaderPath $Root $Loader
     Write-Host "Tower loader: $Loader"
@@ -237,6 +252,7 @@ function Invoke-TowerLoader([string]$Root,[string]$Loader,[string]$GameExe,[stri
         # 以及有自己的控制台——启动器用无窗口、重定向输出的 PowerShell 拉起脚本，直接 & 调用会让 me3 继承这个环境
         $stability = if ($env:ERDTREE_TOWER_LOADER_STABILITY -ne '0') { @('--disable-arxan','true') } else { @() }
         $meArguments = @('launch','--exe',('"'+$GameExe+'"'),'--profile',('"'+$Profile+'"'),'--auto-detect','--online','false','--skip-steam-init','true') + $stability
+        if(Test-TowerGameHeap $Root){ $meArguments += @('--no-mem-patch','true') }
         Write-Host ("ME3 arguments: " + ($meArguments -join ' '))
         $process = Start-Process -FilePath $exe -ArgumentList $meArguments -PassThru -WindowStyle Hidden -WorkingDirectory (Split-Path -Parent $exe)
         $handle = $process.Handle

@@ -50,7 +50,6 @@ static class DeadEyeAssets {
     const int LightString=9810072,Featherfall=9810073;
     const float LightStringRate=0.5f,FeatherfallLoad=3f;
     /// 余烬拾取显示物品（ember_notice GOODS_BASE、图标 65000 起）；序号同 Ember::index()，说明与 src/embers.rs 一致
-    /// 图标借用已有的（65025、65001）：往菜单图集加图标后游戏启动卡死，先不加
     const int EmberGoods=9900000,EmberIcon=65000;
     /// 死瞳的卢恩（native/src/deadeye_rune.rs）：复制玛尔基特的囚具（使用动画 64），图标借用死王子的修复卢恩（8183）；
     /// 用了给自己挂空特效 RuneMark（0.5 秒），DLL 认这个特效记录 / 回归位置。不消耗、不能寄存，编号要小于 0x800000（商店不用低位副本）
@@ -376,10 +375,10 @@ static class DeadEyeAssets {
         Put(P["SpEffectParam"],"SpEffectParam",lightString,A["SpEffectParam"]);
         var feather=EmberAssets.Player(P["SpEffectParam"],Featherfall,Tag+" featherfall",1f,-1f);Set(feather,"equipWeightChangeRate",FeatherfallLoad);
         Put(P["SpEffectParam"],"SpEffectParam",feather,A["SpEffectParam"]);
-        // 余烬拾取的原生显示物品（ember_notice）：复制百毒淬羽的那一行，图标借用已有的
-        foreach(var (index,icon,_,_,_,_,_,_) in EmberTexts) {
+        // 余烬拾取的原生显示物品（ember_notice）：复制百毒淬羽的那一行，默认使用独立余烬图标
+        foreach(var (index,_,_,_,_,_,_,_) in EmberTexts) {
             var g=new PARAM.Row(Row("EquipParamGoods",EmberGoods+45)){ID=EmberGoods+index,Name=$"{Tag} ember display {index}"};
-            Set(g,"iconId",OwnIcons?DeadEyeIconBase+index:EmberIcon+icon);
+            Set(g,"iconId",OwnIcons?DeadEyeIconBase+index:EmberIcon+index);
             Put(P["EquipParamGoods"],"EquipParamGoods",g,A["EquipParamGoods"]);
             // 商店卖余烬用的低位编号（编号 & 0x7fffff，见 native_shop ember_receipt / ShopEmberReceipts）：缺了商店会进不去
             var receipt=new PARAM.Row(g){ID=(EmberGoods+index)&0x7fffff,Name=$"{Tag} ember shop receipt {index}"};

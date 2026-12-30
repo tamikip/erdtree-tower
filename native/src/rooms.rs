@@ -222,6 +222,10 @@ impl Room {
         let arena=super::arenas::for_block(block).ok_or("未知竞技场")?;
         Self::create(0,NodeKind::Monster,0,0,Some(arena),false)
     }
+    pub fn loading_ready(&self,block:i32,warping:bool)->Option<bool> {
+        if warping||block!=self.block||self.hub||self.mausoleum||self.kind==NodeKind::Monster {return None;}
+        super::native_talk::flag(ready_flag(self.kind)).ok()
+    }
     fn create(node:usize,kind:NodeKind,hp:i32,fp:i32,attendant:Option<super::arenas::Arena>,hub:bool)->Result<Self,String> {
         let (block, entry, title) = if hub {(super::hub::BLOCK,11102691,"大赐福")} else if let Some(arena)=attendant {(arena.block,arena.entry,"场边引导者")} else {destination(kind).ok_or("此节点没有房间")?};
         let params = unsafe { SoloParamRepository::instance() }.map_err(|_| "NPC 参数未就绪")?;

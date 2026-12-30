@@ -660,9 +660,9 @@ impl NativeTalk {
                     self.state=5;
                 } else if self.service == 2 {
                     let player=unsafe {eldenring::cs::PlayerIns::local_player()}.map_err(|_|"角色未加载")?;
-                    super::native_shop::refresh_weapon_levels(unsafe {player.player_game_data.as_ref()})?;
+                    let last_row=super::native_shop::refresh_weapon_levels(unsafe {player.player_game_data.as_ref()})?;
                     self.log_shop_tear("open");
-                    self.event(22, &[super::native_shop::GOODS as i32, (super::native_shop::GOODS+super::native_shop::MAX_STOCK-1) as i32])?;
+                    self.event(22, &[super::native_shop::GOODS as i32, last_row as i32])?;
                     SHOP_MENU_OPEN.store(true,Ordering::Release);
                     self.state = 3;
                 } else if self.service == 0 {

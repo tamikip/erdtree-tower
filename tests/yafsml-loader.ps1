@@ -29,7 +29,29 @@ enabled = false
 [[packages]]
 path = 'assets'
 '@
-    $ini=ConvertTo-TowerYafsmlConfig $profile $root
+    $previousHeap=$env:ERDTREE_TOWER_NATIVE_HEAP
+    try {
+        $env:ERDTREE_TOWER_NATIVE_HEAP=$null
+        Assert (!(Test-TowerGameHeap $root)) 'Base package heap changed'
+        foreach($pack in 'erte','convergence','erte-convergence','erte-shs','convergence-shs','erte-convergence-shs','shs'){
+            [IO.File]::WriteAllText("$root/pack.id",$pack)
+            Assert ((Test-TowerGameHeap $root) -eq ($pack -ne 'shs')) "Unexpected heap for $pack"
+            Assert ((Test-TowerSkipPlugin $root 'plugins/er_fast_load.dll') -eq ($pack -ne 'shs')) "Unexpected fast load policy for $pack"
+            Assert (!(Test-TowerSkipPlugin $root 'plugins/KnowYourAffinity.dll')) "Affinity unavailable for $pack"
+        }
+        $env:ERDTREE_TOWER_NATIVE_HEAP='0'
+        [IO.File]::WriteAllText("$root/pack.id",'erte')
+        Assert (!(Test-TowerGameHeap $root)) 'Loader heap override ignored'
+        Remove-Item -LiteralPath "$root/pack.id"
+        $env:ERDTREE_TOWER_NATIVE_HEAP='1'
+        Assert (Test-TowerGameHeap $root) 'Native heap override ignored'
+        $nativeIni=ConvertTo-TowerYafsmlConfig $profile $root
+        $env:ERDTREE_TOWER_NATIVE_HEAP=$null
+        $ini=ConvertTo-TowerYafsmlConfig $profile $root
+        foreach($key in 'patch_mem','patch_mem_dedicated_heap'){
+            Assert ($nativeIni.Contains("$key=0") -and $ini.Contains("$key=1")) "Unexpected heap setting for $key"
+        }
+    } finally { $env:ERDTREE_TOWER_NATIVE_HEAP=$previousHeap }
     Assert ($ini.Contains('replace_save_filename=ER_TOWER_PREVIEW.sl2')) 'Solo save was changed'
     Assert ($ini.IndexOf('ersc.dll') -lt $ini.IndexOf('tower.dll')) 'Seamless must load first'
     $gated=ConvertTo-TowerYafsmlConfig (Add-TowerSessionGate $profile) $root

@@ -57,7 +57,7 @@ window.towerLauncherEnglish = {
   "黄金树": "Erdtree",
   "弓箭 · 标记引爆": "Bows · Mark and detonate",
   "射箭更快，射击不消耗弹药。手里有瞳时拉满弓蓄力：2 秒强化这一箭，3 秒再强化（射出消耗 1 枚瞳）。大弓也能使用连续射击与宿灵射击。": "Faster shots that use no ammo. With an Eye, hold a full draw: 2 seconds empowers the shot, 3 seconds empowers it again (firing spends 1 Eye). Greatbows can also use Barrage and spirit shots.",
-  "黑弓、死瞳匕首、箭与毒蛇箭、亡骨面具与黑夜骑兵铠甲": "Black Bow, DeadEye dagger, arrows and serpent arrows, bone mask and Night's Cavalry armor",
+  "黑弓、死瞳匕首、小圆盾、箭与毒蛇箭、亡骨面具与黑夜骑兵铠甲": "Black Bow, DeadEye dagger, Buckler, arrows and serpent arrows, bone mask and Night's Cavalry armor",
   "弓、长弓、大弓、匕首": "Light bows, bows, greatbows, daggers",
   "安装教程": "Installation guide",
   "职业、词条、余烬图鉴": "Classes, affixes and embers",

@@ -21,6 +21,7 @@ struct Lab {
     hits:Vec<String>,last_shot:Option<(Instant,i32)>,
 }
 static LAB:Mutex<Option<Lab>>=Mutex::new(None);
+static RECORDING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 static LOCAL:AtomicU64=AtomicU64::new(u64::MAX);
 /// 调试台点了「给一个死瞳的卢恩」，tick 里发
 static GIVE_RUNE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
@@ -34,11 +35,11 @@ const MAX_LINES:u32=20_000;
 
 fn config_path()->std::path::PathBuf {crate::LOG_PATH.with_file_name("deadeye-lab.txt")}
 fn parse_trace(text:&str)->bool {
-    text.lines().filter_map(|l|l.split_once('=')).find(|(k,_)|k.trim()=="trace").is_none_or(|(_,v)|matches!(v.trim(),"1"|"true"|"TRUE"|"True"))
+    text.lines().filter_map(|l|l.split_once('=')).find(|(k,_)|k.trim()=="trace").is_some_and(|(_,v)|matches!(v.trim(),"1"|"true"|"TRUE"|"True"))
 }
 fn with<R>(f:impl FnOnce(&mut Lab)->R)->Option<R> {
     let mut guard=LAB.lock().ok()?;
-    let lab=guard.get_or_insert_with(||Lab{trace:true,loaded:false,lines:0,anim:-1,effects:Vec::new(),held:Vec::new(),eyes:0,
+    let lab=guard.get_or_insert_with(||Lab{trace:false,loaded:false,lines:0,anim:-1,effects:Vec::new(),held:Vec::new(),eyes:0,
         tune_stop:super::deadeye::STAGE2_STOP,tune_rehit:0.0,tune_note:String::new(),hits:Vec::new(),last_shot:None});
     if !lab.loaded {lab.loaded=true;if let Ok(text)=std::fs::read_to_string(config_path()) {lab.trace=parse_trace(&text);}}
     Some(f(lab))
@@ -58,24 +59,30 @@ fn held(player:&PlayerIns)->Vec<(u32,u8)> {
 /// 每帧（runtime）：记录手上武器、动作、身上特效；把调试台的瞳交给正式机制
 pub fn tick(player:&mut PlayerIns) {
     if !crate::debug_menu::enabled() {return;}
-    let weapons=held(player);
-    let chr=&player.chr_ins;
-    LOCAL.store(handle(&chr.field_ins_handle),Ordering::Relaxed);
-    let t=&chr.modules.time_act;
-    let anim=t.anim_queue.get(t.read_idx as usize).map_or(-1,|a|a.anim_id);
-    CURRENT_ANIM.store(anim as u32 as u64,Ordering::Relaxed);
-    let effects:Vec<i32>={let mut v:Vec<i32>=chr.special_effect.entries().map(|e|e.param_id).collect();v.sort_unstable();v.dedup();v};
-    let physics=&chr.modules.physics;
-    let (y,falling,touching)=(physics.position.1,physics.is_falling,physics.is_touching_ground);
-    let tae=chr.modules.action_request.action_request_queue.current_tae_id;
     let solo=crate::debug_menu::solo();
     if GIVE_RUNE.swap(false,Ordering::AcqRel)&&solo {
         let r=super::items::give(&[((0x40000000|super::deadeye_rune::GOODS) as i32,1,-1)]);
         super::log(format!("DEADEYE_RUNE debug give: {r:?}"));
     }
-    let _=with(|lab|{
+    let trace=with(|lab|{
         if !solo {lab.eyes=0;}
         super::deadeye::DEBUG_EYES.store(if lab.eyes>0 {lab.eyes as i32} else {-1},Ordering::Relaxed);
+        lab.trace
+    }).unwrap_or(false);
+    RECORDING.store(trace,Ordering::Relaxed);
+    if !trace&&!crate::debug_menu::open() {return;}
+    let chr=&player.chr_ins;
+    LOCAL.store(handle(&chr.field_ins_handle),Ordering::Relaxed);
+    let t=&chr.modules.time_act;
+    let anim=t.anim_queue.get(t.read_idx as usize).map_or(-1,|a|a.anim_id);
+    CURRENT_ANIM.store(anim as u32 as u64,Ordering::Relaxed);
+    if !trace {let _=with(drain_hits);return;}
+    let weapons=held(player);
+    let _=with(|lab|{
+        let effects:Vec<i32>={let mut v:Vec<i32>=chr.special_effect.entries().map(|e|e.param_id).collect();v.sort_unstable();v.dedup();v};
+        let physics=&chr.modules.physics;
+        let (y,falling,touching)=(physics.position.1,physics.is_falling,physics.is_touching_ground);
+        let tae=chr.modules.action_request.action_request_queue.current_tae_id;
         if weapons!=lab.held {lab.log(format!("DEADEYE_WEAPONS held={weapons:?}（参数编号, 动作类别）"));lab.held=weapons;}
         if anim!=lab.anim {
             lab.anim=anim;
@@ -93,7 +100,7 @@ pub fn tick(player:&mut PlayerIns) {
 
 /// 弹体钩子里调用（只读）：记录本机玩家的弹体
 pub fn observe_spawn(data:&[u8;0x110]) {
-    if !crate::debug_menu::enabled() {return;}
+    if !crate::debug_menu::enabled()||(!RECORDING.load(Ordering::Relaxed)&&!crate::debug_menu::open()) {return;}
     let owner=u64::from_le_bytes(data[0..8].try_into().unwrap());
     if owner!=LOCAL.load(Ordering::Relaxed) {return;}
     let i=|o:usize|i32::from_le_bytes(data[o..o+4].try_into().unwrap());
@@ -107,6 +114,10 @@ pub fn observe_spawn(data:&[u8;0x110]) {
 /// 调试台每帧（debug_menu）：附近敌人掉血时记一行（伤害、失衡值变化）
 pub fn poll_hits(world:&eldenring::cs::WorldChrMan) {
     if !crate::debug_menu::enabled() {return;}
+    if !RECORDING.load(Ordering::Relaxed)&&!crate::debug_menu::open() {
+        if let Ok(mut foes)=FOES.try_lock(){foes.clear();}
+        return;
+    }
     let Some(player)=world.main_player.as_ref() else{return};
     let me=player.chr_ins.field_ins_handle;
     let o=&player.chr_ins.modules.physics.position;let origin=[o.0,o.1,o.2];
@@ -189,8 +200,8 @@ pub fn draw(ui:&hudhook::imgui::Ui) {
 mod tests {
     use super::*;
     #[test]
-    fn trace_setting_defaults_on_and_reads_old_files() {
-        assert!(parse_trace(""));assert!(parse_trace("dash_mult=3\n"));
+    fn trace_setting_defaults_off_and_reads_old_files() {
+        assert!(!parse_trace(""));assert!(!parse_trace("dash_mult=3\n"));
         assert!(!parse_trace("trace=0\nult=1\n"));assert!(parse_trace("trace=1"));
     }
 }

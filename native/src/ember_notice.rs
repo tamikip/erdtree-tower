@@ -145,6 +145,21 @@ impl Acquisition {
     fn ember(ember:Ember)->Self {Self {item:0x40000000|GOODS_BASE+ember.index() as u32,quantity:1,gem:-1,storage:0,new_item:1,silent:0,padding:0}}
 }
 
+fn matches_icon(ember:Ember,id:u16)->bool {
+    if id==ICON_BASE+ember.icon_index() as u16 {return true;}
+    // Older menu packs shared icons until each ember had a dedicated slot.
+    let old=match ember {
+        Ember::Convergence|Ember::Wellspring=>23,Ember::ShieldParry=>29,
+        Ember::ShadowMoon=>24,Ember::ShadowKill=>0,Ember::ShadowDance|Ember::OathShock=>18,
+        Ember::ShadowVoid=>49,Ember::ShadowMirror=>9,Ember::OathCharge=>25,
+        Ember::OathReturn=>11,Ember::AshLegacy=>28,
+        e if e.fool_only()=>9,
+        e if (51..=59).contains(&e.index())=>return id==63000+e.index() as u16||matches!(id,65001|65025),
+        _=>return false,
+    };
+    id==ICON_BASE+old
+}
+
 fn popup(ember:Ember,party:bool)->Result<bool,String> {
     use eldenring::cs::{MapItemMan,SoloParamRepository,EquipParamGoods,CSMenuManImp};
     use fromsoftware_shared::FromStatic;
@@ -154,9 +169,7 @@ fn popup(ember:Ember,party:bool)->Result<bool,String> {
     unsafe {CSMenuManImp::instance()}.map_err(|_|"原生菜单尚未就绪")?;
     let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"物品参数尚未就绪")?;
     let row=params.get::<EquipParamGoods>(GOODS_BASE+ember.index() as u32).ok_or("缺少余烬原生显示资源")?;
-    // HansFix 死瞳专属余烬：新独立图标（65000+序号）、旧借用图标（65001/65025）或旧图集（63000+序号）都认
-    let deadeye_compat=ember.index()>=51&&ember.index()<=59&&matches!(row.icon_id(),id if id==63000+ember.index() as u16||id==65001||id==65025);
-    if row.icon_id()!=ICON_BASE+ember.icon_index() as u16&&!deadeye_compat {return Err("余烬原生图标参数不匹配".into());}
+    if !matches_icon(ember,row.icon_id()) {return Err("余烬原生图标参数不匹配".into());}
     let manager=unsafe {MapItemMan::instance_mut()}.map_err(|_|"物品显示队列尚未就绪")? as *mut MapItemMan as *mut u8;
     let count=unsafe {manager.add(0x148).cast::<u64>().read()};
     if count>10 {return Err("物品显示队列布局不匹配".into());}
@@ -170,6 +183,17 @@ fn popup(ember:Ember,party:bool)->Result<bool,String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn popup_accepts_dedicated_icons_and_previous_pack_mappings(){
+        for e in Ember::ALL {
+            assert!(matches_icon(e,ICON_BASE+e.icon_index() as u16));
+            assert!(!matches_icon(e,65070));
+        }
+        assert!(matches_icon(Ember::AshLegacy,65028));
+        assert!(matches_icon(Ember::FoolLastCard,65009));
+        assert!(matches_icon(Ember::PhysicalArrow,63051));
+        assert!(!matches_icon(Ember::AshLegacy,65009));
+    }
     #[test]
     fn coop_waits_for_a_continuous_quiet_window(){
         let mut n=Notice::default();
