@@ -102,8 +102,8 @@ def main():
             '@echo off\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" '
             '-NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Tower.ps1" %*\n', encoding='ascii')
         (stage / 'extensions' / 'runtime').mkdir(parents=True, exist_ok=True)
-        for name in ('Install-ErteSlim.ps1', 'Install-ConvSlim.ps1', 'InstallGoals.ps1',
-                     'goals-erte.dcx', 'goals-combined.dcx', 'Convert-User.ps1', 'Combine-User.ps1'):
+        for name in ('Import-MainSave.ps1', 'Select-User.ps1', 'Install-ErteSlim.ps1', 'Install-ConvSlim.ps1', 'InstallGoals.ps1',
+                     'goals-erte.dcx', 'goals-combined.dcx', 'Convert-User.ps1', 'Combine-User.ps1', 'Dedupe-ExpansionAssets.ps1'):
             shutil.copy2(project / 'extensions' / name, stage / 'extensions' / name)
         ext_rt = project / 'extensions' / 'runtime'
         if not ext_rt.is_dir():

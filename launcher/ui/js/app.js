@@ -909,11 +909,9 @@
   }
 
   /* ---------------- 弹窗 ---------------- */
-  var packs = { active: '', ready: [], singles: ['erte', 'convergence', 'shs'], labels: {}, canCombineTools: false, canConvertTools: false, convertible: ['convergence', 'shs'], downloadable: [] };
-  function getPackOrder() {
-    var list = Array.isArray(packs.singles) && packs.singles.length ? packs.singles : ['erte', 'convergence', 'shs'];
-    return list;
-  }
+  var mainPack = 'erte-convergence';
+  var packs = { active: mainPack, ready: [], singles: ['shs'], labels: {}, canCombineTools: false, canConvertTools: false, convertible: ['shs'], downloadable: [] };
+  function getPackOrder() { return ['shs']; }
   function packSingleName(key, en) {
     var custom = packs.labels && packs.labels[key];
     if (custom) return custom;
@@ -921,7 +919,9 @@
     return names[key] || key.replace(/_/g, ' ').toUpperCase();
   }
   function packName(id, en) {
-    if (!id) return en ? 'Base game' : '基础版';
+    if (id === mainPack) return en ? 'Main game' : '主包';
+    if (id === mainPack + '-shs') return en ? 'Main game + Shura' : '主包 + 剑心修罗';
+    if (!id) return en ? 'Legacy base' : '旧基础版';
     return id.split('-').map(function (key) { return packSingleName(key, en); }).join(' + ');
   }
   function canBuildCombo(id) {
@@ -1056,20 +1056,20 @@
     var en = lang === 'en-US', zhCN = lang === 'zh-CN', busy = !!packs.combining;
     var packOrder = getPackOrder();
     var selected = (busy ? packs.combining : typeof packDraft === 'string' ? packDraft : packs.active).split('-');
-    var id = packOrder.filter(function (p) { return selected.indexOf(p) >= 0; }).join('-');
-    var cached = !id || (packs.ready || []).indexOf(id) >= 0;
-    var canBuild = canBuildCombo(id);
-    var disabled = busy || id === packs.active || (!cached && !canBuild);
+    var id = selected.indexOf('shs') >= 0 ? mainPack + '-shs' : mainPack;
+    var cached = (packs.ready || []).indexOf(id) >= 0;
+    var canBuild = id === mainPack || (packs.ready || []).indexOf('shs') >= 0;
+    var disabled = busy || (cached && id === packs.active) || (!cached && !canBuild);
     var steps = en ? {download:'Downloading pack', extract:'Extracting archive', restore_base:'Restoring base assets', copy:'Preparing files', params:'Importing parameters', icons:'Building icon atlases', motions:'Merging animations & effects', pools:'Building enemies & shops', compile:'Compiling', verify:'Verifying files'} :
       {download:'下载拓展包', extract:'解压精简包', restore_base:'还原基础资源', copy:'准备文件', params:'导入装备与法术参数', icons:'生成图标图集', motions:'合并动作与特效', pools:'生成敌人与商店池', compile:'准备爬塔模块', verify:'核验奖励与存档配置'};
     steps.routing = en ? 'Checking weapon behaviors' : '核对武器攻击判定';
     var busyText = packs.packDetail || (steps[packs.packStep] || (en ? 'Working' : '处理中'));
     var hint = busy ? (busyText + (en ? ' · Keep this window open' : ' · 请保持启动器开启')) :
-      !id ? (en ? 'Original launch settings' : '沿用基础版启动设置') :
-      cached ? (en ? 'Ready · Separate save' : '已生成 · 独立存档') :
-      canBuild ? (en ? 'First merge takes 1–2 minutes (reused next time).' : '首次勾选组合将自动零依赖合并，下次直接复用。') :
-      (en ? 'Download or import the required single packs first.' : '请先下载或导入所需的单包拓展。');
-    var sig = lang + ':' + (packs.canConvertTools ? 'c1:' : 'c0:') + (packs.downloadable || []).join('.') + ':' + packOrder.map(function (k) {
+      cached ? (en ? 'Ready' : '已就绪') :
+      canBuild ? (en ? 'Existing files will be reused. Only missing content will be downloaded.' : '优先复用已安装资源，仅下载缺少的组件。') :
+      (en ? 'Import Shura first.' : '请先导入剑心修罗。');
+    var legacy = ['base'].concat((packs.ready || []).filter(function (k) { return ['erte','convergence','shs','erte-shs','convergence-shs'].indexOf(k) >= 0; }));
+    var sig = legacy.join('.') + ':' + packs.previous + ':' + lang + ':' + (packs.canConvertTools ? 'c1:' : 'c0:') + (packs.downloadable || []).join('.') + ':' + packOrder.map(function (k) {
       return k + ':' + (((packs.ready || []).indexOf(k) >= 0) ? '1' : '0');
     }).join(',');
     var existing = container.querySelector('#packList');
@@ -1112,9 +1112,9 @@
           offBtn.textContent = en ? 'Cancel download' : '取消下载';
           offBtn.onclick = function () { bridge.expansion.cancel(); };
         } else {
-          offBtn.disabled = !!(busy || (!packs.active && !id));
-          offBtn.textContent = en ? 'Disable all' : '关闭全部';
-          offBtn.onclick = function () { packDraft = null; if (packs.active) bridge.expansion.select(''); else renderPackList(container, ''); };
+          offBtn.disabled = !!(busy || (packs.active === mainPack && id === mainPack));
+          offBtn.textContent = en ? 'Main only' : '仅主包';
+          offBtn.onclick = function () { packDraft = null; if (packs.active !== mainPack) bridge.expansion.select(mainPack); else renderPackList(container, ''); };
         }
       }
       if (applyBtn) {
@@ -1127,9 +1127,13 @@
     container.innerHTML =
       '<div id="packList" data-sig="' + esc(sig) + '"><div class="pack-current">' + (en ? 'Active' : '当前启用') +
       '<strong>' + esc(packName(packs.active,en)) + '</strong><button class="btn-ghost" id="packsFolder">' + (en ? 'Folder' : '打开目录') + '</button></div><p>' +
-      (en ? 'Check any combination of packs; each combo has its own save. Dark Souls III supports direct in-launcher download; Convergence / Shura support one-click Mod folder import.' :
-       zhCN ? '可自由勾选任意组合，每种组合独立存档。黑暗之魂3 / 法魂支持启动器内直连一键下载安装，法魂 / 剑心修罗也支持选择原 Mod 目录一键导入（零环境依赖）。' :
-       '可自由勾選任意組合，每種組合獨立存檔。黑暗之魂3 支援啟動器內直連一鍵下載安裝，法魂 / 劍心修羅支援選擇原 Mod 目錄一鍵匯入（零環境依賴）。') + '</p>' +
+      (en ? 'The main game includes Convergence and Dark Souls III. Shura uses a separate save.' :
+       '法魂与黑暗之魂3（ERTE）已并入主包。启用剑心修罗后使用独立存档。') + '</p>' +
+      '<div class="pack-current">' + (en ? 'Import once if empty' : '主包无档时复制') +
+      '<select class="btn-ghost" id="saveSource">' + legacy.concat(['none']).map(function (k) {
+        return '<option style="color:#222" value="' + k + '"' + (k === packs.previous ? ' selected' : '') + '>' +
+          esc(k === 'none' ? (en ? 'No import' : '不导入旧档') : packName(k === 'base' ? '' : k,en)) + '</option>';
+      }).join('') + '</select><button class="btn-ghost" id="legacyLaunch">' + (en ? 'Play original save' : '启动所选旧版') + '</button></div>' +
       packOrder.map(function (key) {
         var checked = selected.indexOf(key) >= 0, ready = (packs.ready || []).indexOf(key) >= 0;
         var isOff = !!(busy || (!ready && !checked));
@@ -1146,21 +1150,9 @@
         }
         var actionBtn = actionBtns.join('');
         var sub = '';
-        if (key === 'erte') {
+        if (key === 'shs') {
           sub = '<span class="pack-sub">' +
-            (en ? 'Slim pack (1.45 GB, direct CDN, resumable) · ' : '精简包（1.45 GB，免登录直连支持续传）· ') +
-            '<a href="https://gitcode.com/tamikip/erdtree-tower/releases/erte-v146" class="pack-link" data-pack-url="https://gitcode.com/tamikip/erdtree-tower/releases/erte-v146">' +
-            (en ? 'Manual page' : '手动页') + '</a></span>';
-        } else if (key === 'convergence') {
-          sub = '<span class="pack-sub">' +
-            (en ? 'v3.0.4.1 (CN built-in) · ' :
-             zhCN ? 'v3.0.4.1 精简包（1.75 GB，内置简中直连续传）· <a href="https://gitcode.com/tamikip/erdtree-tower/releases/convergence-v149" class="pack-link" data-pack-url="https://gitcode.com/tamikip/erdtree-tower/releases/convergence-v149">手动页</a> · ' :
-             'v3.0.4.1 原版（內建簡中）· ') +
-            '<a href="https://www.nexusmods.com/eldenring/mods/3419" class="pack-link" data-pack-url="https://www.nexusmods.com/eldenring/mods/3419">' +
-            (en ? 'Nexus #3419' : '原版下载 (Nexus #3419)') + '</a></span>';
-        } else if (key === 'shs') {
-          sub = '<span class="pack-sub">' +
-            (en ? 'v0.4.6 (SHS/ + dll/) · ' : 'v0.4.6（选 SHS 目录）· ') +
+            (en ? 'v0.4.6 / 0.5 (SHS/ + dll/) · ' : 'v0.4.6 / 0.5（选 SHS 目录）· ') +
             '<a href="https://www.bilibili.com/video/BV1CxqBBzEGF/" class="pack-link" data-pack-url="https://www.bilibili.com/video/BV1CxqBBzEGF/">' +
             (en ? 'Author Page (Bilibili)' : '作者发布页 (B站)') + '</a></span>';
         }
@@ -1171,10 +1163,14 @@
           (!ready ? '<small>' + (en ? 'Not installed' : '未生成') + '</small>' : '<i aria-hidden="true"></i>') + '</div>';
       }).join('') +
       '<div class="pack-foot"><div class="pack-summary"><strong>' + esc(packName(id,en)) + '</strong><small>' + hint + '</small></div>' +
-      '<div class="pack-actions"><button class="btn-ghost" id="packOff"' + ((busy && !packs.packCanCancel) || (!busy && !packs.active && !id) ? ' disabled' : '') + '>' +
-      (busy && packs.packCanCancel ? (en ? 'Cancel download' : '取消下载') : (en ? 'Disable all' : '关闭全部')) + '</button><button class="btn-ghost primary" id="packApply"' +
+      '<div class="pack-actions"><button class="btn-ghost" id="packOff"' + ((busy && !packs.packCanCancel) || (!busy && packs.active === mainPack && id === mainPack) ? ' disabled' : '') + '>' +
+      (busy && packs.packCanCancel ? (en ? 'Cancel download' : '取消下载') : (en ? 'Main only' : '仅主包')) + '</button><button class="btn-ghost primary" id="packApply"' +
       (disabled ? ' disabled' : '') + '>' + (busy ? (en ? 'Working…' : '处理中…') : !cached ?
       (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择')) + '</button></div></div></div>';
+    var source = container.querySelector('#saveSource'), oldLaunch = container.querySelector('#legacyLaunch');
+    oldLaunch.disabled = source.value === 'none';
+    source.onchange = function () { oldLaunch.disabled = source.value === 'none'; bridge.expansion.source(source.value); };
+    oldLaunch.onclick = function () { if (!packs.combining && source.value !== 'none') bridge.expansion.legacy(source.value); };
     container.querySelectorAll('#packList [data-pack]').forEach(function (card) {
       card.onclick = function (e) {
         if (card.dataset.disabled === 'true' || e.target.closest('.pack-import, .pack-link')) return;
@@ -1207,7 +1203,7 @@
     container.querySelector('#packOff').onclick = function () {
       if (busy && packs.packCanCancel) { bridge.expansion.cancel(); return; }
       packDraft = null;
-      if (packs.active) bridge.expansion.select(''); else renderPackList(container, '');
+      if (packs.active !== mainPack) bridge.expansion.select(mainPack); else renderPackList(container, '');
     };
     syncPackProgress(container.querySelector('#packList .pack-foot'), busy, busyText, en);
   }
@@ -4065,13 +4061,11 @@
         packs = p;
         var trigger = document.getElementById('expansionTrigger');
         if (trigger) {
-          trigger.classList.toggle('pack-active', !!p.active);
+          var shura = p.active === mainPack + '-shs';
+          trigger.classList.toggle('pack-active', shura);
           var packEnglish = document.documentElement.lang === 'en-US';
-          var activeName = p.active && packName(p.active,packEnglish);
-          trigger.setAttribute('data-tip', activeName || '拓展包');
-          trigger.querySelector('.social-cap').textContent = p.active && p.active.indexOf('-') !== -1 ?
-            (packEnglish ? 'Packs ' : '组合 ') + p.active.split('-').length :
-            (p.active ? ({erte:packEnglish ? 'DS3' : activeName,convergence:'法魂',shs:'剑心'})[p.active] || activeName : '拓展包');
+          trigger.setAttribute('data-tip', packName(p.active, packEnglish));
+          trigger.querySelector('.social-cap').textContent = shura ? (packEnglish ? 'Shura' : '剑心') : (packEnglish ? 'Packs' : '拓展包');
         }
         var packEl = document.getElementById('packList');
         if (packEl && packEl.parentNode) renderPackList(packEl.parentNode);

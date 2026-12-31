@@ -202,7 +202,7 @@ try {
         Invoke-Converter @('run', 'Import.dll', 'convergence', $Source, $Game, $stageAssets, $Defs) '法魂参数导入失败'
 
         Write-Output 'PACK_STEP icons'
-        Invoke-Converter @('run', 'Import.dll', 'atlas', 'convergence', $Source, $Game, $stageAssets, $Defs) '法魂图集构建失败'
+        Invoke-Converter @('run', 'Import.dll', 'atlas', $Source, $Game, $stageAssets, $Defs) '法魂图集构建失败'
         Invoke-Converter @('crop-import-icons', $stageAssets) '法魂奖励图标裁剪失败'
 
         # 计算本次新增奖励变化表 changes.tsv

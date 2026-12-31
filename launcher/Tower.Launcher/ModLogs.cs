@@ -38,7 +38,7 @@ namespace Tower.Launcher
             ?? Directories(root).Select(d=>Path.Combine(d,"crash-trace.txt")).Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
 
         static readonly Regex Private = new Regex(
-            @"(?:password|passwd|token|authorization|secret|密码|口令)[""']?\s*[:=].*|[a-z]:[\\/]+Users[\\/]+[^\\/\r\n]+|(?<!\d)7656119\d{10}(?!\d)",
+            @"(?:password|passwd|token|authorization|secret|signature|api[_-]?key|密码|口令)[""']?\s*[:=].*|[a-z]:[\\/]+Users[\\/]+[^\\/\r\n]+|(?<!\d)7656119\d{10}(?!\d)",
             RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
 
         public sealed class FeedbackPackage
@@ -48,18 +48,35 @@ namespace Tower.Launcher
             public string InfoText { get; set; } = "";
         }
 
+        static bool Regular(FileSystemInfo path) => path.Exists && (path.Attributes & FileAttributes.ReparsePoint)==0;
+
+        internal static void RecordFailure(string folder,string step,string reason)
+        {
+            try {
+                var dir=Directory.CreateDirectory(folder);
+                var file=new FileInfo(Path.Combine(folder,"failure.log"));
+                if(!Regular(dir) || (file.Exists && !Regular(file)))return;
+                File.WriteAllText(file.FullName,Private.Replace($"step={step}\n{reason}","[redacted]"));
+            } catch(IOException) { }
+            catch(UnauthorizedAccessException) { }
+        }
+
         static FileInfo[] ConversionLogs(string? folder)
         {
             try {
-                if(folder!=null && Directory.Exists(folder))
-                    return new DirectoryInfo(folder).EnumerateDirectories()
-                        .Where(d=>(d.Attributes&FileAttributes.ReparsePoint)==0 &&
-                            Regex.IsMatch(d.Name,@"^(?:combine|convert-[a-z0-9_]+)-\d{8}-\d{6}$"))
-                        .SelectMany(d=>new[]{"stdout.log","stderr.log"}.Select(n=>new FileInfo(Path.Combine(d.FullName,n))))
-                        .Where(f=>f.Exists && f.Length>0 && (f.Attributes&FileAttributes.ReparsePoint)==0 &&
-                            f.LastWriteTimeUtc>=DateTime.UtcNow.AddDays(-7))
-                        .OrderByDescending(f=>f.LastWriteTimeUtc).GroupBy(f=>f.DirectoryName).FirstOrDefault()?.ToArray()
-                        ?? Array.Empty<FileInfo>();
+                if(folder==null || !Regular(new DirectoryInfo(folder)))return Array.Empty<FileInfo>();
+                var cutoff=DateTime.UtcNow.AddDays(-7);
+                return new DirectoryInfo(folder).EnumerateDirectories()
+                    .Where(d=>Regular(d) && Regex.IsMatch(d.Name,@"^(?:combine|repair-quality|convert-[a-z0-9_]+|download-(?:erte|convergence))-\d{8}-\d{6}$"))
+                    .SelectMany(d=>(d.Name.StartsWith("download-",StringComparison.Ordinal)
+                        ? new[]{d,new DirectoryInfo(Path.Combine(d.FullName,"install")),new DirectoryInfo(Path.Combine(d.FullName,"extract"))}
+                        : new[]{d}).Where(Regular)
+                        .SelectMany(sub=>new[]{ "stdout.log","stderr.log","failure.log" }
+                            .Select(name=>new FileInfo(Path.Combine(sub.FullName,name)))
+                            .Where(f=>Regular(f) && f.Length>0 && f.LastWriteTimeUtc>=cutoff)
+                            .Select(f=>(Operation:d.Name,File:f))))
+                    .OrderByDescending(x=>x.File.LastWriteTimeUtc).GroupBy(x=>x.Operation).FirstOrDefault()?
+                    .Select(x=>x.File).ToArray() ?? Array.Empty<FileInfo>();
             } catch(IOException) { }
             catch(UnauthorizedAccessException) { }
             return Array.Empty<FileInfo>();
@@ -134,7 +151,9 @@ namespace Tower.Launcher
                             input.Seek(-length,SeekOrigin.End);
                             using var reader=new BinaryReader(input);
                             var text=Private.Replace(Encoding.UTF8.GetString(reader.ReadBytes(length)),"[redacted]");
-                            var entry=log.Directory!.Name+"/"+log.Name;
+                            var dir=log.Directory!;
+                            var prefix=dir.Name is "install" or "extract" ? dir.Parent!.Name+"/" : "";
+                            var entry=prefix+dir.Name+"/"+log.Name;
                             using var writer=new StreamWriter(zip.CreateEntry(entry).Open());
                             writer.Write(text);
                             info.WriteLine($"{entry} {log.LastWriteTimeUtc:u}");
@@ -152,7 +171,7 @@ namespace Tower.Launcher
                                 ? latestDir.Substring(fullRoot.Length+1).Replace('\\','/')
                                 : latest.Directory!.Name;
                         info.WriteLine("Runtime: "+relDir);
-                        foreach(var asset in new[]{"chr/c0000_a00_hi.anibnd.dcx","script/aicommon.luabnd.dcx","roster.tsv"})
+                        foreach(var asset in new[]{"chr/c0000.anibnd.dcx","chr/c0000_a00_hi.anibnd.dcx","script/aicommon.luabnd.dcx","roster.tsv"})
                         {
                             try {
                                 var assetPath=Path.Combine(latestDir,"scene-assets",asset);

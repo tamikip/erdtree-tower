@@ -7,6 +7,8 @@
     [string]$PartyConfig,
     [string]$Expansion,
     [string]$ExpansionVersion,
+    [switch]$LegacyProfile,
+    [ValidateSet('base','erte','convergence','shs','erte-shs','convergence-shs','none')][string]$PreviousProfile='base',
     # Launcher use: write the failure message here so it can be shown without a console window
     [string]$ErrorFile
 )
@@ -37,6 +39,19 @@ if ($Network -eq 'Auto') {
     . (Join-Path $PSScriptRoot 'Tower-Network.ps1')
     $Network = Get-TowerNetwork $GameDir
 }
+if (!$LegacyProfile -and !$PartyConfig) {
+    if (!$PSBoundParameters.ContainsKey('PreviousProfile')) {
+        if ($Expansion -in @('shs','erte-shs','convergence-shs','erte','convergence')) { $PreviousProfile = $Expansion }
+        elseif ($Expansion -eq 'erte-convergence-shs') { $PreviousProfile = 'none' }
+    }
+    $Expansion = if ($Expansion -in @('shs','erte-shs','convergence-shs','erte-convergence-shs')) {'erte-convergence-shs'} else {'erte-convergence'}
+    $Loader = 'ME3'
+    $profileDir = Join-Path $PSScriptRoot "expansions\$Expansion"
+    if (!(Test-Path -LiteralPath "$profileDir\pack.id" -PathType Leaf)) {
+        if ($CheckOnly) { throw 'Main content missing. Open ErdtreeTowerLauncher.exe to prepare it.' }
+        & "$PSScriptRoot\extensions\Combine-User.ps1" -Pack $Expansion -Tower $PSScriptRoot -Game $GameDir
+    }
+}
 $launcher = 'Launch-Seamless-Tower.ps1'
 $entry = Join-Path $PSScriptRoot $launcher
 $options = @{GameDir=$GameDir;Loader=$Loader;Network=$Network}
@@ -52,6 +67,45 @@ try {
     } catch [IO.IOException] {
         if (($_.Exception.HResult -band 0xffff) -in @(32,33)) { throw '已有启动任务正在运行，请等待资源准备或游戏启动完成，勿重复启动。' }
         throw
+    }
+    if ($Expansion -in @('erte','erte-convergence')) {
+        $assets = Join-Path $PSScriptRoot "expansions\$Expansion\scene-assets"
+        $motions = Join-Path $assets 'chr\c0000_a00_hi.anibnd.dcx'
+        if ([IO.File]::Exists($motions) -and (Get-FileHash -LiteralPath $motions).Hash -eq '5A02FAA2802DA16D06021CF1C8AA387B4EB9CC78530C20AEB1737379F59213A3') {
+            $runtime = Join-Path $PSScriptRoot 'extensions\runtime'
+            $oldPath = $env:PATH
+            try {
+                $env:PATH = "$GameDir;$runtime;$oldPath"
+                & "$runtime\TowerConverter.exe" run Combine.dll repair-erte-roll $assets
+                if ($LASTEXITCODE) { throw '重负重翻滚动作修复失败，请在启动器校验并修复文件。' }
+            } finally { $env:PATH = $oldPath }
+        }
+    }
+    if ($Expansion -in @('erte','erte-shs','erte-convergence','erte-convergence-shs')) {
+        $profileDir = Join-Path $PSScriptRoot "expansions\$Expansion"
+        $assets = Join-Path $profileDir 'scene-assets'
+        $chr = Join-Path $assets 'chr'
+        # Skip the converter on current packs. Roster checks the embedded FLVER hashes before writing.
+        $oldSizes = @{ 9385 = @(591904,763746); 9386 = @(764256,898658); 9387 = @(785152,971689) }
+        foreach ($id in $oldSizes.Keys) {
+            $model = [IO.FileInfo]::new((Join-Path $chr "c$id.chrbnd.dcx"))
+            if (!$model.Exists -or $model.Length -notin $oldSizes[$id]) { continue }
+            foreach ($dir in @($profileDir,$assets,$chr)) {
+                if ([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked deacon asset directory' }
+            }
+            $runtime = Join-Path $PSScriptRoot 'extensions\runtime'
+            $oldPath = $env:PATH
+            try {
+                $env:PATH = "$GameDir;$runtime;$oldPath"
+                & "$runtime\TowerConverter.exe" run Roster.dll deacon-materials $assets $assets
+                if ($LASTEXITCODE) { throw '主教模型修复失败，请在启动器校验并修复文件。' }
+            } finally { $env:PATH = $oldPath }
+            break
+        }
+    }
+    if (!$LegacyProfile -and !$PartyConfig -and $PreviousProfile -ne 'none') {
+        & $entry @options -CheckOnly | Out-Null
+        & "$PSScriptRoot\extensions\Import-MainSave.ps1" -Tower $PSScriptRoot -Pack $Expansion -Previous $PreviousProfile -Network $Network
     }
     [IO.File]::WriteAllText($pathFile, $GameDir, (New-Object Text.UTF8Encoding($true)))
     & $entry @options

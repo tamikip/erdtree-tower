@@ -36,13 +36,22 @@ path = 'assets'
         foreach($pack in 'erte','convergence','erte-convergence','erte-shs','convergence-shs','erte-convergence-shs','shs'){
             [IO.File]::WriteAllText("$root/pack.id",$pack)
             Assert ((Test-TowerGameHeap $root) -eq ($pack -ne 'shs')) "Unexpected heap for $pack"
+            $packIni=ConvertTo-TowerYafsmlConfig $profile $root
+            $expected=if($pack -eq 'shs'){1}else{0}
+            foreach($key in 'patch_mem','patch_mem_dedicated_heap'){
+                Assert ($packIni.Contains("$key=$expected")) "Unexpected YAFSML setting for $pack $key"
+            }
             Assert ((Test-TowerSkipPlugin $root 'plugins/er_fast_load.dll') -eq ($pack -ne 'shs')) "Unexpected fast load policy for $pack"
             Assert (!(Test-TowerSkipPlugin $root 'plugins/KnowYourAffinity.dll')) "Affinity unavailable for $pack"
         }
         $env:ERDTREE_TOWER_NATIVE_HEAP='0'
         [IO.File]::WriteAllText("$root/pack.id",'erte')
         Assert (!(Test-TowerGameHeap $root)) 'Loader heap override ignored'
+        Assert ((ConvertTo-TowerYafsmlConfig $profile $root).Contains('patch_mem=1')) 'YAFSML loader heap override ignored'
+        $env:ERDTREE_TOWER_NATIVE_HEAP=$null
+        [IO.File]::WriteAllText("$root/SeamlessCoop/pack.id",'erte-convergence')
         Remove-Item -LiteralPath "$root/pack.id"
+        Assert ((ConvertTo-TowerYafsmlConfig $profile $root "$root/SeamlessCoop").Contains('patch_mem=0')) 'YAFSML ignored separate package root'
         $env:ERDTREE_TOWER_NATIVE_HEAP='1'
         Assert (Test-TowerGameHeap $root) 'Native heap override ignored'
         $nativeIni=ConvertTo-TowerYafsmlConfig $profile $root
@@ -94,13 +103,20 @@ path = 'assets'
     Assert ($optional.Contains('tower.dll')) 'Missing optional dependency blocked launch'
     Copy-Item -LiteralPath "$PSScriptRoot/../distribution/Start-Tower.ps1" -Destination "$root/Start-Tower.ps1"
     [IO.File]::WriteAllText("$root/eldenring.exe",'fixture')
-    $entry='param($GameDir,$Loader,$Network,[switch]$CheckOnly,$PartyConfig); if(!$CheckOnly){throw "Must not launch"}; Write-Output $Loader'
+    $entry='param($GameDir,$Loader,$Network,[switch]$CheckOnly,$PartyConfig,$Expansion,$ExpansionVersion); if(!$CheckOnly){throw "Must not launch"}; Write-Output "$Loader$Expansion"'
     [IO.File]::WriteAllText("$root/Launch-Preview.ps1",$entry)
     [IO.File]::WriteAllText("$root/Launch-Seamless-Tower.ps1",$entry)
     foreach($mode in 'Solo','Seamless'){foreach($loader in 'ME3','YAFSML'){
-        $result=& "$root/Start-Tower.ps1" -GameDir $root -Mode $mode -Network Steam -Loader $loader -CheckOnly
+        $result=& "$root/Start-Tower.ps1" -GameDir $root -Mode $mode -Network Steam -Loader $loader -LegacyProfile -CheckOnly
         Assert ($result -eq $loader) "Loader selection lost for $mode"
     }}
+    foreach($choice in 'convergence','shs'){
+        $pack=if($choice -eq 'shs'){'erte-convergence-shs'}else{'erte-convergence'}
+        New-Item -ItemType Directory -Path "$root/expansions/$pack" -Force | Out-Null
+        [IO.File]::WriteAllText("$root/expansions/$pack/pack.id",$pack)
+        $result=& "$root/Start-Tower.ps1" -GameDir $root -Network Steam -Loader YAFSML -Expansion $choice -CheckOnly
+        Assert ($result -eq "ME3$pack") "Main profile selection lost for $choice"
+    }
     Assert (!(Test-Path -LiteralPath "$root/GamePath.txt")) 'CheckOnly unexpectedly changed settings'
     Write-Output 'YAFSML profile tests passed: save names, order, plugins, absolute paths, invalid settings and cycle rejection.'
 } finally {

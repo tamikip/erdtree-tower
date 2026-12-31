@@ -190,6 +190,7 @@ partial class Roster {
     }
    }
   }
+  if(actors.Any(x=>x.Model is 9385 or 9386 or 9387))DeaconMaterials(dst,dst);
   if(actors.Any(x=>x.Entity==Core))CoreAssets(donors["convergence"],files);
   file.Bytes=Encoding.UTF8.GetBytes(goals.EndsWith('\n')?goals:goals+"\n");bundle.Write(Dest(common));
   var verified=BND4.Read(Dest(common));

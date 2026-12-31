@@ -71,7 +71,12 @@ partial class Roster {
   var p=Path.Combine(dst,rel);Directory.CreateDirectory(Path.GetDirectoryName(p));return p;
  }
  static void Main(string[] a){
-  if(a is ["boss-effects",var definitions,var basis,var assets,var output]){BossEffects(definitions,basis,assets,output);return;}
+  if(a is ["deacon-materials",var input,var dest]){DeaconMaterials(input,dest);return;}
+  if(a is ["boss-effects",var definitions,var basis,var assets,var output]){
+   BossEffects(definitions,basis,assets,output);
+   DeaconMaterials(assets,output);
+   return;
+  }
   var p=new Roster{root=a[1],src=Path.Combine(a[1],"scene-assets"),dst=a[2],defs=a[3],
     donors=new(){{"erte",a[4]},{"convergence",a[5]}}};
   if(File.Exists(p.root+"/remaps.tsv"))foreach(var line in File.ReadLines(p.root+"/remaps.tsv")){

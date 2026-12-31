@@ -62,7 +62,15 @@ namespace Tower.Launcher
             this.form = form;
             settings = HostSettings.Load(paths.SettingsFile);
             if (!string.Equals(settings.ExpansionRoot, paths.InstallDir, StringComparison.OrdinalIgnoreCase))
+            {
                 settings.ExpansionId = "";
+                settings.PreviousProfile = "";
+            }
+            if (settings.PreviousProfile == "")
+                settings.PreviousProfile = Expansion.Ids.Contains(settings.ExpansionId) && !Expansion.IsMainProfile(settings.ExpansionId)
+                    ? settings.ExpansionId : "base";
+            settings.ExpansionId = Expansion.MainProfile(settings.ExpansionId);
+            settings.ExpansionRoot = paths.InstallDir;
             UpdateLauncherLanguage();
             settings.Network = NetworkProfile.Detect(GameDir());
             // 跳转由 HttpReleaseSource 自己跟，保证每一跳都带 Range
@@ -142,6 +150,15 @@ namespace Tower.Launcher
                 case "app.checkUpdate": _ = CheckAsync(true); break;
                 case "game.queryStatus": PushStatus(); PushExpansion(); break;
                 case "expansion.list": PushExpansion(); break;
+                case "expansion.legacy": _ = LaunchLegacyAsync(Text(payload,"id")); break;
+                case "expansion.source":
+                    var source = Text(payload,"id");
+                    if (source == "none" || source == "base" || IsLegacy(source)) {
+                        settings.PreviousProfile = source;
+                        settings.Save(paths.SettingsFile);
+                        PushExpansion();
+                    }
+                    break;
                 case "expansion.select": _ = SelectExpansionAsync(Text(payload,"id")); break;
                 case "expansion.convert": _ = ConvertExpansionAsync(Text(payload,"id")); break;
                 case "expansion.download": _ = DownloadExpansionAsync(Text(payload,"id")); break;
@@ -968,7 +985,7 @@ namespace Tower.Launcher
         }
         (string[] ReadyPacks, Func<string, string?> VersionForPack) BuildLobbyPackCache()
         {
-            var readyPacks = Expansion.DiscoverReady(paths.InstallDir);
+            var readyPacks = Expansion.DiscoverReady(paths.InstallDir).Where(Expansion.IsMainProfile).ToArray();
             var readySet = new HashSet<string>(readyPacks, StringComparer.Ordinal);
             var cache = new Dictionary<string, string?>(StringComparer.Ordinal);
             string? VersionForPack(string packId)
@@ -994,7 +1011,7 @@ namespace Tower.Launcher
                 settings.ExpansionId ?? "",
                 activeVersion,
                 id => readySet.Contains(id),
-                id => Expansion.CanCombine(paths.InstallDir, id),
+                id => Expansion.IsMainProfile(id) && Expansion.CanCombine(paths.InstallDir, id),
                 versionForPack,
                 readyPacks);
         }
@@ -1013,6 +1030,7 @@ namespace Tower.Launcher
             if (query.Length > 80 || query.Any(char.IsControl)) { form.Post("lobby", "rooms", new { error = "房间名无效" }); return; }
             var gameDir = GameDir() ?? FindGameDir();
             if (gameDir == null) { form.Post("lobby", "rooms", new { error = "没有找到游戏目录，请先在设置里选择" }); return; }
+            if (!await EnsureMainAsync()) { form.Post("lobby", "rooms", new { error = "请先完成主包安装" }); return; }
             lobbyListing = true;
             var generation = lobbyGeneration;
             try
@@ -1096,7 +1114,7 @@ namespace Tower.Launcher
         }
         async Task LobbyHostAsync(JsonElement payload)
         {
-            if (!BeginLobbyAction()) return;
+            if (!await EnsureMainAsync() || !BeginLobbyAction()) return;
             var generation = lobbyGeneration;
             try {
             var tag = Text(payload, "tag").Trim();
@@ -1160,7 +1178,7 @@ namespace Tower.Launcher
             Flag(payload, "confirmSync"), Text(payload, "targetPack"));
         async Task LobbyConnectAsync(string? id, string code, string roomPassword, bool quick, bool confirmSync = false, string targetPack = "")
         {
-            if (!BeginLobbyAction()) return;
+            if (!await EnsureMainAsync() || !BeginLobbyAction()) return;
             var generation = lobbyGeneration;
             try {
             var gameDir = GameDir() ?? FindGameDir();
@@ -1206,6 +1224,8 @@ namespace Tower.Launcher
                 return;
             }
 
+            if (!Expansion.IsMainProfile(sync.RoomPack))
+                throw new InvalidOperationException("该房间使用旧版资源，请房主更新至合并主包。");
             if (!sync.CanJoin) throw new InvalidOperationException(sync.Message);
             var activePack = settings.ExpansionId ?? "";
             if (sync.State == "switchable") {
@@ -1360,13 +1380,14 @@ namespace Tower.Launcher
 
         void PushExpansion()
         {
-            var singles = Expansion.DiscoverSingles(paths.InstallDir);
+            var singles = new[] { "shs" };
             var ready = Expansion.DiscoverReady(paths.InstallDir);
             var canCombineTools = Expansion.CanCombineTools(paths.InstallDir);
             var canConvertTools = Expansion.CanConvertTools(paths.InstallDir);
-            var downloadable = Expansion.DiscoverDownloadable(paths.InstallDir, LauncherLanguage.IsSimplifiedChinese);
+            var downloadable = Array.Empty<string>();
             form.Post("expansion", "state", new {
                 active = settings.ExpansionId,
+                previous = settings.PreviousProfile,
                 combining,
                 packStep,
                 packDetail,
@@ -1377,7 +1398,7 @@ namespace Tower.Launcher
                 labels = Expansion.DiscoverLabels(paths.InstallDir, singles),
                 canCombineTools,
                 canConvertTools,
-                convertible = Expansion.ConvertibleSingles,
+                convertible = singles,
                 downloadable,
                 buildable = Expansion.Ids.Where(id => Expansion.CanCombine(paths.InstallDir, id)).ToArray(),
                 ready
@@ -1422,18 +1443,28 @@ namespace Tower.Launcher
             return client;
         }
 
+        bool CheckInstallFiles(string id, string logs, bool import = false)
+        {
+            var missing = Expansion.MissingInstallFiles(paths.InstallDir, id, import);
+            if (missing.Length == 0) return true;
+            var names = string.Join(", ", missing);
+            var message = LauncherLanguage.Pick(
+                $"extensions 目录的以下文件缺失或为空，请先校验修复启动器文件。\n{names}",
+                $"extensions 目錄的以下檔案遺失或為空，請先校驗修復啟動器檔案。\n{names}",
+                $"Verify and repair the launcher. Missing or empty files under extensions\n{names}");
+            ModLogs.RecordFailure(logs, "preflight", message);
+            Toast(message, "error", 9000);
+            return false;
+        }
+
         async Task DownloadExpansionAsync(string id)
         {
             if (combining != "" || launching || lobbyConnecting || running != null) { Toast("请等待当前任务或游戏结束", "warn"); return; }
             id = (id ?? "").Trim().ToLowerInvariant();
+            var logs = Path.Combine(paths.LaunchLogs, $"download-{id}-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
             string label, baseUrl, partsManifest, dlTag, diffMarker, scriptName;
             if (id == "erte")
             {
-                if (!Expansion.CanDownloadErte(paths.InstallDir))
-                {
-                    Toast("缺少内置下载解压组件（7z / TowerConverter / Install-ErteSlim），请先校验修复启动器文件", "error", 7000);
-                    return;
-                }
                 label = "黑暗之魂3 (ERTE)";
                 baseUrl = "https://gitcode.com/tamikip/erdtree-tower/releases/download/erte-v146/";
                 partsManifest = "ErdtreeTower-ERTE-Slim-v146.parts.sha256";
@@ -1443,16 +1474,6 @@ namespace Tower.Launcher
             }
             else if (id == "convergence")
             {
-                if (!LauncherLanguage.IsSimplifiedChinese)
-                {
-                    Toast("Convergence direct download is only available in Simplified Chinese.", "warn");
-                    return;
-                }
-                if (!Expansion.CanDownloadConv(paths.InstallDir))
-                {
-                    Toast("缺少内置下载解压组件（7z / TowerConverter / Install-ConvSlim），请先校验修复启动器文件", "error", 7000);
-                    return;
-                }
                 label = "法魂 (Convergence)";
                 baseUrl = "https://gitcode.com/tamikip/erdtree-tower/releases/download/convergence-v149/";
                 partsManifest = "ErdtreeTower-Convergence-Slim-v149.parts.sha256";
@@ -1465,7 +1486,7 @@ namespace Tower.Launcher
                 Toast("该拓展包暂不支持启动器内一键下载", "warn");
                 return;
             }
-            if (!CanPrepareLaunch()) return;
+            if (!CheckInstallFiles(id, logs) || !CanPrepareLaunch()) return;
             var gameDir = GameDir() ?? FindGameDir() ?? ChooseGameDir(false);
             if (gameDir == null) return;
 
@@ -1485,7 +1506,6 @@ namespace Tower.Launcher
 
             var dlRoot = Path.Combine(paths.InstallDir, "expansions", ".downloads", dlTag);
             var extractDir = Path.Combine(dlRoot, "extracted");
-            var logs = Path.Combine(paths.LaunchLogs, $"download-{id}-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
 
             combining = id;
             packStep = "download";
@@ -1791,7 +1811,7 @@ namespace Tower.Launcher
                     await Task.Run(() => ExpansionDedupe.DedupeSinglePack(paths.InstallDir, id, GameRunning, Log.Write));
                 }
                 catch (Exception ex) { Log.Write($"拓展包 {id} 安装后去重跳过：{ex.Message}"); }
-                Toast($"{label} 下载并安装完成！现在可以勾选并应用启用。", "success", 7000);
+                Toast($"{label} 主包资源已就绪。", "success", 7000);
             }
             catch (OperationCanceledException)
             {
@@ -1799,6 +1819,7 @@ namespace Tower.Launcher
             }
             catch (Exception ex)
             {
+                ModLogs.RecordFailure(logs,packStep,ex.Message);
                 Log.Write($"下载安装 {id} 失败：{ex}");
                 if (!form.IsDisposed) Toast("下载安装失败：" + Describe(ex), "error", 9500);
             }
@@ -1825,12 +1846,8 @@ namespace Tower.Launcher
                 Toast("当前仅支持一键导入法魂或剑心修罗", "warn");
                 return;
             }
-            if (!Expansion.CanConvertTools(paths.InstallDir))
-            {
-                Toast("缺少内置拓展包转换工具，请更新启动器或核验 extensions/runtime 目录", "error", 6000);
-                return;
-            }
-            if (!CanPrepareLaunch()) return;
+            var logs = Path.Combine(paths.LaunchLogs, "convert-" + id + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            if (!CheckInstallFiles(id, logs, import: true) || !CanPrepareLaunch()) return;
             var gameDir = GameDir() ?? FindGameDir() ?? ChooseGameDir(false);
             if (gameDir == null) return;
 
@@ -1867,7 +1884,6 @@ namespace Tower.Launcher
             packProgress = StepProgress("copy");
             packStartedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             PushExpansion();
-            var logs = Path.Combine(paths.LaunchLogs, "convert-" + id + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
             try
             {
                 var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -1906,6 +1922,7 @@ namespace Tower.Launcher
             }
             catch (Exception ex)
             {
+                ModLogs.RecordFailure(logs,packStep,ex.Message);
                 if (!form.IsDisposed) Toast("导入转换失败" + ex.Message, "error", 9500);
             }
             finally
@@ -1919,18 +1936,38 @@ namespace Tower.Launcher
             }
         }
 
+        async Task<bool> EnsureMainAsync()
+        {
+            var id = settings.ExpansionId;
+            if (!Expansion.IsMainProfile(id)) return false;
+            if (!Expansion.Ready(paths.InstallDir, id))
+                await SelectExpansionAsync(id);
+            return !form.IsDisposed && settings.ExpansionId == id && Expansion.Ready(paths.InstallDir, id);
+        }
+
         async Task SelectExpansionAsync(string id)
         {
             if (combining != "" || launching || lobbyConnecting || running != null) { Toast("请等待启动或更新完成", "warn"); return; }
-            if (!string.IsNullOrEmpty(id)) {
-                var canonical = Expansion.CanonicalId(id.Split('-'));
-                if (string.IsNullOrEmpty(canonical)) { PushExpansion(); Toast("拓展包名称无效", "warn"); return; }
-                id = canonical;
+            if (id != "" && !Expansion.Ids.Contains(id)) { PushExpansion(); Toast("拓展包名称无效", "warn"); return; }
+            id = Expansion.MainProfile(id);
+            bool build = !Expansion.Ready(paths.InstallDir, id);
+            var logs = Path.Combine(paths.LaunchLogs, "combine-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            if (build) {
+                if (!CanPrepareLaunch()) return;
+                if (id == Expansion.Shura && !Expansion.Ready(paths.InstallDir, "shs")) {
+                    Toast("请先导入剑心修罗，或切换至仅主包。","warn"); return;
+                }
+                if ((Expansion.UseUserCombine(paths.InstallDir) || !Expansion.CanCombineTools(paths.InstallDir))
+                    && !CheckInstallFiles(id, logs)) return;
+                foreach (var part in Expansion.DownloadableSingles) {
+                    if (Expansion.Ready(paths.InstallDir, part)) continue;
+                    await DownloadExpansionAsync(part);
+                    if (form.IsDisposed || !Expansion.Ready(paths.InstallDir, part)) return;
+                }
             }
-            bool build = id != "" && !Expansion.Ready(paths.InstallDir,id);
             if (build && !Expansion.CanCombine(paths.InstallDir,id)) { PushExpansion(); Toast("拓展包不完整，请先转换", "warn"); return; }
             if (build && !CanPrepareLaunch()) return;
-            if (id != "" && id != settings.ExpansionId && MessageBox.Show(form,
+            if (id == Expansion.Shura && id != settings.ExpansionId && MessageBox.Show(form,
                 LauncherLanguage.Pick("此包会加载本地脚本和 DLL。仅启用自己转换的可信文件。继续吗？","此包會載入本機腳本和 DLL。僅啟用自己轉換的可信檔案。繼續嗎？","This pack loads local scripts and DLLs. Only use trusted local conversions. Continue?"),
                 id,MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK) return;
             if (build) {
@@ -1940,14 +1977,12 @@ namespace Tower.Launcher
                 packProgress = StepProgress("copy");
                 packStartedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 PushExpansion();
-                var logs = Path.Combine(paths.LaunchLogs,"combine-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
                 try {
                     var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
                     if(id.Split('-').Contains("erte"))
                         await Task.Run(()=>Expansion.RepairTitleAnimation(paths.InstallDir,Expansion.Folder(paths.InstallDir,"erte")));
-                    var userCombine = Path.Combine(paths.InstallDir,"extensions","Combine-User.ps1");
-                    var useUserCombine = Expansion.HasUserRuntime(paths.InstallDir) && File.Exists(userCombine);
-                    var script = useUserCombine ? userCombine : Path.Combine(paths.InstallDir,"extensions","Combine.ps1");
+                    var useUserCombine = Expansion.UseUserCombine(paths.InstallDir);
+                    var script = Path.Combine(paths.InstallDir, "extensions", useUserCombine ? "Combine-User.ps1" : "Combine.ps1");
                     var combineArgs = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Pack {id}";
                     if (useUserCombine) {
                         var gameDir = GameDir() ?? FindGameDir();
@@ -1967,6 +2002,7 @@ namespace Tower.Launcher
                     if (proc.ExitCode != 0 || !Expansion.Ready(paths.InstallDir,id))
                         throw new InvalidOperationException("请查看生成日志 " + logs);
                 } catch (Exception ex) {
+                    ModLogs.RecordFailure(logs,packStep,ex.Message);
                     if (!form.IsDisposed) Toast("合并失败，保留原选择。" + ex.Message,"error",9000);
                     return;
                 } finally {
@@ -1985,13 +2021,26 @@ namespace Tower.Launcher
             Toast("已保存，下次启动游戏生效","success");
         }
 
-        async Task LaunchAsync(bool lobbyHost = false, Func<bool>? prepare = null)
+        bool IsLegacy(string id) => Expansion.Ids.Contains(id) && !Expansion.IsMainProfile(id) && Expansion.Ready(paths.InstallDir,id);
+
+        async Task LaunchLegacyAsync(string id)
+        {
+            if (lobbyConnecting || (id != "base" && !IsLegacy(id))) return;
+            if (MessageBox.Show(form, LauncherLanguage.Pick("本次使用旧版资源和原存档启动，游戏会正常写入原档。继续吗？",
+                "本次使用舊版資源和原存檔啟動，遊戲會正常寫入原檔。繼續嗎？",
+                "Launch the legacy profile using its original writable save?"), id, MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2) == DialogResult.OK)
+                await LaunchAsync(legacy: id);
+        }
+
+        async Task LaunchAsync(bool lobbyHost = false, Func<bool>? prepare = null, string? legacy = null)
         {
             if (!CanPrepareLaunch()) return;
-            var pack = settings.ExpansionId;
+            if (legacy == null && (!await EnsureMainAsync() || !CanPrepareLaunch())) return;
+            var pack = legacy == "base" ? "" : legacy ?? settings.ExpansionId;
             var expanded = !string.IsNullOrEmpty(pack);
             if (expanded) Expansion.SyncCoreRuntime(paths.InstallDir, Log.Write);
-            if (expanded && !Expansion.Ready(paths.InstallDir,pack)) { Toast("拓展包缺失或不完整，请重新转换或切回基础版","error"); return; }
+            if (expanded && !Expansion.Ready(paths.InstallDir,pack)) { Toast("拓展包缺失或不完整，请重新转换或切回主包","error"); return; }
             var launchDir = expanded ? Expansion.Folder(paths.InstallDir,pack) : paths.InstallDir;
             launching = true;
             var lifetime = new LaunchLifetime();
@@ -2088,7 +2137,14 @@ namespace Tower.Launcher
                 Directory.CreateDirectory(logs);
                 var loader = expanded ? HostSettings.Me3 : settings.Loader;
                 var arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Mode {mode} -Network {settings.Network} -Loader {loader} -GameDir {Quote(gameDir)} -ErrorFile {Quote(errorFile)}";
-                if (expanded) arguments += $" -Expansion {pack} -ExpansionVersion {LobbyVersion()}";
+                if (expanded) arguments += $" -Expansion {pack}";
+                if (legacy != null) arguments += " -LegacyProfile";
+                else {
+                    var previous = settings.PreviousProfile;
+                    if (previous != "base" && (!Expansion.Ids.Contains(previous) || Expansion.IsMainProfile(previous))) previous = "none";
+                    if (Expansion.MainProfile(previous) != pack) previous = pack == Expansion.Main ? "base" : "none";
+                    arguments += $" -ExpansionVersion {LobbyVersion()} -PreviousProfile {previous}";
+                }
                 Log.Write("开始游戏：" + arguments);
                 var output = new LaunchLogReader(Path.Combine(logs, "stdout.log"));
                 var nativeLog = new LaunchLogReader(Path.Combine(launchDir,

@@ -33,6 +33,8 @@
   var bridge = {
     isWebView2: isWebView2,
     expansion: {
+      legacy: function (id) { post('expansion', 'legacy', {id: id}); },
+      source: function (id) { post('expansion', 'source', {id: id}); },
       list: function () { post('expansion', 'list'); },
       select: function (id) { post('expansion', 'select', {id: id}); },
       convert: function (id) { post('expansion', 'convert', {id: id}); },

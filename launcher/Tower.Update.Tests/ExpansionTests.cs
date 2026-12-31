@@ -2,11 +2,56 @@ using Tower.Launcher;
 using Xunit;
 
 public class ExpansionTests {
- [Fact]
- public void ErteChecksAllFourTiersInsteadOfTheLegacyRowThreshold() {
+ [Theory]
+ [InlineData("erte",false,"Install-ErteSlim.ps1,runtime/7z.exe,runtime/7z.dll,runtime/Combine.dll,runtime/Roster.dll")]
+ [InlineData("convergence",false,"Install-ConvSlim.ps1,runtime/7z.exe,runtime/7z.dll")]
+ [InlineData("convergence",true,"Convert-User.ps1,runtime/Import.dll,runtime/Roster.dll,InstallGoals.ps1,goals-combined.dcx")]
+ [InlineData("shs",true,"Convert-User.ps1,runtime/Convert.dll,InstallGoals.ps1,goals-erte.dcx")]
+ [InlineData("erte-convergence",false,MainTools)]
+ [InlineData("erte-convergence-shs",false,MainTools)]
+ public void PreflightOnlyRequiresToolsUsedByThisInstaller(string id, bool import, string tools) {
+    var root = Directory.CreateTempSubdirectory();
+    try {
+        string[] Missing() => Expansion.MissingInstallFiles(root.FullName, id, import);
+        var files = new[] { "runtime/TowerConverter.exe", "defs/EquipParamWeapon.xml", "runtime/Pools.dll", "runtime/Quality.dll" }
+            .Concat(tools.Split(',')).ToArray();
+        Assert.Equal(files.Order(), Missing().Order());
+        foreach (var name in files) {
+            var path = Path.Combine(root.FullName, "extensions", name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "fixture");
+        }
+        Assert.Empty(Missing());
+        File.WriteAllText(Path.Combine(root.FullName, "extensions/runtime/Quality.dll"), "");
+        Assert.Equal(new[]{ "runtime/Quality.dll" }, Missing());
+    } finally { root.Delete(true); }
+ }
+ const string MainTools = "Combine-User.ps1,runtime/Combine.dll,runtime/Roster.dll,runtime/Routing.dll,WeaponArts.ps1,WeaponArts.lua,InstallGoals.ps1,goals-combined.dcx";
+
+ [Theory]
+ [InlineData("", "erte-convergence")]
+ [InlineData("erte", "erte-convergence")]
+ [InlineData("convergence", "erte-convergence")]
+ [InlineData("erte-convergence", "erte-convergence")]
+ [InlineData("shs", "erte-convergence-shs")]
+ [InlineData("erte-shs", "erte-convergence-shs")]
+ [InlineData("convergence-shs", "erte-convergence-shs")]
+ [InlineData("erte-convergence-shs", "erte-convergence-shs")]
+ public void MainAlwaysIncludesBothContentSets(string old, string expected) {
+    Assert.Equal(expected, Expansion.MainProfile(old));
+    Assert.True(Expansion.IsMainProfile(expected));
+    Assert.Equal(old == expected, Expansion.IsMainProfile(old));
+ }
+
+ [Theory]
+ [InlineData("erte")]
+ [InlineData("erte-convergence")]
+ [InlineData("erte-shs")]
+ [InlineData("erte-convergence-shs")]
+ public void ErteChecksAllFourTiersInsteadOfTheLegacyRowThreshold(string profile) {
     var root=Directory.CreateTempSubdirectory();
     try {
-        var pack=Expansion.Folder(root.FullName,"erte");
+        var pack=Expansion.Folder(root.FullName,profile);
         var dir=Directory.CreateDirectory(Path.Combine(pack,"scene-assets")).FullName;
         var catalog=Path.Combine(dir,"affix-v2-catalog.txt");
         File.WriteAllLines(Path.Combine(pack,"changes.tsv"),Enumerable.Range(1,317).Select(i=>$"weapon|{i}|test"));
@@ -14,7 +59,15 @@ public class ExpansionTests {
         Assert.True(Expansion.NeedsQualityRowRepair(pack));
         File.WriteAllLines(catalog,Enumerable.Range(0,1268).Select(i=>$"weapon|{200000000+i*10000}|{1+i/4}|{i%4}|test|0"));
         Assert.False(Expansion.NeedsQualityRowRepair(pack));
-        File.WriteAllText(catalog,File.ReadAllText(catalog).Replace("|317|3|","|317|2|"));
+        File.AppendAllText(Path.Combine(pack,"changes.tsv"),"weapon|990|arrow\n");
+        File.WriteAllText(Path.Combine(dir,"weapon-types.tsv"),"990\t81\n");
+        Assert.False(Expansion.NeedsQualityRowRepair(pack));
+        var complete=File.ReadAllText(catalog);
+        File.WriteAllText(catalog,complete.Replace("|317|3|test|0","|317|3|test|1"));
+        Assert.True(Expansion.NeedsQualityRowRepair(pack));
+        File.WriteAllText(catalog,complete.Replace("|test|0","|test"));
+        Assert.False(Expansion.NeedsQualityRowRepair(pack));
+        File.WriteAllText(catalog,complete.Replace("|317|3|","|317|2|"));
         Assert.True(Expansion.NeedsQualityRowRepair(pack));
     } finally {root.Delete(true);}
  }

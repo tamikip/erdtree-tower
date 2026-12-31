@@ -198,6 +198,17 @@ try {
         Remove-Item -LiteralPath $supOut -Recurse -Force -ErrorAction SilentlyContinue
     }
 
+    if ($Pack -like 'erte-convergence*') {
+        # Supply icons must be resolved against the original sheets before coordinates change.
+        $atlasOut = Join-Path $stage '.compact-icons'
+        $menu = Join-Path $stageAssets 'menu'
+        Invoke-Converter @('run', 'Combine.dll', 'compact-icons', $menu, $atlasOut, $Defs) '菜单图集优化失败'
+        if (Test-Path -LiteralPath $atlasOut) {
+            Copy-Tree $atlasOut $menu -Move
+            Remove-Item -LiteralPath $atlasOut -Recurse -Force
+        }
+    }
+
     $switchOut = Join-Path $stage '.challenge-switch'
     Invoke-Converter @('run', 'Pools.dll', $Pack, $stage, $BaseAssets, '-', $Defs, $switchOut, 'switch') '挑战开关生成失败'
     Copy-Tree $switchOut $stageAssets -Move
@@ -247,6 +258,9 @@ try {
         }
     }
 
+    if ($Pack -eq 'erte-convergence') {
+        Invoke-Converter @('run', 'Combine.dll', 'repair-erte-roll', $stageAssets) '重负重翻滚动作修复失败'
+    }
     Write-Output 'PACK_STEP verify'
     $legacyDllAlias = Join-Path $stage 'erdtree_tower_preview_v146.dll'
     $addedLegacyAlias = $false

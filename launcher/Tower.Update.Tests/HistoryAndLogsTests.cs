@@ -6,12 +6,45 @@ namespace Tower.Update.Tests;
 public sealed class HistoryAndLogsTests
 {
     [Fact]
-    public void Feedback_includes_merge_failure_without_game_and_respects_opt_out()
+    public void Feedback_collects_only_latest_download_steps_and_masks_failure()
+    {
+        var dir=Directory.CreateTempSubdirectory();
+        try {
+            var op=dir.CreateSubdirectory("download-convergence-20261230-150101");
+            var old=dir.CreateSubdirectory("convert-shs-20261229-150101");
+            var prior=Path.Combine(old.FullName,"stdout.log");
+            File.WriteAllText(prior,"older");
+            File.SetLastWriteTimeUtc(prior,DateTime.UtcNow.AddHours(-2));
+            File.WriteAllText(Path.Combine(op.CreateSubdirectory("extract").FullName,"stdout.log"),"extract");
+            File.WriteAllText(Path.Combine(op.CreateSubdirectory("install").FullName,"stderr.log"),"install");
+            File.WriteAllText(Path.Combine(op.CreateSubdirectory("other").FullName,"stdout.log"),"unrelated");
+            ModLogs.RecordFailure(op.FullName,"copy",@"C:\Users\PrivateUser\file token=secret");
+            Assert.DoesNotContain("PrivateUser",File.ReadAllText(Path.Combine(op.FullName,"failure.log")));
+            foreach(var enabled in new[]{true,false}){
+                var pkg=ModLogs.ExportFeedback(dir.FullName,Path.Combine(dir.FullName,enabled.ToString()),"test",null,null,enabled,launchLogs:dir.FullName);
+                using var zip=System.IO.Compression.ZipFile.OpenRead(pkg.ZipPath!);
+                Assert.Null(zip.GetEntry(old.Name+"/stdout.log"));
+                Assert.Null(zip.GetEntry(op.Name+"/other/stdout.log"));
+                foreach(var name in new[]{"extract/stdout.log","install/stderr.log","failure.log"})
+                    Assert.Equal(enabled,zip.GetEntry(op.Name+"/"+name)!=null);
+                if(!enabled)continue;
+                using var reader=new StreamReader(zip.GetEntry(op.Name+"/failure.log")!.Open());
+                var text=reader.ReadToEnd();
+                Assert.Contains("step=copy",text);
+                Assert.DoesNotContain("secret",text);
+            }
+        } finally {dir.Delete(true);}
+    }
+
+    [Theory]
+    [InlineData("combine")]
+    [InlineData("repair-quality")]
+    public void Feedback_includes_conversion_failure_without_game_and_respects_opt_out(string operation)
     {
         var dir=Directory.CreateTempSubdirectory();
         try {
             var root=dir.FullName;
-            var merge=dir.CreateSubdirectory("combine-20261228-150101");
+            var merge=dir.CreateSubdirectory(operation+"-20261228-150101");
             File.WriteAllText(Path.Combine(merge.FullName,"stderr.log"),"AI failed\npassword=secret");
             File.WriteAllText(Path.Combine(dir.CreateSubdirectory("expansions/erte.backup").FullName,"tower-preview.log"),"stale");
             foreach(var enabled in new[]{true,false}){

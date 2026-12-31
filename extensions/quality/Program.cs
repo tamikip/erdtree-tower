@@ -27,6 +27,8 @@ var added=File.ReadLines(pack+"/changes.tsv").Where(l=>l.StartsWith("weapon|")).
 var eligible=added.Where(id=>by.ContainsKey(id)&&details.ContainsKey(id)&&kinds.TryGetValue(id,out int wt)&&wt is not (81 or 83 or 85 or 86)).ToArray();
 var groups=by.Keys.ToLookup(i=>i/10000*10000);
 int I(PARAM.Row r,string k)=>Convert.ToInt32(r[k].Value);
+bool MatchesTier(string[] p,int tier)=>int.Parse(p[3])==tier&&(p.Length<6||p[5]=="0")
+ && by.TryGetValue(int.Parse(p[1]),out var row)&&I(row,"rarity")==tier;
 if(args.Length==2){
  Console.WriteLine($"rows={by.Count} max={by.Keys.Max()} weapons={eligible.Length} family={eligible.Sum(i=>groups[i].Count())} extra space={65535-by.Count-4*eligible.Length}");
  Console.WriteLine(string.Join(" ",eligible.GroupBy(i=>groups[i].Count()).Select(g=>$"{g.Key}x{g.Count()}")));
@@ -39,13 +41,15 @@ if(args.Length==2){
  Console.WriteLine($"{f.ID}: "+string.Join(" ",entries.Where(r=>r.ID is 160030000 or 19980000).Select(r=>$"{r.ID}={r.Text?.Substring(0,Math.Min(80,r.Text.Length))}")));
  }
  var variants=ReadLinesOrEmbedded("affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>l.Split('|')).ToLookup(p=>int.Parse(p[2]));
- int missing=eligible.Count(i=>!Enumerable.Range(0,4).All(t=>variants[i].Any(p=>int.Parse(p[3])==t&&by.TryGetValue(int.Parse(p[1]),out var row)&&I(row,"rarity")==t)));
+ int missing=eligible.Count(i=>!Enumerable.Range(0,4).All(t=>variants[i].Any(p=>MatchesTier(p,t))));
  if(missing>0)throw new Exception($"Missing quality for {missing} weapons");
  return;
 }
 var packName=Path.GetFileName(Path.TrimEndingDirectorySeparator(pack));
-bool erte=packName=="erte"||packName.StartsWith("erte.partial-",StringComparison.Ordinal);
-int MaxSafeWeaponRows = erte ? 62064 : 59250;
+var profileName=packName.Split(".partial-",2,StringSplitOptions.None)[0];
+bool erte=profileName.Split('-').Contains("erte");
+// Combined profiles already exceed the legacy trim threshold before any missing tiers are added.
+int MaxSafeWeaponRows = !erte ? 59250 : profileName=="erte" ? 62064 : 65000;
 bool repair = args.Length >= 3 && args[2] == "--repair";
 bool trim = repair && weapons.Rows.Count > MaxSafeWeaponRows;
 if (repair && !trim && !erte) {
@@ -95,7 +99,7 @@ List<string> ReadBaseLines(string name) {
  }).ToList();
 }
 var current=ReadBaseLines("affix-v2-catalog.txt").Where(l=>l.StartsWith("weapon|")).Select(l=>l.Split('|')).ToLookup(p=>int.Parse(p[2]));
-bool HasTier(int id,int tier)=>current[id].Any(p=>int.Parse(p[3])==tier&&(p.Length<6||p[5]=="0"));
+bool HasTier(int id,int tier)=>current[id].Any(p=>MatchesTier(p,tier));
 var pending=eligible.Where(id=>erte ? Enumerable.Range(0,4).Any(t=>!HasTier(id,t)) : !current.Contains(id)).ToArray();
 const string diversions="/action/script/modules/convergence/Diversions.hks";
 const string markerLine="    -- Tower quality forms";

@@ -23,6 +23,7 @@ namespace Tower.Launcher
         public bool AutoCheck { get; set; } = true;
         public bool AutoCleanDumps { get; set; } = true;
         public string ExpansionId { get; set; } = "";
+        public string PreviousProfile { get; set; } = "";
         public string ExpansionRoot { get; set; } = "";
         public bool CloseExit { get; set; }
         public string LauncherLanguage { get; set; } = "自动 / Auto";

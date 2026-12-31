@@ -317,6 +317,8 @@ try {
         Remove-Item -LiteralPath $fxOut -Recurse -Force
     }
 
+    & $Converter run 'Combine.dll' repair-erte-roll $stageAssets
+    if ($LASTEXITCODE) { throw '重负重翻滚动作修复失败。' }
     [WinLinkErte]::RefreshArenaManifest($BaseAssets, $stageAssets)
     Write-Host '[5/5] 正在执行启动前自检...' -ForegroundColor Cyan
     $global:LASTEXITCODE = 0

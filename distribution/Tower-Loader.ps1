@@ -65,7 +65,7 @@ function Read-TowerProfileString([string]$Value) {
     if($Value -match '^("(?:[^"\\]|\\.)*")\s*(?:#.*)?$'){return ($Matches[1] | ConvertFrom-Json)}
     throw 'YAFSML requires single-line quoted profile values; use ME3 for advanced TOML profiles.'
 }
-function ConvertTo-TowerYafsmlConfig([string]$Text,[string]$BaseDirectory) {
+function ConvertTo-TowerYafsmlConfig([string]$Text,[string]$BaseDirectory,[string]$PackageRoot=$BaseDirectory) {
     $sections=New-Object System.Collections.ArrayList
     $current=@{kind='root';values=@{}};[void]$sections.Add($current)
     foreach($raw in ($Text -split '\r?\n')){
@@ -135,7 +135,7 @@ function ConvertTo-TowerYafsmlConfig([string]$Text,[string]$BaseDirectory) {
         if($null -eq $next){throw 'Circular native dependencies'}
         [void]$ordered.Add($next);$remaining=@($remaining | Where-Object {$_.id -ne $next.id})
     }
-    $memPatch = if ($env:ERDTREE_TOWER_NATIVE_HEAP -eq '1') { 0 } else { 1 }
+    $memPatch = if (Test-TowerGameHeap $PackageRoot) { 0 } else { 1 }
     $lines=@('game=eldenring','','[patch]','skip_intro=1','prevent_regulation_save_write=1',"patch_mem=$memPatch","patch_mem_dedicated_heap=$memPatch",'patch_mem_heap_size=0','boot_boost=1','disable_arxan=0',"replace_save_filename=$save",'replace_seamless_coop_save_filename=','enable_ime=0','','[tweak]','cpu_affinity=0','','[log]','console=0','log_file=1','log_level=info','','[dll]')
     for($i=0;$i -lt $ordered.Count;$i++){
         $line="native$i=$($ordered[$i].path)"
@@ -260,7 +260,7 @@ function Invoke-TowerLoader([string]$Root,[string]$Loader,[string]$GameExe,[stri
         if ($process.ExitCode -ne 0) {throw "ME3 loader exited with code $($process.ExitCode)"}
         return
     }else{
-        $ini=ConvertTo-TowerYafsmlConfig ([IO.File]::ReadAllText($Profile)) (Split-Path -Parent $Profile)
+        $ini=ConvertTo-TowerYafsmlConfig ([IO.File]::ReadAllText($Profile)) (Split-Path -Parent $Profile) $Root
         $config=Join-Path (Split-Path -Parent $Profile) 'yafsml.launch.ini'
         $utf8=[Text.UTF8Encoding]::new($false)
         if(![IO.File]::Exists($config) -or [IO.File]::ReadAllText($config,$utf8) -cne $ini){[IO.File]::WriteAllText($config,$ini,$utf8)}

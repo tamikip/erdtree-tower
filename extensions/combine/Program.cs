@@ -4,6 +4,14 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
+if(args.Length==2 && args[0]=="repair-erte-roll"){
+ ErteRoll.Repair(args[1]);
+ return;
+}
+if(args.Length is 3 or 4 && args[0]=="compact-icons"){
+ IconAtlas.Run(args[1],args[2],args.ElementAtOrDefault(3));
+ return;
+}
 if(args.Length>=3 && args[0]=="goals"){
  var dest=args[1];
  var bundle=BND4.Read(args[2]);

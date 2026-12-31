@@ -10,6 +10,14 @@ namespace Tower.Launcher
 {
     internal static class Expansion
     {
+        internal const string Main = "erte-convergence";
+        internal const string Shura = Main + "-shs";
+
+        internal static string MainProfile(string? previous) =>
+            (previous ?? "").Split('-').Contains("shs") ? Shura : Main;
+
+        internal static bool IsMainProfile(string id) => id == Main || id == Shura;
+
         internal static readonly string[] KnownSingles = { "erte", "convergence", "shs" };
         internal static readonly string[] ConvertibleSingles = { "convergence", "shs" };
         internal static readonly string[] DownloadableSingles = { "erte", "convergence" };
@@ -98,6 +106,33 @@ namespace Tower.Launcher
             HasUserRuntime(root)
             && File.Exists(Path.Combine(root, "extensions", "Convert-User.ps1"));
 
+        internal static string[] MissingInstallFiles(string root, string id, bool import = false)
+        {
+            var files = new List<string> {
+                "defs/EquipParamWeapon.xml", "runtime/TowerConverter.exe", "runtime/Quality.dll", "runtime/Pools.dll"
+            };
+            if (import || IsMainProfile(id)) {
+                files.Add("InstallGoals.ps1");
+                files.Add(id == "shs" ? "goals-erte.dcx" : "goals-combined.dcx");
+            }
+            if (import) {
+                files.Add("Convert-User.ps1");
+                files.Add(id == "shs" ? "runtime/Convert.dll" : "runtime/Import.dll");
+                if (id == "convergence") files.Add("runtime/Roster.dll");
+            } else if (IsMainProfile(id)) {
+                files.AddRange(new[] { "Combine-User.ps1", "WeaponArts.ps1", "WeaponArts.lua",
+                    "runtime/Combine.dll", "runtime/Roster.dll", "runtime/Routing.dll" });
+            } else {
+                files.Add(id == "erte" ? "Install-ErteSlim.ps1" : "Install-ConvSlim.ps1");
+                files.AddRange(new[] { "runtime/7z.exe", "runtime/7z.dll" });
+                if (id == "erte") files.AddRange(new[] { "runtime/Combine.dll", "runtime/Roster.dll" });
+            }
+            return files.Where(name => {
+                var file = new FileInfo(Path.Combine(root, "extensions", name));
+                return !file.Exists || file.Length == 0;
+            }).ToArray();
+        }
+
         internal static bool CanDownloadErte(string root) =>
             File.Exists(Path.Combine(root, "extensions", "runtime", "7z.exe"))
             && File.Exists(Path.Combine(root, "extensions", "runtime", "7z.dll"))
@@ -118,8 +153,11 @@ namespace Tower.Launcher
             return list.ToArray();
         }
 
+        internal static bool UseUserCombine(string root) =>
+            HasUserRuntime(root) && File.Exists(Path.Combine(root, "extensions", "Combine-User.ps1"));
+
         internal static bool CanCombineTools(string root) =>
-            (HasUserRuntime(root) && File.Exists(Path.Combine(root, "extensions", "Combine-User.ps1")))
+            UseUserCombine(root)
             || (File.Exists(Path.Combine(root, "extensions", "Combine.ps1"))
                 && File.Exists(Path.Combine(root, "expansions", "build-paths.json")));
 
@@ -470,8 +508,9 @@ namespace Tower.Launcher
                 var catalog = Path.Combine(packDir, "scene-assets", "affix-v2-catalog.txt");
                 if (!File.Exists(catalog)) return false;
                 var changes = Path.Combine(packDir, "changes.tsv");
-                if (Path.GetFileName(packDir) == "erte" && File.Exists(changes))
+                if (Path.GetFileName(packDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)).Split('-').Contains("erte"))
                 {
+                    if (!File.Exists(changes)) return false;
                     var tiers = new Dictionary<string, int>();
                     foreach (var line in File.ReadLines(changes))
                         if (line.StartsWith("weapon|", StringComparison.Ordinal)) tiers[line.Split('|')[1]] = 0;
@@ -486,7 +525,7 @@ namespace Tower.Launcher
                     {
                         if (!line.StartsWith("weapon|", StringComparison.Ordinal)) continue;
                         var fields = line.Split('|');
-                        if (fields.Length >= 4 && tiers.ContainsKey(fields[2]) && int.TryParse(fields[3], out int tier) && tier is >= 0 and <= 3)
+                        if (fields.Length >= 4 && (fields.Length < 6 || fields[5] == "0") && tiers.ContainsKey(fields[2]) && int.TryParse(fields[3], out int tier) && tier is >= 0 and <= 3)
                             tiers[fields[2]] |= 1 << tier;
                     }
                     return tiers.Values.Any(mask => mask != 15);
