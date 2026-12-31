@@ -759,9 +759,9 @@ impl NativeTalk {
             },
             21 => if self.query(59,&[1,0])?==0 {
                 let choice=self.query(23,&[])?;self.state=0;
-                if choice==1 {
-                    self.event(17,&confirmation_dialog(9500190+choice-1))?;
-                    self.state=29+(choice-1) as u8;
+                if let Some((text,state))=scaling_prompt(choice) {
+                    self.event(17,&confirmation_dialog(text))?;
+                    self.state=state;
                 }
             },
             29|30 => if self.query(58,&[0])?==0 {
@@ -955,6 +955,9 @@ fn smith_uses_allowance(choice:i32)->bool {choice==1}
 fn dialog_confirmed(result:i32)->bool {result==1}
 // ER uses GR_Dialogues text IDs for the left/right labels: 1=OK, 2=Cancel.
 fn confirmation_dialog(text:i32)->[i32;5] {[8,text,1,2,2]}
+fn scaling_prompt(choice:i32)->Option<(i32,u8)> {
+    match choice {1=>Some((9500190,29)),2=>Some((9500191,30)),_=>None}
+}
 fn confirmed_scaling(state:u8,result:i32)->Option<u8>{
     if !dialog_confirmed(result){return None;}
     match state {29=>Some(0),30=>Some(1),_=>None}
@@ -1094,7 +1097,10 @@ mod tests {
     }
     #[test]
     fn battlemage_only_applies_the_confirmed_stat() {
-        for (state,stat) in [(29,0),(30,1)] {
+        for choice in [-1,0,3,99]{assert_eq!(super::scaling_prompt(choice),None);}
+        for (choice,prompt,stat) in [(1,9500190,0),(2,9500191,1)] {
+            let (text,state)=super::scaling_prompt(choice).unwrap();
+            assert_eq!(text,prompt);
             assert_eq!(super::confirmed_scaling(state,1),Some(stat));
             for result in [-1,0,2,3]{assert_eq!(super::confirmed_scaling(state,result),None);}
         }

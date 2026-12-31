@@ -423,6 +423,11 @@ pub fn reset(data: &mut PlayerGameData, archetype: u8, custom:Option<&CustomClas
         spells=[-1,-1,-1,-1];
     }
     if let Some(c)=kit {(gear,spells)=plugin_gear(&c.rules);}
+    #[cfg(feature="live-test")]
+    if *super::live_test::MAELSTROM {
+        gear[0]=34000000;
+        spells=[24261,-1,-1,-1];
+    }
     let equip_fn=empty_inventory(data)?;
     data.archetype=archetype;
     data.vigor=(p.base_vit() as u32+10).min(99);data.mind=p.base_wil() as u32;data.endurance=p.base_end() as u32;

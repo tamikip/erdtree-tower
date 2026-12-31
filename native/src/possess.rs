@@ -2751,6 +2751,7 @@ struct PendingSpawn {
 /// 同房驻留缓存：切形态 / 解除附身时将已加载的 Boss 实体隐藏休眠而非销毁卸载，
 /// 下次切回该 Boss 时 1 帧原地唤出（0ms 零卡顿），离开房间/战斗结束/死亡时统一清理。
 struct ParkedVessel {
+    since: Instant,
     form_idx: usize,
     block: i32,
     handle: FieldInsHandle,
@@ -2762,6 +2763,7 @@ pub struct Controller {
     pending: Option<PendingSpawn>,
     active: Option<ActivePossession>,
     parked: Vec<ParkedVessel>,
+    sweep: crate::spawn_guard::OrphanSweep,
     queued_switch: Option<(usize, bool)>,
     pending_tag_switch: Option<(usize, usize)>,
     current_act: u8,
@@ -2787,6 +2789,7 @@ fn park_vessel(world: &mut WorldChrMan, handle: &FieldInsHandle, address: usize)
     ph.last_update_position = ph.position;
     ph.chr_proxy_pos_update_requested = true;
     chr.chr_flags1c4.set_no_gravity(true);
+    chr.chr_flags1c4.set_force_update(false);
     chr.debug_flags.set_character_disabled(true);
     chr.debug_flags.set_disabled_movement(true);
     chr.debug_flags.set_disabled_secondary_actions(true);
@@ -2807,6 +2810,7 @@ fn dismiss_vessel(world: &mut WorldChrMan, handle: &FieldInsHandle, address: usi
         .filter(|c| std::ptr::from_ref(&**c) as usize == address)
     {
         chr.event_entity_id = 0;
+        chr.chr_flags1c4.set_force_update(false);
         let ph = &mut chr.modules.physics;
         ph.position.1 -= 60.0;
         ph.last_update_position = ph.position;
@@ -3334,7 +3338,7 @@ impl Controller {
             .any(|p| p.handle == handle && p.address == address)
     }
 
-    /// 每帧清扫任何带 `POSSESS_ENTITY_TAG` 但不在 `active` 或 `parked` 中的孤儿附身怪（彻底杜绝连按切形态/N 刷出野生怪）。
+    /// 生成期间逐帧检查，创建器变化立即检查，空闲时定期兜底。
     fn sweep_orphan_vessels(&self, world: &mut WorldChrMan) {
         let mut orphans: Vec<(FieldInsHandle, usize)> = Vec::new();
         for chr in world
@@ -3383,27 +3387,25 @@ impl Controller {
     }
 
     fn park_active_entry(&mut self, world: &mut WorldChrMan, act: &ActivePossession) {
+        self.park_entry(world,act.form_idx,act.block,act.handle,act.address);
+    }
+    fn park_entry(&mut self,world:&mut WorldChrMan,form_idx:usize,block:i32,handle:FieldInsHandle,address:usize) {
+        if !park_vessel(world,&handle,address) {
+            dismiss_vessel(world,&handle,address);
+            return;
+        }
         self.parked.retain(|p| {
-            let dup = p.form_idx == act.form_idx && p.block == act.block;
+            let dup = p.form_idx == form_idx && p.block == block;
             if dup {
                 dismiss_vessel(world, &p.handle, p.address);
             }
             !dup
         });
-        while self.parked.len() >= 4 {
+        while self.parked.len() >= 2 {
             let evicted = self.parked.remove(0);
             dismiss_vessel(world, &evicted.handle, evicted.address);
         }
-        if park_vessel(world, &act.handle, act.address) {
-            self.parked.push(ParkedVessel {
-                form_idx: act.form_idx,
-                block: act.block,
-                handle: act.handle,
-                address: act.address,
-            });
-        } else {
-            dismiss_vessel(world, &act.handle, act.address);
-        }
+        self.parked.push(ParkedVessel {since:Instant::now(),form_idx,block,handle,address});
     }
 
     fn take_parked(
@@ -3520,6 +3522,7 @@ impl Controller {
             ph.motion_multiplier = 1.0;
             ph.chr_proxy_pos_update_requested = true;
             vessel.chr_flags1c4.set_no_gravity(false);
+            vessel.chr_flags1c4.set_force_update(true);
             vessel.debug_flags.set_character_disabled(false);
             vessel.debug_flags.set_disabled_movement(false);
             vessel.chr_ctrl.disable_move = false;
@@ -3778,8 +3781,11 @@ impl Controller {
             GRACE_INVINCIBLE_ACTIVE.store(false, Ordering::Release);
         }
 
-        // 0.5 每帧清扫任何孤儿附身怪（防止频繁连按 [ / ] / N 导致异步刷出野生怪）
-        self.sweep_orphan_vessels(world);
+        if self.sweep.due(world,now,self.pending.is_some()) {
+            #[cfg(feature="live-test")]
+            super::perf::VESSEL_SCANS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            self.sweep_orphan_vessels(world);
+        }
         for p in &self.parked {
             if let Some(chr) = world
                 .chr_ins_by_handle_mut(&p.handle)
@@ -3817,7 +3823,7 @@ impl Controller {
         {
             let mut stale = Vec::new();
             self.parked.retain(|p| {
-                if p.block != cur_block {
+                if p.block != cur_block || now.duration_since(p.since)>=Duration::from_secs(30) {
                     stale.push((p.handle, p.address));
                     false
                 } else {
@@ -4115,16 +4121,7 @@ impl Controller {
                         vessel.chr_flags1c6.set_had_dropped_item(true);
                         vessel.chr_flags1c6.set_has_dropped_runes(true);
                     }
-                    if park_vessel(world, &handle, address) {
-                        self.parked.push(ParkedVessel {
-                            form_idx,
-                            block,
-                            handle,
-                            address,
-                        });
-                    } else {
-                        dismiss_vessel(world, &handle, address);
-                    }
+                    self.park_entry(world,form_idx,block,handle,address);
                     self.start_spawn(world, want_combat, want_idx);
                     return;
                 }

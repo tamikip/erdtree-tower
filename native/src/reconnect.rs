@@ -113,6 +113,7 @@ impl Pending {
                     Message::Reject{nonce,reason} if nonce==self.nonce=>return Err(reason),
                     _=>{},
                 },
+                Payload::Order{order:erdtree_tower::party_game::Order::PlagueBursts{..},..}=>continue,
                 packet@Payload::Order{session,..} if session==self.ticket.session&&self.offer.is_some()=>{
                     let snapshot_tag=match &packet {
                         Payload::Order{order:erdtree_tower::party_game::Order::FoolPoses(_),..}=>Some(1u8),

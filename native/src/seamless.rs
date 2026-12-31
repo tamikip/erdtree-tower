@@ -5,8 +5,7 @@ unsafe extern "system" {fn GetModuleHandleW(name:*const u16)->*mut std::ffi::c_v
 
 pub fn active()->bool {
     if std::env::var("ERDTREE_TOWER_SEAMLESS_ENTRY").as_deref()!=Ok("1") {return false;}
-    let name:Vec<_>="ersc.dll\0".encode_utf16().collect();
-    !unsafe {GetModuleHandleW(name.as_ptr())}.is_null()
+    !unsafe {GetModuleHandleW(windows::core::w!("ersc.dll").as_ptr())}.is_null()
 }
 pub fn blocked(online:bool,seamless:bool)->bool {online&&!seamless}
 pub fn trace_session() {

@@ -1,6 +1,4 @@
-// 原版的友方名牌（队友头顶的名字与血条；队友不在画面内或被挡住时改画在屏幕左侧）：名字前加上队友选用的称号。
-// 名牌数据在 CSFeManImp::friendly_chr_tag_displays，游戏每帧从这里复制给 HUD；这里只改显示用的名字，不动存档里的角色名。
-// HUD 补丁（scene-builder/native_name_tag_glow.py）认出“称号·”前缀后给称号上特效；没有补丁时称号照样以原色文字显示。
+// Replace only the friendly HUD role. The native name and HP bar stay untouched.
 use eldenring::cs::{CSFeManImp,WorldChrMan};
 use fromsoftware_shared::FromStatic;
 
@@ -35,27 +33,80 @@ pub fn publish(titles:&[(u64,u8)]) {
 pub fn late_tick(_:&eldenring::fd4::FD4TaskData) {
     let Ok(world)=(unsafe {WorldChrMan::instance_mut()}) else{return;};
     super::boss_bars::fix_capped_bars(world);
-    let titles=TITLES.try_lock().map(|t|t.clone()).unwrap_or_default();
-    sync(world,&titles);
+
+    if let Ok(titles)=TITLES.try_lock() {sync(world,&titles);}
 }
-/// 每帧：按全队称号（Steam ID → 编号）改写友方名牌的名字；单人或离队时传空表，名字恢复原样
+
+#[derive(Default)]
+struct RoleSlot {
+    original:String,
+    applied:Option<&'static str>,
+}
+
+impl RoleSlot {
+    // The game can refresh the native role every frame, or leave our previous text in place.
+    fn update(&mut self, current:&str, title:Option<&'static str>)->Option<&str> {
+        let ours=self.applied==Some(current);
+        if let Some(text)=title {
+            if !ours {current.clone_into(&mut self.original);}
+            self.applied=Some(text);
+            return (current!=text).then_some(text);
+        }
+        self.applied=None;
+        ours.then_some(self.original.as_str())
+    }
+}
+
 fn sync(world:&WorldChrMan,titles:&[(u64,u8)]) {
-    let Ok(frontend)=(unsafe {CSFeManImp::instance_mut()}) else{return;};
-    for entry in frontend.friendly_chr_tag_displays.iter_mut() {
-        if entry.field_ins_handle.is_empty() {continue;}
-        let Ok(current)=entry.name_string.to_string() else{continue};
-        if current.is_empty() {continue;}
-        let steam=world.player_chr_set.characters().find(|p|p.chr_ins.field_ins_handle==entry.field_ins_handle)
-            .map(|p|p.player_session_holder.player_network_session.remote_identity);
-        let title=steam.and_then(|id|titles.iter().find(|(p,_)|*p==id)).and_then(|(_,t)|erdtree_tower::titles::lookup(*t));
-        let desired=erdtree_tower::titles::decorate(&current,title);
-        if desired!=current {
-            if let Err(error)=entry.name_string.assign_str(&desired) {super::log_repeating(format!("Name tag title failed: {error:?}"));}
-            // 实测用：每个称号名牌只记一次
-            else if title.is_some() {
-                static SEEN:std::sync::Mutex<Vec<String>>=std::sync::Mutex::new(Vec::new());
-                if let Ok(mut seen)=SEEN.lock()&&!seen.contains(&desired) {if seen.len()>32{seen.clear();}seen.push(desired.clone());super::log(format!("Name tag title applied: {desired}"));}
+    static SLOTS:std::sync::Mutex<[RoleSlot;7]>=std::sync::Mutex::new([const {RoleSlot{original:String::new(),applied:None}};7]);
+    let Ok(mut slots)=SLOTS.try_lock() else{return};
+    if titles.is_empty() && slots.iter().all(|slot|slot.applied.is_none()) {return;}
+    let Ok(frontend)=(unsafe {CSFeManImp::instance_mut()}) else{return};
+    for (entry,slot) in frontend.friendly_chr_tag_displays.iter_mut().zip(slots.iter_mut()) {
+        let handle=entry.field_ins_handle;
+        let title=if handle.is_empty() || titles.is_empty() || entry.name_string.is_empty() {None} else {
+            world.player_chr_set.characters().find(|p|p.chr_ins.field_ins_handle==handle)
+                .map(|p|p.player_session_holder.player_network_session.remote_identity)
+                .and_then(|id|titles.iter().find(|(p,_)|*p==id))
+                .and_then(|(_,t)|erdtree_tower::titles::lookup(*t)).map(|t|t.text)
+        };
+        if title==slot.applied && title.is_none_or(|t|entry.role_string==t) {continue;}
+        let Ok(current)=entry.role_string.to_string() else{continue};
+        let previous=slot.applied;
+        if let Some(desired)=slot.update(&current,title) {
+            if let Err(error)=entry.role_string.assign_str(desired) {
+                slot.applied=previous;
+                super::log_repeating(format!("Role title failed: {error:?}"));
+            } else if previous!=title {
+                super::log(format!("Role title updated: slot={handle} role={current:?} title={title:?}"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn change_and_remove_restore_the_latest_native_role() {
+        let mut slot=RoleSlot::default();
+        assert_eq!(slot.update("Wanderer",Some("Gold")),Some("Gold"));
+        assert_eq!(slot.update("Gold",Some("Gold")),None);
+        assert_eq!(slot.update("Gold",Some("Moon")),Some("Moon"));
+        assert_eq!(slot.update("Moon",None),Some("Wanderer"));
+        assert_eq!(slot.update("Wanderer",None),None);
+        assert_eq!(slot.update("Wanderer",Some("Gold")),Some("Gold"));
+        assert_eq!(slot.update("Host",Some("Gold")),Some("Gold"));
+        assert_eq!(slot.update("Gold",None),Some("Host"));
+    }
+    #[test]
+    fn reused_slot_keeps_new_native_text_and_other_players_are_independent() {
+        let mut a=RoleSlot::default();
+        let mut b=RoleSlot::default();
+        a.update("Wanderer",Some("Gold"));
+        b.update("",Some("Moon"));
+        assert_eq!(a.update("New player role",None),None);
+        assert_eq!(b.update("Moon",None),Some(""));
+        assert_eq!(a.update("Gold",None),None);
     }
 }

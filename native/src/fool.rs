@@ -637,6 +637,7 @@ struct ActivePhantom {
 
 #[derive(Default)]
 pub struct Manager {
+    sweep: crate::spawn_guard::OrphanSweep,
     run_seed: Option<u64>,
     deck: Vec<ShadowCard>,
     deck_dirty: bool,
@@ -828,7 +829,8 @@ impl Manager {
         self.veil_last_hp = None;
     }
 
-    fn sweep_orphan_phantoms(&self, world: &mut WorldChrMan) {
+    fn sweep_orphan_phantoms(&mut self, world: &mut WorldChrMan, force:bool) {
+        if !self.sweep.due(world,Instant::now(),force||self.pending.is_some()) { return; }
         let mut orphans: Vec<(FieldInsHandle, usize)> = Vec::new();
         for chr in world
             .chr_sets
@@ -888,7 +890,7 @@ impl Manager {
                 world.debug_chr_creator.last_created_chr = None;
             }
         }
-        self.sweep_orphan_phantoms(world);
+        self.sweep_orphan_phantoms(world,true);
         self.restore_unused_thinks();
         publish_phantoms(&[]);
         self.apply_aggro(world, false);
@@ -936,7 +938,7 @@ impl Manager {
         if self.in_combat || !self.active.is_empty() || self.pending.is_some() || self.veil_applied {
             self.clear(world);
         } else {
-            self.sweep_orphan_phantoms(world);
+            self.sweep_orphan_phantoms(world,false);
         }
         let Some(run) = run.filter(|r| is_fool(r)) else {
             let _ = take_cmds();
@@ -1075,7 +1077,7 @@ impl Manager {
     ) {
         let mirror = crate::shadow_embers::mirror(run);
         if !is_fool(run) && !mirror {
-            if self.in_combat { self.clear(world); } else { self.sweep_orphan_phantoms(world); }
+            if self.in_combat { self.clear(world); } else { self.sweep_orphan_phantoms(world,false); }
             let _ = take_cmds();
             if let Ok(mut hud) = HUD_STATE.lock() {
                 hud.active = false;
@@ -1342,8 +1344,7 @@ impl Manager {
         self.restore_unused_thinks();
         self.apply_aggro(world, if mirror { !self.active.is_empty() } else { self.impostor && self.active.iter().any(|a| !a.summon.echo) });
 
-        // 3.5 每帧清扫任何超时或提前离场后异步落地的孤儿影怪
-        self.sweep_orphan_phantoms(world);
+        self.sweep_orphan_phantoms(world,false);
 
         if mirror {
             let _ = take_cmds();

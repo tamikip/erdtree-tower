@@ -13,8 +13,8 @@ static class LawAssets {
         (First+1,"Tower law strong enemies 1",false,[("maxHpRate",1.10f),..All(Attacks,1.06f)]),
         (First+2,"Tower law strong enemies 2",false,[("maxHpRate",1.21f),..All(Attacks,1.13f)]),
         (First+3,"Tower law strong enemies 3",false,[("maxHpRate",1.45f),..All(Attacks,1.28f)]),
-        (First+6,"Tower law unshakable 1",false,[("toughnessDamageCutRate",0.7f)]),
-        (First+7,"Tower law unshakable 2",false,[("toughnessDamageCutRate",0.56f)]),
+        (First+6,"Tower law unshakable 1",false,[("saReceiveDamageRate",0.7f)]),
+        (First+7,"Tower law unshakable 2",false,[("saReceiveDamageRate",0.56f)]),
         (First+11,"Tower law fragile 1",true,[..All(Cuts,1.10f)]),
         (First+12,"Tower law fragile 2",true,[..All(Cuts,1.20f)]),
         (First+13,"Tower law fragile 3",true,[..All(Cuts,1.35f)]),
@@ -67,8 +67,12 @@ static class LawAssets {
         if(existing.Any(r=>!owned.Contains(r.ID)))throw new Exception("Law effect range 9660000-9660099 already in use");
         foreach(var row in existing) {
             var spec=Rows.Single(r=>r.id==row.ID);var expected=Create(effects,spec);
+            bool legacyStance=(row.ID==First+6||row.ID==First+7)
+                && Convert.ToSingle(row["saReceiveDamageRate"].Value)==1f
+                && Equals(row["toughnessDamageCutRate"].Value,expected["saReceiveDamageRate"].Value);
             foreach(var cell in expected.Cells) {
                 var key=cell.Def.InternalName;
+                if(legacyStance&&(key=="saReceiveDamageRate"||key=="toughnessDamageCutRate"))continue;
                 if(System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(cell.Value,row[key].Value))continue;
                 if(key=="soulRate"&&((row.ID==First+41&&Convert.ToSingle(row[key].Value)==0.75f)||(row.ID==First+42&&Convert.ToSingle(row[key].Value)==0.5f)))continue;
                 throw new Exception($"Unexpected existing law effect: {row.ID} {key}");

@@ -78,7 +78,7 @@ pub fn overlay(ui:&Ui,scope:Scope,origin:[f32;2],size:[f32;2],ready:bool) {
             }
         }
         let draw=ui.get_window_draw_list();
-        if let Some(Canvas{strokes,..})=&canvas {for s in strokes {
+        if let Some(Canvas{strokes,..})=canvas.as_deref() {for s in strokes {
             if ink.erased.contains(&s.id){continue;}
             let colors=[[36,94,176],[180,43,53],[30,123,68],[133,54,164],[183,95,24],[27,132,142],[162,54,108],[72,78,88]];
             let c=colors[(s.id.player as usize)%colors.len()];

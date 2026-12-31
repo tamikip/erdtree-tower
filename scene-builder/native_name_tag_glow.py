@@ -1,12 +1,7 @@
-"""Player name tags in the HUD (01_000_fe.gfx): give the title in front of a teammate's name its own animated look.
-
-The friendly tags are RemotePCTag0..5 (name, role, HP bar; the same tag moves to the left edge when the teammate is off screen).
-The DLL (native/src/name_tags.rs) writes the name as "称号·名字" for teammates wearing a title (src/titles.rs). The name field is
-RemotePCTagN.Name.Text_0.Text and its clip class, _01_000_FE_fla.EnemyTag_ColorText_14, is shared with enemy tags and role names, so the
-effect only runs for the instance named "Name" directly under a RemotePCTag. Only a known title before the first "·" is styled; the player's
-own name keeps the game's colour. Usage:
+"""Animate equipped titles in RemotePCTagN.RoleName.Text_0.Text.
+The same class draws names and enemy tags, so restrict the effect to the friendly role instance.
 python scene-builder/native_name_tag_glow.py --ffdec <ffdec.jar> --original <dir with 01_000_fe.gfx> --output <new dir> [--java <java>]
-Running it on an already patched HUD only swaps the title table (renamed or added titles).
+Existing name-prefix patches are upgraded in place.
 """
 import argparse
 import hashlib
@@ -23,6 +18,7 @@ from native_boss_bar_glow import escape  # noqa: E402
 STEM = '01_000_fe'
 PACKAGE = '_01_000_FE_fla'
 CLASS = 'EnemyTag_ColorText_14'
+SHS_CLASS = 'EnemyTag_ColorText_12'
 # 名字特效，与 src/titles.rs 的 Style::ALL 同序：(名称, 主色, 亮色, 动画)
 # 动画：0 呼吸，1 扫光，2 波动，3 抖动闪烁，4 彩虹渐变
 STYLES = [
@@ -30,7 +26,7 @@ STYLES = [
     ('鲜血', 0xB01E2E, 0xFF5A6A, 3), ('星辉', 0x8C7CFF, 0x7CF0FF, 4), ('寒霜', 0x6CB8F0, 0xE0F6FF, 0), ('月光', 0x9CA8D8, 0xF0F2FF, 1),
 ]
 # 称号与所用特效（src/titles.rs 的 TITLES：文字、Style 序号）
-TITLES = [('褪色者', 0), ('登顶者', 1), ('艰难之王', 2), ('长夜之王', 3), ('危机之王', 4), ('百战之身', 5), ('无尽行者', 6), ('不归之人', 2), ('星海来客', 4), ('尽头之王', 1)]
+TITLES = [('褪色者', 0), ('登顶者', 1), ('艰难之王', 2), ('长夜之王', 3), ('危机之王', 4), ('百战之身', 5), ('不归之人', 2), ('无尽行者', 6), ('星海来客', 4), ('尽头之王', 1), ('约定之王', 1), ('黑夜之王', 4)]
 
 
 def members():
@@ -78,12 +74,11 @@ def members():
          return uint((red << 16) | (green << 8) | blue);
       }}
 
-      // 只处理队友名牌的名字（RemotePCTagN 下名为 Name 的实例）；“称号·名字”里的称号按所属特效逐字着色，名字保持原色
       private function towerTagUpdate(event:flash.events.Event) : void
       {{
          try
          {{
-            if(this.name != "Name" || this.parent == null || this.parent.name.indexOf("RemotePCTag") != 0) return;
+            if(this.name != "RoleName" || this.parent == null || this.parent.name.indexOf("RemotePCTag") != 0) return;
             var holder:flash.display.DisplayObjectContainer = this.getChildByName("Text_0") as flash.display.DisplayObjectContainer;
             if(holder == null) return;
             var field:flash.text.TextField = holder.getChildByName("Text") as flash.text.TextField;
@@ -91,6 +86,7 @@ def members():
             if(this.towerTagField != field)
             {{
                this.towerTagField = field;
+               this.towerTagStyle = -1;
                this.towerTagColor = field.textColor;
                this.towerTagFilters = field.filters;
                this.towerTagText = "";
@@ -99,13 +95,20 @@ def members():
             if(text != this.towerTagText)
             {{
                this.towerTagText = text;
-               var dot:int = text.indexOf("\\u00B7");
-               var index:int = dot > 0 ? this.towerTitleNames.indexOf(text.substr(0,dot)) : -1;
+               var index:int = this.towerTitleNames.indexOf(text);
+               if(this.towerTagStyle < 0)
+               {{
+                  this.towerTagColor = field.textColor;
+                  this.towerTagFilters = field.filters;
+               }}
+               else if(index < 0)
+               {{
+                  this.towerTagFormat.color = this.towerTagColor;
+                  if(text.length > 0) field.setTextFormat(this.towerTagFormat,0,text.length);
+                  field.filters = this.towerTagFilters == null ? [] : this.towerTagFilters;
+               }}
                this.towerTagStyle = index < 0 ? -1 : int(this.towerTitleStyles[index]);
-               this.towerTagLength = index < 0 ? 0 : dot;
-               this.towerTagFormat.color = this.towerTagColor;
-               if(text.length > 0) field.setTextFormat(this.towerTagFormat,0,text.length);
-               if(this.towerTagStyle < 0) field.filters = this.towerTagFilters == null ? [] : this.towerTagFilters;
+               this.towerTagLength = index < 0 ? 0 : text.length;
             }}
             if(this.towerTagStyle < 0 || !this.visible) return;
             var style:int = this.towerTagStyle;
@@ -124,8 +127,6 @@ def members():
                this.towerTagFormat.color = color;
                field.setTextFormat(this.towerTagFormat,i,i + 1);
             }}
-            this.towerTagFormat.color = 0x968C7E;
-            field.setTextFormat(this.towerTagFormat,this.towerTagLength,this.towerTagLength + 1);
             if(this.towerTagGlow == null) this.towerTagGlow = new flash.filters.GlowFilter(main,0.5,8,8,1.4,2,false,false);
             this.towerTagGlow.color = motion == 4 ? this.towerTagHue(time * 0.15) : main;
             this.towerTagGlow.alpha = 0.3 + 0.35 * breath;
@@ -153,11 +154,22 @@ def retitle_source(source):
     return source
 
 
-def patch_source(source):
-    anchor = f'      public function {CLASS}()'
+def patch_source(source, class_name=CLASS):
+    anchor = f'      public function {class_name}()'
     frame = 'addFrameScript(0,this.frame1);'
     if 'towerTagUpdate' in source:
-        return retitle_source(source)
+        source = retitle_source(source)
+        if 'this.name != "RoleName"' in source and 'towerTitleNames.indexOf(text)' in source:
+            return source
+        start = '      private function towerTagUpdate('
+        end = '      internal function frame1()'
+        if source.count(start) != 1 or source.count(end) != 1 or 'this.name != "Name"' not in source:
+            raise ValueError('Unrecognized name tag update method')
+        before, tail = source.split(start)
+        old, after = tail.split(end)
+        if 'function ' in old or 'towerTitleNames.indexOf(text.substr' not in old:
+            raise ValueError('Unexpected legacy name tag method')
+        return before + start + members().split(start)[1] + '\n' + end + after
     if source.count(anchor) != 1 or source.count(frame) != 1:
         raise ValueError('Unexpected name tag class; refusing to patch')
     source = source.replace(anchor, members() + '\n' + anchor)
@@ -180,11 +192,15 @@ def build(ffdec, original, output, java='java'):
     with tempfile.TemporaryDirectory(prefix='tower-tag-') as tmp:
         tmp = Path(tmp)
         run('-export', 'script', tmp / 'before', src)
-        relative = Path(PACKAGE) / (CLASS + '.as')
+        classes = [name for name in (CLASS, SHS_CLASS) if (tmp / 'before/scripts' / PACKAGE / (name + '.as')).is_file()]
+        if len(classes) != 1:
+            raise ValueError('Expected exactly one supported name tag class')
+        class_name = classes[0]
+        relative = Path(PACKAGE) / (class_name + '.as')
         script = tmp / 'before' / 'scripts' / relative
         changed = tmp / 'changed' / relative
         changed.parent.mkdir(parents=True)
-        changed.write_text(patch_source(script.read_text(encoding='utf-8-sig')), encoding='utf-8')
+        changed.write_text(patch_source(script.read_text(encoding='utf-8-sig'), class_name), encoding='utf-8')
         run('-importScript', src, dst, tmp / 'changed')
         count = glow.verify_tags(src.read_bytes(), dst.read_bytes())
         run('-export', 'script', tmp / 'after', dst)
@@ -194,11 +210,12 @@ def build(ffdec, original, output, java='java'):
             if rel != relative and before.read_bytes() != after.read_bytes():
                 raise ValueError(f'Unrelated script changed: {rel}')
         actual = (tmp / 'after' / 'scripts' / relative).read_text(encoding='utf-8-sig')
-        if 'towerTagUpdate' not in actual or 'towerTitleNames' not in actual or 'GlowFilter' not in actual:
+        required = ('towerTagUpdate', 'GlowFilter', 'this.name != "RoleName"', 'this.parent.name.indexOf("RemotePCTag")', 'towerTitleNames.indexOf(text)')
+        if not all(token in actual for token in required) or 'towerTagLength + 1' in actual:
             raise ValueError('Compiled name tag effect missing')
         (output / (STEM + '-name-tag.as')).write_text(actual, encoding='utf-8')
-    manifest = {'experimental': True, 'gameVerified': False, 'class': f'{PACKAGE}.{CLASS}', 'field': 'RemotePCTagN.Name.Text_0.Text',
-                'effect': 'title before the first "·" coloured per title style (breathing, glint, wave, flicker or rainbow) with a tinted glow; the name keeps its colour',
+    manifest = {'experimental': True, 'gameVerified': False, 'class': f'{PACKAGE}.{class_name}', 'field': 'RemotePCTagN.RoleName.Text_0.Text',
+                'effect': 'Animate the equipped title on the friendly role line, preserving the original name.',
                 'files': [{'file': 'menu/' + src.name, 'baseSha256': hashlib.sha256(src.read_bytes()).hexdigest(),
                            'patchedSha256': hashlib.sha256(dst.read_bytes()).hexdigest(), 'tagsVerified': count, 'changedTag': 'DoABC'}]}
     (output / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')

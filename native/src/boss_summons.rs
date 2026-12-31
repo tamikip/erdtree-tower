@@ -99,6 +99,7 @@ pub struct Manager {
     queue: VecDeque<QueuedMinion>,
     pending: Option<PendingSpawn>,
     active: Vec<ActiveMinion>,
+    harmonia_health: Option<(FieldInsHandle, usize, i32, i32)>,
 }
 
 fn has_any_speffect(chr: &ChrIns, ids: &[i32]) -> Option<i32> {
@@ -378,7 +379,32 @@ fn cancel_creator_if_ours(world: &mut WorldChrMan, pending: &PendingSpawn) {
     }
 }
 
+fn harmonia_reset(previous: i32, previous_cap: i32, hp: i32, cap: i32) -> bool {
+    previous > 0 && cap == previous_cap && hp > cap / 2 && hp - previous > cap / 20
+}
+
 impl Manager {
+    fn track_harmonia(&mut self, world: &mut WorldChrMan, foes: &[(FieldInsHandle, i32, i32)]) {
+        let last = self.harmonia_health.take();
+        let Some(&(handle, _, _)) = foes.iter().find(|&&(_, model, npc)| model == HARMONIA_MODEL && npc == HARMONIA_NPC) else { return };
+        let Some(boss) = world.chr_ins_by_handle_mut(&handle) else { return };
+        if boss.npc_param_id != HARMONIA_NPC || boss.chr_flags1c5.death_flag() || boss.modules.data.hp <= 0 { return }
+        let address = std::ptr::from_ref(&*boss) as usize;
+        let data = &mut boss.modules.data;
+        // The phase transition can also refill the leader outside the TAE heal.
+        #[cfg(feature="live-test")]
+        if let Some((_, _, prior, cap)) = last && (data.hp != prior || data.max_hp != cap) {
+            crate::log(format!("LIVE_TEST leader hp={prior}/{cap} -> {}/{}",data.hp,data.max_hp));
+        }
+        if let Some((owner, ptr, prior, cap)) = last
+            && owner == handle && ptr == address && harmonia_reset(prior, cap, data.hp, data.max_hp)
+        {
+            data.hp = prior;
+            crate::log(format!("HARMONIA_7V suppressed leader reset hp={prior}/{cap}"));
+        }
+        self.harmonia_health = Some((handle, address, data.hp, data.max_hp));
+    }
+
     pub fn clear(&mut self, world: &mut WorldChrMan) {
         if let Some(pending) = self.pending.take() {
             cancel_creator_if_ours(world, &pending);
@@ -389,6 +415,7 @@ impl Manager {
         }
         self.queue.clear();
         self.owners.clear();
+        self.harmonia_health = None;
     }
 
     fn dismiss_owner(&mut self, world: &mut WorldChrMan, owner: FieldInsHandle) {
@@ -457,6 +484,11 @@ impl Manager {
         solo: bool,
         main_spawns_ready: bool,
     ) {
+        if authority {
+            self.track_harmonia(world, foes);
+        } else {
+            self.harmonia_health = None;
+        }
         if !authority || !solo {
             super::spawn_guard::set_boss_summon_spawning(false);
             return;
@@ -851,6 +883,16 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn harmonia_blocks_large_resets_at_stable_cap() {
+        assert!(harmonia_reset(18002, 45003, 45003, 45003));
+        assert!(harmonia_reset(18002, 45003, 40409, 45003));
+        assert!(!harmonia_reset(28675, 28675, 45003, 45003));
+        assert!(!harmonia_reset(44900, 45003, 45003, 45003));
+        assert!(!harmonia_reset(100, 45003, 22500, 45003));
+        assert!(!harmonia_reset(0, 45003, 45003, 45003));
+    }
+
     use super::*;
 
     #[test]

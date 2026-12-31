@@ -29,7 +29,7 @@ fn write_spirit_row(row:&mut eldenring::param::SP_EFFECT_PARAM_ST,bonus:SpiritBo
     row.set_thunder_damage_cut_rate(elemental);
     row.set_dark_damage_cut_rate(elemental);
     match bonus {
-        Break(v)=>row.set_stamina_attack_rate(1.0+rate(v)),
+        Break(v)=>row.set_sa_attack_power_rate(1.0+rate(v)),
         Poise(v)=>row.set_toughness_damage_cut_rate(1.0-rate(v)),
         Regen(v)=>{
             row.set_motion_interval(1.0);
@@ -115,7 +115,7 @@ fn matches_row(row: &eldenring::param::SP_EFFECT_PARAM_ST, m: &Modifiers) -> boo
         && eq_f(row.physics_attack_rate(), m.phys_attack_rate)
         && eq_f(row.magic_attack_rate(), m.magic_attack_rate)
         && eq_f(row.fire_attack_rate(), m.elem_attack_rate)
-        && eq_f(row.stamina_attack_rate(), m.stamina_attack_rate)
+        && eq_f(row.sa_attack_power_rate(), m.stamina_attack_rate)
         && eq_f(row.slash_damage_cut_rate(), m.phys_taken_rate)
         && eq_f(row.magic_damage_cut_rate(), m.elem_taken_rate)
         && eq_f(row.change_hp_estus_flask_correct_rate(), m.flask_heal_rate)
@@ -141,7 +141,7 @@ fn write_row(row: &mut eldenring::param::SP_EFFECT_PARAM_ST, m: &Modifiers) {
     row.set_fire_attack_rate(m.elem_attack_rate);
     row.set_thunder_attack_rate(m.elem_attack_rate);
     row.set_dark_attack_rate(m.elem_attack_rate);
-    row.set_stamina_attack_rate(m.stamina_attack_rate);
+    row.set_sa_attack_power_rate(m.stamina_attack_rate);
     row.set_slash_damage_cut_rate(m.phys_taken_rate);
     row.set_blow_damage_cut_rate(m.phys_taken_rate);
     row.set_thrust_damage_cut_rate(m.phys_taken_rate);
@@ -323,6 +323,20 @@ impl Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn break_increases_stance_damage_only() {
+        let mut row: eldenring::param::SP_EFFECT_PARAM_ST=unsafe {std::mem::zeroed()};
+        row.set_stamina_attack_rate(1.0);
+        let m=Modifiers{stamina_attack_rate:1.12,..Modifiers::NEUTRAL};
+        write_row(&mut row,&m);
+        assert!(matches_row(&row,&m));
+        assert_eq!((row.sa_attack_power_rate(),row.stamina_attack_rate()),(1.12,1.0));
+        write_row(&mut row,&Modifiers::NEUTRAL);
+        assert_eq!(row.sa_attack_power_rate(),1.0);
+        assert!(!matches_row(&row,&m));
+        write_spirit_row(&mut row,SpiritBonus::Break(8));
+        assert_eq!((row.sa_attack_power_rate(),row.stamina_attack_rate()),(1.08,1.0));
+    }
     fn equipped(ids:&[u8])->Inscriptions {
         Inscriptions{learned_traits:ids.to_vec(),equipped_traits:ids.to_vec(),..Default::default()}
     }

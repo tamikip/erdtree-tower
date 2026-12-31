@@ -1,5 +1,5 @@
 use std::{
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -185,15 +185,18 @@ pub enum Action {
     SkipContract,
 }
 
-#[derive(Clone)]
+#[derive(Clone,PartialEq)]
 pub struct View {
+    pub enemy_hp: Option<(i32, i32)>,
+    /// 苦难律法限时战斗的剩余秒数，超时后为负
+    pub law_clock: Option<i64>,
+    /// 篝火营地的本机测伤统计，依次为普通和固定血量假人。
+    pub dummy: Option<[super::dummy::View;2]>,
     pub shared_event:bool,
     pub ballots:Vec<erdtree_tower::party_vote::Ballot>,
     pub latencies:Vec<erdtree_tower::party_latency::Row>,
-    pub run: Option<Run>,
     pub status: String,
     pub busy: bool,
-    pub enemy_hp: Option<(i32, i32)>,
     pub prompt: u64,
     pub ready: bool,
     pub travelling: bool,
@@ -204,12 +207,9 @@ pub struct View {
     pub boss_alert: Option<(String,bool)>,
     /// 当前 Boss 的词条（屏幕上方逐个上色、带动态效果）
     pub boss_affix_list: Vec<erdtree_tower::boss_affixes::Affix>,
-    /// 苦难律法限时战斗的剩余秒数，超时后为负
-    pub law_clock: Option<i64>,
+    pub run: Option<Run>,
     /// 身上词条装备的名称与词条（路线图的构筑面板）
     pub build: Vec<super::reward_ui::Gear>,
-    /// 篝火营地的本机测伤统计，依次为普通和固定血量假人。
-    pub dummy: Option<[super::dummy::View;2]>,
     /// 构筑面板的数值加成（身上生效的特效按项连乘）
     pub stats: super::stats::Summary,
     /// 整合包的场地文件缺失或与 DLL 不一致：(提示序号, 文件)。开局检查一次、出发被拒时再提示，界面据此弹出醒目提示
@@ -658,6 +658,7 @@ struct ArenaBetState {
 }
 
 struct Runtime {
+    dragonlord_guard:super::enemies::DragonlordGuard,
     archery:super::shadow_archery::State,
     suspension:super::suspension::Flow,
     skip_target:Option<erdtree_tower::skip::Target>,
@@ -784,6 +785,7 @@ fn fresh_runtime()->Runtime {
     super::seamless_revival::cancel();
     let (party,party_error)=match super::party::Link::load(){Ok(p)=>(p,None),Err(e)=>(None,Some(e))};
     Runtime {
+        dragonlord_guard:Default::default(),
         archery:Default::default(),
         suspension:Default::default(),
         skip_target:None,
@@ -904,6 +906,13 @@ fn accepts_ui_action(view:&View)->bool {
     view.ready&&!view.busy&&!view.travelling&&!view.shared_event&&view.room.is_none()
 }
 impl UiBridge {
+    fn snapshot_update(bridge:&Mutex<Self>,view:&View,owner:Option<(u32,i32)>)->Option<View> {
+        // Never hold the UI lock during the comparison or the deep copy.
+        let previous=bridge.try_lock().ok().and_then(|ui|{
+            if ui.pending.is_none()&&ui.owner==owner {ui.view.clone()}else{None}
+        });
+        (previous.as_deref()!=Some(view)).then(||view.clone())
+    }
     fn publish(&mut self,mut view:View,owner:Option<(u32,i32)>) {
         if self.pending.as_ref().is_some_and(|pending|!accepts_ui_action(&view)
             ||ActionContext::from_view(&view,owner).as_ref()!=Some(&pending.context)) {self.pending=None;}
@@ -938,11 +947,20 @@ pub fn with_view<R>(f:impl FnOnce(&View)->R)->Option<R> {
 #[derive(Default)]
 struct MapBridge {
     owner:Option<(u32,i32)>,
-    canvas:Option<erdtree_tower::map_drawing::Canvas>,
+    canvas:Option<Arc<erdtree_tower::map_drawing::Canvas>>,
     pending:std::collections::VecDeque<(erdtree_tower::map_drawing::Scope,Option<(u32,i32)>,erdtree_tower::map_drawing::Edit)>,
 }
+impl MapBridge {
+    fn sync_canvas(&mut self,drawing:&erdtree_tower::map_drawing::Sync,player:u64) {
+        if drawing.has_pending() {
+            self.canvas=drawing.preview(player).map(Arc::new);
+        }else if self.canvas.as_deref()!=drawing.canvas.as_ref() {
+            self.canvas=drawing.canvas.clone().map(Arc::new);
+        }
+    }
+}
 static MAP:LazyLock<Mutex<MapBridge>>=LazyLock::new(||Mutex::new(MapBridge::default()));
-pub fn map_canvas()->Option<erdtree_tower::map_drawing::Canvas> {MAP.lock().ok().and_then(|map|map.canvas.clone())}
+pub fn map_canvas()->Option<Arc<erdtree_tower::map_drawing::Canvas>> {MAP.lock().ok().and_then(|map|map.canvas.clone())}
 pub fn submit_map_edit(scope:erdtree_tower::map_drawing::Scope,edit:erdtree_tower::map_drawing::Edit)->bool {
     let allowed=UI.lock().is_ok_and(|ui|ui.view.as_ref().is_some_and(|v|accepts_ui_action(v)
         &&v.run.as_ref().is_some_and(|r|r.phase==Phase::Map&&erdtree_tower::map_drawing::Scope::of(r)==scope)));
@@ -970,7 +988,8 @@ fn sync_map(state:&mut Runtime) {
         if !accepted {super::log("MAP_DRAWING edit rejected: canvas or queue full");}
     }
     map.owner=state.identity;
-    map.canvas=state.party.as_ref().map_or_else(||state.drawing.canvas.clone(),|link|link.drawing.preview(link.config.player));
+    if let Some(link)=&state.party {map.sync_canvas(&link.drawing,link.config.player);}
+    else {map.sync_canvas(&state.drawing,1);}
 }
 
 pub fn submit(action: Action) {
@@ -2397,12 +2416,12 @@ pub fn tick() {
                 state.weapon_traits=Default::default();
             }
             sync_action_guard(&mut state,world);
-            let active_embers:Vec<_>=state.view.run.as_ref().map_or_else(Vec::new,|r|r.embers.clone());
-            let active_relics:Vec<_>=state.view.run.as_ref().map_or_else(Vec::new,|r|r.ending_relics.clone());
             let in_active_run=state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Won|Phase::Dead))
                 && !state.hub.as_ref().is_some_and(|h|h.active);
             super::spirit_affixes::set_run_seed(if in_active_run {state.view.run.as_ref().map_or(0,|r|r.spirit_affix_seed())}else{0});
             let state=&mut *state;
+            let active_embers=state.view.run.as_ref().map_or(&[][..],|r|r.embers.as_slice());
+            let active_relics=state.view.run.as_ref().map_or(&[][..],|r|r.ending_relics.as_slice());
             let run=state.view.run.as_ref().filter(|_|in_active_run&&!state.view.travelling&&state.travel.is_none());
             let mut modifiers=state.trait_windows.modifiers(world,run);
             if in_active_run && super::inscriptions::prepare_spirit_rows()
@@ -2412,10 +2431,10 @@ pub fn tick() {
             super::armor_mechanics::ensure_speffect_fixes();
             super::armor_mechanics::sync(world,in_active_run,&mut modifiers);
             let immune_dummy=state.dummy.as_ref().and_then(|d|d.fixed_target(world));
-            let party_plague=state.party.as_ref().is_some_and(|p|p.host()&&p.gate.held_embers().contains(&erdtree_tower::embers::Ember::Plague));
-            super::dark_mechanics::sync_player(world,&active_embers,in_active_run,&mut modifiers,immune_dummy,party_plague);
-            super::ending_relics::apply_modifiers(&active_relics,in_active_run,&mut modifiers);
-            super::ending_relics::sync_damage_state(world,&active_relics,in_active_run);
+            let party_plague=state.party.as_ref().is_some_and(|p|p.host()&&p.gate.has_ember(erdtree_tower::embers::Ember::Plague));
+            super::dark_mechanics::sync_player(world,active_embers,in_active_run,&mut modifiers,immune_dummy,party_plague);
+            super::ending_relics::apply_modifiers(active_relics,in_active_run,&mut modifiers);
+            super::ending_relics::sync_damage_state(world,active_relics,in_active_run);
             if let Some(player)=world.main_player.as_mut(){
                 super::inscriptions::sync(&mut player.chr_ins,in_active_run,modifiers);
             }
@@ -2457,8 +2476,7 @@ pub fn tick() {
             {
                 let enemy_spawning=state.pending.as_ref().is_some_and(|p|{
                     if p.networked {return false;}
-                    let states:Vec<(bool,bool)>=p.foes.iter().map(|f|(f.requested.is_some(),f.fight.handle().is_some())).collect();
-                    super::spawn_guard::enemy_spawner_active(&states)
+                    super::spawn_guard::enemy_spawner_active(p.foes.iter().map(|f|(f.requested.is_some(),f.fight.handle().is_some())))
                 });
                 super::spawn_guard::set_enemy_spawning(enemy_spawning);
                 let act=state.view.run.as_ref().map_or(1,|r|r.act);
@@ -2502,16 +2520,20 @@ pub fn tick() {
             &&state.reconnect.is_none()&&state.party_pending.is_none()&&!state.view.busy;
         let runtime=&mut *state;
         runtime.ember_notice.tick(scope,ready,runtime.room.as_ref(),party_ready);
-        let mut view=state.view.clone();let owner=state.identity;
+        let owner=state.identity;
         let preview_chat=state.party.is_none()&&state.party_pending.is_none()&&state.party_error.is_none()
             &&state.reconnect.is_none()&&PLAYER_READY.load(std::sync::atomic::Ordering::Relaxed)&&super::debug_menu::enabled();
         super::chat::publish(state.party.as_ref().filter(|p|p.stopped.is_none()).map(|p|&p.chat),preview_chat);
-        view.latencies=state.party.as_ref().map_or_else(Vec::new,|p|p.latencies());
-        drop(state);
+        let runtime=&mut *state;
+        if let Some(link)=&runtime.party {link.refresh_latencies(&mut runtime.view.latencies);}
+        else {runtime.view.latencies.clear();}
         super::perf::add("后同步",t_post.elapsed());
         let t_ui=Instant::now();
-        if let Ok(mut ui)=UI.lock(){ui.publish(view,owner);}
-        super::perf::add("发布界面",t_ui.elapsed());
+        let update=UiBridge::snapshot_update(&UI,&state.view,owner);
+        drop(state);
+        let reused=update.is_none();
+        if let Some(view)=update && let Ok(mut ui)=UI.lock(){ui.publish(view,owner);}
+        super::perf::record_ui(t_ui.elapsed(),reused);
     } else {
         super::perf::add("后同步",t_post.elapsed());
     }
@@ -2723,7 +2745,7 @@ fn tick_locked() {
     super::smith::normalize_weapon_materials();
     super::spirits::repair_custom_spirit_ai();
     super::spirits::mimic::install();
-    super::enemies::suppress_stray_dragonlord(world);
+    state.dragonlord_guard.tick(world);
     if let Some(player)=world.main_player.as_mut().filter(|_|!game.warp_requested) {super::keep_runes::tick(&mut player.chr_ins);}
     if practice::shortcuts(&mut state,world,game) {return;}
     if RECOVER.swap(false,std::sync::atomic::Ordering::Relaxed) {
@@ -3143,20 +3165,20 @@ fn tick_locked() {
     if let Some(spirits)=encounter_state(&mut state.party_spirits,summon_scope,summon_available&&!lone_wolf) {
         if let Err(error)=spirits.poll(world,summon_scope.unwrap().2,true){super::log(format!("Party spirit registration: {error}"));}
     }
-    let bar_affixes=state.pending.as_ref().map(|p|&p.next_run).or(state.view.run.as_ref())
-        .and_then(|run|if let Phase::Combat{id}=run.phase {Some(erdtree_tower::boss_affixes::roll(run,id))}else{None}).unwrap_or_default();
-    let mut bars:Vec<_>=if music_active {state.pending.as_ref().map(|pending|pending.foes.iter().filter_map(|foe|{
-        let handle=foe.fight.handle()?;let chr=world.chr_ins_by_handle(&handle)?;
-        if foe.entity_address!=Some(std::ptr::from_ref(chr) as usize)||chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag(){return None;}
-        let rank=super::enemies::bar_rank(&foe.spec);let name=foe.phase.bar_text().or_else(||super::enemies::bar_text(&foe.spec))?;
-        Some((rank,if rank==0 {super::boss_affixes::bar_name(&bar_affixes,name)}else{super::boss_affixes::elite_bar_name(&bar_affixes,name)},handle))
-    }).collect()).unwrap_or_default()}else{Vec::new()};
-    {
-        let runtime=&mut *state;
-        if !game.warp_requested&&let Some(link)=runtime.party.as_ref().filter(|p|!p.host()&&p.bound&&!p.victory)
-            &&let Some(run)=runtime.view.run.as_ref()&&let Phase::Combat{id}=run.phase
+    let mut bars={
+        let state=&mut *state;
+        let bar_affixes=state.pending.as_ref().map(|p|&p.next_run).or(state.view.run.as_ref())
+            .and_then(|run|if let Phase::Combat{id}=run.phase {Some(state.boss_fight.bar_affixes(run,id))}else{None}).unwrap_or_default();
+        let mut bars:Vec<_>=if music_active {state.pending.as_ref().map(|pending|pending.foes.iter().filter_map(|foe|{
+            let handle=foe.fight.handle()?;let chr=world.chr_ins_by_handle(&handle)?;
+            if foe.entity_address!=Some(std::ptr::from_ref(chr) as usize)||chr.modules.data.hp<=0||chr.chr_flags1c5.death_flag(){return None;}
+            let rank=super::enemies::bar_rank(&foe.spec);let name=foe.phase.bar_text().or_else(||super::enemies::bar_text(&foe.spec))?;
+            Some((rank,if rank==0 {super::boss_affixes::bar_name(&bar_affixes,name)}else{super::boss_affixes::elite_bar_name(&bar_affixes,name)},handle))
+        }).collect()).unwrap_or_default()}else{Vec::new()};
+        if !game.warp_requested&&let Some(link)=state.party.as_ref().filter(|p|!p.host()&&p.bound&&!p.victory)
+            &&let Some(run)=state.view.run.as_ref()&&let Phase::Combat{id}=run.phase
             &&world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)==super::arenas::for_run(run,true).block&&p.chr_ins.modules.data.hp>0)
-            &&let Ok(view)=runtime.replicas.get(link,run,id,world) {
+            &&let Ok(view)=state.replicas.get(link,run,id,world) {
             for (spec,slot) in view.roster.iter().zip(&view.slots) {
                 if let Some(handle)=slot.living&&let Some(name)=super::enemies::bar_text(spec) {
                     let rank=super::enemies::bar_rank(spec);
@@ -3167,7 +3189,8 @@ fn tick_locked() {
                 if let Some(h)=handle {bars.push((0,bar,h));}
             }
         }
-    }
+        bars
+    };
     // 商店的铃珠猎人不走战斗流程，单独接上 Boss 血条
     if let Some(hunter)=state.room.as_ref().and_then(|room|room.hunter.as_ref()) {bars.extend(hunter.bars(world));}
     super::boss_bars::sync(super::boss_bars::select(bars));
@@ -3216,7 +3239,7 @@ fn tick_locked() {
         }
         if let Some(room)=state.attendant.as_mut() {if let Err(e)=room.poll(world,game){super::log_repeating(format!("Arena attendant: {e}"));}}
     } else if let Some(room)=state.attendant.take() {room.retire(world);}
-    // 称号：本机选用的称号随汇报发给房主；原版友方名牌按全队称号显示“称号·名字”（单人时恢复原名）
+    // The host broadcasts equipped titles for the friendly HUD role line.
     if let Some(link)=state.party.as_mut() {link.title=super::name_tags::worn();}
     super::name_tags::publish(state.party.as_ref().map_or(&[][..],|l|&l.titles));
     // 篝火营地的两名测伤假人只在本机生成，离开营地时撤下。
@@ -4041,6 +4064,8 @@ fn tick_locked() {
         }
         // 联机时摸传送门只登记“已进入”，等全员（倒下的除外）都进入后由房主发奖励
         let touched=state.reward_portal.armed()&&(state.skip_portal||super::native_talk::flag(45020971).unwrap_or(false));
+        #[cfg(feature="live-test")]
+        let touched=touched || (state.party.is_none() && super::live_test::battle_camp(&next) && state.reward_portal.armed());
         // 跳过本关（房主）：不等队友摸传送门，直接通知全队领奖
         if state.skip_portal&&state.reward_portal.armed()&&let Some(link)=state.party.as_mut()&&link.host()&&link.victory&&!link.rewards {
             if let Err(error)=link.force_rewards(){report(&mut state,error);}else{super::log("SKIP party rewards opened by host");}
@@ -4109,7 +4134,7 @@ fn tick_locked() {
                 }
             }
             #[cfg(feature="live-test")]
-            if super::live_test::night(&next) {
+            if super::live_test::night(&next) || super::live_test::battle_camp(&next) {
                 super::live_test::stop();
                 if summit && state.reward_portal.armed() && state.summit.answer().is_none(){
                     state.summit.resolve(true);
@@ -4440,20 +4465,23 @@ fn tick_locked() {
         if let Some(pending)=runtime.pending.as_ref().filter(|_|bound)&&let Phase::Combat{id}=pending.next_run.phase {
             let run=&pending.next_run;
             let corrupted=super::ending_relics::is_corrupted_elite(run,id);
-            runtime.boss_fight.begin((run.seed,run.act,id),erdtree_tower::boss_affixes::roll(run,id),run.law.empowered_affixes()||corrupted);
+            if runtime.boss_fight.begin(run,id,run.law.empowered_affixes()||corrupted) {
+                runtime.view.boss_affixes=runtime.boss_fight.title();
+                runtime.view.boss_affix_list=runtime.boss_fight.affixes().to_vec();
+            }
             let handles:Vec<_>=pending.foes.iter().filter_map(|f|f.fight.handle()).collect();
             let authority=runtime.party.as_ref().is_none_or(|p|p.host());
             let flasks=runtime.flasks.as_ref().map(|f|f.total());
             let team=runtime.party.as_ref().map(|p|p.gate.flask_uses());
             let hits=runtime.party.as_ref().filter(|p|p.host()).map(|p|p.gate.leech_hits(p.config.player)).unwrap_or_default();
             runtime.boss_fight.tick(world,&handles,authority,runtime.party.is_some(),flasks,team.as_deref(),&hits);
-            let party_players=runtime.party.as_ref().map_or(0,|p|p.gate.members().len());
+            let party_players=runtime.party.as_ref().map_or(0,|p|p.gate.member_count());
             runtime.growth.tick(world,(run.seed,run.act,id),erdtree_tower::scaling::growth_step(run,id),&handles,party_players,corrupted);
             #[cfg(feature="live-test")]
-            if runtime.party.is_none() && super::live_test::night(run)
+            if runtime.party.is_none() && (super::live_test::night(run) || super::live_test::battle_camp(run))
                 && let Some(player)=world.main_player.as_ref()
             {
-                if super::live_test::model()==7520 {
+                if super::live_test::model()==7520 || super::live_test::battle_camp(run) {
                     super::live_test::triad(&player.chr_ins,world.chr_cam.map(|c|unsafe {c.as_ref()}.pers_cam.matrix),handles.iter().filter_map(|h|world.chr_ins_by_handle(h)));
                 } else if let Some(handle)=pending.foes.iter().find(|f|f.spec.model==super::live_test::model()).and_then(|f|f.fight.handle())
                     && let Some(boss)=world.chr_ins_by_handle(&handle) {
@@ -4461,7 +4489,7 @@ fn tick_locked() {
                 }
             }
             super::scaling::trace_boss_hp(world,run,id,if runtime.party.is_some() {"host"} else {"solo"},&handles);
-            runtime.view.boss_affixes=runtime.boss_fight.title();runtime.view.boss_alert=runtime.boss_fight.alert();runtime.view.boss_affix_list=runtime.boss_fight.affixes().to_vec();
+            runtime.view.boss_alert=runtime.boss_fight.alert();
             // Boss 房的 Boss 卡在 1 点生命太久：视为转阶段锁血，直接放行
             if run.training||run.nodes.get(id).is_some_and(|n|n.kind==erdtree_tower::NodeKind::Boss) {
                 let bosses:Vec<_>=pending.foes.iter().filter(|f|f.spec.bar>0).filter_map(|f|Some((f.fight.handle()?,f.spec.name))).collect();
@@ -4482,7 +4510,6 @@ fn tick_locked() {
                 rise=runtime.dual_fight.tick(world,(run.seed,run.act,id),foes,authority,revive);
             }
             if runtime.party.as_ref().is_none_or(|p|p.fighting) {
-                let team=runtime.party.as_ref().map(|p|p.gate.flask_uses());
                 runtime.law_fight.tick(world,(run.seed,run.act,id),run.law,&handles,authority,flasks,team.as_deref());
         super::stance_floor::tick(world,&handles);
         super::stance_trace::observe(world,&handles);
@@ -5093,10 +5120,10 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
     }
     // 鲜血骑士的破势：自己持有，或联机时任一在场队员持有，都由房主（单人即自己）执行
     let breaker=erdtree_tower::embers::Ember::Breaker;
-    if authority&&(embers.contains(&breaker)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&breaker))) {state.ember_fight.break_on_bursts(world,&foes);}
+    if authority&&(embers.contains(&breaker)||state.party.as_ref().is_some_and(|p|p.gate.has_ember(breaker))) {state.ember_fight.break_on_bursts(world,&foes);}
     if authority {
         let frost=erdtree_tower::embers::Ember::FrostShackle;
-        let enabled=embers.contains(&frost)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&frost));
+        let enabled=embers.contains(&frost)||state.party.as_ref().is_some_and(|p|p.gate.has_ember(frost));
         super::frost_shackle::observe(world,key,&foes,enabled);
         super::spirit_affixes::tick(world,&foes,true,|slot|
             state.pending.as_ref().is_some_and(|pending|pending_boss(pending,slot)));
@@ -5128,7 +5155,7 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
             }
         }
         let shatter=erdtree_tower::embers::Ember::Shatter;
-        let shatter_on=embers.contains(&shatter)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&shatter));
+        let shatter_on=embers.contains(&shatter)||state.party.as_ref().is_some_and(|p|p.gate.has_ember(shatter));
         super::dark_mechanics::observe_combat(world,key,&foes,shatter_on,true);
         if let Some(link)=state.party.as_mut(){
             link.plague_bursts(bursts);
@@ -5169,7 +5196,7 @@ fn member_combat(state:&mut Runtime,world:&mut WorldChrMan) {
     let handles:Vec<_>=view.slots.iter().filter_map(|s|s.handle).collect();
     // 层数成长、黑夜侵蚀强化与无缝联机 Boss 多人缩放：房主与成员在本机挂同一个效果，最大生命才一致（见 scaling::Growth）
     let step=erdtree_tower::scaling::growth_step(run,id);
-    let party_players=state.party.as_ref().map_or(0,|p|p.gate.members().len());
+    let party_players=state.party.as_ref().map_or(0,|p|p.gate.member_count());
     state.growth.tick(world,key,step,&handles,party_players,super::ending_relics::is_corrupted_elite(run,id));
     super::scaling::trace_boss_hp(world,run,id,"guest",&handles);
     // 诊断与兜底：本机副本生命已到 0 却没有死亡（与房主不同步、卡在原地继续攻击），每只敌人记一次；
@@ -5207,9 +5234,12 @@ fn member_combat(state:&mut Runtime,world:&mut WorldChrMan) {
         super::stance_floor::tick(world,&handles);
         super::stance_trace::observe(world,&handles);
         state.view.law_clock=state.law_fight.clock();
-        state.boss_fight.begin(key,erdtree_tower::boss_affixes::roll(run,id),run.law.empowered_affixes()||super::ending_relics::is_corrupted_elite(run,id));
+        if state.boss_fight.begin(run,id,run.law.empowered_affixes()||super::ending_relics::is_corrupted_elite(run,id)) {
+            state.view.boss_affixes=state.boss_fight.title();
+            state.view.boss_affix_list=state.boss_fight.affixes().to_vec();
+        }
         state.boss_fight.tick(world,&handles,false,true,flasks,None,&[]);
-        state.view.boss_affixes=state.boss_fight.title();state.view.boss_alert=state.boss_fight.alert();state.view.boss_affix_list=state.boss_fight.affixes().to_vec();
+        state.view.boss_alert=state.boss_fight.alert();
     }
     if member_fighting(state) {member_embers(state,world);}
 }
@@ -8874,6 +8904,101 @@ mod tests {
         super::View{shared_event:false,ballots:vec![],latencies:vec![],run:Some(erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai)),
             status:String::new(),busy:false,enemy_hp:None,prompt:1,ready:true,travelling:false,room:None,runes:0,boss_affixes:None,boss_alert:None,boss_affix_list:vec![],law_clock:None,build:vec![],dummy:None,stats:Default::default(),resource_alert:None}
     }
+    #[test]
+    fn map_snapshot_shares_only_unchanged_strokes_and_preserves_pending_edits() {
+        use erdtree_tower::map_drawing::{Sync,Scope,Point,Edit};
+        let mut map=super::MapBridge::default();
+        let mut drawing=Sync::default();
+        drawing.set_scope(Some(Scope{seed:1,act:1}));
+        let edit=Edit::Add(vec![Point{x:1,y:2},Point{x:3,y:4}]);
+        assert!(drawing.submit(1,edit.clone(),true));
+        map.sync_canvas(&drawing,2);
+        let first=map.canvas.clone().unwrap();
+        map.sync_canvas(&drawing,2);
+        assert!(std::sync::Arc::ptr_eq(&first,map.canvas.as_ref().unwrap()));
+        drawing.canvas.as_mut().unwrap().strokes[0].points[0].x=5;
+        map.sync_canvas(&drawing,2);
+        assert_eq!(map.canvas.as_deref(),drawing.canvas.as_ref());
+        assert_eq!(first.strokes[0].points[0].x,1);
+        assert!(drawing.submit(2,edit,false));
+        map.sync_canvas(&drawing,2);
+        assert_eq!(map.canvas.as_deref(),drawing.preview(2).as_ref());
+        assert_eq!(map.canvas.as_ref().unwrap().strokes.len(),2);
+        drawing.set_scope(None);
+        map.sync_canvas(&drawing,2);
+        assert!(map.canvas.is_none());
+    }
+
+    #[test]
+    fn snapshot_reuse_requires_identical_content_owner_and_no_pending_action() {
+        use super::UiBridge;
+        use erdtree_tower::party_latency::{Row,Status};
+        let owner=Some((1,0));
+        let view=ui_view();
+        let bridge=std::sync::Mutex::new(UiBridge{view:None,owner:None,pending:None});
+        let update=|v:&super::View,o|UiBridge::snapshot_update(&bridge,v,o);
+        assert!(update(&view,owner).is_some());
+        bridge.lock().unwrap().publish(view.clone(),owner);
+        assert!(update(&view,owner).is_none());
+        {
+            let _guard=bridge.lock().unwrap();
+            assert!(update(&view,owner).is_some());
+        }
+        assert!(update(&view,Some((2,0))).is_some());
+        for field in 0..7 {
+            let mut changed=view.clone();
+            match field {
+                0=>changed.run.as_mut().unwrap().gold+=1,
+                1=>changed.enemy_hp=Some((1,100)),
+                2=>changed.build.push(Default::default()),
+                3=>changed.latencies.push(Row{player:2,status:Status::Measured(45)}),
+                4=>changed.prompt+=1,
+                5=>changed.travelling=true,
+                _=>changed.ballots.push(erdtree_tower::party_vote::Ballot{player:2,node:Some(0)}),
+            }
+            assert!(update(&changed,owner).is_some());
+        }
+        assert!(bridge.lock().unwrap().submit(super::Action::Enter(0)));
+        assert!(update(&view,owner).is_some());
+        let mut busy=view.clone();busy.busy=true;
+        let next=update(&busy,owner).unwrap();
+        let mut ui=bridge.lock().unwrap();
+        ui.publish(next,owner);
+        assert!(ui.pending.is_none());
+    }
+
+    #[test]
+    #[ignore="run alone with --profile fast --ignored --nocapture --test-threads=1"]
+    fn snapshot_cost() {
+        use super::UiBridge;
+        use std::{hint::black_box,sync::Mutex,time::Instant};
+        let mut view=ui_view();
+        view.build=(0..12).map(|i|crate::reward_ui::Gear{
+            icon:i,quality:3,name:format!("Equipment {i}"),lines:vec!["Equipment bonus".into();3],
+        }).collect();
+        let owner=Some((1,0));
+        let bridge=Mutex::new(UiBridge{view:None,owner:None,pending:None});
+        const N:u64=12_000;
+        for interval in [0,6,1] {
+            for reuse in [false,true] {
+                bridge.lock().unwrap().publish(view.clone(),owner);
+                let mut copies=0;
+                let before=crate::perf::allocation_count();
+                let start=Instant::now();
+                for i in 0..N {
+                    if interval!=0&&i%interval==0 {view.enemy_hp=Some(((N-i) as i32,N as i32));}
+                    let update=if reuse {UiBridge::snapshot_update(&bridge,black_box(&view),owner)}
+                        else {Some(black_box(&view).clone())};
+                    if let Some(next)=update {bridge.lock().unwrap().publish(next,owner);copies+=1;}
+                }
+                let ns=start.elapsed().as_nanos()/u128::from(N);
+                let allocations=crate::perf::allocation_count()-before;
+                eprintln!("interval={interval} reuse={reuse} copies={copies}/{N} ns/frame={ns} allocs/frame={:.2}",allocations as f64/N as f64);
+                assert_eq!(copies,if !reuse {N}else if interval==0 {0}else{N/interval});
+            }
+        }
+    }
+
     #[test]
     fn queued_selection_is_bounded_and_consumed_once_on_the_game_thread() {
         let view=ui_view();let owner=Some((1,0));

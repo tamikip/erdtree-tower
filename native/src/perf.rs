@@ -83,6 +83,9 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOCS: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+pub(crate) fn allocation_count() -> u64 { ALLOCS.load(Ordering::Relaxed) }
+
 #[inline]
 fn grow(n: usize) {
     let now = LIVE.fetch_add(n, Ordering::Relaxed).wrapping_add(n);
@@ -152,6 +155,9 @@ struct Acc {
     mine_max: Duration,
     mine_frames: u32,
     mine_cur: Duration,
+    timings_us: Vec<(u32,u32)>,
+    ui_reused: u32,
+    ui_checks: u32,
     mods: Vec<(&'static str, Duration)>,
 }
 
@@ -170,6 +176,9 @@ const fn new_acc() -> Acc {
         mine_max: Duration::ZERO,
         mine_frames: 0,
         mine_cur: Duration::ZERO,
+        timings_us: Vec::new(),
+        ui_reused: 0,
+        ui_checks: 0,
         mods: Vec::new(),
     }
 }
@@ -186,6 +195,8 @@ impl Acc {
                 self.max = self.max.max(dt);
                 self.hitch += (dt >= HITCH) as u32;
                 self.freeze += (dt >= FREEZE) as u32;
+                if self.timings_us.is_empty() { self.timings_us.reserve(EVERY.as_secs() as usize * 64); }
+                self.timings_us.push((dt.as_micros() as u32, self.mine_cur.as_micros().min(u32::MAX as u128) as u32));
             }
             self.mine_total += self.mine_cur;
             self.mine_max = self.mine_max.max(self.mine_cur);
@@ -254,12 +265,25 @@ pub fn add(name: &'static str, dt: Duration) {
     with(|s| s.acc.add(name, dt));
 }
 
+pub fn record_ui(dt: Duration, reused: bool) {
+    with(|s| {
+        s.acc.add("发布界面", dt);
+        s.acc.ui_checks += 1;
+        s.acc.ui_reused += reused as u32;
+    });
+}
+
 #[derive(Default)]
 struct Game {
     coop: bool,
     host: bool,
     map: Option<String>,
     chrs: Option<usize>,
+    map_slots: usize,
+    loaded_slots: usize,
+    disabled_slots: usize,
+    loaded_models: usize,
+    debug_active: usize,
 }
 
 fn coop_status() -> (bool, bool) {
@@ -294,9 +318,20 @@ fn game_state() -> Game {
         ] {
             total += count_chr_set(set);
         }
-        for set in world.chr_sets.iter().flatten() {
-            total += count_chr_set(set);
+        g.debug_active=world.debug_chr_set.characters().filter(|c| !c.debug_flags.character_disabled()).count();
+        let mut models = std::collections::BTreeSet::new();
+        for chr in world.chr_sets.iter().flatten().flat_map(|s| s.characters()) {
+            total += 1;
+            if !super::enemies::is_tower_slot(chr.event_entity_id) { continue; }
+            g.map_slots += 1;
+            use eldenring::cs::ChrLoadStatus::{Active, ReadyForActivation};
+            if matches!(unsafe { chr.chr_set_entry.as_ref() }.chr_load_status, Active|ReadyForActivation) {
+                g.loaded_slots += 1;
+                g.disabled_slots += usize::from(chr.debug_flags.character_disabled());
+                models.insert(chr.npc_id);
+            }
         }
+        g.loaded_models = models.len();
         g.chrs = Some(total);
     }
     g
@@ -387,6 +422,8 @@ pub fn frame() {
     let (due, stall) = with(|s| {
         let dt = s.last.map(|t| now.saturating_duration_since(t));
         let mine = s.acc.mine_cur;
+        #[cfg(feature="live-test")]
+        if let Some(dt)=dt { sample_fight(dt,mine,now); }
         s.last = Some(now);
         s.acc.frame(dt, coop);
         let stall = if update_stall_window(&mut s.stall_window, &mut s.last_stall_snap, dt, now) {
@@ -588,9 +625,104 @@ fn sys() -> Sys {
     }
 }
 
-fn write_sample(s: Sample) {
+#[cfg(feature="live-test")]
+pub fn sample_hub() {
+    use eldenring::cs::{CSCamExt, CSCamera, GameMan};
+    struct Window { since: Instant, last: Instant, frames: Vec<u64>, done: bool }
+    static WINDOW: Mutex<Option<Window>> = Mutex::new(None);
+    let Ok(mut state) = WINDOW.lock() else { return };
+    if state.as_ref().is_some_and(|w| w.done) { return; }
+    let Ok(world) = (unsafe { WorldChrMan::instance() }) else { *state=None; return };
+    let Some(player) = world.main_player.as_ref().filter(|p|
+        i32::from(p.current_block_id)==0x0b0a0000 && p.chr_ins.modules.physics.standing_on_solid_ground
+        && p.chr_ins.modules.data.hp>0 && unsafe { GameMan::instance() }.is_ok_and(|g| !g.warp_requested)
+    ) else { *state=None; return };
+    let now = Instant::now();
+    let w = state.get_or_insert_with(|| {
+        super::log("LIVE_PERF warmup map=0b0a0000");
+        Window { since:now, last:now, frames:Vec::with_capacity(4096), done:false }
+    });
+    let elapsed = now.duration_since(w.since);
+    if elapsed >= Duration::from_secs(15) {w.frames.push(now.duration_since(w.last).as_micros() as u64);}
+    w.last=now;
+    if elapsed < Duration::from_secs(60) { return; }
+    w.done=true;
+    let pos=player.chr_ins.modules.physics.position;
+    let camera=unsafe { CSCamera::instance() }.ok().map(|cam|{
+        let p=cam.pers_cam_1.position();
+        let f=cam.pers_cam_1.forward();
+        [p.0,p.1,p.2,f.0,f.1,f.2]
+    });
+    let n=w.frames.len();
+    w.frames.sort_unstable();
+    let mean=w.frames.iter().sum::<u64>() as f64 / n as f64;
+    let p99=w.frames[(99*n).div_ceil(100)-1];
+    let slow=w.frames.iter().filter(|&&us| us>33000).count();
+    let (private,rss)=proc_mem().unwrap_or_default();
+    let video=gpu().map(|g|g.used>>20);
+    let game=game_state();
+    super::log(format!("LIVE_PERF result map=0b0a0000 pos={:.2?} camera={camera:.3?} frames={n} avg_us={mean:.1} p99_us={p99} max_us={} over33={slow} private_mib={} rss_mib={} vram_mib={video:?} chrs={:?} slots={} loaded={} disabled={} models={}",
+        [pos.0,pos.1,pos.2], w.frames[n-1], private>>20,rss>>20,game.chrs,game.map_slots,game.loaded_slots,game.disabled_slots,game.loaded_models));
+}
+
+#[cfg(feature="live-test")]
+pub static GUARD_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(feature="live-test")]
+pub static VESSEL_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature="live-test")]
+fn sample_fight(dt:Duration, mine:Duration, now:Instant) {
+    struct Fight { frames: Vec<(u32,u32)>, next: Instant, next_world:Instant, loaded:usize, disabled:usize, debug:usize, guard:u64, vessels:u64, bullets:usize, allocs:u64 }
+    static WINDOW: Mutex<Option<Fight>> = Mutex::new(None);
+    let Ok(mut state)=WINDOW.lock() else {return};
+    if super::live_test::in_combat() {
+        let w=state.get_or_insert_with(||Fight{frames:Vec::with_capacity(8192),next:now,next_world:now,loaded:0,disabled:0,debug:0,
+            guard:GUARD_SCANS.load(Ordering::Relaxed),vessels:VESSEL_SCANS.load(Ordering::Relaxed),bullets:0,allocs:ALLOCS.load(Ordering::Relaxed)});
+        w.frames.push((dt.as_micros() as u32,mine.as_micros() as u32));
+        if now>=w.next_world {
+            w.next_world=now+Duration::from_secs(1);
+            let g=game_state();
+            w.loaded=w.loaded.max(g.loaded_slots);
+            w.disabled=w.disabled.max(g.disabled_slots);
+            w.debug=w.debug.max(g.debug_active);
+        }
+        if now>=w.next {
+            w.next=now+Duration::from_millis(100);
+            if let Ok(manager)=unsafe{eldenring::cs::CSBulletManager::instance()} {
+                w.bullets=w.bullets.max(manager.bullets().count());
+            }
+        }
+    } else if let Some(mut w)=state.take() {
+        let n=w.frames.len();
+        let allocs=ALLOCS.load(Ordering::Relaxed).checked_sub(w.allocs).map(|a|a/n as u64);
+        let avg=w.frames.iter().map(|t|t.0 as u64).sum::<u64>() as f64/n as f64;
+        let tower=w.frames.iter().map(|t|t.1 as u64).sum::<u64>() as f64/n as f64;
+        let slow=w.frames.iter().filter(|t|t.0>33000).count();
+        let Some((frame,peak))=p99(&mut w.frames) else{return};
+        let g=game_state();
+        let (private,rss)=proc_mem().unwrap_or_default();
+        let video=gpu().map(|v|v.used>>20);
+        let guard=GUARD_SCANS.load(Ordering::Relaxed)-w.guard;
+        let vessels=VESSEL_SCANS.load(Ordering::Relaxed)-w.vessels;
+        super::log(format!("LIVE_PERF fight map={:?} frames={n} avg_us={avg:.1} p99_us={frame} over33={slow} tower_us={tower:.1} tower_p99_us={peak} allocs_per_frame={allocs:?} bullets_peak={} private_mib={} rss_mib={} vram_mib={video:?} chrs={:?} slots={} loaded={} disabled={} models={} loaded_peak={} disabled_peak={} debug_active_peak={} guard_scans={guard} vessel_scans={vessels}",
+            g.map,w.bullets,private>>20,rss>>20,g.chrs,g.map_slots,g.loaded_slots,g.disabled_slots,g.loaded_models,w.loaded,w.disabled,w.debug));
+    }
+}
+
+fn write_sample(mut s: Sample) {
     let y = sys();
-    super::log(render(&s, &y));
+    let mut line = render(&s, &y);
+    if let Some((frame, tower)) = p99(&mut s.acc.timings_us) {
+        let _ = write!(line, "；小于 1 秒的帧 P99：帧长 {:.2} 毫秒，tower {:.2} 毫秒", frame as f64 / 1000., tower as f64 / 1000.);
+    }
+    super::log(line);
+}
+
+fn p99(timings: &mut [(u32,u32)]) -> Option<(u32,u32)> {
+    let index = (timings.len() * 99).div_ceil(100).checked_sub(1)?;
+    let frame = timings.select_nth_unstable_by_key(index, |t| t.0).1.0;
+    let tower = timings.select_nth_unstable_by_key(index, |t| t.1).1.1;
+    Some((frame, tower))
 }
 
 // ------------------------------------------------------------------ 格式化成单行日志
@@ -633,6 +765,9 @@ fn render(s: &Sample, y: &Sys) -> String {
     match (&s.game.map, s.game.chrs) {
         (Some(m), Some(n)) => {
             let _ = write!(o, "；地图 {m}，在场角色 {n}");
+            if s.game.map_slots>0 {
+                let _ = write!(o, "，爬塔怪物槽位已加载 {}/{}，其中禁用 {}，模型 {} 种", s.game.loaded_slots,s.game.map_slots,s.game.disabled_slots,s.game.loaded_models);
+            }
         }
         _ => o.push_str("；不在地图里"),
     }
@@ -680,12 +815,28 @@ fn render(s: &Sample, y: &Sys) -> String {
         let top: Vec<String> = mods.iter().take(TOP).map(|(n, d)| format!("{n} {:.2}", ms(*d) / mf)).collect();
         let _ = write!(o, "，最多的：{}", top.join("、"));
     }
+    if a.ui_checks > 0 {
+        let _ = write!(o, "；界面快照复用 {}/{}", a.ui_reused, a.ui_checks);
+    }
     o
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p99_excludes_loading_and_selects_each_column_independently() {
+        let mut a = new_acc();
+        assert_eq!(p99(&mut a.timings_us), None);
+        for i in 1..=100 {
+            a.add("tick", Duration::from_micros(101-i));
+            a.frame(Some(Duration::from_millis(i)), false);
+        }
+        a.add("tick", Duration::from_millis(700));
+        a.frame(Some(LONG_FRAME), false);
+        assert_eq!(p99(&mut a.timings_us), Some((99_000,99)));
+    }
 
     #[test]
     fn acc_frames_and_mods() {
@@ -720,7 +871,7 @@ mod tests {
             up: Duration::from_secs(85 * 60 + 10),
             span: Duration::from_secs(300),
             acc: a,
-            game: Game { coop: true, host: false, map: Some("m60_43_36_00".into()), chrs: Some(152) },
+            game: Game { coop: true, host: false, map: Some("m60_43_36_00".into()), chrs: Some(152), ..Game::default() },
         };
         let y = Sys {
             private: Some((5 << 30, 4 << 30)),

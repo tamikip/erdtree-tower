@@ -64,7 +64,7 @@ fn camp_service_matches(slot:usize,entity:u32,model:i32,param:i32,status:ChrLoad
     entity==45001800+slot as u32&&(model,param)==expected&&loaded(status)&&hp>0
 }
 
-#[derive(Clone)]
+#[derive(Clone,PartialEq)]
 pub struct RoomView {
     pub message: String,
     pub loading: bool,

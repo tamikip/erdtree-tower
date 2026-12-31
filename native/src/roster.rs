@@ -14,9 +14,13 @@ fn parse_roster(text:&'static str)->Vec<Extra> {
         // 分包动画无法挂载导致全程/死后永久立正（A-pose）不消散；退役出随机池，仅保留联机实体槽位 678 兼容。
         // c5662（法魂克隆「幽影神皮民兵」）骨架 stub 缺动画；c8510 / c2300（宝箱怪）不加入常规战斗房，改为问号宝箱房随机替换触发。
         let retired=matches!(model,5662|8510|2300);
+        let (name,en)=match (v[0],model,v[8],v[9]) {
+            ("erte",3709,"骷髅侍从","Skeletal Page")=>("上流随从","High Page"),
+            _=>(v[8],v[9]),
+        };
         let spec=Enemy{npc,dlc:matches!(model,5662|5861|5253|5835),think:npc as u32,solo:slot==0,extended:slot!=0,appended:true,retired,
-            bar:u32::from(kind==NodeKind::Boss),..enemy(v[8],model,v[5].parse().ok()?,kind)};
-        Some(Extra{spec,pack:v[0],tier:v[6],en:v[9],slot})
+            bar:u32::from(kind==NodeKind::Boss),..enemy(name,model,v[5].parse().ok()?,kind)};
+        Some(Extra{spec,pack:v[0],tier:v[6],en,slot})
     }).collect()
 }
 /// 运行时读取拓展包 `scene-assets/roster.tsv`（基础版无此文件时为空，零开销）；
@@ -113,6 +117,12 @@ fn strong_variant(e:Enemy,seed:u64,cycle:usize)->Enemy{
 #[cfg(test)]
 mod roster_unit_tests {
     use super::*;
+    #[test]
+    fn legacy_page_keeps_its_encounter_and_ai() {
+        let list=parse_roster("erte|3705|3709|37050010|37030000|2|weak|520|骷髅侍从|Skeletal Page|768");
+        let page=&list[0];
+        assert_eq!((page.spec.name,page.en,page.spec.act,page.spec.think,page.slot),("上流随从","High Page",2,987003709,768));
+    }
     #[test]
     fn actors_tsv_slots_and_flags_are_unique_and_collision_free() {
         let list=parse_roster(include_str!("../../extensions/roster/actors.tsv"));

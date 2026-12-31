@@ -219,6 +219,7 @@ fn run()->Result<()> {
     let mut tower=crate::TowerPreview::new();tower.initialize(&mut ctx,&mut engine);
     let fonts=ctx.fonts();let atlas=fonts.build_rgba32_texture();
     fonts.tex_id=engine.load_texture(atlas.data,atlas.width,atlas.height)?;
+    fonts.clear_tex_data();
     ACTIVE.store(true,Ordering::Release);
     crate::log("UI_INIT stage=overlay_gpu; independent composition surface ready");
     crate::log(format!("RENDER_TARGET separate window; {}",crate::render_diagnostics::companions()));

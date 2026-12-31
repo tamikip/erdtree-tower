@@ -425,6 +425,7 @@ impl Gate {
     pub fn defeat(&mut self)->Option<Order> {
         if matches!(self.stage,Stage::Travel|Stage::Combat|Stage::Fighting|Stage::Service)&&self.all(|r|!r.alive){self.stage=Stage::Stopped;Some(Order::Defeat{epoch:self.epoch})}else{None}
     }
+    pub fn member_count(&self)->usize {self.peers.len()}
     pub fn members(&self)->Vec<u64> {self.peers.iter().map(|p|p.0).collect()}
     pub fn pause_ready(&self)->bool {
         // The saved run remains Map while the native encounter waits for entry.
@@ -471,6 +472,9 @@ impl Gate {
     /// 本场在场队员持有的余烬（房主据此代为执行只作用在敌人身上、又不走汇报的余烬，如鲜血骑士的破势）
     pub fn held_embers(&self)->Vec<crate::embers::Ember> {
         self.peers.iter().filter_map(|(_,r)|r.as_ref().filter(|r|r.present&&r.epoch==self.epoch)).flat_map(|r|r.embers.iter().copied()).collect()
+    }
+    pub fn has_ember(&self,ember:crate::embers::Ember)->bool {
+        self.peers.iter().any(|(_,r)|r.as_ref().is_some_and(|r|r.present&&r.epoch==self.epoch&&r.embers.contains(&ember)))
     }
     pub fn plague_hits<'a>(&'a self,run:&'a Run)->impl Iterator<Item=(u64,PlagueHit)>+'a {
         self.peers.iter().filter_map(move |(id,r)|{

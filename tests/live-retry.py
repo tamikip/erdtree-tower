@@ -39,6 +39,8 @@ def launch(root):
     if os.environ.get("TOWER_TEST_LOADER") == "YAFSML":
         cmd = cmd.replace("-Loader ME3", "-Loader YAFSML")
     env = os.environ.copy()
+    if scenario == "4911":
+        env["ERDTREE_TOWER_LOG_VERBOSE"] = "1"
     if env.get("TOWER_TEST_HEAP") == "auto":
         env.pop("ERDTREE_TOWER_NATIVE_HEAP", None)
     else:
@@ -49,13 +51,30 @@ def launch(root):
 
 
 scenario = os.environ.get("TOWER_TEST_SCENARIO", "retry")
+camp_scenarios = ("camp", "camp4", "mage4", "battlecamp")
 trio = (75200020, 75300010, 75210000)
 targets = {"nightlord":75802010, "dreglord":76100010, "4901":49010010, "7500":75000084,
            "7511":75110010, "7561":75610000, "7600":76000010, "7620":76200000, "7520":75200020}
-fx_models = {2500, 9190, 8580, 8500}
+deacons = {9380, 9381, 9382, 9383, 9385, 9386, 9387}
+fx_models = deacons | {3709, 9431, 2500, 9190, 8580, 8500}
 targets.update({str(m): (950000074 if m == 2500 else 987000000 + m) for m in fx_models})
+targets["4911"] = 950000228
 npc = targets.get(scenario, 0)
-model = int(scenario) if scenario in {str(m) for m in fx_models} else npc // 10000
+model = int(scenario) if scenario.isdecimal() else npc // 10000
+
+
+def stance_checkpoint(s):
+    hits = re.findall(
+        rf"STANCE_TRACE hit npc={npc} count=1 prev=Some\(([\d.]+)\).*?raw=([\d.]+) final=([\d.]+).*?broken=false receive=\[(.*)\]", s)
+    baseline = False
+    for before, raw, final, rates in hits:
+        before, raw, final = map(float, (before, raw, final))
+        if not rates and before - raw >= 1 and raw == final:
+            baseline = True
+        if baseline and all(f"({effect}, " in rates for effect in (9620000, 9620001, 9660006, 9660007)):
+            if final < raw < before and abs(before - final - 1) < 0.01:
+                return "pass"
+    return "incomplete: missing stance floor" if baseline else "incomplete: missing stance baseline"
 
 
 def plague_checkpoint(s):
@@ -94,14 +113,18 @@ def plague_checkpoint(s):
 def checkpoint(s, completed=None):
     if re.search(r"LIVE_TEST title confirm \d+ foreground=true", s):
         return "foreground title input"
+    if scenario in ("perf-vanilla", "perf-tower", "perf-stock-atlas"):
+        if "LIVE_PERF result " in s:
+            return "pass"
+        return "sampling" if "LIVE_PERF warmup" in s else "boot"
     pos = 0
     for stage, pattern in [
         ("boot", r"Title BGM started"),
         ("title", r"LIVE_TEST title confirm \d+ foreground=false"),
         ("waiting for character", r"STATE player=Some\("),
-        ("start run", r"LIVE_TEST start seed=1798390521204986900"),
-        ("contract", r"LIVE_TEST contract 0"),
-        ("gear", r"LIVE_TEST gear 0"),
+        ("start run", "LIVE_TEST start seed=" + ("1798599598114742500" if scenario == "battlecamp" else "1798390521204986900")),
+        ("contract", "LIVE_TEST contract " + ("2" if scenario == "battlecamp" else "0")),
+        ("gear", "LIVE_TEST gear " + ("1" if scenario == "battlecamp" else "0")),
         ("grant", r"Item grant requested:"),
     ]:
         match = re.compile(pattern).search(s, pos)
@@ -138,6 +161,21 @@ def checkpoint(s, completed=None):
         if "LIVE_TEST plague complete" in s:
             return plague_checkpoint(s)
         return "measuring dummy" if "LIVE_TEST plague ms=" in s else "enter camp"
+    if scenario == "battlecamp":
+        markers = []
+        for i, node in enumerate((0, 5), 1):
+            markers.extend([f"LIVE_TEST visit {i} Monster node={node}", f"LIVE_TEST switch node={node} attempt=1",
+                            "LIVE_TEST strike raw=", "VICTORY_HEAL class=Samurai", f"LIVE_TEST reward node={node} claim={2-i}"])
+        markers.extend(["LIVE_TEST visit 3 Camp node=10", "Native room 10 arrived; event handshake received",
+                        "LIVE_TEST portal 3 node=10", "LIVE_TEST camp complete"])
+        for i, marker in enumerate(markers):
+            idx = s.find(marker, pos)
+            if idx < 0:
+                return marker
+            if completed is not None:
+                completed[f"{i+1} {marker}"] = s[s.rfind("\n", 0, idx)+1:idx].strip()
+            pos = idx + len(marker)
+        return "pass"
     if scenario in ("camp", "camp4", "mage4"):
         if scenario != "camp":
             cls = "Prophet" if scenario == "camp4" else "Astrologer"
@@ -169,12 +207,12 @@ def checkpoint(s, completed=None):
         return "pass" if "LIVE_TEST camp complete" in s[pos:] else "return to map"
     if scenario in targets:
         for stage, pattern in [
-            ("finale", "LIVE_TEST nightlord act=4 node=2"),
-            ("activate", "LIVE_TEST switch node=2 attempt=1"),
+            ("room" if model == 3709 else "finale", r"LIVE_TEST page act=2 node=\d+" if model == 3709 else "LIVE_TEST nightlord act=4 node=2"),
+            ("activate", r"LIVE_TEST switch node=\d+ attempt=1" if model == 3709 else "LIVE_TEST switch node=2 attempt=1"),
             ("bound", rf"LIVE_TEST bound model={model} npc={npc} hp=[1-9]\d*/[1-9]\d*"),
             ("hit", r"LIVE_TEST strike raw=[1-9]\d* boosted=\d+"),
-            ("portal", "LIVE_TEST nightlord portal settle"),
-            ("settle", "LIVE_TEST nightlord result Won"),
+            ("portal", "LIVE_TEST combat input stopped" if model == 3709 else "LIVE_TEST nightlord portal settle"),
+            ("settle", "传送门已激活，交互后领取奖励" if model == 3709 else "LIVE_TEST nightlord result Won"),
         ]:
             match = re.compile(pattern).search(s, pos)
             if not match:
@@ -247,7 +285,19 @@ def detail_frames(root, hwnd):
         return False
 
     time.sleep(6)
-    for keys in ("10", "1000 1000 8000", "2 8 4000"):
+    atlas = os.environ.get("TOWER_TEST_ATLAS") == "1"
+    if os.environ.get("TOWER_TEST_WEAPON"):
+        trace = (root / "tower-preview.log").read_text(encoding="utf-8-sig", errors="replace")
+        if not re.search(r"LIVE_TEST weapon id=\d+ rolled=\d+ grant=Ok\(\(\)\) held=Some\([1-9]\d*\)", trace):
+            return "weapon grant failed"
+        for i, keys in enumerate(("10", "1000 1000 8000", "4000", "2", "2", "2", "2", "2")):
+            if not press(keys):
+                return "weapon detail input timeout"
+            time.sleep(1)
+            affinity_frame(hwnd, root / f"weapon-{i}.png")
+        return "captured"
+    selection = "1 1 8 8 4000" if atlas else "2 8 4000"
+    for keys in ("10", "1000 1000 8000", selection):
         if not press(keys):
             return "detail input timeout"
         time.sleep(1)
@@ -261,7 +311,29 @@ def detail_frames(root, hwnd):
         if not i:
             time.sleep(4)
             affinity_frame(hwnd, root / "short.png")
-    return "captured" if len(list(root.glob("*.png"))) >= 17 else "missing frames"
+    if atlas:
+        for keys, label in (("4 4", "scalpel"), ("8 8 8", "shard")):
+            if not press(keys):
+                return "atlas switch timeout"
+            time.sleep(1)
+            affinity_frame(hwnd, root / f"{label}.png")
+    return "captured" if len(list(root.glob("*.png"))) >= (19 if atlas else 17) else "missing frames"
+
+
+def check_roll(log):
+    samples = re.findall(r"LIVE_TEST roll ms=(\d+) anim=(-?\d+) load=([\d.]+) pos=([-\d.]+),([-\d.]+)", log)
+    for cycle in range(4):
+        hits = [(int(anim), float(load), float(x), float(z)) for ms, anim, load, x, z in samples
+                if int(ms) // 4000 == cycle and 1900 <= int(ms) % 4000 < 3200]
+        rolls = [(x, z) for anim, load, x, z in hits if
+                 (cycle == 0 and load < .70 and anim in (27100, 27110)) or
+                 (cycle > 0 and .70 <= load < 1 and anim == 27120)]
+        if len(rolls) < 2:
+            return f"missing roll animation {cycle + 1}"
+        x0, z0 = rolls[0]
+        if max((x-x0)**2 + (z-z0)**2 for x, z in rolls) < 1.0:
+            return f"no roll movement {cycle + 1}"
+    return "pass"
 
 
 session_head = re.compile(r"^(?:LOG_CONTEXT )?\d{4}-\d\d-\d\dT\S+ pid=(\d+) seq=1 ", re.M)
@@ -290,7 +362,7 @@ def run(root):
             continue
         if f'log="{log}"' not in s:
             return "test package mismatch"
-        if scenario in ("camp", "camp4", "mage4"):
+        if scenario in camp_scenarios:
             crash = root / "crash-trace.txt"
             if crash.exists() and "11b2f1a" in crash.read_text(errors="replace").lower():
                 return "camp crash signature"
@@ -324,13 +396,24 @@ def run(root):
                 except Exception as exc:
                     print("capture failed", exc)
                 fx_frames += 1
-        if model in fx_models and hwnd and "LIVE_TEST bound model=" in s and fx_frames < 36:
+        if model in fx_models and hwnd and "LIVE_TEST bound model=" in s and fx_frames < (60 if model in deacons else 36):
             try:
                 affinity_frame(hwnd, root / f"boss-{fx_frames:02}.png")
             except Exception as exc:
                 print("capture failed", exc)
             fx_frames += 1
+        if scenario == "roll":
+            if "LIVE_TEST roll complete" in s:
+                return check_roll(s)
+            if hwnd and os.environ.get("TOWER_TEST_ROLL_FRAMES") == "1":
+                samples = re.findall(r"LIVE_TEST roll ms=(\d+) anim=271[012]0", s)
+                if samples and 2220 <= int(samples[-1]) % 4000 < 2600:
+                    frame = root / f"roll-{int(samples[-1]):05}.png"
+                    if not frame.exists():
+                        affinity_frame(hwnd, frame)
         if scenario == "detail" and "LIVE_TEST detail shield" in s:
+            if os.environ.get("TOWER_TEST_ATLAS") == "1" and "LIVE_TEST atlas weapons Ok(())" not in s:
+                return "atlas item grant failed"
             if hwnd:
                 return detail_frames(root, hwnd)
         if scenario == "affinity" and "LIVE_TEST affinity requested" in s:
@@ -350,13 +433,34 @@ def run(root):
                 return "boss guard triggered"
             if s.count("LIVE_TEST lethal hp=1 ") >= 3:
                 return "repeated lethal hits at 1 HP"
+            if scenario == "4911" and stage == "pass":
+                return stance_checkpoint(s)
             if scenario == "7520" and stage == "pass":
                 for n in trio:
                     for event in ("hit","dead"):
                         if f"LIVE_TEST triad {event} npc={n}" not in s:
                             return f"incomplete: {n} missing {event}"
-            if scenario == "7620" and stage == "pass" and "HARMONIA_7V Phase 2" not in s:
-                return "incomplete: missing phase 2"
+            if scenario == "3709" and stage == "pass":
+                opening = s.partition("LIVE_TEST bound model=3709 ")[2].partition("LIVE_TEST strike")[0]
+                if os.environ.get("TOWER_TEST_MAELSTROM") == "1":
+                    if not all(f"LIVE_TEST vortex bullet={b} " in s for b in (10603112,10603113)):
+                        return "incomplete: missing Maelstrom emitter or child"
+                    if not re.search(r"LIVE_TEST vortex bullet=10603112 ms=\d+ anim=547045[01]11\b", s):
+                        return "incomplete: no Maelstrom emitter on tap release"
+                    distances = re.findall(r"LIVE_TEST combat distance=([\d.]+)", opening)
+                    if "LIVE_TEST vortex bullet=10603113 " not in opening or not distances or float(distances[-1]) <= 4:
+                        return "incomplete: no ranged Maelstrom damage"
+                elif not re.search(r"LIVE_TEST incoming raw=[1-9]\d* boss=true", opening):
+                    return "incomplete: no High Page attack landed before first strike"
+            if scenario == "9431" and stage == "pass" and not re.search(r"LIVE_TEST incoming raw=\d+ boss=true", s):
+                return "incomplete: no Corvian attack landed"
+            if scenario == "7620" and stage == "pass":
+                phase = s.partition("HARMONIA_7V Phase 2")[2]
+                if not phase:
+                    return "incomplete: missing phase 2"
+                samples = re.findall(r"LIVE_TEST combat distance=.* hp=(\d+)/(\d+)", phase)
+                if len(samples) < 3 or any(int(hp)*2 > int(cap) for hp, cap in samples[:5]):
+                    return "incomplete: short phase 2 or health reset"
             low = re.search(r"LIVE_TEST combat distance=.* hp=1/", s)
             if low:
                 low_since = low_since or time.monotonic()
@@ -368,7 +472,7 @@ def run(root):
                     return "repeated 1 HP lock"
         if stage == "boot" and time.monotonic() > started + 150:
             return "incomplete: boot"
-        if stage == "pass" and scenario in ("camp", "camp4", "mage4"):
+        if stage == "pass" and scenario in camp_scenarios:
             completed_at = completed_at or time.monotonic()
             if time.monotonic() - completed_at < 10:
                 stage = "post-route observation"
@@ -391,7 +495,7 @@ if __name__ == "__main__":
     root = Path(sys.argv[1])
     if not root.name.startswith("tower-live-") or os.environ.get("TOWER_TEST_ROOT") != str(root):
         sys.exit("Expected isolated test launcher")
-    if scenario in ("affinity","detail","plague","orbs"):
+    if scenario in ("affinity","detail","roll","plague","orbs"):
         user.SetProcessDPIAware()
     desktop = launch(root)
     result = run(root)
@@ -408,18 +512,31 @@ if __name__ == "__main__":
             args = data.decode("utf-16" if data.startswith(b"\xff\xfe") else "utf-8", errors="replace")
             if "ME3 arguments:" in args:
                 record["effective_heap"] = "game" if "--no-mem-patchtrue" in "".join(args.split()) else "loader"
+        if record["loader"] == "YAFSML":
+            config = root / "yafsml.launch.ini"
+            if config.is_file():
+                ini = config.read_text(encoding="utf-8-sig")
+                settings = re.findall(r"(?m)^patch_mem(?:_dedicated_heap)?=([01])$", ini)
+                if settings in (["0", "0"], ["1", "1"]):
+                    record["effective_heap"] = "game" if settings[0] == "0" else "loader"
         checkpoint(trace, record.setdefault("completed", {}))
         record["title_foreground"] = re.findall(r"LIVE_TEST title confirm \d+ foreground=(\w+)", trace)
     if scenario in targets:
+        record["combat_samples"] = re.findall(r"LIVE_PERF fight (.*)", trace)
         record.update(one_hp_samples=len(re.findall(r"LIVE_TEST combat distance=.* hp=1/",trace)),
                       guard="TOWER_BOSS_GUARD" in trace, model=model,npc=npc,hits=trace.count("LIVE_TEST strike"), incoming=trace.count("LIVE_TEST incoming"),
                       lethal_hits=trace.count("LIVE_TEST lethal"), regeneration=bool(re.search(r"LIVE_TEST effects .*\(962003[01],",trace)),
-                      assisted=True, skipped_acts=3)
+                      assisted=True, skipped_acts=1 if model == 3709 else 3)
         if scenario == "7520":
             record["members"] = {
                 n: {event: trace.count(f"LIVE_TEST triad {event} npc={n}") for event in ("hit", "incoming", "dead")}
                 for n in trio
             }
+    elif scenario in ("perf-vanilla", "perf-tower", "perf-stock-atlas"):
+        record["samples"] = re.findall(r"LIVE_PERF result (.*)", trace)
+    elif scenario == "roll":
+        record.update(samples=re.findall(r"LIVE_TEST roll ms=(.*)", trace),
+                      frames=sorted(f.name for f in root.glob("roll-*.png")))
     elif scenario == "detail":
         record.update(frames=sorted(f.name for f in root.glob("*.png")))
     elif scenario == "affinity":
@@ -432,7 +549,7 @@ if __name__ == "__main__":
         record.update(contacts=re.findall(r"LIVE_TEST plague hit (.*)", trace),
                       bursts=re.findall(r"WEAPON_MECHANIC plague burst (.*)", trace),
                       meter=re.findall(r"DUMMY_DAMAGE (.*)", trace))
-    elif scenario in ("camp", "camp4", "mage4"):
+    elif scenario in camp_scenarios:
         record.update(visits=re.findall(r"LIVE_TEST visit (.*)", trace),
                       grants=re.findall(r"STARTING_SPELL (.*)", trace),
                       retained=re.findall(r"LIVE_TEST retained (.*)", trace))

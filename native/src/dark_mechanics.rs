@@ -1486,10 +1486,10 @@ fn repair_broken_magic_slots(
                 slots[2] = slots[3];
             }
         }
-        // 熔炉巨人涡流（a547：45010 蓄力触发 r2/r3，45011 不蓄力触发 r1 为空）
-        6032 => {
-            if slots[0].1 <= 0 && slots[2].1 > 0 {
-                slots[0] = slots[2];
+        // a547 轻按只发 r1。r2 才会持续生成涡流，r3 是蓄力起手的近身判定。
+        6032 if *ref_type == 147 && slots[1].0 == 1 && slots[1].1 > 0 => {
+            if slots[0].1 <= 0 || slots[0] == slots[2] {
+                slots[0] = slots[1];
             }
         }
         // 缚影者的凶兆（a487 触发 r1/r2 为纯特效空弹体，真实影域效果在 r3=10753410）
@@ -1694,12 +1694,14 @@ pub fn ensure_vanilla_weapon_scaling() {
     }
     if !param_fixes_done
         && repo.solo_param_holders[NpcThinkParam::INDEX as usize].get_res_cap(0).is_some()
+        && repo.solo_param_holders[SpEffectParam::INDEX as usize].get_res_cap(0).is_some()
         && repo.solo_param_holders[Magic::INDEX as usize].get_res_cap(0).is_some()
         && repo.solo_param_holders[Bullet::INDEX as usize].get_res_cap(0).is_some()
     {
         // 1. 褪色者精英/Boss（血指老翁、巴格莱姆、维克、孤牢骑士、红熊）原版 NpcThinkParam 使用地图专属入侵逻辑 31000，
         //    在爬塔竞技场不会激活 AI，统一切换为通用战斗逻辑 10000。
         let mut think_fixed = 0usize;
+        super::stance_floor::fix_legacy_rows(repo);
         for foe in super::tarnished_foes::TARNISHED {
             if let Some(row) = repo.get_mut::<NpcThinkParam>(foe.think)
                 && row.logic_id() == 31_000
@@ -1810,6 +1812,10 @@ pub fn ensure_vanilla_weapon_scaling() {
                 row.set_ref_type(rt);
                 write_magic_refs(row, &slots);
                 magic_fixed += 1;
+            }
+            #[cfg(feature="live-test")]
+            if base_id == 6032 {
+                crate::log(format!("LIVE_TEST maelstrom id={id} rt={rt} refs={:?}", &read_magic_refs(row)[..3]));
             }
             if let Some(patch) = sp_patch {
                 shooter_sp_patches.push(patch);
@@ -2302,6 +2308,11 @@ fn mikiri_threat_nearby(world: &WorldChrMan, player: &PlayerIns) -> bool {
     // 2. 敌方弹体擦身 2.2m 内
     if let Ok(bullets) = unsafe { CSBulletManager::instance() } {
         for b in bullets.bullets() {
+            let q = b.physics.position;
+            let dx = q.0 - ppos.0;
+            let dy = q.1 - ppos.1;
+            let dz = q.2 - ppos.2;
+            if !(0.0..=2.2 * 2.2).contains(&(dx * dx + dy * dy + dz * dz)) { continue; }
             let owner = b.targeting_owner.owner_chr_handle;
             if owner == phandle
                 || allies.contains(&owner)
@@ -2309,13 +2320,7 @@ fn mikiri_threat_nearby(world: &WorldChrMan, player: &PlayerIns) -> bool {
             {
                 continue;
             }
-            let q = b.physics.position;
-            let dx = q.0 - ppos.0;
-            let dy = q.1 - ppos.1;
-            let dz = q.2 - ppos.2;
-            if dx * dx + dy * dy + dz * dz <= 2.2 * 2.2 {
-                return true;
-            }
+            return true;
         }
     }
     false
@@ -2531,6 +2536,26 @@ mod tests {
         }
         assert!(!is_friendly_team(6));
         assert!(!is_friendly_team(26));
+    }
+
+    #[test]
+    fn furnace_maelstrom_tap_uses_the_variant_emitter_without_changing_charge() {
+        assert_eq!(erdtree_tower::spell_affixes::base(0x4000_0000 | 24261), 0x4000_0000 | 6032);
+        for emitter in [10_603_112, 80_001_234] {
+            let mut slots = [(0, -1); 10];
+            slots[1..4].copy_from_slice(&[(1, emitter), (1, 10_603_110), (1, 10_603_111)]);
+            let original = slots;
+            let mut rt = 147;
+            for tap in [original[0], original[2]] {
+                slots[0] = tap;
+                assert!(repair_broken_magic_slots(6032, &mut rt, &mut slots, true, true).0);
+                assert_eq!(slots[0], original[1]);
+                assert_eq!(slots[1..], original[1..]);
+                assert!(!repair_broken_magic_slots(6032, &mut rt, &mut slots, false, false).0);
+            }
+            slots[0] = (1, 1234);
+            assert!(!repair_broken_magic_slots(6032, &mut rt, &mut slots, true, false).0);
+        }
     }
 
     #[test]

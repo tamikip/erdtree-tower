@@ -6,7 +6,32 @@ use std::{
 
 pub mod plague;
 pub mod orbs;
-pub const SEED: u64 = 1798390521204986900;
+static BATTLE_CAMP: LazyLock<bool> = LazyLock::new(|| std::env::var("TOWER_TEST_SCENARIO").as_deref()==Ok("battlecamp"));
+pub static MAELSTROM: LazyLock<bool> = LazyLock::new(|| fx_model()==Some(3709) && std::env::var("TOWER_TEST_MAELSTROM").as_deref()==Ok("1"));
+fn observe_maelstrom(player:&eldenring::cs::ChrIns,ms:u128) {
+    use fromsoftware_shared::FromStatic;
+    static SEEN:AtomicU32=AtomicU32::new(0);
+    static LAST:AtomicU32=AtomicU32::new(0);
+    let ta=&player.modules.time_act;
+    let anim=ta.anim_queue.get(ta.read_idx as usize).map_or(-1,|a|a.anim_id);
+    if LAST.swap(anim as u32,Ordering::Relaxed)!=anim as u32 {
+        super::log(format!("LIVE_TEST vortex ms={ms} anim={anim}"));
+    }
+    let Ok(manager)=(unsafe{eldenring::cs::CSBulletManager::instance()}) else{return};
+    for b in manager.bullets().filter(|b|b.targeting_owner.owner_chr_handle==player.field_ins_handle) {
+        for id in [b.fly_state.base.param.param_id,b.wait_state.base.param.param_id,b.exp_state.base.param.param_id] {
+            if !(10603110..=10603113).contains(&id) {continue;}
+            let bit=1<<(id-10603110);
+            if SEEN.fetch_or(bit,Ordering::Relaxed)&bit==0 {
+                super::log(format!("LIVE_TEST vortex bullet={id} ms={ms} anim={anim}"));
+            }
+        }
+    }
+}
+pub fn seed()->u64 { if *BATTLE_CAMP {1798599598114742500} else {1798390521204986900} }
+pub fn battle_camp(run:&Run)->bool {
+    *BATTLE_CAMP && run.seed==seed() && STEP.lock().is_ok_and(|s|matches!(*s,Step::Gate(0|5,1,_)))
+}
 use super::runtime::Action;
 enum Step {
     Disabled,
@@ -33,6 +58,49 @@ static STEP: LazyLock<Mutex<Step>> = LazyLock::new(|| {
     Mutex::new(if enabled { Step::Hub } else { Step::Disabled })
 });
 
+static PERF: LazyLock<bool> = LazyLock::new(|| matches!(
+    std::env::var("TOWER_TEST_SCENARIO").as_deref(), Ok("perf-vanilla" | "perf-tower" | "perf-stock-atlas")
+));
+
+pub fn vanilla_probe(address: usize) -> bool {
+    use super::{CSTaskGroupIndex, CSTaskImp, FD4TaskData, GameVersion, Program, SharedTaskImpExt, SupportedVersion};
+    use hudhook::mh::{MH_Initialize, MH_STATUS};
+    if std::env::var("TOWER_TEST_SCENARIO").as_deref() != Ok("perf-vanilla") { return false; }
+    super::diagnostics::startup(address);
+    if !STEP.lock().is_ok_and(|s| matches!(*s, Step::Hub))
+        || std::env::var("ERDTREE_TOWER_PREVIEW").as_deref() != Ok("1")
+        || !std::fs::read_to_string(super::LOG_PATH.with_file_name("preview.me3"))
+            .is_ok_and(|s| !s.contains("[[packages]]") && s.matches("[[natives]]").count()==1)
+    { super::log("LIVE_TEST preparation failed: unsafe profile"); return true; }
+    let program = Program::current();
+    let Program::Mapping(mapping) = program else {return true};
+    if !matches!(SupportedVersion::detect(&mapping), Ok(v) if v != SupportedVersion::Build272)
+        || !matches!(unsafe { MH_Initialize() }, MH_STATUS::MH_OK | MH_STATUS::MH_ERROR_ALREADY_INITIALIZED)
+    { super::log("LIVE_TEST preparation failed: probe initialization"); return true; }
+    install_pad();
+    if super::wait_for_system_init(&program, Duration::from_secs(60)).is_ok()
+        && let Ok(task) = CSTaskImp::wait_for_instance(Duration::from_secs(30))
+    {
+        std::mem::forget(task.run_recurring(vanilla_tick as fn(&FD4TaskData), CSTaskGroupIndex::ChrIns_PostPhysics));
+        super::log("LIVE_PERF vanilla probe ready");
+    } else {super::log("LIVE_TEST preparation failed: game task");}
+    true
+}
+
+fn vanilla_tick(_: &super::FD4TaskData) {
+    use fromsoftware_shared::FromStatic;
+    if let Ok(game) = unsafe { eldenring::cs::GameMan::instance() } {
+        let menu = game.save_slot < 0 && game.requested_save_slot_load_index < 0 && !game.warp_requested;
+        if menu { boot_screen(); }
+        title_tick(menu && BOOT.get().is_some_and(|t| t.elapsed() >= Duration::from_secs(16)));
+    }
+    sample();
+}
+
+pub fn sample() {
+    if *PERF { super::perf::sample_hub(); }
+}
+
 pub fn start() -> bool {
     let Ok(mut step) = STEP.lock() else {
         return false;
@@ -40,15 +108,38 @@ pub fn start() -> bool {
     if !matches!(*step, Step::Hub) {
         return false;
     }
+    if *PERF { *step = Step::Disabled; return false; }
+    if *ROLL {
+        *step=Step::Disabled;
+        AFFINITY_OPEN.get_or_init(std::time::Instant::now);
+        return false;
+    }
     if *DETAIL {
         *step = Step::Disabled;
+        if let Some(id)=std::env::var("TOWER_TEST_WEAPON").ok().and_then(|v|v.parse::<u32>().ok()) {
+            use fromsoftware_shared::FromStatic;
+            let run=Run::new(seed(),erdtree_tower::Class::Samurai);
+            if let Some(rolled)=erdtree_tower::affixes::roll_min(&run,id,0,true,3)
+                .filter(|&w|erdtree_tower::affixes::base(w)==id && erdtree_tower::affixes::tier(w).is_some()) {
+                let grant=super::items::give(&[(rolled as i32,1,-1)]);
+                let held=unsafe {eldenring::cs::WorldChrMan::instance_mut()}.ok()
+                    .and_then(|world|world.main_player.as_mut())
+                    .map(|p|super::loot::held(unsafe{p.player_game_data.as_ref()},|e|e.param_id()==rolled));
+                super::log(format!("LIVE_TEST weapon id={id} rolled={rolled} grant={grant:?} held={held:?}"));
+            }
+        }
+        if std::env::var("TOWER_TEST_ATLAS").as_deref() == Ok("1") {
+            let samples = [(1120000, 1, -1), (1170000, 1, -1), (1400000, 1, -1), (1980000, 1, -1)];
+            let grant = samples.chunks(2).try_for_each(super::items::give);
+            super::log(format!("LIVE_TEST atlas weapons {grant:?}"));
+        }
         let result=super::items::give(&[(203590015,1,-1)]);
         super::log(format!("LIVE_TEST detail shield {result:?}"));
         AFFINITY_OPEN.get_or_init(std::time::Instant::now);
         return false;
     }
     *step = Step::Map;
-    super::log(format!("LIVE_TEST start seed={SEED}"));
+    super::log(format!("LIVE_TEST start seed={}",seed()));
     true
 }
 
@@ -58,8 +149,15 @@ pub fn final_camp()->bool {
 
 pub fn route(run: &mut Run) -> Option<Action> {
     let mut step = STEP.lock().ok()?;
+    if *BATTLE_CAMP && run.seed==seed() && let Step::Gate(node,1,_) = *step
+        && matches!(run.phase,Phase::Reward{id,..} if id==node) {
+        let reward=usize::from(node==0);
+        *step=Step::Departed(if node==0 {1} else {2});
+        super::log(format!("LIVE_TEST reward node={node} claim={reward}"));
+        return Some(Action::Claim(reward));
+    }
     if !matches!(*step, Step::Map | Step::Contract | Step::Gear | Step::Departed(_))
-        || (run.seed != SEED && !matches!(*step, Step::Departed(_)))
+        || (run.seed != seed() && !matches!(*step, Step::Departed(_)))
         || run.phase != Phase::Map
         || run.retries == 0
     {
@@ -71,15 +169,39 @@ pub fn route(run: &mut Run) -> Option<Action> {
                 return None;
             }
             *step = Step::Contract;
-            super::log("LIVE_TEST contract 0");
-            return Some(Action::Contract(0));
+            let choice=if *BATTLE_CAMP {2} else {0};
+            super::log(format!("LIVE_TEST contract {choice}"));
+            return Some(Action::Contract(choice));
         }
         if matches!(*step, Step::Gear) {
             return None;
         }
         *step = Step::Gear;
-        super::log("LIVE_TEST gear 0");
-        return Some(Action::Gear(0));
+        let choice=usize::from(*BATTLE_CAMP);
+        super::log(format!("LIVE_TEST gear {choice}"));
+        return Some(Action::Gear(choice));
+    }
+    if *BATTLE_CAMP {
+        use erdtree_tower::NodeKind;
+        let round=match *step {Step::Departed(n)=>n+1,_=>1};
+        let (id,kind)=match round {
+            1=>(0,NodeKind::Monster),
+            2=>(5,NodeKind::Monster),
+            3=>(10,NodeKind::Camp),
+            _=>{
+                *step=Step::Disabled;
+                super::log("LIVE_TEST camp complete");
+                return None;
+            }
+        };
+        if !run.available().contains(&id) || run.nodes[id].kind!=kind {
+            super::log(format!("LIVE_TEST preparation failed node={id} available={:?} actual={:?}",run.available(),run.nodes.get(id).map(|n|n.kind)));
+            *step=Step::Disabled;
+            return None;
+        }
+        *step=if kind==NodeKind::Camp {Step::Room(round,id,None)} else {Step::Gate(id,0,false)};
+        super::log(format!("LIVE_TEST visit {round} {kind:?} node={id}"));
+        return Some(Action::Enter(id));
     }
     if final_camp() {
         let round=match *step {Step::Departed(n)=>n+1,_=>1};
@@ -123,6 +245,17 @@ pub fn route(run: &mut Run) -> Option<Action> {
     }
     if *NIGHT {
         let mut next = run.clone();
+        if fx_model()==Some(3709) {
+            let result=prepare_page(&mut next);
+            let node=match result {
+                Ok(id)=>id,
+                Err(e)=>{super::log(format!("LIVE_TEST preparation failed {e}"));*step=Step::Disabled;return None;}
+            };
+            *run=next;
+            *step=Step::Gate(node,0,false);
+            super::log(format!("LIVE_TEST page act=2 node={node}"));
+            return Some(Action::Enter(node));
+        }
         if let Err(e) = prepare(&mut next) {
             super::log(format!("LIVE_TEST preparation failed {e}"));
             *step = Step::Disabled;
@@ -170,7 +303,7 @@ pub fn activated(node: usize) {
     }
 }
 pub fn trigger_death(run: &Run) -> bool {
-    if *NIGHT {
+    if *NIGHT || *BATTLE_CAMP {
         return false;
     }
     let Ok(mut step) = STEP.lock() else {
@@ -178,7 +311,7 @@ pub fn trigger_death(run: &Run) -> bool {
     };
     if let Step::Gate(node, 1, triggered) = &mut *step
         && !*triggered
-        && run.seed == SEED
+        && run.seed == seed()
         && run.phase == (Phase::Combat { id: *node })
     {
         *triggered = true;
@@ -428,7 +561,7 @@ pub fn title_tick(on_title: bool) {
 static NIGHT: LazyLock<bool> = LazyLock::new(|| {
     matches!(
         std::env::var("TOWER_TEST_SCENARIO").as_deref(),
-        Ok("2500" | "9190" | "8580" | "8500" | "nightlord" | "dreglord" | "4901" | "7500" | "7511" | "7561" | "7600" | "7620" | "7520")
+        Ok("3709" | "9380" | "9381" | "9382" | "9383" | "9385" | "9386" | "9387" | "9431" | "4911" | "2500" | "9190" | "8580" | "8500" | "nightlord" | "dreglord" | "4901" | "7500" | "7511" | "7561" | "7600" | "7620" | "7520")
     )
 });
 fn relic() -> erdtree_tower::ending::EndingRelic {
@@ -454,9 +587,16 @@ pub fn model() -> i32 {
 }
 pub fn fx_model() -> Option<i32> {
     static FX: LazyLock<Option<i32>> = LazyLock::new(|| {
-        std::env::var("TOWER_TEST_SCENARIO").ok()?.parse().ok().filter(|m| matches!(*m,2500|9190|8580|8500))
+        std::env::var("TOWER_TEST_SCENARIO").ok()?.parse().ok().filter(|m| matches!(*m,3709|9380..=9383|9385..=9387|9431|4911|2500|9190|8580|8500))
     });
     *FX
+}
+fn prepare_page(run:&mut Run)->Result<usize,String> {
+    run.debug_act(2)?;
+    if let Some(c)=run.contract.as_mut().filter(|c|c.selection_pending()){c.skip()?;}
+    let node=run.nodes.iter().position(|n|n.kind==erdtree_tower::NodeKind::Monster).ok_or("no monster room")?;
+    run.debug_jump(node)?;
+    Ok(node)
 }
 fn prepare_finale(run: &mut Run) -> Result<(), String> {
     use erdtree_tower::NodeKind;
@@ -490,8 +630,12 @@ fn prepare(run: &mut Run) -> Result<(), String> {
 }
 static PLAYER: AtomicUsize = AtomicUsize::new(0);
 static BOSS: AtomicUsize = AtomicUsize::new(0);
+pub fn in_combat()->bool { BOSS.load(Ordering::Acquire)!=0 }
 static POWER: AtomicU32 = AtomicU32::new(0);
 pub fn night(run: &Run) -> bool {
+    if fx_model()==Some(3709) {
+        return run.act==2 && STEP.lock().is_ok_and(|s|matches!(*s,Step::Gate(_,1,_)));
+    }
     *NIGHT
         && run.act == 4
         && run.ending_target == Some(relic())
@@ -514,11 +658,12 @@ pub fn triad<'a>(player:&eldenring::cs::ChrIns, camera:Option<fromsoftware_share
     let mut distance=f32::INFINITY;
     for boss in bosses {
         let npc=boss.npc_param_id;
-        let Some(i)=TRIO.iter().position(|&n|n==npc) else {continue};
+        let member=TRIO.iter().position(|&n|n==npc);
+        if !*BATTLE_CAMP && member.is_none() {continue}
         let data=&boss.modules.data;
         if data.hp<=0 || boss.chr_flags1c5.death_flag(){continue}
         let addr=std::ptr::from_ref(boss) as usize;
-        if MEMBERS[i].swap(addr,Ordering::AcqRel)!=addr {
+        if let Some(i)=member && MEMBERS[i].swap(addr,Ordering::AcqRel)!=addr {
             super::log(format!("LIVE_TEST bound model={} npc={npc} hp={}/{}",boss.npc_id,data.hp,data.max_hp));
         }
         let b=boss.modules.physics.position;
@@ -540,6 +685,15 @@ pub fn triad<'a>(player:&eldenring::cs::ChrIns, camera:Option<fromsoftware_share
 fn member(addr:usize)->Option<usize>{
     MEMBERS.iter().position(|a|addr!=0 && a.load(Ordering::Acquire)==addr)
 }
+// Keep the first strike as baseline, then stress the floor with all four resistance rows.
+pub fn stance_resistance(boss:&mut eldenring::cs::ChrIns) {
+    use eldenring::cs::ChrInsExt;
+    if boss.npc_param_id==950000228 && fx_model()==Some(4911) && is_target(std::ptr::from_ref(boss) as usize) {
+        for id in [9620000,9620001,9660006,9660007] {
+            if !boss.special_effect.entries().any(|e|e.param_id==id) {boss.apply_speffect(id,true);}
+        }
+    }
+}
 pub fn fight(player: &eldenring::cs::ChrIns, boss: &eldenring::cs::ChrIns) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let ms = START
@@ -552,8 +706,10 @@ pub fn fight(player: &eldenring::cs::ChrIns, boss: &eldenring::cs::ChrIns) {
         return;
     }
     PLAYER.store(std::ptr::from_ref(player) as usize, Ordering::Release);
+    static PHASE_TWO: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let power = if model() == 7620 {
         if boss.special_effect.entries().any(|e| e.param_id == 60606) {
+            PHASE_TWO.get_or_init(std::time::Instant::now);
             data.max_hp + 1
         } else {
             data.max_hp * 3 / 5
@@ -589,6 +745,11 @@ pub fn fight(player: &eldenring::cs::ChrIns, boss: &eldenring::cs::ChrIns) {
         use eldenring::cs::{SoloParamRepository, SpEffectParam};
         use fromsoftware_shared::FromStatic;
         if let Ok(repo) = unsafe { SoloParamRepository::instance() } {
+            if model()==9431 {
+                let ta=&boss.modules.time_act;
+                let anim=ta.anim_queue.get(ta.read_idx as usize).map(|a|a.anim_id);
+                super::log(format!("LIVE_TEST corvian anim={anim:?} effects={:?}",boss.special_effect.entries().map(|e|e.param_id).collect::<Vec<_>>()));
+            }
             let effects: Vec<_> = boss
                 .special_effect
                 .entries()
@@ -619,11 +780,16 @@ pub fn fight(player: &eldenring::cs::ChrIns, boss: &eldenring::cs::ChrIns) {
             READS.load(Ordering::Relaxed)
         ));
     }
-    if model()!=7520 {STICK.store(30000<<16,Ordering::Release);}
-    let lock=if model()==7520 { !player.is_locked_on && ms>3000 && ms%1500<170 } else {(3500..3750).contains(&ms)};
-    let button = if lock {
+    if model()!=7520 && !*BATTLE_CAMP {STICK.store(30000<<16,Ordering::Release);}
+    let lock=if *BATTLE_CAMP || matches!(model(),7520|7620|3709|9380..=9383|9385..=9387|9431) { !player.is_locked_on && ms>3000 && ms%1500<170 } else {(3500..3750).contains(&ms)};
+    if *MAELSTROM && (4200..12000).contains(&ms) {observe_maelstrom(player,ms);}
+    let button = if *MAELSTROM && (4300..4430).contains(&ms) {
+        0x100
+    } else if lock {
         0x80
-    } else if ms > (if fx_model().is_some(){14000}else{4000}) && dist < 4.0 && ms % 650 < 180 {
+    } else if model()==7620 && PHASE_TWO.get().is_some_and(|t|t.elapsed().as_secs()<10) {
+        0
+    } else if ms > (if model()==9431 {24000} else if fx_model().is_some(){14000}else{4000}) && dist < 4.0 && ms % 650 < 180 {
         0x200
     } else {
         0
@@ -695,9 +861,48 @@ pub fn affinity_open() -> Result<bool, String> {
 
 static DETAIL: LazyLock<bool> = LazyLock::new(|| std::env::var("TOWER_TEST_SCENARIO").as_deref()==Ok("detail"));
 
+static ROLL: LazyLock<bool> = LazyLock::new(|| std::env::var("TOWER_TEST_SCENARIO").as_deref()==Ok("roll"));
+
+fn roll_tick(ms:u32) {
+    use eldenring::cs::{ChrInsExt,WorldChrMan,SoloParamRepository,SpEffectParam};
+    use fromsoftware_shared::FromStatic;
+    use super::deadeye_ids::FEATHERFALL_EFFECT as ID;
+    static LAST:AtomicU32=AtomicU32::new(u32::MAX);
+    let Ok(world)=(unsafe {WorldChrMan::instance_mut()}) else{return};
+    let Some(player)=world.main_player.as_mut() else{return};
+    let data=unsafe{player.player_game_data.as_ref()};
+    let chr=&mut player.chr_ins;
+    let prev=LAST.swap(ms,Ordering::Relaxed);
+    if prev<5000 && ms>=5000 && let Some(w)=super::contracts::equip_weight(data)
+        && w>0.0 && data.max_equip_load>0.0
+        && let Ok(repo)=(unsafe{SoloParamRepository::instance_mut()})
+        && let Some(row)=repo.get_mut::<SpEffectParam>(ID as u32) {
+        row.set_equip_weight_change_rate(w/data.max_equip_load/0.85);
+        chr.apply_speffect(ID,false);
+    }
+    if prev<14500 && ms>=14500 {
+        chr.remove_speffect(ID);
+        super::log("LIVE_TEST roll complete");
+    }
+    if ms>=14500 {PACKET.store(0,Ordering::Release);return}
+    if ms/80!=prev/80 {
+        let ta=&chr.modules.time_act;
+        let anim=ta.anim_queue.get(ta.read_idx as usize).map_or(-1,|a|a.anim_id);
+        let pos=chr.modules.physics.position;
+        let w=super::contracts::equip_weight(data).unwrap_or_default();
+        super::log(format!("LIVE_TEST roll ms={ms} anim={anim} load={:.3} pos={:.2},{:.2}",w/data.max_equip_load,pos.0,pos.2));
+    }
+    let time=ms%4000;
+    STICK.store(if ms/4000%2==0 {30000<<16} else {(-30000i32<<16) as u32},Ordering::Release);
+    let forward=if (1500..=2080).contains(&time){0x80000000}else{0};
+    let press=if (1800..=1940).contains(&time){0x2000}else{0};
+    PACKET.store(((ms/30+1)<<16)|forward|press,Ordering::Release);
+}
+
 fn affinity_tick() {
     let Some(clock)=AFFINITY_OPEN.get() else {return};
     let ms=clock.elapsed().as_millis() as u32;
+    if *ROLL {roll_tick(ms);return}
     if *DETAIL {
         static KEYS: Mutex<(u32, Vec<u16>)> = Mutex::new((0, Vec::new()));
         let mut keys = KEYS.lock().unwrap();

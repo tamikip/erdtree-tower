@@ -105,7 +105,7 @@ impl Meter {
 }
 
 /// 界面上显示的内容
-#[derive(Clone,Copy,Debug,Default)]
+#[derive(Clone,Copy,Debug,Default,PartialEq)]
 pub struct View {pub active:Option<Round>,pub last_hit:u32,pub overflow:bool,pub health:i32,pub act:u8}
 
 #[derive(Default)]

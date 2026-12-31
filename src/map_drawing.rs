@@ -45,6 +45,7 @@ impl Sync {
         self.canvas=scope.map(|scope|Canvas{scope,revision:0,strokes:vec![],acknowledged:vec![]});
     }
     pub fn request(&self)->Option<Request> {self.pending.front().cloned()}
+    pub fn has_pending(&self)->bool {!self.pending.is_empty()}
     pub fn preview(&self,player:u64)->Option<Canvas> {
         let mut canvas=self.canvas.clone()?;
         for request in &self.pending {match &request.edit {

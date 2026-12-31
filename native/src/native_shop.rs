@@ -689,6 +689,20 @@ fn affix_spell(run:&Run,visit:usize,slot:usize,item:&mut Stock)->bool {
     let Some(id)=erdtree_tower::spell_affixes::roll(run,original,(visit as u64).wrapping_mul(7919)^slot as u64,true,0) else{return false;};
     item.id=(id&0x0fffffff) as i32;id!=original
 }
+fn migrate_shop_weapons(run:&Run,visit:usize,stock:&mut [Stock]) {
+    use erdtree_tower::{affixes,rewards::IMPORTED};
+    if !run.affix_equipment||run.affix_rules<2 {return;}
+    for (slot,item) in stock.iter_mut().enumerate() {
+        let base=item.id as u32;
+        if item.kind!=0||item.quantity!=1||!IMPORTED.contains(&base)||affixes::tier(base).is_some(){continue;}
+        let entropy=(visit as u64).wrapping_mul(7919)^slot as u64;
+        let Some(id)=affixes::roll_existing(run,base,entropy,true,0) else{continue};
+        let Some(tier)=affixes::tier(id) else{continue};
+        if affixes::base(id)!=base {continue;}
+        item.id=id as i32;
+        item.price=final_price(run,weapon_price(tier));
+    }
+}
 fn migrate_shop_spells(run:&Run,stock:&mut [Stock]) {
     let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
     for (slot,item) in stock.iter_mut().enumerate() {
@@ -779,6 +793,58 @@ fn shop_spells_receive_variants_and_keep_legacy_opt_out() {
     }
 }
 #[test]
+#[ignore="Run alone with TOWER_TEST_PACK pointing to an installed expansion"]
+fn installed_expansion_weapon_quality() {
+    use erdtree_tower::{affixes,rewards::IMPORTED,weapon_rolls,Reward};
+    let root=std::path::PathBuf::from(std::env::var_os("TOWER_TEST_PACK").unwrap());
+    erdtree_tower::assets::init(root.join("scene-assets"),root);
+    let ammo:std::collections::HashSet<u32>=erdtree_tower::assets::optional_scene_text("weapon-types.tsv")
+        .lines().filter_map(|line|match line.split_once('\t')? {
+            (id,"81"|"83"|"85"|"86")=>id.parse().ok(),_=>None,
+        }).collect();
+    let mut run=Run::new(73,erdtree_tower::Class::Samurai);
+    let mut weapons:Vec<_>=IMPORTED.iter().copied().filter(|id|id>>28==0).collect();
+    weapons.sort_unstable();
+    let original:Vec<_>=weapons.iter().map(|&id|Stock{kind:0,id:id as i32,price:1,quantity:1}).collect();
+    let mut fresh=original.clone();
+    affix_stock(&run,0,&mut fresh);
+    let rewards=affixes::rewards(&run,run.nodes.len(),weapons.iter().copied().map(Reward::Item).collect());
+    let mut saved=original.clone();
+    run.claimed_items.extend(&weapons);
+    migrate_shop_weapons(&run,0,&mut saved);
+    let mut checked=0;
+    for (i,&base) in weapons.iter().enumerate() {
+        let Reward::Item(reward)=rewards[i] else{panic!("missing reward {base}")};
+        for id in [reward,fresh[i].id as u32,saved[i].id as u32] {
+            if ammo.contains(&base){assert_eq!(id,base);continue;}
+            assert_eq!(affixes::base(id),base);
+            assert!(affixes::tier(id).is_some(),"unrolled {base}");
+            let roll=weapon_rolls::instance(1,2,id).unwrap();
+            assert!(roll.prefix.is_some()&&!roll.effects.is_empty(),"no affixes {base} / {id}");
+        }
+        if let Some(tier)=affixes::tier(saved[i].id as u32) {
+            checked+=1;
+            assert_eq!(saved[i].price,final_price(&run,weapon_price(tier)));
+        }
+    }
+    assert!(checked>0);
+    eprintln!("checked {checked} weapon families of {} entries",weapons.len());
+    let once=saved.clone();
+    migrate_shop_weapons(&run,1,&mut saved);
+    assert_eq!(saved,once);
+    for quantity in [-1,0,2] {
+        let mut rows=original.clone();
+        for item in &mut rows {item.quantity=quantity;}
+        let before=rows.clone();
+        migrate_shop_weapons(&run,0,&mut rows);
+        assert_eq!(rows,before);
+    }
+    run.affix_equipment=false;
+    let mut legacy=original.clone();
+    migrate_shop_weapons(&run,0,&mut legacy);
+    assert_eq!(legacy,original);
+}
+#[test]
 fn saved_shop_spell_migration_preserves_sold_stock_and_does_not_reroll() {
     let run=Run::new(42,erdtree_tower::Class::Astrologer);
     let mut rows=vec![Stock{kind:3,id:4000,price:1800,quantity:1},Stock{kind:3,id:4000,price:1800,quantity:0},Stock{kind:3,id:900,price:100,quantity:3}];
@@ -836,6 +902,7 @@ pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) 
             stock.extend(added);
         }
         let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
+        migrate_shop_weapons(run,visit,&mut stock);
         fill_ashes(&mut stock,&shop_catalog(),run.seed,visit,capacity);
         let supplies:Vec<_>=extras("knife").into_iter().chain(extras("pot")).map(|i|i.id).collect();
         for item in &mut stock {if item.kind==0&&(50000000..54000000).contains(&item.id)||item.kind==3&&supplies.contains(&item.id){item.quantity=-1;}}

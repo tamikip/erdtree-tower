@@ -13,6 +13,40 @@ static ENEMY_SPAWNING:AtomicBool=AtomicBool::new(false);
 /// 次要刷怪子系统的占用租约：记下置位时刻（进程内毫秒，0 = 未占用），超过 `LEASE_MS` 自动视为释放。
 /// 兜底「持有者被直接丢弃、没走到清理分支」导致占用标记永久为 true、主线刷怪与变身/唤影全部卡死的情况。
 struct Lease(AtomicU64);
+
+#[derive(Default)]
+pub(crate) struct OrphanSweep {
+    previous: Option<(i32, Option<usize>, std::time::Instant)>,
+}
+impl OrphanSweep {
+    pub fn due(&mut self, world:&WorldChrMan, now:std::time::Instant, urgent:bool)->bool {
+        let block=world.main_player.as_ref().map_or(-1,|p|i32::from(p.current_block_id));
+        let created=world.debug_chr_creator.last_created_chr.map(|p|p.as_ptr() as usize);
+        self.check(block,created,now,urgent)
+    }
+    fn check(&mut self,block:i32,created:Option<usize>,now:std::time::Instant,urgent:bool)->bool {
+        if !urgent && self.previous.is_some_and(|(b,c,next)|b==block&&c==created&&now<next) {
+            return false;
+        }
+        self.previous=Some((block,created,now+std::time::Duration::from_millis(500)));
+        true
+    }
+}
+#[test]
+fn orphan_sweeps_react_to_creation_travel_and_cleanup() {
+    let mut gate=OrphanSweep::default();
+    let now=std::time::Instant::now();
+    assert!(gate.check(1,None,now,false));
+    assert!(!gate.check(1,None,now+std::time::Duration::from_millis(499),false));
+    let now=now+std::time::Duration::from_millis(500);
+    assert!(gate.check(1,None,now,false));
+    assert!(gate.check(1,Some(123),now,false));
+    assert!(!gate.check(1,Some(123),now,false));
+    assert!(gate.check(1,Some(123),now,true));
+    assert!(gate.check(2,Some(123),now,false));
+    assert!(gate.check(2,None,now,false));
+}
+
 const LEASE_MS:u64=30_000;
 static EPOCH:std::sync::LazyLock<std::time::Instant>=std::sync::LazyLock::new(std::time::Instant::now);
 fn now_ms()->u64 {EPOCH.elapsed().as_millis() as u64+1}
@@ -49,10 +83,14 @@ pub fn enemy_spawning()->bool {ENEMY_SPAWNING.load(Ordering::Acquire)}
 /// - 整组尚无任何敌人绑定（刚开战第一波尚未出第一只）→ 等待首波起刷；
 /// - 首波已绑定、后续波次/精英成双/Boss 援军仅处于待机等待（`requested=false, bound=false`）→ 不占用生成器，
 ///   允许愚者正常变身与唤影。
-pub fn enemy_spawner_active(foes:&[(bool,bool)])->bool {
-    !foes.is_empty()
-        && (foes.iter().any(|&(requested,bound)|requested&&!bound)
-            || foes.iter().all(|&(_,bound)|!bound))
+pub fn enemy_spawner_active(foes:impl IntoIterator<Item=(bool,bool)>)->bool {
+    let (mut any,mut bound_any)=(false,false);
+    for (requested,bound) in foes {
+        if requested&&!bound {return true;}
+        any=true;
+        bound_any|=bound;
+    }
+    any&&!bound_any
 }
 pub fn set_fool_spawning(active:bool) {FOOL_SPAWNING.set(active);}
 pub fn fool_spawning()->bool {FOOL_SPAWNING.get("fool")}
@@ -159,14 +197,14 @@ mod tests {
     #[test]
     fn enemy_spawner_releases_between_waves_when_first_wave_is_bound() {
         // 刚开战首波尚未绑定
-        assert!(enemy_spawner_active(&[(false,false),(false,false),(false,false),(false,false)]));
+        assert!(enemy_spawner_active([(false,false),(false,false),(false,false),(false,false)]));
         // 首波第 1 只已绑定，第 2 只正在加载
-        assert!(enemy_spawner_active(&[(true,true),(true,false),(false,false),(false,false)]));
+        assert!(enemy_spawner_active([(true,true),(true,false),(false,false),(false,false)]));
         // 首波 2 只全部就位，第二波 2 只还在等触发 -> 释放生成器给变身与愚者唤影
-        assert!(!enemy_spawner_active(&[(true,true),(true,true),(false,false),(false,false)]));
+        assert!(!enemy_spawner_active([(true,true),(true,true),(false,false),(false,false)]));
         // 第二波开始刷第 3 只 -> 短暂占用直到绑定
-        assert!(enemy_spawner_active(&[(true,true),(true,true),(true,false),(false,false)]));
-        assert!(!enemy_spawner_active(&[]));
+        assert!(enemy_spawner_active([(true,true),(true,true),(true,false),(false,false)]));
+        assert!(!enemy_spawner_active([]));
     }
     #[test]
     fn pending_spawns_are_dropped_once_the_scene_is_gone() {

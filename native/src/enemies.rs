@@ -1200,11 +1200,13 @@ pub fn ending_relic_roster(relic:erdtree_tower::ending::EndingRelic,party:bool)-
 pub fn node_roster(run:&erdtree_tower::Run,id:usize)->Vec<Enemy> {
     let node=&run.nodes[id];
     #[cfg(feature="live-test")]
-    if run.in_finale() && node.kind==NodeKind::Boss && !party()
+    if !party() && ((run.in_finale() && node.kind==NodeKind::Boss)
+        || (run.act==2 && node.kind==NodeKind::Monster && super::live_test::fx_model()==Some(3709)))
         && let Some(model)=super::live_test::fx_model()
         {
-        if model==2500 {
-            return vec![BOSSES.iter().find(|(_,e)|e.model==2500 && e.npc==950000074).unwrap().1];
+        if matches!(model,2500|4911) {
+            let npc=if model==4911 {950000228}else{950000074};
+            return vec![BOSSES.iter().find(|(_,e)|e.model==model && e.npc==npc).unwrap().1];
         }
         if let Some(entry)=ROSTER.iter().find(|x|x.spec.model==model && x.pack=="erte") {
             return vec![entry.spec];
@@ -1415,12 +1417,41 @@ fn suppress_dragonlord_flags(flags:&mut eldenring::cs::ChrDebugFlags)->bool {
     }
     active
 }
-pub fn suppress_stray_dragonlord(world:&mut eldenring::cs::WorldChrMan) {
-    let Some(block)=world.main_player.as_ref().map(|p|i32::from(p.current_block_id)) else{return};
-    if block!=DRAGONLORD_BLOCK {return;}
-    for chr in world.chr_sets.iter_mut().flatten().flat_map(|set|set.characters()) {
-        let is_party_slot=(48000000..48100000).contains(&chr.event_entity_id)||(51000000..51100000).contains(&chr.event_entity_id);
-        if !is_stray_dragonlord(block,chr.npc_id,is_party_slot) {continue;}
+pub fn is_tower_slot(entity:u32)->bool {
+    (48000000..48100000).contains(&entity)||(51000000..51100000).contains(&entity)
+}
+#[derive(Default)]
+pub struct DragonlordGuard {
+    handles:Vec<eldenring::cs::FieldInsHandle>,
+    remaining:u8,
+}
+impl DragonlordGuard {
+    pub fn tick(&mut self,world:&mut eldenring::cs::WorldChrMan) {
+        let block=world.main_player.as_ref().map_or(-1,|p|i32::from(p.current_block_id));
+        if block!=DRAGONLORD_BLOCK {
+            self.handles.clear();
+            self.remaining=0;
+            return;
+        }
+        let matches=|c:&eldenring::cs::ChrIns|is_stray_dragonlord(block,c.npc_id,is_tower_slot(c.event_entity_id));
+        if self.remaining>0 && self.handles.iter().all(|h|{
+            let Some(c)=world.chr_ins_by_handle_mut(h).filter(|c|c.field_ins_handle==*h&&matches(c)) else {return false};
+            Self::suppress(c);
+            true
+        }) {
+            self.remaining-=1;
+            return;
+        }
+        self.handles.clear();
+        #[cfg(feature="live-test")]
+        super::perf::GUARD_SCANS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        for chr in world.chr_sets.iter().flatten().flat_map(|set|set.characters()).filter(|c|matches(c)) {
+            self.handles.push(chr.field_ins_handle);
+            Self::suppress(chr);
+        }
+        self.remaining=if self.handles.is_empty(){0}else{29};
+    }
+    fn suppress(chr:&mut eldenring::cs::ChrIns) {
         let was_disabled=chr.debug_flags.character_disabled();
         if suppress_dragonlord_flags(&mut chr.debug_flags) {
             let status=unsafe {chr.chr_set_entry.as_ref()}.chr_load_status;

@@ -185,6 +185,16 @@ fn card_light(tier:usize,selected:bool,hover:bool,time:f64)->u8 {
     let base=if selected{240.0}else if hover{195.0}else{150.0};
     (base+if tier==3 {15.0*(time*std::f64::consts::TAU/3.6).sin()}else{0.0}) as u8
 }
+fn legacy_erte_skill(name: &str, skill: &str) -> Option<&'static str> {
+    match name.rsplit('·').next()? {
+        "恶魔大斧" if skill.starts_with("熔岩火浆\n战技：熔岩火浆 侍奉火山官邸") =>
+            Some("熔岩火浆\n将大斧砸入地面，唤出滚烫的熔岩。拔起斧刃时，熔岩随之喷发。"),
+        "幽儿希卡枪" if skill.starts_with("恶意气息\n专用战技：恶意气息 高举展翼大角") =>
+            Some("恶意气息\n高举长枪，释放雾气，暂时降低周围敌人的防御力。"),
+        _ => None,
+    }
+}
+
 static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
     let mut result:HashMap<u32,Detail>=erdtree_tower::assets::scene_text("reward-details.tsv",include_str!("../../scene-assets/reward-details.tsv")).lines().chain(erdtree_tower::assets::scene_text("affix-details.tsv",include_str!("../../scene-assets/affix-details.tsv")).lines()).chain(erdtree_tower::assets::scene_text("affix-v2-details.tsv",include_str!("../../scene-assets/affix-v2-details.tsv")).lines()).chain(erdtree_tower::assets::scene_text("talisman-details.tsv",include_str!("../../scene-assets/talisman-details.tsv")).lines()).filter(|l|!l.trim().is_empty()).map(|line| {
         let p:Vec<_>=line.split('\t').collect();
@@ -199,6 +209,9 @@ static DETAILS:LazyLock<HashMap<u32,Detail>>=LazyLock::new(|| {
     }
     result.insert(0x40000000|super::smith::VOUCHER,Detail{icon:990104,name:"强化石".into(),info:"在营地铁匠或商店强化武器，也可调灵骨灰".into(),caption:String::new(),stats:String::new(),skill:String::new()});
     for detail in result.values_mut() {
+        if let Some(text) = legacy_erte_skill(&detail.name, &detail.skill) {
+            detail.skill = text.into();
+        }
         // 原版没有战技的盾牌，默认战灰是“无技能”，中文名是占位的“DLC dummy”
         if detail.skill.starts_with("DLC dummy") {detail.skill="无\n这件装备原本没有战技，可在铁匠处安装战灰。".into();}
     }
@@ -1467,6 +1480,23 @@ pub fn test_pad_frames(context:&mut hudhook::imgui::Context) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_erte_descriptions_only_replace_matching_weapons_and_skills() {
+        let axe = "熔岩火浆\n战技：熔岩火浆 侍奉火山官邸的骑士们使用的战技。";
+        let spear = "恶意气息\n专用战技：恶意气息 高举展翼大角，招来恶意气息的战技。";
+        for (name, old) in [("恶魔大斧", axe), ("幽儿希卡枪", spear)] {
+            let expect = include_str!("../../extensions/import/ErteChinese.tsv").lines()
+                .find(|row| row.split('\t').nth(3) == Some(name)).unwrap()
+                .split('\t').nth(6).unwrap().replace("\\n", "\n");
+            for prefix in ["", "普通·", "稀有·", "史诗·", "传说·"] {
+                assert_eq!(super::legacy_erte_skill(&format!("{prefix}{name}"), old), Some(expect.as_str()));
+            }
+            assert_eq!(super::legacy_erte_skill(name, &expect), None);
+        }
+        assert_eq!(super::legacy_erte_skill("展翼大角", spear), None);
+        assert_eq!(super::legacy_erte_skill("恶魔大斧", spear), None);
+    }
+
     #[test]
     fn missing_or_truncated_emblems_only_affect_their_own_icons() {
         use erdtree_tower::embers::Ember;

@@ -52,11 +52,14 @@ class NameTagGlow(unittest.TestCase):
                 high = ch.encode('gb2312')[0]
                 self.assertTrue(0xB0 <= high <= 0xD7, f'{text}: {ch} may be missing from the native font')
 
-    def test_patch_only_touches_teammate_names_and_retitles_when_patched_again(self):
+    def test_patch_only_touches_teammate_roles_and_retitles_when_patched_again(self):
         patched = tag.patch_source(SOURCE)
         self.assertIn('addEventListener(flash.events.Event.ENTER_FRAME,this.towerTagUpdate);', patched)
         self.assertIn('this.parent.name.indexOf("RemotePCTag") != 0', patched)
-        self.assertIn('this.name != "Name"', patched)
+        self.assertIn('this.name != "RoleName"', patched)
+        self.assertIn('towerTitleNames.indexOf(text)', patched)
+        self.assertNotIn('towerTagLength + 1', patched)
+        self.assertNotIn('text.substr', patched)
         self.assertNotIn('getTimer', patched)
         self.assertNotIn('function(', patched.replace('private function', ''))
         # 已打过补丁的 HUD 再跑一次只换称号表：表一样时结果不变，称号改名时只有称号表那一行变
@@ -66,6 +69,24 @@ class NameTagGlow(unittest.TestCase):
         self.assertEqual(tag.patch_source(stale), patched)
         with self.assertRaises(ValueError):
             tag.retitle_source(SOURCE)
+
+
+    def test_upgrades_old_prefix_without_replacing_other_methods(self):
+        patched = tag.patch_source(SOURCE)
+        start = '      private function towerTagUpdate('
+        constructor = patched[patched.index('      public function '):patched.index('      internal function frame1()')]
+        legacy = patched.split(start)[0] + constructor + start + 'event:Event) : void { if(this.name != "Name") return; this.towerTitleNames.indexOf(text.substr(0,dot)); }\n' + SOURCE[SOURCE.index('      internal function frame1()'):]
+        upgraded = tag.patch_source(legacy)
+        self.assertIn('this.name != "RoleName"', upgraded)
+        self.assertEqual(upgraded.count('addEventListener('), 1)
+        self.assertEqual(tag.patch_source(upgraded), upgraded)
+        with self.assertRaises(ValueError):
+            tag.patch_source(legacy.replace('internal function frame1', 'function unrelated() {} internal function frame1'))
+
+    def test_shs_uses_its_own_clip_class(self):
+        patched = tag.patch_source(SOURCE.replace(tag.CLASS, tag.SHS_CLASS), tag.SHS_CLASS)
+        self.assertIn('this.name != "RoleName"', patched)
+        self.assertNotIn(tag.CLASS, patched)
 
 
 if __name__ == '__main__':

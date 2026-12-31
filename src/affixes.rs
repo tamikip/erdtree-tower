@@ -56,7 +56,10 @@ pub fn roll(run:&Run,id:u32,entropy:u64,repeat:bool)->Option<u32> {roll_min(run,
 /// 旧规则（affix_rules < 3）仍以原版稀有度为最低品质，忽略 min
 pub fn roll_min(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32> {
     // 同一件装备 / 护符拿到过（不论前缀与品质）就换成同类里一件还没拿过的，Boss、宝箱、事件奖励也一样
-    let id=substitute_owned(run,id,entropy);
+    roll_existing(run,substitute_owned(run,id,entropy),entropy,repeat,min)
+}
+/// 已展示的库存只补品质，不因玩家已持有同类物品而更换基底。
+pub fn roll_existing(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32> {
     if id>>28==2{return Some(crate::talismans::roll_min(run,id,entropy,repeat,min));}
     if !run.affix_equipment{return Some(id);}
     if run.spell_affixes&&crate::spell_affixes::supported(id){return crate::spell_affixes::roll(run,id,entropy,repeat,min);}

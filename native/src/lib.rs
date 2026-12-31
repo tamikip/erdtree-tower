@@ -272,6 +272,8 @@ impl GameVersion for SupportedVersion {
 }
 
 fn capture(_: &FD4TaskData) {
+    #[cfg(feature="live-test")]
+    live_test::sample();
     diagnostics::task();
     perf::frame();
     runtime::tick();
@@ -965,6 +967,8 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
     }
     let address = module.0 as usize;
     std::thread::spawn(move || {
+        #[cfg(feature="live-test")]
+        if live_test::vanilla_probe(address) { return; }
         // 必须在任何数据表 LazyLock 初始化之前登记当前包的 scene-assets 与包根目录（单 DLL 通用架构）
         init_assets(address);
         // 游戏可能一启动就切 HDR，要赶在别的初始化之前盯住

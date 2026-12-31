@@ -486,8 +486,13 @@ impl Link {
         self.steam.as_ref().map_or_else(Vec::new,|s|peers.iter().map(|&p|s.transport.diagnose(p)).collect())
     }
     pub fn latencies(&self)->Vec<erdtree_tower::party_latency::Row> {
-        if self.stopped.is_some(){return Vec::new();}
-        self.steam.as_ref().map_or_else(Vec::new,|s|s.latency.rows(&s.roster))
+        let mut rows=Vec::new();
+        self.refresh_latencies(&mut rows);
+        rows
+    }
+    pub fn refresh_latencies(&self,rows:&mut Vec<erdtree_tower::party_latency::Row>) {
+        if self.stopped.is_none()&&let Some(s)=&self.steam {s.latency.write_rows(&s.roster,rows);}
+        else {rows.clear();}
     }
     pub fn host(&self)->bool {self.config.player==self.config.host}
     /// 房主在大赐福用固定种子开局：先把队伍种子换成它并广播（队友的新旅程按它重排路线），房主自己的旅程随后照常对齐到队伍种子
@@ -765,7 +770,7 @@ impl Link {
     /// 房主低频重发本场 Victory / Rewards：SteamNetworkingMessages 会话静默重建时会丢弃旧会话未 ACK 的可靠包，
     /// 导致存活队友不出传送门软锁或战死队友漏复活；客户端对同 epoch 重复指令完全幂等。
     fn resend_combat_outcome(&mut self) {
-        if !self.host()||self.defeated||self.stopped.is_some()||self.gate.members().len()<=1 {return;}
+        if !self.host()||self.defeated||self.stopped.is_some()||self.gate.member_count()<=1 {return;}
         let now=Instant::now();
         if let Some(target)=self.event.forced_skip
             &&self.event.skip_sent.is_none_or(|at|now.saturating_duration_since(at)>=VICTORY_RESEND_INTERVAL) {

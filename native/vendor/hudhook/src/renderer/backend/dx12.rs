@@ -171,7 +171,7 @@ impl D3D12RenderEngine {
 impl RenderContext for D3D12RenderEngine {
     fn load_texture(&mut self, data: &[u8], width: u32, height: u32) -> Result<TextureId> {
         unsafe {
-            let texture_id = self.texture_heap.create_texture(width, height)?;
+            let texture_id = self.texture_heap.create_texture(width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
             self.texture_heap.upload_texture(texture_id, data, width, height)?;
             Ok(texture_id)
         }
@@ -190,6 +190,19 @@ impl RenderContext for D3D12RenderEngine {
 
 impl RenderEngine for D3D12RenderEngine {
     type RenderTarget = ID3D12Resource;
+
+    fn setup_fonts(&mut self, ctx: &mut Context) -> Result<()> {
+        let fonts = ctx.fonts();
+        let atlas = fonts.build_alpha8_texture();
+        let (width, height) = (atlas.width, atlas.height);
+        fonts.tex_id = unsafe {
+            let id = self.texture_heap.create_texture(width, height, DXGI_FORMAT_R8_UNORM)?;
+            self.texture_heap.upload_texture(id, atlas.data, width, height)?;
+            id
+        };
+        fonts.clear_tex_data();
+        Ok(())
+    }
 
     fn render(&mut self, draw_data: &DrawData, render_target: Self::RenderTarget) -> Result<()> {
         unsafe {
@@ -1028,7 +1041,18 @@ impl TextureHeap {
         Ok(())
     }
 
-    unsafe fn create_texture(&mut self, width: u32, height: u32) -> Result<TextureId> {
+    unsafe fn create_texture(
+        &mut self, width: u32, height: u32, format: DXGI_FORMAT,
+    ) -> Result<TextureId> {
+        // ImGui's monochrome glyphs and solid white pixel sample as (1, 1, 1, R).
+        let mapping = if format == DXGI_FORMAT_R8_UNORM {
+            let one = D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1.0 as u32;
+            let shift = D3D12_SHADER_COMPONENT_MAPPING_SHIFT;
+            D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES
+                | one | (one << shift) | (one << (2 * shift))
+        } else {
+            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+        };
         self.resize_heap()?;
 
         let cpu_heap_stg_start = self.srv_staging_heap.GetCPUDescriptorHandleForHeapStart();
@@ -1068,7 +1092,7 @@ impl TextureHeap {
                     Height: height as _,
                     DepthOrArraySize: 1,
                     MipLevels: 1,
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Format: format,
                     SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                     Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
                     Flags: D3D12_RESOURCE_FLAG_NONE,
@@ -1082,9 +1106,9 @@ impl TextureHeap {
         self.device.CreateShaderResourceView(
             &texture,
             Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
-                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                Format: format,
                 ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                Shader4ComponentMapping: mapping,
                 Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                     Texture2D: D3D12_TEX2D_SRV {
                         MostDetailedMip: 0,
@@ -1126,7 +1150,15 @@ impl TextureHeap {
             return Err(Error::from_hresult(HRESULT(-1)));
         }
 
-        let upload_row_size = width * 4;
+        let format = texture.resource.GetDesc().Format;
+        let upload_row_size = match format {
+            DXGI_FORMAT_R8_UNORM => width,
+            DXGI_FORMAT_R8G8B8A8_UNORM => width * 4,
+            _ => return Err(Error::from_hresult(E_INVALIDARG)),
+        };
+        if data.len() != upload_row_size as usize * height as usize {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
         let align = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
         let upload_pitch = upload_row_size.div_ceil(align) * align; // 256 bytes
                                                                     // aligned
@@ -1189,7 +1221,7 @@ impl TextureHeap {
                 PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                     Offset: 0,
                     Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                        Format: format,
                         Width: width,
                         Height: height,
                         Depth: 1,
@@ -1215,11 +1247,11 @@ impl TextureHeap {
 
         barriers.into_iter().for_each(util::drop_barrier);
 
-        // Apparently, leaking the upload buffer into the location is necessary.
-        // Uncommenting the following line consistently leads to a crash, which
-        // points to a double-free, but I don't know why: upload_buffer should
-        // stay alive with a positive refcount until the end of this block.
-        // let _ = ManuallyDrop::into_inner(src_location.pResource);
+        // Both copy locations own a COM reference. Release only after this copy's fence.
+        if self.fence.fence().GetCompletedValue() < fence_value {
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        let _ = ManuallyDrop::into_inner(src_location.pResource);
         let _ = ManuallyDrop::into_inner(dst_location.pResource);
 
         Ok(())

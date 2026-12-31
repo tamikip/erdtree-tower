@@ -1,55 +1,117 @@
-//! HansFix：失衡保底。高难度律法（不动如山）、Boss 词条、敌人自身的抗性叠在一起时，
-//! 玩家的攻击可能完全打不动敌人的失衡值（结晶人就是这样）。这里保证玩家每次打中敌人，至少扣 1 点失衡。
-//!
-//! 做法：伤害钩子里记下「玩家打中了哪个敌人、那一刻它的失衡值」，下一帧（游戏任务线程）对比：
-//! 这次命中加上一帧前后一共没扣到 1 点，就补扣到 1 点。只动失衡值，不动生命和其它东西。
-//! 扣到见底时留 0.001（和余烬「破势」一样），让下一次命中按游戏自己的流程触发失衡。
+//! Apply only the missing stance damage per hit. Leave the actual break to the engine.
 use std::collections::HashMap;
 use std::sync::Mutex;
 use eldenring::cs::{FieldInsHandle,WorldChrMan};
 
-/// 玩家句柄（每帧更新），钩子里用来判断攻击者是不是玩家
-static PLAYERS:Mutex<Vec<u64>>=Mutex::new(Vec::new());
-/// 这一帧玩家命中的敌人：(敌人, 命中那一刻的失衡值)
-static HITS:Mutex<Vec<(FieldInsHandle,f32,f32)>>=Mutex::new(Vec::new());
-/// 上一帧每个敌人的失衡值
-static LAST:Mutex<Option<HashMap<u64,f32>>>=Mutex::new(None);
+static PLAYERS:Mutex<Vec<FieldInsHandle>>=Mutex::new(Vec::new());
+static HITS:Mutex<Vec<(FieldInsHandle,Sample)>>=Mutex::new(Vec::new());
+static LAST:Mutex<Option<HashMap<FieldInsHandle,f32>>>=Mutex::new(None);
 const FLOOR:f32=1.0;
 const BREAK:f32=0.001;
+type Sample=(f32,f32);
 
-fn bits(handle:&FieldInsHandle)->u64 {unsafe {std::mem::transmute_copy::<FieldInsHandle,u64>(handle)}}
-
-/// 伤害钩子里调用（不阻塞：拿不到锁就放弃这一次）
-pub fn on_hit(attacker:FieldInsHandle,target:FieldInsHandle,stance_now:f32) {
-    if !PLAYERS.try_lock().is_ok_and(|p|p.contains(&bits(&attacker))&&!p.contains(&bits(&target))) {return;}
-    if let Ok(mut hits)=HITS.try_lock()&&hits.len()<64 {hits.push((target,stance_now,if crate::shadow_embers::poise(attacker,target){0.8}else{crate::oath::poise(attacker,target)}));}
+pub fn fix_legacy_rows(repo:&mut eldenring::cs::SoloParamRepository) {
+    for (id,rate) in [(9620000,0.5),(9620001,0.35),(9660006,0.70),(9660007,0.56)] {
+        if let Some(row)=repo.get_mut::<eldenring::cs::SpEffectParam>(id)
+            && row.sa_receive_damage_rate()==1.0 && row.toughness_damage_cut_rate()==rate {
+            row.set_sa_receive_damage_rate(rate);
+            row.set_toughness_damage_cut_rate(1.0);
+        }
+    }
 }
 
-/// 每帧在战斗里调用：foes 是这场战斗的敌人
+pub fn on_hit(attacker:FieldInsHandle,target:FieldInsHandle,stance_now:f32) {
+    if !PLAYERS.try_lock().is_ok_and(|p|p.contains(&attacker)&&!p.contains(&target)) {return;}
+    if let Ok(mut hits)=HITS.try_lock()&&hits.len()<64 {
+        let bonus=if crate::shadow_embers::poise(attacker,target){0.8}else{crate::oath::poise(attacker,target)};
+        hits.push((target,(stance_now,bonus)));
+    }
+}
+
+fn settle<T>(previous:Option<f32>,hits:&[(T,Sample)],now:f32,max:f32,broken:bool,recover:f32)->Option<(f32,f32)> {
+    if broken || !max.is_finite() || !now.is_finite() || now<=BREAK || now>max || !recover.is_finite() {return None;}
+    let first=hits.first()?.1.0;
+    let last=hits.last()?.1.0;
+    let prev=previous.filter(|v|v.is_finite() && *v<=max).unwrap_or(first);
+    // The HP hook can see stance before or after native damage. Use each interval only once.
+    let post=prev>first && last==now;
+    let mut extra=0.0;
+    for (i,(_, (at,bonus))) in hits.iter().enumerate() {
+        if !at.is_finite() || *at<=BREAK || *at>max || !bonus.is_finite() {return None;}
+        let (before,after)=if post {
+            (if i==0 {prev}else{hits[i-1].1.0},*at)
+        } else {
+            (*at,hits.get(i+1).map_or(now,|h|h.1.0))
+        };
+        if after>before {return None;}
+        let native=before-after;
+        extra+=(FLOOR-native).max(0.0)+native.max(FLOOR)*bonus.max(0.0);
+    }
+    let next=(now-extra).max(BREAK);
+    Some((next,if next<now {recover.max(5.0)}else{recover}))
+}
+
 pub fn tick(world:&mut WorldChrMan,foes:&[FieldInsHandle]) {
     if let Ok(mut players)=PLAYERS.lock() {
         players.clear();
-        players.extend(world.player_chr_set.characters().map(|p|bits(&p.chr_ins.field_ins_handle)));
-        if let Some(me)=world.main_player.as_ref() {players.push(bits(&me.chr_ins.field_ins_handle));}
+        players.extend(world.player_chr_set.characters().map(|p|p.chr_ins.field_ins_handle));
+        if let Some(me)=world.main_player.as_ref() {players.push(me.chr_ins.field_ins_handle);}
     }
-    let hits=HITS.lock().map(|mut h|std::mem::take(&mut *h)).unwrap_or_default();
+    let mut hits=HITS.lock().map(|mut h|std::mem::take(&mut *h)).unwrap_or_default();
+    hits.sort_by_key(|h|h.0);
     let Ok(mut last)=LAST.lock() else{return};
     let last=last.get_or_insert_with(HashMap::new);
-    for (target,at_hit,bonus) in &hits {
+    for group in hits.chunk_by(|a,b|a.0==b.0) {
+        let target=&group[0].0;
         let Some(chr)=world.chr_ins_by_handle_mut(target) else{continue};
         if chr.modules.data.hp<=0 {continue;}
         let armor=&mut chr.modules.super_armor;
-        let (now,max)=(armor.sa_durability,armor.sa_durability_max);
-        if !now.is_finite()||!max.is_finite()||max<=0.0||armor.poise_broken_state||now<=BREAK {continue;}
-        // 命中前的失衡值：上一帧记的值和命中那一刻的值里取大的（命中那一刻可能已经扣过了）
-        let before=last.get(&bits(target)).copied().unwrap_or(*at_hit).max(*at_hit);
-        if *bonus>0.0 {armor.sa_durability=now.min((before-(before-now).max(FLOOR)*(1.0+bonus)).max(BREAK));continue;}
-        if before-now>=FLOOR {continue;}
-        let want=(before-FLOOR).max(BREAK);
-        if want<now {armor.sa_durability=want;}
+        let (now,recover)=(armor.sa_durability,armor.recover_time);
+        let previous=last.get(target).copied();
+        if let Some((next,timer))=settle(previous,group,now,armor.sa_durability_max,armor.poise_broken_state,recover) {
+            armor.sa_durability=next;
+            armor.recover_time=timer;
+        }
+        super::stance_trace::hits(chr,previous,group,now,recover);
+        #[cfg(feature="live-test")]
+        super::live_test::stance_resistance(chr);
     }
     last.clear();
     for handle in foes {
-        if let Some(chr)=world.chr_ins_by_handle(handle) {last.insert(bits(handle),chr.modules.super_armor.sa_durability);}
+        if let Some(chr)=world.chr_ins_by_handle(handle) {last.insert(*handle,chr.modules.super_armor.sa_durability);}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn apply(samples:&[Sample],now:f32)->(f32,f32) {
+        let hits:Vec<_>=samples.iter().map(|&s|((),s)).collect();
+        settle(Some(120.0),&hits,now,120.0,false,0.0).unwrap()
+    }
+
+    #[test]
+    fn simultaneous_hits_and_timer() {
+        assert_eq!(apply(&[(120.0,0.0);3],120.0),(117.0,5.0));
+        assert_eq!(apply(&[(120.0,0.0)],119.75),(119.0,5.0));
+        assert_eq!(apply(&[(120.0,0.0)],110.0),(110.0,0.0));
+        assert_eq!(settle(None,&[((),(120.0,0.0))],120.0,120.0,false,8.0),Some((119.0,8.0)));
+    }
+
+    #[test]
+    fn mixed_damage_and_bonus_once_per_hit() {
+        assert_eq!(apply(&[(120.0,0.5),(110.0,0.0),(109.75,0.5)],107.75),(101.0,5.0));
+        assert_eq!(apply(&[(110.0,0.5),(109.75,0.0),(107.75,0.5)],107.75),(101.0,5.0));
+        assert_eq!(apply(&[(120.0,0.5),(120.0,0.5)],120.0),(117.0,5.0));
+    }
+
+    #[test]
+    fn skip_breaks_resets_and_invalid_data() {
+        let h=[((),(0.5,0.0))];
+        assert_eq!(settle(None,&h,0.5,120.0,false,0.0),Some((BREAK,5.0)));
+        assert_eq!(settle(None,&h,0.5,120.0,true,0.0),None);
+        for now in [f32::NAN,f32::INFINITY,BREAK,0.0,120.0] {
+            assert_eq!(settle(None,&h,now,120.0,false,0.0),None);
+        }
     }
 }

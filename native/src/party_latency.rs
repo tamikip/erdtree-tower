@@ -35,17 +35,38 @@ impl Tracker {
             ||self.snapshot.as_ref().is_some_and(|(_,old)|snapshot.sequence<=old.sequence){return false;}
         self.snapshot=Some((Instant::now(),snapshot));true
     }
-    pub fn rows(&self,roster:&Roster)->Vec<Row> {
+    #[cfg(test)]
+    fn rows(&self,roster:&Roster)->Vec<Row> {
+        let mut rows=Vec::new();
+        self.write_rows(roster,&mut rows);
+        rows
+    }
+    pub fn write_rows(&self,roster:&Roster,rows:&mut Vec<Row>) {
+        rows.clear();
         if let Some((at,snapshot))=&self.snapshot {
-            return snapshot.rows.iter().filter(|r|roster.members.contains(&r.player)).map(|r|Row{player:r.player,status:if at.elapsed()>=STALE&&r.player!=roster.host {Status::Unavailable}else{r.status.clone()}}).collect();
+            let stale=at.elapsed()>=STALE;
+            rows.extend(snapshot.rows.iter().filter(|r|roster.members.contains(&r.player)).map(|r|Row{player:r.player,status:if stale&&r.player!=roster.host {Status::Unavailable}else{r.status.clone()}}));
+        }else{
+            let stale=self.started.elapsed()>=STALE;
+            rows.extend(roster.members.iter().map(|&player|Row{player,status:if player==roster.host {Status::Host}else if stale {Status::Unavailable}else{Status::Waiting}}));
         }
-        roster.members.iter().map(|&player|Row{player,status:if player==roster.host {Status::Host}else if self.started.elapsed()>=STALE {Status::Unavailable}else{Status::Waiting}}).collect()
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     fn snapshot(sequence:u64)->Snapshot {Snapshot{sequence,rows:vec![Row{player:1,status:Status::Host},Row{player:2,status:Status::Measured(60)}]}}
+    #[test]
+    fn refresh_removes_departed_members_and_reuses_space() {
+        let mut roster=Roster{local:1,host:1,members:vec![1,2]};
+        let tracker=Tracker{snapshot:Some((Instant::now(),snapshot(1))),..Default::default()};
+        let mut rows=tracker.rows(&roster);
+        let buffer=rows.as_ptr();
+        roster.members.pop();
+        tracker.write_rows(&roster,&mut rows);
+        assert_eq!(rows,[Row{player:1,status:Status::Host}]);
+        assert_eq!(buffer,rows.as_ptr());
+    }
     #[test]
     fn accepts_only_current_host_session_and_fresh_sequence() {
         let roster=Roster{local:2,host:1,members:vec![1,2]};let mut tracker=Tracker::default();

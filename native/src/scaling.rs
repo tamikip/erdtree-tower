@@ -67,6 +67,15 @@ fn balance_nightlord_think_row(row:&mut eldenring::param::NPC_THINK_PARAM_ST)->b
     if row.sight_target_forget_time()<60.0 {row.set_sight_target_forget_time(60.0);changed=true;}
     changed
 }
+fn balance_corvian_think(row:&mut eldenring::param::NPC_THINK_PARAM_ST)->bool {
+    if row.battle_goal_id()!=943010 {return false;}
+    let mut changed=balance_nightlord_think_row(row);
+    if row.logic_id()==943010 {
+        row.set_logic_id(10000);
+        changed=true;
+    }
+    changed
+}
 fn balance_tarnished_row(row:&mut eldenring::param::NPC_PARAM_ST,tower_tier:i32)->bool {
     // 褪色者 NPC 直接复用原版 NpcParam 行，其中 17 人的 spEffectID3 带有原版区域加成（19356~19370 最高 3.16x 攻、
     // DLC 20007240~20007330 最高 15.34x 血 / 3.84x 攻），若叠加爬塔 9641xxx 会导致最高 81x 血 / 8.56x 攻。
@@ -174,6 +183,12 @@ fn balance_harmonia_phase_two(row:&mut eldenring::param::SP_EFFECT_PARAM_ST) {
         row.set_max_hp_rate(1.0);
     }
 }
+// c7620 TAE 20000..20011 / 30000 repeatedly restore shared HP outside the original event.
+fn balance_harmonia_heal(row:&mut eldenring::param::SP_EFFECT_PARAM_ST) {
+    if row.state_info()==0 && row.effect_endurance()==0.1 && row.change_hp_rate()==-100.0 {
+        row.set_change_hp_rate(0.0);
+    }
+}
 pub fn apply_pool_balance() {
     use std::sync::atomic::{AtomicBool,Ordering};
     static DONE:AtomicBool=AtomicBool::new(false);
@@ -199,6 +214,9 @@ pub fn apply_pool_balance() {
     if let Some(row)=repo.get_mut::<SpEffectParam>(60606) {
         balance_harmonia_phase_two(row);
     }
+    if let Some(row)=repo.get_mut::<SpEffectParam>(60617) {
+        balance_harmonia_heal(row);
+    }
     let mut fire_fixed=0;
     for id in FIRE_IMMUNE_ROWS {
         if let Some(row)=repo.get_mut::<NpcParam>(id) {
@@ -206,6 +224,9 @@ pub fn apply_pool_balance() {
         }
     }
     let mut think_fixed=0;
+    if let Some(row)=repo.get_mut::<NpcThinkParam>(987009431) {
+        think_fixed+=usize::from(balance_corvian_think(row));
+    }
     for id in NIGHTLORD_THINKS {
         if let Some(row)=repo.get_mut::<NpcThinkParam>(id) {
             think_fixed+=usize::from(balance_nightlord_think_row(row));
@@ -227,7 +248,7 @@ pub fn apply_pool_balance() {
         if fixed {think_fixed+=1;}
     }
     DONE.store(true,Ordering::Relaxed);
-    super::log(format!("TOWER_POOL balanced {changed} enemy rows, {convergence} convergence bosses, {nightlords} boss rows, {tarnished_fixed} tarnished rows, {think_fixed} nightlord thinks, {fire_fixed} fire-immune rows"));
+    super::log(format!("TOWER_POOL balanced {changed} enemy rows, {convergence} convergence bosses, {nightlords} boss rows, {tarnished_fixed} tarnished rows, {think_fixed} enemy thinks, {fire_fixed} fire-immune rows"));
 }
 /// 无尽模式第 4 幕起将抽到的 1/2 幕敌人基准档位提升到第 3 幕同定位档位，确保所有池子敌人都有后期强度
 fn promoted_act3_tier(current_tier:i32,npc_id:i32)->Option<i32> {
@@ -456,6 +477,31 @@ mod tests {
             assert!(move_convergence_boss(&mut row,to,from));
             assert_eq!(row.get_soul(),123);
         }
+    }
+    #[test]
+    fn corvian_villager_keeps_its_battle_goal_and_sees_across_arena() {
+        let mut row:eldenring::param::NPC_THINK_PARAM_ST=unsafe {std::mem::zeroed()};
+        row.set_battle_goal_id(943010);
+        row.set_logic_id(943010);
+        row.set_eye_dist(15);
+        row.set_eye_ang_y(30);
+        assert!(balance_corvian_think(&mut row));
+        assert_eq!(row.logic_id(),10000);
+        assert_eq!((row.battle_goal_id(),row.eye_dist(),row.eye_ang_y()),(943010,100,120));
+        assert!(!balance_corvian_think(&mut row));
+    }
+    #[test]
+    fn nightlord_harmonia_disables_only_the_event_full_heal() {
+        let mut row:eldenring::param::SP_EFFECT_PARAM_ST=unsafe {std::mem::zeroed()};
+        row.set_change_hp_rate(-100.0);
+        balance_harmonia_heal(&mut row);
+        assert_eq!(row.change_hp_rate(),-100.0);
+        row.set_effect_endurance(0.1);
+        balance_harmonia_heal(&mut row);
+        assert_eq!(row.change_hp_rate(),0.0);
+        row.set_change_hp_rate(-5.0);
+        balance_harmonia_heal(&mut row);
+        assert_eq!(row.change_hp_rate(),-5.0);
     }
     #[test]
     fn nightlord_harmonia_keeps_phase_without_hp_multiplier() {

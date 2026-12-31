@@ -543,11 +543,12 @@ impl Hub {
         #[cfg(feature="live-test")]
         if training_available && super::live_test::start() {
             let class=match std::env::var("TOWER_TEST_SCENARIO").as_deref() {
-                Ok("mage4")=>Class::Astrologer,
+                Ok("mage4"|"orbs")=>Class::Astrologer,
                 Ok("camp4")=>Class::Prophet,
+                Ok("battlecamp")=>Class::Samurai,
                 _=>Class::Fool,
             };
-            self.begin(class,Some(super::live_test::SEED),erdtree_tower::law::Law::parse("000000B").unwrap_or_default());
+            self.begin(class,Some(super::live_test::seed()),erdtree_tower::law::Law::parse("000000B").unwrap_or_default());
             return Ok(None);
         }
         let room=self.room.as_mut().unwrap();

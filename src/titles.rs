@@ -1,5 +1,5 @@
 //! 称号：局外的外观奖励，不加数值。按旅程档案（tower-runs.jsonl）里的成绩解锁，每人自选一个；
-//! 联机时由房主同步给全队，显示在原版的玩家头顶名牌上（名字前加“称号·”，HUD 补丁按称号给名字上特效）。
+//! In co-op the HUD shows the equipped title on the role line above the original name.
 //! 名牌由游戏用原版字体绘制，称号只能用 GB2312 一级常用字（见测试），否则会像“涅槃的”一样显示乱码。
 use crate::journal::Record;
 

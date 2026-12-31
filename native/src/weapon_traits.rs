@@ -57,8 +57,8 @@ impl State {
             weapon_trait(asm.equipment_param_ids[slot])
         };
         let hands = [get(ChrAsmHand::Left), get(ChrAsmHand::Right)];
-        let attack = get(player.attack_reference_hand);
-        let guard = get(player.guard_reference_hand);
+        let attack = hands[player.attack_reference_hand as usize];
+        let guard = hands[player.guard_reference_hand as usize];
         let chr = &mut player.chr_ins;
         let hp = chr.modules.data.hp;
         let max = chr.modules.data.max_hp;

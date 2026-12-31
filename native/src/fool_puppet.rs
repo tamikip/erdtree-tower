@@ -149,6 +149,7 @@ struct PendingPuppet {
 
 #[derive(Default)]
 pub struct Manager {
+    sweep: crate::spawn_guard::OrphanSweep,
     peers: HashMap<u64, PeerPuppet>,
     hidden_players: HashSet<u64>,
     pending: Option<PendingPuppet>,
@@ -232,6 +233,8 @@ fn restore_remote_player(world: &mut WorldChrMan, peer_id: u64) {
 
 impl Manager {
     pub fn clear(&mut self, world: &mut WorldChrMan) {
+        let active=self.pending.is_some() || !self.peers.is_empty() || !self.hidden_players.is_empty();
+        if !self.sweep.due(world,Instant::now(),active) { return; }
         if let Some(p) = self.pending.take() {
             cancel_pending_creator(world, p.form_idx, &self.peers);
         }
@@ -499,7 +502,8 @@ impl Manager {
             }
             sync_active_handles(&self.peers);
         }
-        // 6. 每帧无条件清扫任何因队友快速连按切怪/取消而异步延迟落地的孤儿视觉镜像怪
-        sweep_orphan_puppets(&self.peers, self.pending.as_ref(), world);
+        if self.sweep.due(world,now,self.pending.is_some()) {
+            sweep_orphan_puppets(&self.peers, self.pending.as_ref(), world);
+        }
     }
 }

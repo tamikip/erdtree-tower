@@ -724,7 +724,11 @@ pub fn living_spirit(world:&WorldChrMan)->bool {
 pub fn linkable_spirit(world:&WorldChrMan)->bool {
     super::spirits::local_living_handles(world).iter().filter_map(|h|world.chr_ins_by_handle(h)).any(|c|c.modules.data.hp>1)
 }
-fn distance(a:[f32;3],b:[f32;3])->f32 {((a[0]-b[0]).powi(2)+(a[1]-b[1]).powi(2)+(a[2]-b[2]).powi(2)).sqrt()}
+fn distinct_deathflame(played:&[[f32;3]],pos:[f32;3])->bool {
+    played.iter().all(|&p|distance_sq(p,pos)>1.5*1.5)
+}
+fn distance_sq(a:[f32;3],b:[f32;3])->f32 {(a[0]-b[0]).powi(2)+(a[1]-b[1]).powi(2)+(a[2]-b[2]).powi(2)}
+fn distance(a:[f32;3],b:[f32;3])->f32 {distance_sq(a,b).sqrt()}
 /// slot：这场战斗敌人名单里的位置（联机时房主与成员一致，成员发来的敌人侧效果按它找敌人）
 struct Foe {
     handle:FieldInsHandle,hp:i32,max:i32,pos:[f32;3],alive:bool,boss:bool,rank:u8,slot:u8,hit_at:Option<Instant>,participation:Participation,
@@ -745,9 +749,19 @@ impl Participation {
 pub struct Events {pub feast:bool,pub gains:Vec<Gain>,pub strikes:Vec<Strike>,
     /// 捕灵壶：本机玩家捕捉到的敌人（模型, 名单位置），由运行时按名单查 AI 参数后发对应的骨灰
     pub captures:Vec<(i32,u8)>}
-/// 本机玩家与本机召唤物：联机时只算他们的命中与击倒（看敌人的 last_hit_by）
-fn own_handles(world:&WorldChrMan)->Vec<FieldInsHandle> {
-    world.main_player.as_ref().map(|p|p.chr_ins.field_ins_handle).into_iter().chain(super::spirits::local_handles(world)).collect()
+pub(crate) struct BulletHistory<T,const N:usize>(std::collections::VecDeque<(Instant,T)>);
+impl<T,const N:usize> Default for BulletHistory<T,N> {
+    fn default()->Self {Self(std::collections::VecDeque::new())}
+}
+impl<T,const N:usize> BulletHistory<T,N> {
+    pub fn expire(&mut self,now:Instant,age:Duration) {
+        while self.0.front().is_some_and(|(t,_)|now.duration_since(*t)>age) {self.0.pop_front();}
+    }
+    pub fn push(&mut self,now:Instant,value:T) {
+        if self.0.len()==N {self.0.pop_front();}
+        self.0.push_back((now,value));
+    }
+    pub fn iter(&self)->impl Iterator<Item=&T> {self.0.iter().map(|(_,value)|value)}
 }
 /// 联机时敌人的 last_hit_by 是空的（成员这边敌人的生命来自房主的同步，同步里只有生命与伤害、没有攻击者）：
 /// 离这只敌人最近的是本机玩家或本机召唤物（不比队友远）就算自己的。近战准，远程法术会算给离得近的队友
@@ -757,13 +771,13 @@ const BULLET_MEMORY:Duration=Duration::from_millis(700);
 const BULLET_REACH:f32=6.0;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum BulletOwner {Player,Spirit,Teammate}
-fn bullet_owner(foe:[f32;3],bullets:&[(Instant,[f32;3],BulletOwner)])->Option<BulletOwner> {
-    bullets.iter().map(|&(_,p,owner)|(distance(foe,p),owner)).filter(|&(d,_)|d<=BULLET_REACH)
+fn bullet_owner(foe:[f32;3],bullets:impl Iterator<Item=([f32;3],BulletOwner)>)->Option<BulletOwner> {
+    bullets.map(|(p,owner)|(distance_sq(foe,p),owner)).filter(|&(d,_)|d<=BULLET_REACH*BULLET_REACH)
         .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,owner)|owner)
 }
 #[cfg(test)]
 fn bullet_owner_is_mine(foe:[f32;3],bullets:&[(Instant,[f32;3],BulletOwner)])->Option<bool> {
-    bullet_owner(foe,bullets).map(|owner|!matches!(owner,BulletOwner::Teammate))
+    bullet_owner(foe,bullets.iter().map(|&(_,p,owner)|(p,owner))).map(|owner|!matches!(owner,BulletOwner::Teammate))
 }
 fn killed_by_spirit(attacker_empty:bool,attacker_is_spirit:bool,bullet:Option<BulletOwner>,foe:[f32;3],spirit_at:&[[f32;3]],non_spirit_at:&[[f32;3]])->bool {
     if !attacker_empty {return attacker_is_spirit;}
@@ -785,7 +799,7 @@ pub struct Fight {
     /// 施法时：按住施法键期间与松开后 CAST_LINGER_MS 内；cast_seen 只用于每场战斗记一次日志
     cast_until:Option<Instant>,cast_seen:bool,
     /// 最近的玩家/召唤物弹体（时间、位置、归属），给联机查不到攻击者及灵魂收容判定召唤物击杀用
-    bullets:Vec<(Instant,[f32;3],BulletOwner)>,
+    bullets:BulletHistory<([f32;3],BulletOwner),512>,
     /// 蕾娜拉的满月：专注不低于 MOON_FP_PERCENT%
     full_moon:bool,
     /// 黑刀刺客的身法：退还翻滚与致命一击扣掉的精力
@@ -943,36 +957,37 @@ impl Fight {
         let taken=self.player_hp.map_or(0,|before|(before-hp).max(0));self.player_hp=Some(hp);
         // 敌人：命中与倒下。单人时都算自己的；联机时按敌人的 last_hit_by 只算本机玩家与召唤物的（队友与队友召唤物的不算进自己的余烬）
         let spirit_handles=super::spirits::local_handles(world);
-        let own=own_handles(world);
+        let player_handle=player.chr_ins.field_ins_handle;
+        let own=|h:&FieldInsHandle|*h==player_handle||spirit_handles.contains(h);
         let local_spirits=super::spirits::local_living_handles(world);
         let living=|c:&ChrIns|c.modules.data.hp>0&&!c.chr_flags1c5.death_flag()&&!c.debug_flags.character_disabled();
         let at=|c:&ChrIns|{let q=c.modules.physics.position;[q.0,q.1,q.2]};
-        let spirit_at:Vec<_>=local_spirits.iter().filter_map(|h|world.chr_ins_by_handle(h)).map(at).collect();
-        let mine_at:Vec<_>=std::iter::once(here).chain(spirit_at.iter().copied()).collect();
-        let others_at:Vec<_>=world.player_chr_set.characters().map(|p|&p.chr_ins)
+        use std::cell::LazyCell;
+        let spirit_at=LazyCell::new(||local_spirits.iter().filter_map(|h|world.chr_ins_by_handle(h)).map(at).collect::<Vec<_>>());
+        let mine_at=LazyCell::new(||std::iter::once(here).chain(spirit_at.iter().copied()).collect::<Vec<_>>());
+        let others_at=LazyCell::new(||world.player_chr_set.characters().map(|p|&p.chr_ins)
             .chain(world.summon_buddy_chr_set.characters().map(|c|&*c))
-            .filter(|c|!own.contains(&c.field_ins_handle)&&living(c)).map(at).collect();
-        let non_spirit_at:Vec<_>=std::iter::once(here).chain(others_at.iter().copied()).collect();
+            .filter(|c|!own(&c.field_ins_handle)&&living(c)).map(at).collect::<Vec<_>>());
+        let non_spirit_at=LazyCell::new(||std::iter::once(here).chain(others_at.iter().copied()).collect::<Vec<_>>());
         let (holding_bow,bow_exclusive)=if has(Ember::HunterMark)||has(Ember::VenomFletch) {bow_stance(player)}else{(false,false)};
         if holding_bow {self.bow_until=Some(now+BOW_LATCH);}
         let bow_active=holding_bow||self.bow_until.is_some_and(|u|now<=u);
-        if party||has(Ember::Glintblade)||has(Ember::SpiritKeeper)||has(Ember::Phalanx)||has(Ember::HunterMark)||has(Ember::VenomFletch) {
+        if party||has(Ember::Glintblade)||has(Ember::SpiritKeeper)||has(Ember::HunterMark)||has(Ember::VenomFletch) {
             let teammates:Vec<_>=world.player_chr_set.characters().map(|p|p.chr_ins.field_ins_handle)
                 .chain(world.summon_buddy_chr_set.characters().map(|c|c.field_ins_handle))
-                .filter(|h|!own.contains(h)).collect();
-            self.bullets.retain(|&(t,_,_)|now.duration_since(t)<=BULLET_MEMORY);
+                .filter(|h|!own(h)).collect();
+            self.bullets.expire(now,BULLET_MEMORY);
             if let Ok(manager)=unsafe {eldenring::cs::CSBulletManager::instance()} {
                 for bullet in manager.bullets() {
                     let owner=bullet.targeting_owner.owner_chr_handle;
                     let kind=if spirit_handles.contains(&owner) {BulletOwner::Spirit}
-                        else if own.contains(&owner) {BulletOwner::Player}
+                        else if owner==player_handle {BulletOwner::Player}
                         else if teammates.contains(&owner) {BulletOwner::Teammate}
                         else {continue;};
                     let q=bullet.physics.position;
-                    self.bullets.push((now,[q.0,q.1,q.2],kind));
+                    self.bullets.push(now,([q.0,q.1,q.2],kind));
                 }
             }
-            if self.bullets.len()>512 {let excess=self.bullets.len()-512;self.bullets.drain(..excess);}
         }
         // 自己造成的伤害（米凯拉之刃按它吸血）：自己那几只敌人每一帧掉的生命都算，不受命中判定的门槛与间隔限制
         let (mut hits,mut deaths,mut dealt)=(Vec::new(),Vec::<(usize,bool)>::new(),0i64);
@@ -990,15 +1005,16 @@ impl Fight {
             let q=chr.modules.physics.position;let pos=[q.0,q.1,q.2];
             let alive=foe_hp>0&&!chr.chr_flags1c5.death_flag();
             let attacker=chr.last_hit_by;
-            let nearest_bullet=if attacker.is_empty()&&(party||has(Ember::SpiritKeeper)) {bullet_owner(pos,&self.bullets)} else {None};
-            let by_bullet=if party {nearest_bullet.map(|o|!matches!(o,BulletOwner::Teammate))} else {None};
-            let mine=!party||if attacker.is_empty() {by_bullet.unwrap_or_else(||nearest_is_mine(pos,&mine_at,&others_at))} else {own.contains(&attacker)};
             let Some(index)=self.foes.iter().position(|f|f.handle==*handle) else {
                 self.foes.push(Foe{handle:*handle,hp:foe_hp,max:foe_max,pos,alive,boss:rank<=1,rank,slot,hit_at:None,participation:Default::default(),mark_hits:0,marked_until:None,venom_at:None,recent_bursts:[None;3]});continue;
             };
             let foe=&mut self.foes[index];
             let drop=foe.hp-foe_hp;let lost=(foe.hp-foe_hp.max(0)).max(0);
             let died=foe.alive&&!alive;
+            let changed=drop>0||died;
+            let nearest_bullet=if changed&&attacker.is_empty()&&(party||has(Ember::SpiritKeeper)) {bullet_owner(pos,self.bullets.iter().copied())} else {None};
+            let by_bullet=nearest_bullet.map(|o|!matches!(o,BulletOwner::Teammate));
+            let mine=!party||!changed||if attacker.is_empty() {by_bullet.unwrap_or_else(||nearest_is_mine(pos,&mine_at,&others_at))} else {own(&attacker)};
             if !foe.alive&&alive {foe.participation=Default::default();foe.mark_hits=0;foe.marked_until=None;foe.venom_at=None;foe.recent_bursts=[None;3];}
             if has(Ember::VenomFletch)&&alive {
                 let state_infos=chr.special_effect.entries().filter_map(|e|sp_repo.and_then(|p|p.get::<SpEffectParam>(e.param_id as u32)).map(|r|i32::from(r.state_info())));
@@ -1042,11 +1058,13 @@ impl Fight {
             if !mine {continue;}
             // 魔力辉剑：自己的弹体刚落在这只敌人附近、它掉了血，且还有一次没换过辉剑的施法
             if has(Ember::Glintblade)&&drop>0&&alive
-                &&self.bullets.iter().any(|&(t,p,owner)|!matches!(owner,BulletOwner::Teammate)&&now.duration_since(t)<=BULLET_MEMORY&&distance(p,pos)<=BULLET_REACH)
+                &&self.bullets.iter().any(|&(p,owner)|!matches!(owner,BulletOwner::Teammate)&&distance_sq(p,pos)<=BULLET_REACH*BULLET_REACH)
                 &&super::glintblade::take_cast() {blades.push((*handle,pos));}
             // 卡利亚剑阵 & 弓弩余烬：区分近战普攻与弓弩弹体命中
             let attacker_is_spirit=if !attacker.is_empty() {spirit_handles.contains(&attacker)} else {matches!(nearest_bullet,Some(BulletOwner::Spirit))};
-            let near_player_bullet=self.bullets.iter().any(|&(t,p,owner)|matches!(owner,BulletOwner::Player)&&now.duration_since(t)<=BULLET_MEMORY&&distance(p,pos)<=BULLET_REACH);
+            let near_player_bullet=hit&&bow_active&&!bow_exclusive&&!attacker_is_spirit
+                &&(has(Ember::HunterMark)||has(Ember::VenomFletch))
+                &&self.bullets.iter().any(|&(p,owner)|matches!(owner,BulletOwner::Player)&&distance_sq(p,pos)<=BULLET_REACH*BULLET_REACH);
             if has(Ember::Phalanx)&&(hit||died) {
                 let attack_active=self.normal_attack_until.is_some_and(|until|now<=until);
                 if is_normal_melee_hit(attack_active,attacker_is_spirit,near_player_bullet,distance(here,pos)) {phalanx_hits+=1;}
@@ -1084,8 +1102,6 @@ impl Fight {
                 Err(error)=>super::log_repeating(format!("TOWER_EMBER glintblade: {error}")),
             }
         }
-        // 召唤物：只看本机玩家的骨灰
-        let local_spirits=super::spirits::local_living_handles(world);
         for &(dead,by_spirit) in &deaths {events.gains.push(Gain::Kill{rank:kill_rank(self.foes[dead].rank),spirit:by_spirit});}
         // 处刑者的血宴：致命一击之后不久自己打死的那一只（只算第一只，范围伤害顺带打死的不算）
         if let Some(&(dead,_))=deaths.first()&&self.critical_at.is_some_and(|at|now.duration_since(at)<HARVEST_WINDOW) {
@@ -1219,11 +1235,14 @@ impl Fight {
         if has(Ember::ShadowMirror)&&let Some(pos)=super::shadow_embers::burst(None) {
             wound(pos,4.0,Ember::ShadowMirror,&self.foes);
         }
-        if has(Ember::Deathflame) {
+        if has(Ember::Deathflame) && !deaths.is_empty() {
+            // Coalesce overlapping visuals in this tick only. Every kill still deals its own damage.
+            let mut played=Vec::new();
             for &(dead,_) in &deaths {
                 let foe=&self.foes[dead];
-                if let Some(chr)=world.chr_ins_by_handle_mut(&foe.handle) {
+                if distinct_deathflame(&played,foe.pos) && let Some(chr)=world.chr_ins_by_handle_mut(&foe.handle) {
                     super::transmog::play_chr_sfx(chr,DEATHFLAME_SFX);
+                    if deaths.len()>1 {played.push(foe.pos);}
                 }
                 wound(foe.pos,embers::DEATHFLAME_RADIUS,Ember::Deathflame,&self.foes);
             }
@@ -1498,6 +1517,25 @@ mod tests {
     fn mercy_raises_heals_by_half_and_keeps_the_sign() {
         assert_eq!((mercy_heal(-230),mercy_heal(-8),mercy_heal(-115)),(-345,-12,-172));
         assert!(MERCY_HEALS.iter().all(|id|(1642000..1700000).contains(id)||(21640000..21670000).contains(id)));
+    }
+    #[test]
+    fn deathflame_only_groups_nearby_visuals() {
+        let p=[0.0;3];
+        assert!(distinct_deathflame(&[],p));
+        assert!(!distinct_deathflame(&[p],[1.5,0.0,0.0]));
+        assert!(distinct_deathflame(&[p],[0.0,1.51,0.0]));
+        assert!(!distinct_deathflame(&[p,[4.0,0.0,0.0]],[4.5,0.0,0.0]));
+    }
+    #[test]
+    fn bullet_window_evicts_oldest_and_keeps_inclusive_deadline() {
+        let start=Instant::now();
+        let mut history=BulletHistory::<_,3>::default();
+        for i in 0..10 {history.push(start+Duration::from_millis(i),i);}
+        assert_eq!(history.iter().copied().collect::<Vec<_>>(),[7,8,9]);
+        history.expire(start+BULLET_MEMORY+Duration::from_millis(8),BULLET_MEMORY);
+        assert_eq!(history.iter().copied().collect::<Vec<_>>(),[8,9]);
+        history.expire(start+BULLET_MEMORY+Duration::from_millis(10),BULLET_MEMORY);
+        assert_eq!(history.iter().count(),0);
     }
     #[test]
     fn unattributed_ranged_hits_follow_the_bullet_owner() {

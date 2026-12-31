@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Package,[switch]$Launch,[ValidateSet('camp-suite','plague','orbs','camp','camp4','mage4','detail','retry','affinity','nightlord','dreglord','4901','7500','7511','7561','7600','7620','7520','2500','9190','8580','8500')][string]$Scenario='retry',
+param([Parameter(Mandatory)][string]$Package,[switch]$Launch,[ValidateSet('perf-vanilla','perf-tower','perf-stock-atlas','camp-suite','plague','orbs','camp','camp4','mage4','battlecamp','roll','detail','retry','affinity','nightlord','dreglord','4901','7500','7511','7561','7600','7620','7520','3709','9380','9381','9382','9383','9385','9386','9387','9431','4911','2500','9190','8580','8500')][string]$Scenario='retry',
     [ValidateSet('ME3','YAFSML')][string]$Loader='ME3',[string]$FastLoadZip,[string]$AffinityZip,[switch]$InstalledPlugins,[ValidateSet('Both','Affinity','FastLoad')][string]$PluginSet='Both',[switch]$UseLoaderHeap,[switch]$UseGameHeap)
 $ErrorActionPreference='Stop'
 if($UseLoaderHeap -and $UseGameHeap){throw 'Choose only one heap override'}
@@ -20,8 +20,19 @@ if($Scenario -eq 'camp-suite'){
     exit 0
 }
 $profileText=[IO.File]::ReadAllText("$pkg\preview.me3")
-if($profileText.Trim() -notmatch '(?s)^profileVersion = "v1"\s+savefile = "ER_TOWER_(?:ERTE|CONVERGENCE|ERC|ECS)\.sl2"\s+start_online = false\s+\[\[supports\]\]\s+game = "eldenring"\s+\[\[natives\]\]\s+path = ''(erdtree_tower_preview_v\d+\.dll)''\s+\[\[packages\]\]\s+path = ''scene-assets''$'){throw 'Expected supported offline expansion profile'}
+$shura=[IO.File]::ReadAllText("$pkg\pack.id").Trim() -eq 'erte-convergence-shs'
+$profileCheck=$profileText.Trim()
+if($shura){
+    $tail='\s+\[\[natives\]\]\s+path = ''dll/SHSHurtbox\.dll''\s+\[\[natives\]\]\s+path = ''dll/SHSTime\.dll''$'
+    if($profileCheck -notmatch $tail -or $profileCheck -notmatch 'savefile = "ER_TOWER_ECS\.sl2"'){throw 'Expected offline Shura profile'}
+    $profileCheck=$profileCheck -replace $tail,''
+}
+if($profileCheck -notmatch '(?s)^profileVersion = "v1"\s+savefile = "ER_TOWER_(?:ERTE|CONVERGENCE|ERC|ECS)\.sl2"\s+start_online = false\s+\[\[supports\]\]\s+game = "eldenring"\s+\[\[natives\]\]\s+path = ''(erdtree_tower_preview_v\d+\.dll)''\s+\[\[packages\]\]\s+path = ''scene-assets''$'){throw 'Expected supported offline expansion profile'}
 $dll=$Matches[1]
+if($Scenario -like 'perf-*'){
+    if($Loader -ne 'ME3' -or $InstalledPlugins -or $PluginSet -ne 'Both' -or $FastLoadZip -or $AffinityZip){throw 'Perf comparison requires ME3 without plugins'}
+    if($Scenario -eq 'perf-vanilla'){$profileText=$profileText.Substring(0,$profileText.IndexOf('[[packages]]'))}
+}
 if($Launch -and (Get-Process eldenring -ErrorAction SilentlyContinue)){throw 'Game already running'}
 [IO.Directory]::CreateDirectory("$repo\tmp") | Out-Null
 Push-Location "$repo\native"
@@ -33,14 +44,36 @@ try {
 } finally {Pop-Location}
 $root=(New-Item -ItemType Directory -Path "$repo\tmp\tower-live-$([guid]::NewGuid().ToString('N'))").FullName
 foreach($name in 'scene-assets','loader'){
+    if($Scenario -eq 'perf-stock-atlas' -and $name -eq 'scene-assets'){
+        # Keep the game's stock texture banks. Never edit a package junction.
+        $assets=(New-Item -ItemType Directory -Path "$root\scene-assets").FullName
+        foreach($entry in Get-ChildItem -LiteralPath "$pkg\scene-assets" -Force){
+            if($entry.Name -eq 'menu'){
+                $menu=(New-Item -ItemType Directory -Path "$assets\menu").FullName
+                Get-ChildItem -LiteralPath $entry.FullName -File | Copy-Item -Destination $menu
+            }elseif($entry.PSIsContainer){
+                New-Item -ItemType Junction -Path "$assets\$($entry.Name)" -Target $entry.FullName | Out-Null
+            }else{
+                Copy-Item -LiteralPath $entry.FullName -Destination $assets
+            }
+        }
+        continue
+    }
     New-Item -ItemType Junction -Path "$root\$name" -Target "$pkg\$name" | Out-Null
 }
 Copy-Item -LiteralPath "$repo\Launch-Preview.ps1" -Destination $root
-foreach($name in 'Tower.IconCodec.dll','pack.id'){
+$files=@('Tower.IconCodec.dll','pack.id')
+foreach($name in $files){
     Copy-Item -LiteralPath "$pkg\$name" -Destination $root
 }
 Copy-Item -LiteralPath "$repo\distribution\Tower-Loader.ps1" -Destination $root
 Copy-Item -LiteralPath "$repo\tmp\live-target\fast\erdtree_tower_preview.dll" -Destination "$root\$dll"
+if($shura){
+    [IO.Directory]::CreateDirectory("$root\dll") | Out-Null
+    foreach($name in 'SHSHurtbox.dll','SHSHurtbox.ini','SHSTime.dll','SHSTime.ini'){
+        Copy-Item -LiteralPath "$pkg\dll\$name" -Destination "$root\dll"
+    }
+}
 function Add-TestPlugin($archive,$folder,$files) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip=[IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
@@ -94,7 +127,7 @@ if(Test-Path -LiteralPath $qa){
 if(Get-Process eldenring -ErrorAction SilentlyContinue){throw 'Game already running'}
 $temp="$qa.$([guid]::NewGuid().ToString('N'))"
 [IO.File]::Copy($save.FullName,$temp)
-if(Test-Path -LiteralPath $qa){[IO.File]::Replace($temp,$qa,"$temp.previous");Remove-Item -LiteralPath "$temp.previous"}else{[IO.File]::Move($temp,$qa)}
+if(Test-Path -LiteralPath $qa){[IO.File]::Replace($temp,$qa,[NullString]::Value)}else{[IO.File]::Move($temp,$qa)}
 if((Get-FileHash $qa).Hash -ne (Get-FileHash $save.FullName).Hash){throw 'Save copy mismatch'}
 [IO.File]::WriteAllText("$qa.tower-test",$root)
 $env:TOWER_TEST_LOADER=$Loader

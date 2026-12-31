@@ -5,7 +5,7 @@ use eldenring::{cs::{ChrIns,SoloParamRepository,SpEffectParam},param::SP_EFFECT_
 use erdtree_tower::stat_summary::{Line,STATS,lines};
 use fromsoftware_shared::FromStatic;
 
-#[derive(Clone,Default)]
+#[derive(Clone,Default,PartialEq)]
 pub struct Summary {pub lines:Vec<Line>,pub conditional:usize}
 
 pub fn collect(chr:&ChrIns)->Summary {

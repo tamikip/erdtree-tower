@@ -132,24 +132,67 @@ struct Foe {handle:FieldInsHandle,hp:i32,hurt:Instant,proud:bool,reborn:bool}
 /// 联机：各端记录本机玩家的实际受击，房主按新增命中结算对应 Boss 的吸血。
 #[derive(Default)]
 pub struct Fight {key:Option<(u64,u8,usize)>,affixes:Vec<Affix>,custom_affix:Option<erdtree_tower::plugin_api::CustomBossAffixDef>,empowered:bool,foes:Vec<Foe>,flasks:Option<u8>,shield_at:Option<Instant>,shield_until:Option<Instant>,rot_at:Option<Instant>,dd_at:Option<Instant>,missing:bool,reported_death_lock:bool,
+    roll_rules:(bool,u8,u8),
     leech:super::leech::Tracker,leech_deltas:erdtree_tower::leech::Deltas,rot_deltas:erdtree_tower::leech::Deltas,dd_deltas:erdtree_tower::leech::Deltas,drinks:erdtree_tower::party_law::DrinkDeltas,
     /// 荆棘：最近的自己（与自己召唤物）弹体的位置，用来判断伤害是不是远程打的
-    bullets:Vec<(Instant,[f32;3])>,adaptation:super::adaptation::Tracker}
+    bullets:super::embers::BulletHistory<[f32;3],256>,adaptation:super::adaptation::Tracker}
+#[test]
+fn reuse_bar_roll_only_for_the_same_encounter_and_rules() {
+    use erdtree_tower::{Run,Class,NodeKind,boss_affixes::roll};
+    use std::borrow::Cow;
+    let mut run=Run::new(42,Class::Samurai);
+    run.boss_affixes=true;
+    let id=run.nodes.iter().position(|n|n.kind==NodeKind::Boss).unwrap();
+    let mut fight=Fight::default();
+    assert!(matches!(fight.bar_affixes(&run,id),Cow::Owned(_)));
+    assert!(fight.begin(&run,id,false));
+    assert!(!fight.begin(&run,id,false));
+    assert!(matches!(fight.bar_affixes(&run,id),Cow::Borrowed(_)));
+    assert_eq!(fight.bar_affixes(&run,id).as_ref(),roll(&run,id));
+    for field in 0..6 {
+        let mut changed=run.clone();
+        let mut node=id;
+        match field {
+            0=>changed.seed+=1,
+            1=>changed.act+=1,
+            2=>node+=1,
+            3=>changed.boss_affixes=false,
+            4=>changed.boss_affix_rules=0,
+            _=>changed.nodes[id].kind=NodeKind::Elite,
+        }
+        let result=fight.bar_affixes(&changed,node);
+        assert!(matches!(result,Cow::Owned(_)));
+        assert_eq!(result.as_ref(),roll(&changed,node));
+    }
+}
 /// 一次伤害的反弹量：远程减半
 fn thorn_reflect(damage:i64,percent:i64,ranged:bool)->i64 {
     let full=damage*percent/100;
     if ranged {full*THORN_RANGED_PERCENT/100}else{full}
 }
 impl Fight {
+    fn rules(run:&erdtree_tower::Run,id:usize)->(bool,u8,u8) {
+        (run.boss_affixes,run.boss_affix_rules,erdtree_tower::boss_affixes::node_budget(run,id))
+    }
+    pub fn bar_affixes(&self,run:&erdtree_tower::Run,id:usize)->std::borrow::Cow<'_,[Affix]> {
+        if self.key==Some((run.seed,run.act,id))&&self.roll_rules==Self::rules(run,id) {
+            std::borrow::Cow::Borrowed(&self.affixes)
+        }else{
+            std::borrow::Cow::Owned(erdtree_tower::boss_affixes::roll(run,id))
+        }
+    }
     /// empowered：苦难律法「词条强化」
-    pub fn begin(&mut self,key:(u64,u8,usize),affixes:Vec<Affix>,empowered:bool) {
-        if self.key==Some(key){return;}
+    pub fn begin(&mut self,run:&erdtree_tower::Run,id:usize,empowered:bool)->bool {
+        let key=(run.seed,run.act,id);
+        if self.key==Some(key){return false;}
+        let affixes=erdtree_tower::boss_affixes::roll(run,id);
         let custom_affix=super::plugin_host::pick_boss_affix(key);
         if !affixes.is_empty()||custom_affix.is_some(){
             let extra=custom_affix.as_ref().map_or(String::new(),|c|format!(" +custom={}",c.id));
             super::log(format!("BOSS_AFFIX node={} act={} affixes={}{}{extra}",key.2,key.1,erdtree_tower::boss_affixes::title(&affixes),if empowered{" (empowered)"}else{""}));
         }
-        *self=Self{key:Some(key),affixes,custom_affix,empowered,..Default::default()};
+        *self=Self{key:Some(key),affixes,roll_rules:Self::rules(run,id),custom_affix,empowered,..Default::default()};
+        true
     }
     fn tuning(&self)->&'static Tuning {if self.empowered {&STRONG}else{&NORMAL}}
     pub fn affixes(&self)->&[Affix] {&self.affixes}
@@ -220,17 +263,18 @@ impl Fight {
             &&handles.iter().filter_map(|h|world.chr_ins_by_handle(h)).any(|c|c.special_effect.entries().any(|e|e.param_id==SHIELD)) {
             self.shield_until=Some(now+Duration::from_secs(5));
         }
-        let own:Vec<FieldInsHandle>=world.main_player.as_ref().map(|p|p.chr_ins.field_ins_handle).into_iter().chain(super::spirits::local_handles(world)).collect();
         let mut reflected=0i64;
         let thorned=self.affixes.contains(&Affix::Thorned);
+        let player=world.main_player.as_ref().map(|p|p.chr_ins.field_ins_handle);
+        let spirits=if thorned {super::spirits::local_handles(world)} else {Vec::new()};
+        let own=|h:&FieldInsHandle|player==Some(*h)||spirits.contains(h);
         if thorned {
-            self.bullets.retain(|(at,_)|now.duration_since(*at)<=THORN_BULLET_MEMORY);
+            self.bullets.expire(now,THORN_BULLET_MEMORY);
             if let Ok(manager)=unsafe {eldenring::cs::CSBulletManager::instance()} {
-                for bullet in manager.bullets().filter(|b|own.contains(&b.targeting_owner.owner_chr_handle)) {
-                    let q=bullet.physics.position;self.bullets.push((now,[q.0,q.1,q.2]));
+                for bullet in manager.bullets().filter(|b|own(&b.targeting_owner.owner_chr_handle)) {
+                    let q=bullet.physics.position;self.bullets.push(now,[q.0,q.1,q.2]);
                 }
             }
-            if self.bullets.len()>256 {let excess=self.bullets.len()-256;self.bullets.drain(..excess);}
         }
         for handle in handles {
             let Some(chr)=world.chr_ins_by_handle_mut(handle) else{continue};
@@ -251,21 +295,24 @@ impl Fight {
             let (hp,max)=(chr.modules.data.hp,chr.modules.data.max_hp);
             // 荆棘：单人按 Boss 受到的伤害；联机只按自己与自己召唤物打的（看 last_hit_by），由各自在本机反弹给自己
             // 远程（附近刚有自己的弹体）打的反弹减半
-            if hp<foe.hp&&thorned&&(!party||own.contains(&chr.last_hit_by)) {
+            if hp<foe.hp&&thorned&&(!party||own(&chr.last_hit_by)) {
                 let q=chr.modules.physics.position;
-                let ranged=self.bullets.iter().any(|(_,p)|((p[0]-q.0).powi(2)+(p[1]-q.1).powi(2)+(p[2]-q.2).powi(2)).sqrt()<=THORN_BULLET_REACH);
+                let ranged=self.bullets.iter().any(|p|(p[0]-q.0).powi(2)+(p[1]-q.1).powi(2)+(p[2]-q.2).powi(2)<=THORN_BULLET_REACH*THORN_BULLET_REACH);
                 reflected+=thorn_reflect(i64::from(foe.hp-hp),tuning.thorn_percent,ranged);
             }
             if hp<foe.hp {foe.hurt=now;}
             // 减伤、攻击等效果房主和成员都在本机挂上：效果不随网络同步，只有房主挂时成员那边的 Boss 更“软”，
             // 成员算出的伤害偏高，本机副本先被打到 0、卡住不倒。护盾、吸血、涅槃这些改 Boss 状态的仍只由房主做
-            let present:Vec<i32>=chr.special_effect.entries().map(|e|e.param_id).collect();
-            for id in self.affixes.iter().filter_map(|a|resident(*a,self.empowered)) {if !present.contains(&id){chr.apply_speffect(id,false);}}
+            let present=chr.special_effect.entries().fold(0u128,|bits,e|{
+                bits|1u128.checked_shl(e.param_id.wrapping_sub(FIRST) as u32).unwrap_or(0)
+            });
+            let has=|id:i32|present&(1u128<<(id-FIRST))!=0;
+            for id in self.affixes.iter().filter_map(|a|resident(*a,self.empowered)) {if !has(id){chr.apply_speffect(id,false);}}
             let regeneration=self.affixes.contains(&Affix::Regenerating)
                 .then(||regeneration_effect(self.empowered,authority,now.duration_since(foe.hurt))).flatten();
             for id in [FIRST+30,FIRST+31] {
-                if regeneration==Some(id) {if !present.contains(&id){chr.apply_speffect(id,false);}}
-                else if present.contains(&id){chr.remove_speffect(id);}
+                if regeneration==Some(id) {if !has(id){chr.apply_speffect(id,false);}}
+                else if has(id){chr.remove_speffect(id);}
             }
             if !authority {foe.hp=hp;continue;}
             if hp<foe.hp&&foe.proud {chr.remove_speffect(pride);foe.proud=false;}
