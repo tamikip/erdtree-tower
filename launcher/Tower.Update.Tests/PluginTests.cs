@@ -51,6 +51,8 @@ public sealed class PluginTests : IDisposable
 
     [Theory]
     [InlineData("ersc.dll")]
+    [InlineData("KnowYourAffinity.dll")]
+    [InlineData("ER_FAST_LOAD.DLL")]
     [InlineData("dinput8.dll")]
     [InlineData("erdtree_tower_preview_v95.dll")]
     [InlineData("readme.txt")]
@@ -63,6 +65,8 @@ public sealed class PluginTests : IDisposable
         Write("downloads/LiveOverlay/overlay.dll");
         Write("downloads/LiveOverlay/helper.dll");
         Write("downloads/LiveOverlay/ersc.dll");
+        Write("downloads/LiveOverlay/KnowYourAffinity.dll");
+        Write("downloads/LiveOverlay/er_fast_load.dll");
         Write("downloads/LiveOverlay/deps/inner.dll");
         var plugins = new Plugins(install);
         var added = plugins.AddFolder(Path.Combine(downloads, "LiveOverlay"));
@@ -94,6 +98,15 @@ public sealed class PluginTests : IDisposable
         plugins.Remove("plugins/a/b.dll");
         Assert.False(Directory.Exists(Path.Combine(install, "plugins", "a")));
         Assert.Empty(plugins.List());
+    }
+
+    [Fact]
+    public void ManagedEntriesStayInTheManifestButAreNotListed()
+    {
+        const string manifest = "[[natives]]\npath='old\\knowyouraffinity.dll'\n[[natives]]\npath='plugins/ER_FAST_LOAD.dll'\n[[natives]]\npath='plugins/other.dll'\n";
+        Write("install/plugins/natives.toml", manifest);
+        Assert.Equal("other.dll", Assert.Single(new Plugins(install).List()).Name);
+        Assert.Equal(manifest, List);
     }
 
     [Fact]

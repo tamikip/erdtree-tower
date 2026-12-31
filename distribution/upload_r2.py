@@ -42,12 +42,24 @@ def release(root):
         raise ValueError('Invalid release tag/pack')
     folder = root / 'releases/download' / tag
     version = folder / 'tower-release.json'
-    pack = folder / manifest['pack']['asset']
     if latest.read_bytes() != version.read_bytes():
         raise ValueError('Latest and version manifests differ')
-    if pack.stat().st_size != manifest['pack']['size'] or digest(pack) != manifest['pack']['sha256']:
-        raise ValueError('Local pack size/hash mismatch')
-    return manifest, [pack, version], latest
+    volumes = manifest.get('packs', [manifest['pack']])
+    if not volumes or volumes[0] != manifest['pack']:
+        raise ValueError('Invalid primary pack')
+    files = []
+    for index, volume in enumerate(volumes, 1):
+        suffix = '' if index == 1 else f'-part{index}'
+        if volume['asset'] != f'tower-pack-{tag}{suffix}.bin':
+            raise ValueError('Invalid pack part')
+        pack = folder / volume['asset']
+        if pack.stat().st_size != volume['size'] or digest(pack) != volume['sha256']:
+            raise ValueError('Local pack size/hash mismatch')
+        files.append(pack)
+    names = {path.name for path in files}
+    if any(b['tag'] == tag and b['asset'] not in names for b in manifest.get('blobs', {}).values()):
+        raise ValueError('Missing referenced pack')
+    return manifest, [*files, version], latest
 
 
 def command(tool, bucket, key, local):

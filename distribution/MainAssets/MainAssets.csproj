@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TowerDependencies Condition="'$(TowerDependencies)' == ''">$(MSBuildThisFileDirectory)../../../../work/</TowerDependencies>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(SFROOT)/SoulsFormats.dll"/>
+    <Reference Include="$(SFROOT)/BouncyCastle.Cryptography.dll"/>
+    <Reference Include="$(SFROOT)/ZstdNet.dll"/>
+    <Compile Remove="Builder.cs;Restore.cs"/>
+    <Compile Include="Restore.cs" Condition="'$(BuildAssets)' != 'true'"/>
+  </ItemGroup>
+  <ItemGroup Condition="'$(BuildAssets)' == 'true'">
+    <Compile Include="Builder.cs"/>
+    <Compile Include="$(TowerDependencies)UXM/UXM/ArchiveKeys.cs;$(TowerDependencies)UXM/UXM/CryptographyUtility.cs"/>
+  </ItemGroup>
+</Project>

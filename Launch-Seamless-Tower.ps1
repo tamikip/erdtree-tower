@@ -267,16 +267,7 @@ if ($CheckOnly) {[pscustomobject]@{Entry=$launcher;SaveExtension=$saveExtension;
 if (Get-Process eldenring,ersc_launcher -ErrorAction SilentlyContinue) {throw 'Exit the game and Seamless launcher first.'}
 $precheckMs = $launchClock.ElapsedMilliseconds
 $restoreStartMs = $precheckMs
-$assetMode = Join-Path $root 'asset-mode.txt'
-if ((Test-Path -LiteralPath $assetMode) -and [IO.File]::ReadAllText($assetMode).Trim() -notin @('full', 'local-v1')) {throw 'Invalid asset mode; verify and repair the package.'}
-if (-not (Test-Path -LiteralPath $assetMode) -and (Test-Path -LiteralPath (Join-Path $root 'asset-patches\manifest.json'))) {throw 'Missing asset mode; verify and repair the package.'}
-if ((Test-Path -LiteralPath $assetMode) -and [IO.File]::ReadAllText($assetMode).Trim() -eq 'local-v1') {
-    if (-not (Test-Path -LiteralPath (Join-Path $root 'asset-patches\manifest.json'))) {throw 'Missing asset patch manifest; verify and repair the package.'}
-    $restore = Join-Path $root 'Tower.AssetRestore.exe'
-    if (-not (Test-Path -LiteralPath $restore)) {throw 'Missing asset generator; verify and repair the package.'}
-    & $restore $root $GameDir
-    if ($LASTEXITCODE -ne 0) {throw 'Local asset generation failed; see logs or use the full package.'}
-}
+Restore-TowerAssets $root $GameDir
 $restoreMs = $launchClock.ElapsedMilliseconds - $restoreStartMs
 $native = $base.DllPath
 $assets = Join-Path $root 'scene-assets'
@@ -368,6 +359,7 @@ foreach ($pluginRoot in $pluginRoots) {
 # The editable profile keeps user entries; tower-owned paths always follow this installation.
 $config = [regex]::Replace($config,"(?m)^(\s*path\s*=\s*)['""][^'""\r\n]*[\\/]erdtree_tower_\w+\.dll['""]",('${1}'''+$native.Replace('\','/').Replace('$','$$')+''''))
 $config = [regex]::Replace($config,"(?m)^(\s*path\s*=\s*)['""][^'""\r\n]*[\\/]scene-assets['""]",('${1}'''+$assets.Replace('\','/').Replace('$','$$')+''''))
+$config=Set-TowerBuiltinNatives $config $install
 $config=Add-TowerLanguagePackage $config $root $GameDir
 $config=Add-TowerRegulationPackage $config $root
 $config=Add-TowerSessionGate $config

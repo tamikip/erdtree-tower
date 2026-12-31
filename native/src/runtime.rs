@@ -731,6 +731,7 @@ struct Runtime {
     spawn_retry: super::enemies::SpawnRetry,
     dummy: Option<super::dummy::CampDummies>,
     last_player_probe: Option<(u32, i32, i32, u8, bool)>,
+    load_fade: super::load_fade::LoadFade,
     pad_capture: super::input::PadCapture,
     travel: Option<(super::travel::Travel, Instant, i32, i32)>,
     flasks: Option<super::flasks::Flasks>,
@@ -848,6 +849,7 @@ fn fresh_runtime()->Runtime {
         last_player_probe: None,
         load_trace:Default::default(),
         landing_trace:Default::default(),
+        load_fade: Default::default(),
         pad_capture: Default::default(),
         travel: None,
         flasks: None,
@@ -2622,6 +2624,7 @@ fn tick_locked() {
         }
         return;
     }
+    state.load_fade.tick(game);
     let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else {
         state.archery.sync(None,None);
         super::boss_bars::sync(Vec::new());

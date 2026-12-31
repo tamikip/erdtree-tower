@@ -71,6 +71,32 @@ namespace Tower.Launcher
 
         private static readonly IntPtr InvalidHandleValue = new IntPtr(-1);
 
+        internal static bool Busy => Volatile.Read(ref runningFlag) != 0;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct StandardInfo
+        {
+            public long AllocationSize, EndOfFile;
+            public uint Links;
+            public byte DeletePending, Directory;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(IntPtr handle, int type, out StandardInfo info, int size);
+
+        internal static (uint Volume, ulong Id, uint Links, long Bytes) Storage(string path)
+        {
+            var handle = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+            if (handle == InvalidHandleValue) return default;
+            try
+            {
+                if (!GetFileInformationByHandle(handle, out var info) || (info.FileAttributes & 0x400) != 0 ||
+                    !GetFileInformationByHandleEx(handle, 1, out var data, Marshal.SizeOf<StandardInfo>())) return default;
+                return (info.VolumeSerialNumber, ((ulong)info.FileIndexHigh << 32) | info.FileIndexLow, data.Links, data.AllocationSize);
+            }
+            finally { CloseHandle(handle); }
+        }
+
         private static ulong GetFileId(string path)
         {
             var handle = CreateFileW(path, 0, 7 /* Read|Write|Delete */, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0x02000000 /* BACKUP_SEMANTICS */, IntPtr.Zero);

@@ -232,10 +232,20 @@ function Test-TowerLargeExpansion([string]$Root) {
     return ([IO.File]::Exists($file) -and [IO.File]::ReadAllText($file).Trim() -match '^(erte|convergence|erte-convergence)(-shs)?$')
 }
 function Test-TowerSkipPlugin([string]$Root,[string]$Path) {
-    if($Path -notmatch '[\\/]er_fast_load\.dll$'){return $false}
-    if(!(Test-TowerLargeExpansion $Root)){return $false}
-    Write-Warning 'ERTE / 法魂拓展退出时可能出现堆损坏，本次跳过 er_fast_load.dll。'
-    return $true
+    return $Path -match '(?:^|[\\/])(?:KnowYourAffinity|er_fast_load)\.dll$'
+}
+function Set-TowerBuiltinNatives([string]$Text,[string]$Install) {
+    # Filter old plugin entries in generated profiles only, including custom-natives.toml.
+    $sections='(?ms)^[ \t]*\[\[natives\]\][^\r\n]*\r?\n.*?(?=^[ \t]*\[|\z)'
+    $Text=[regex]::Replace($Text,$sections,{param($section)
+        if($section.Value -match '(?m)^\s*path\s*=\s*[''"]([^''"\r\n]+)[''"]' -and (Test-TowerSkipPlugin $Install $Matches[1])){return ''}
+        return $section.Value
+    })
+    $dll=Join-Path $Install 'loader/affinity/KnowYourAffinity.dll'
+    if(![IO.File]::Exists($dll)){return $Text}
+    $dll=[IO.Path]::GetFullPath($dll).Replace('\','/')
+    if($dll.Contains("'")){Write-Warning 'Unsupported quote in affinity path.';return $Text}
+    return $Text.TrimEnd()+"`r`n`r`n[[natives]]`r`npath = '$dll'`r`n"
 }
 function Test-TowerGameHeap([string]$Root) {
     if($env:ERDTREE_TOWER_NATIVE_HEAP -in @('0','1')){return $env:ERDTREE_TOWER_NATIVE_HEAP -eq '1'}
@@ -273,4 +283,34 @@ function Invoke-TowerLoader([string]$Root,[string]$Loader,[string]$GameExe,[stri
         return
     }
     if($LASTEXITCODE -ne 0){throw "$Loader loader exited with code $LASTEXITCODE"}
+}
+
+function Restore-TowerAssets([string]$PackageDir, [string]$GameDir) {
+    $install = $PackageDir
+    $mode = 'base'
+    $parent = Split-Path -Parent $PackageDir
+    if ((Split-Path -Leaf $PackageDir) -eq 'erte-convergence' -and (Split-Path -Leaf $parent) -eq 'expansions') {
+        $install = Split-Path -Parent $parent
+        $mode = 'main'
+    }
+    $runtime = Join-Path $install 'extensions\runtime'
+    $index = Join-Path $install 'asset-patches\main\index.json'
+    $reader = Join-Path $runtime 'MainAssets.dll'
+    if ([IO.File]::Exists($index) -or [IO.File]::Exists($reader)) {
+        if (![IO.File]::Exists($index) -or ![IO.File]::Exists($reader)) {
+            throw 'Missing main assets. Verify and repair the launcher installation.'
+        }
+        & "$runtime\TowerConverter.exe" run MainAssets.dll $install $GameDir $mode
+        if ($LASTEXITCODE -ne 0) { throw 'Main asset preparation failed. Check the game version and repair files.' }
+    }
+    $assetMode = Join-Path $PackageDir 'asset-mode.txt'
+    if ((Test-Path -LiteralPath $assetMode) -and [IO.File]::ReadAllText($assetMode).Trim() -notin @('full', 'local-v1')) { throw '资源包模式损坏，请校验并修复文件。' }
+    if (-not (Test-Path -LiteralPath $assetMode) -and (Test-Path -LiteralPath (Join-Path $PackageDir 'asset-patches\manifest.json'))) { throw '缺少资源包模式，请校验并修复文件。' }
+    if ((Test-Path -LiteralPath $assetMode) -and [IO.File]::ReadAllText($assetMode).Trim() -eq 'local-v1') {
+        if (-not (Test-Path -LiteralPath (Join-Path $PackageDir 'asset-patches\manifest.json'))) { throw '缺少资源补丁清单，请校验并修复文件。' }
+        $restore = Join-Path $PackageDir 'Tower.AssetRestore.exe'
+        if (-not (Test-Path -LiteralPath $restore)) { throw '缺少本地资源生成器，请校验并修复文件。' }
+        & $restore $PackageDir $GameDir
+        if ($LASTEXITCODE -ne 0) { throw '本地资源生成失败，请查看日志或使用完整整合包。' }
+    }
 }

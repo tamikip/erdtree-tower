@@ -53,29 +53,34 @@ namespace Tower.Update
                     await gate.WaitAsync(cancel).ConfigureAwait(false);
                     try
                     {
-                        byte[] data;
                         if (request.Length > Ranges.MaxRequest)
                         {
-                            // Coalesce leaves an oversized individual blob in a request of its own.
-                            data = new byte[checked((int)request.Length)];
-                            for (int pos = 0; pos < data.Length;)
+                            var blob = request.Blobs.Single();
+                            var path = Planner.StagePath(installDir, blob.Key);
+                            using var download = new FileStream(path + ".range", FileMode.Create, FileAccess.ReadWrite,
+                                FileShare.None, 81920, FileOptions.DeleteOnClose);
+                            for (long pos = 0; pos < request.Length;)
                             {
-                                int length = Math.Min(2 * 1024 * 1024, data.Length - pos);
+                                int length = (int)Math.Min(2 * 1024 * 1024, request.Length - pos);
                                 var part = await source.RangeAsync(request.Tag, request.Asset, request.Offset + pos, length, cancel).ConfigureAwait(false);
                                 if (part.Length != length) throw new IOException("下载分段长度不匹配");
-                                Buffer.BlockCopy(part, 0, data, pos, length);
+                                download.Write(part, 0, length);
                                 pos += length;
                                 Interlocked.Add(ref done, length);
                                 report(UpdatePhase.Downloading);
                             }
+                            download.Position = 0;
+                            Stage(blob.Key, blob.Value, download, cancel);
+                            return;
                         }
-                        else
+                        var data = await source.RangeAsync(request.Tag, request.Asset, request.Offset, request.Length, cancel).ConfigureAwait(false);
+                        Interlocked.Add(ref done, request.Blobs.Sum(b => b.Value.Length));
+                        report(UpdatePhase.Downloading);
+                        foreach (var blob in request.Blobs)
                         {
-                            data = await source.RangeAsync(request.Tag, request.Asset, request.Offset, request.Length, cancel).ConfigureAwait(false);
-                            Interlocked.Add(ref done, request.Blobs.Sum(b => b.Value.Length));
-                            report(UpdatePhase.Downloading);
+                            using var input = new MemoryStream(data, checked((int)(blob.Value.Offset - request.Offset)), checked((int)blob.Value.Length));
+                            Stage(blob.Key, blob.Value, input, cancel);
                         }
-                        foreach (var blob in request.Blobs) Stage(blob.Key, blob.Value, data, request.Offset);
                     }
                     finally { gate.Release(); }
                 }).ToList();
@@ -87,28 +92,32 @@ namespace Tower.Update
             report(UpdatePhase.Done);
         }
 
-        void Stage(string sha, BlobLocation blob, byte[] range, long rangeOffset)
+        void Stage(string sha, BlobLocation blob, Stream input, CancellationToken cancel)
         {
-            var start = checked((int)(blob.Offset - rangeOffset));
-            byte[] content;
-            if (blob.Method == "store")
-            {
-                content = new byte[blob.Length];
-                Buffer.BlockCopy(range, start, content, 0, content.Length);
-            }
-            else
-            {
-                using var input = new MemoryStream(range, start, checked((int)blob.Length));
-                using var inflate = new DeflateStream(input, CompressionMode.Decompress);
-                using var output = new MemoryStream();
-                inflate.CopyTo(output);
-                content = output.ToArray();
-            }
-            if (content.LongLength != blob.Size || Hashes.Of(content) != sha) throw new InvalidDataException($"下载的数据校验失败：{sha.Substring(0, 12)}");
             var path = Planner.StagePath(installDir, sha);
-            File.WriteAllBytes(path + ".part", content);
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(path + ".part", path);
+            var temp = path + ".part";
+            try
+            {
+                using var inflate = blob.Method == "deflate" ? new DeflateStream(input, CompressionMode.Decompress, true) : null;
+                Stream content = inflate ?? input;
+                using (var file = File.Create(temp))
+                {
+                    var buffer = new byte[Math.Max(1, Math.Min(81920, blob.Size))];
+                    int n;
+                    while ((n = content.Read(buffer, 0, buffer.Length)) != 0)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        if (n > blob.Size - file.Length) throw new InvalidDataException("解压数据超过清单大小");
+                        file.Write(buffer, 0, n);
+                    }
+                    file.Position = 0;
+                    if (file.Length != blob.Size || Hashes.Of(file) != sha)
+                        throw new InvalidDataException($"下载的数据校验失败：{sha.Substring(0, 12)}");
+                }
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(temp, path);
+            }
+            finally { File.Delete(temp); }
         }
 
         sealed class Journal

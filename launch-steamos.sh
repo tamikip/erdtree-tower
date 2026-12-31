@@ -137,6 +137,10 @@ PACKAGE_ROOT="$(find_package_root)" || {
   exit 1
 }
 
+if [[ -f "$PACKAGE_ROOT/asset-patches/main/index.json" && ! -f "$PACKAGE_ROOT/.tower-base-assets.json" ]]; then
+  echo "此精简包需要 Windows 启动器还原资源。SteamOS 请使用完整资源包。" >&2
+  exit 1
+fi
 DLL_NAME="$(sed -nE "s/.*['\"](erdtree_tower_preview_v[0-9]+\.dll)['\"].*/\1/p" "$PACKAGE_ROOT/preview.me3" | head -n 1)"
 if [[ -z "$DLL_NAME" || ! -f "$PACKAGE_ROOT/$DLL_NAME" ]]; then
   echo "找不到版本化核心 DLL（检查 preview.me3 与目录中的 erdtree_tower_preview_v*.dll）。" >&2
@@ -279,6 +283,11 @@ path = '$ASSETS_PATH'
 EOF
   } > "$PROFILE_PATH"
   SEAMLESS_FLAG="1"
+fi
+
+AFFINITY_DLL="$PACKAGE_ROOT/loader/affinity/KnowYourAffinity.dll"
+if [[ -f "$AFFINITY_DLL" ]]; then
+  printf "\n[[natives]]\npath = '%s'\n" "$AFFINITY_DLL" >> "$PROFILE_PATH"
 fi
 
 LOG_DIR_WINE="$(to_wine_path "$LOG_DIR_LINUX")"

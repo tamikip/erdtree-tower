@@ -27,6 +27,27 @@ class UploadR2(unittest.TestCase):
             with self.assertRaises(ValueError):
                 upload_r2.validate_base(base)
 
+    def test_all_volumes_must_match(self):
+        import release_pack
+        import shutil
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / 'stage'
+            stage.mkdir()
+            (stage / 'a').write_bytes(b'yes')
+            (stage / 'b').write_bytes(b'no')
+            version = root / 'releases/download/v7'
+            with patch.object(release_pack, 'MAX_PACK', 3):
+                release_pack.build(stage, 7, version)
+            latest = root / 'releases/latest/download'
+            latest.mkdir(parents=True)
+            shutil.copy2(version / release_pack.MANIFEST, latest)
+            _, files, _ = upload_r2.release(root)
+            self.assertEqual([f.name for f in files], ['tower-pack-v7.bin', 'tower-pack-v7-part2.bin', release_pack.MANIFEST])
+            files[1].write_bytes(b'xx')
+            with self.assertRaisesRegex(ValueError, 'hash'):
+                upload_r2.release(root)
+
     def test_local_pack_mismatch_blocks_upload(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

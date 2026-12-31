@@ -59,6 +59,14 @@ foreach($name in 'scene-assets','loader'){
         }
         continue
     }
+    if($name -eq 'loader'){
+        [IO.Directory]::CreateDirectory("$root\loader") | Out-Null
+        foreach($child in Get-ChildItem -LiteralPath "$pkg\loader" -Directory){
+            if($child.Name -ne 'affinity'){New-Item -ItemType Junction -Path "$root\loader\$($child.Name)" -Target $child.FullName | Out-Null}
+        }
+        if($Scenario -notlike 'perf-*'){Copy-Item -LiteralPath "$repo\loader\affinity" -Destination "$root\loader\affinity" -Recurse}
+        continue
+    }
     New-Item -ItemType Junction -Path "$root\$name" -Target "$pkg\$name" | Out-Null
 }
 Copy-Item -LiteralPath "$repo\Launch-Preview.ps1" -Destination $root
@@ -74,6 +82,7 @@ if($shura){
         Copy-Item -LiteralPath "$pkg\dll\$name" -Destination "$root\dll"
     }
 }
+# Legacy DLLs are migration fixtures only. The generated profile must replace them.
 function Add-TestPlugin($archive,$folder,$files) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip=[IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)

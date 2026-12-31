@@ -71,6 +71,12 @@ Launcher release notes use markdown-it 14.1.0 (MIT), bundled locally.
 Source: https://github.com/markdown-it/markdown-it/tree/14.1.0
 License: launcher/ui/js/vendor/LICENSE-markdown-it.txt.
 
+## Know Your Affinity
+
+The unmodified Know Your Affinity 1.0.0.2 binary for Elden Ring 2.7.2.0 is bundled
+in loader/affinity/ with its README, changelog and THIRD-PARTY-NOTICES.txt (MinHook).
+The Tower project license does not apply to this component.
+
 ## Font Awesome brand icons
 
 QQ and Bilibili icons from Font Awesome Free 6.7.2 by Fonticons, Inc.

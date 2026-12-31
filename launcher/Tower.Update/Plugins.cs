@@ -20,6 +20,7 @@ namespace Tower.Update
         static readonly Regex PathLine = new Regex(@"(?m)^\s*path\s*=\s*['""]([^'""\r\n]+)['""]");
         static readonly Regex EnabledLine = new Regex(@"(?m)^\s*enabled\s*=\s*(\w+)[^\r\n]*");
         /// <summary>这些是加载器、无缝或爬塔自己的 DLL，不能当插件再加一遍</summary>
+        static readonly Regex Managed = new Regex(@"^(KnowYourAffinity|er_fast_load)\.dll$", RegexOptions.IgnoreCase);
         static readonly Regex Reserved = new Regex(@"^(ersc|dinput8|yafsml|me3.*|erdtree_tower_\w+)\.dll$", RegexOptions.IgnoreCase);
         /// <summary>下载下来的压缩包常和 DLL 同名放在一起，不跟着复制</summary>
         static readonly string[] Archives = { ".zip", ".7z", ".rar", ".gz", ".tar" };
@@ -53,12 +54,14 @@ namespace Tower.Update
         {
             var path = PathLine.Match(section);
             if (!path.Success) return null;
+            var name = path.Groups[1].Value.Replace('\\', '/').Split('/').Last();
+            if (Managed.IsMatch(name)) return null;
             var enabled = EnabledLine.Match(section);
             var full = Full(path.Groups[1].Value);
             return new Entry
             {
                 Path = path.Groups[1].Value,
-                Name = System.IO.Path.GetFileName(path.Groups[1].Value.Replace('\\', '/').Split('/').Last()),
+                Name = name,
                 Enabled = !enabled.Success || !enabled.Groups[1].Value.Equals("false", StringComparison.OrdinalIgnoreCase),
                 Exists = full != null && File.Exists(full),
             };
@@ -154,7 +157,7 @@ namespace Tower.Update
             var files = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Take(MaxFiles + 1).ToList();
             if (files.Count > MaxFiles || files.Sum(f => new FileInfo(f).Length) > MaxBytes)
                 throw new InvalidOperationException("这个文件夹太大了（超过 2000 个文件或 1 GB），不像是一个 DLL 插件，请选插件自己的文件夹");
-            var dlls = Directory.EnumerateFiles(folder, "*.dll").Select(System.IO.Path.GetFileName).Where(n => !Reserved.IsMatch(n!)).ToList();
+            var dlls = Directory.EnumerateFiles(folder, "*.dll").Select(System.IO.Path.GetFileName).Where(n => !Reserved.IsMatch(n!) && !Managed.IsMatch(n!)).ToList();
             if (dlls.Count == 0) throw new InvalidOperationException("文件夹顶层没有可以加载的 DLL");
             var target = NewFolder(System.IO.Path.GetFileName(folder.TrimEnd('\\', '/')));
             CopyTree(folder, target);
@@ -166,6 +169,7 @@ namespace Tower.Update
         void Check(string name)
         {
             if (!name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("只能添加 .dll 文件");
+            if (Managed.IsMatch(name)) throw new InvalidOperationException("质变对比已内置，读图加速由爬塔核心处理，不能重复添加这两个插件");
             if (Reserved.IsMatch(name)) throw new InvalidOperationException($"{name} 是加载器、无缝联机或爬塔自己的文件，不需要也不能作为插件添加");
             if (name.Contains("'")) throw new InvalidOperationException("文件名里不能有单引号");
         }

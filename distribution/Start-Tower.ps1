@@ -8,7 +8,7 @@
     [string]$Expansion,
     [string]$ExpansionVersion,
     [switch]$LegacyProfile,
-    [ValidateSet('base','erte','convergence','shs','erte-shs','convergence-shs','none')][string]$PreviousProfile='base',
+    [ValidateSet('base','erte','convergence','shs','erte-shs','convergence-shs','none','auto')][string]$PreviousProfile='auto',
     # Launcher use: write the failure message here so it can be shown without a console window
     [string]$ErrorFile
 )
@@ -42,7 +42,6 @@ if ($Network -eq 'Auto') {
 if (!$LegacyProfile -and !$PartyConfig) {
     if (!$PSBoundParameters.ContainsKey('PreviousProfile')) {
         if ($Expansion -in @('shs','erte-shs','convergence-shs','erte','convergence')) { $PreviousProfile = $Expansion }
-        elseif ($Expansion -eq 'erte-convergence-shs') { $PreviousProfile = 'none' }
     }
     $Expansion = if ($Expansion -in @('shs','erte-shs','convergence-shs','erte-convergence-shs')) {'erte-convergence-shs'} else {'erte-convergence'}
     $Loader = 'ME3'
@@ -105,7 +104,13 @@ try {
     }
     if (!$LegacyProfile -and !$PartyConfig -and $PreviousProfile -ne 'none') {
         & $entry @options -CheckOnly | Out-Null
-        & "$PSScriptRoot\extensions\Import-MainSave.ps1" -Tower $PSScriptRoot -Pack $Expansion -Previous $PreviousProfile -Network $Network
+        try {
+            & "$PSScriptRoot\extensions\Import-MainSave.ps1" -Tower $PSScriptRoot -Pack $Expansion -Previous $PreviousProfile -Network $Network
+        } catch [IO.InvalidDataException] {
+            if ($PreviousProfile -ne 'auto' -or !$ErrorFile) { throw }
+            [IO.File]::WriteAllText($ErrorFile, $_.Exception.Message, [Text.UTF8Encoding]::new($false))
+            exit 42
+        }
     }
     [IO.File]::WriteAllText($pathFile, $GameDir, (New-Object Text.UTF8Encoding($true)))
     & $entry @options

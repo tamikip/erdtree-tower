@@ -1,13 +1,13 @@
 """Build the playable release: the stage folder, its ZIP, and the launcher's incremental update data.
 
 Upload to a GitHub release tagged v<N> (marked latest; never delete older releases, their packs stay referenced):
-  ErdtreeTower-v<N>.zip                 full package for new players
+  ErdtreeTower-v<N>.zip                 full package for new players (use separate hosting above 2 GiB)
   release-v<N>/tower-release.json       the launcher reads this from releases/latest
-  release-v<N>/tower-pack-v<N>.bin      only file contents that no earlier release has
+  release-v<N>/tower-pack-v<N>*.bin     only file contents that no earlier release has
 and the folder mirror-v<N>/releases to Cloudflare R2 (same layout as GitHub's download URLs): --upload does
 that with Wrangler and checks the line (distribution/upload_r2.py).
 
-Usage: python distribution/package.py [--previous <tower-release.json path or URL>] [--first-release] [--notes <file>] [--upload]
+Usage: python distribution/package.py --main-profile <directory> --display-version <version> [--previous <tower-release.json path or URL>] [--first-release] [--notes <file>] [--upload]
 By default the previous manifest is taken from the latest GitHub release so unchanged files keep pointing at older packs.
 """
 from pathlib import Path
@@ -26,7 +26,8 @@ import xml.etree.ElementTree as ET
 from atlas_parts import restore as restore_atlases
 from native_build import build_native
 from extension_build import build_converters
-from release_pack import build as build_release
+from release_pack import build as build_release, digest
+import main_profile
 from resource_filter import include_scene_asset
 from bundle_seamless import stage_component
 from session_gate_build import build_gate, manifest as gate_manifest
@@ -45,6 +46,9 @@ parser.add_argument('--local-test', action='store_true', help='build a private t
 parser.add_argument('--signing-thumbprint', help='trusted code-signing certificate in the Windows personal store; absent means unsigned')
 parser.add_argument('--signing-store', choices=['CurrentUser', 'LocalMachine'], default='CurrentUser')
 parser.add_argument('--slim-game', type=Path, help='build a slim package using this verified local Game directory; first launch reconstructs large assets')
+parser.add_argument('--main-profile', type=Path, default=os.environ.get('TOWER_MAIN_PROFILE'), required='TOWER_MAIN_PROFILE' not in os.environ,
+                    help='completed erte-convergence directory from Combine-User.ps1')
+parser.add_argument('--output-root', type=Path, help='independent package output directory')
 args = parser.parse_args()
 if args.local_test and args.upload:
     parser.error('--local-test cannot be uploaded')
@@ -62,7 +66,8 @@ from verify_release_sources import require_committed
 if not args.local_test:
     require_committed(project)
 source = project / 'release-preview'
-dist = project / 'dist'
+dist = args.output_root or project / 'dist'
+main_profile.validate(args.main_profile, project / 'scene-assets')
 profile = (source / 'preview.me3').read_text(encoding='utf-8-sig')
 native = re.findall(r"path\s*=\s*['\"](erdtree_tower_preview_v\d+\.dll)['\"]", profile)
 if len(native) != 1:
@@ -75,12 +80,18 @@ if args.build_number is not None:
     profile = profile.replace(native[0], updated_native)
     native[0] = updated_native
 stage = dist / f'ErdtreeTower-v{version}'
-if stage.exists():
+if stage.exists() or (dist / f'release-v{version}').exists() or (dist / f'ErdtreeTower-v{version}.zip').exists():
     raise SystemExit('Staging directory already exists; preserve it or choose a new release directory.')
+dist.mkdir(parents=True, exist_ok=True)
 restore_atlases(project)
 has_sf_src = (project.parent.parent / 'work' / 'SoulsFormats' / 'SoulsFormats' / 'SoulsFormats.csproj').is_file()
 prebuilt_sb = project / 'scene-builder' / 'bin' / 'Release' / 'net10.0' / 'SceneBuilder.dll'
 if args.slim_game:
+    if not (project / 'work/SoulsRandomizers/diste/Defs/EquipParamGoods.xml').is_file():
+        for defs in (project / 'extensions/defs', project.parent / 'extensions/defs'):
+            if (defs / 'EquipParamGoods.xml').is_file():
+                os.environ.setdefault('TOWER_PARAMDEFS', str(defs))
+                break
     if has_sf_src:
         sb_cmd = ['dotnet', 'run', '--project', str(project / 'scene-builder'), '--']
     elif prebuilt_sb.is_file():
@@ -128,6 +139,7 @@ for name in ['scene-assets', 'licenses']:
     copy_tree(project / name, name)
 copy_tree(source / 'loader/bin', 'loader/bin')
 copy_tree(project / 'loader/yafsml', 'loader/yafsml')
+copy_tree(project / 'loader/affinity', 'loader/affinity')
 stage_component(project / 'SeamlessCoop', stage / 'SeamlessCoop', project / 'SeamlessCoop/default.ini')
 copy_file(build_gate(project), 'SeamlessCoop/Tower.SeamlessGate.dll')
 copy_file(project / 'native/vendor/hudhook/vendor/minhook/LICENSE.txt', 'licenses/SessionGate-MinHook.txt')
@@ -143,11 +155,11 @@ if has_sf_src:
     subprocess.run(['dotnet', 'publish', str(project / 'distribution' / 'RegulationMerge'), '-c', 'Release', '-r', 'win-x64', '-o', str(merge_build)], check=True)
     copy_file(merge_build / 'Tower.RegulationMerge.exe', 'tools/regulation-merge/Tower.RegulationMerge.exe')
 else:
-    candidates = [p for p in sorted(dist.glob('ErdtreeTower-v*/tools/regulation-merge/Tower.RegulationMerge.exe'))
+    candidates = [p for p in sorted((project / 'dist').glob('ErdtreeTower-v*/tools/regulation-merge/Tower.RegulationMerge.exe'))
                   if p.is_file() and p.stat().st_size > 20 * 1024 * 1024]
     if not candidates:
         raise SystemExit('Missing work/SoulsFormats and no prebuilt Tower.RegulationMerge.exe (>20 MB) found under dist/')
-    preferred = dist / 'ErdtreeTower-v151' / 'tools' / 'regulation-merge' / 'Tower.RegulationMerge.exe'
+    preferred = project / 'dist' / 'ErdtreeTower-v151' / 'tools' / 'regulation-merge' / 'Tower.RegulationMerge.exe'
     chosen = preferred if preferred.is_file() and preferred.stat().st_size > 20 * 1024 * 1024 else candidates[-1]
     copy_file(chosen, 'tools/regulation-merge/Tower.RegulationMerge.exe')
 for name in ['合并其他MOD的regulation.cmd', '停用regulation合并.cmd']:
@@ -192,15 +204,18 @@ for entry in ['Start-Tower']:
 if args.local_test:
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=project).decode().strip()
     patch = subprocess.check_output(['git', 'diff', '--binary', 'HEAD'], cwd=project)
-    untracked = subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '-z'], cwd=project).decode('utf-8').split('\0')
+    untracked = subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '-z', '--', '.', ':(exclude)tmp/', ':(exclude)work/', ':(exclude).playwright-cli/'], cwd=project).decode('utf-8').split('\0')
     extras = {name: hashlib.sha256((project / name).read_bytes()).hexdigest() for name in untracked
-              if name and not name.startswith(('work/', '.playwright-cli/')) and (project / name).is_file()}
+              if name and (project / name).is_file()}
     (stage / 'BUILD-INFO.json').write_text(json.dumps({'localTest': True, 'gitHead': head, 'includesLocalChanges': bool(patch or extras), 'patchSha256': hashlib.sha256(patch).hexdigest(), 'additionalSourceHashes': extras}, ensure_ascii=False, indent=2), encoding='utf-8')
     if args.notes:
         (stage / 'docs/好友测试说明.txt').write_text(args.notes.read_text(encoding='utf-8'), encoding='utf-8-sig')
 if args.slim_game:
     from slim_assets import prepare
     prepare(project, stage, args.slim_game)
+main_profile.stage_main(args.main_profile, stage, native[0])
+if args.slim_game:
+    main_profile.compact(project, stage, args.slim_game)
 if args.signing_thumbprint:
     subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(project / 'distribution/Sign-Tower.ps1'),
                     '-PackageRoot', str(stage), '-CertificateThumbprint', args.signing_thumbprint, '-Store', args.signing_store], check=True)
@@ -216,7 +231,7 @@ for file in files:
             (name.startswith('tower-') and file.suffix in ['.json', '.jsonl', '.class', '.fp', '.history']) or
             ('/runtime/' in name and not name.startswith('extensions/runtime/')) or '/party-runtime/' in name or '/onlinefix-runtime/' in name or '/onlinefix-party-runtime/' in name):
         raise RuntimeError(f'Private runtime file rejected: {name}')
-manifest = ''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(stage).as_posix()}\n' for p in files)
+manifest = ''.join(f'{digest(p)}  {p.relative_to(stage).as_posix()}\n' for p in files)
 (stage / 'SHA256SUMS.txt').write_text(manifest, encoding='utf-8')
 
 
@@ -249,28 +264,37 @@ for folder in ([] if args.local_test else [mirror_dir / 'download' / release['ta
     folder.mkdir(parents=True, exist_ok=True)
     shutil.copy2(release_dir / 'tower-release.json', folder / 'tower-release.json')
 if not args.local_test:
-    shutil.copy2(release_dir / release['pack']['asset'], mirror_dir / 'download' / release['tag'] / release['pack']['asset'])
+    for volume in release.get('packs', [release['pack']]):
+        shutil.copy2(release_dir / volume['asset'], mirror_dir / 'download' / release['tag'] / volume['asset'])
 # The ZIP carries the install record, so the launcher in a freshly extracted package knows its exact version and files
 (stage / 'tower-install.json').write_text(json.dumps({'version': release['version'], 'displayVersion': release['displayVersion'], 'launcherVersion': release['launcherVersion'], 'channel': 'beta' if args.beta else '', 'localTest': args.local_test, 'files': release['files']}, ensure_ascii=False),
                                           encoding='utf-8')
 archive = dist / f'ErdtreeTower-v{version}.zip'
-with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=6) as output:
+with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=1) as output:
     for file in sorted(stage.rglob('*')):
         if file.is_file():
-            output.write(file, Path(stage.name) / file.relative_to(stage))
+            store = file.suffix.lower() in ('.dcx', '.zst') and file.stat().st_size >= 1024**2
+            output.write(file, Path(stage.name) / file.relative_to(stage), zipfile.ZIP_STORED if store else zipfile.ZIP_DEFLATED)
 with zipfile.ZipFile(archive) as output:
-    assert output.testzip() is None
-checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    damaged = output.testzip()
+    if damaged:
+        raise ValueError(f'Corrupt ZIP entry: {damaged}')
+checksum = digest(archive)
 (dist / f'ErdtreeTower-v{version}.zip.sha256').write_text(f'{checksum}  {archive.name}\n', encoding='ascii')
 print(f'Packaged {len(files) + 2} files, {archive.stat().st_size / 1024**2:.1f} MiB: {archive}')
 print(f'SHA256 {checksum}')
 if not args.local_test:
+    assets = ', '.join(str(release_dir / v['asset']) for v in release.get('packs', [release['pack']]))
+    if archive.stat().st_size >= 2 * 1024**3:
+        print(f'Host the full installer separately (GitHub asset limit): {archive}')
+    else:
+        assets += f', {archive.name}'
     if args.beta:
-        print(f'Beta: upload {archive.name} and {release_dir / release["pack"]["asset"]} to a GitHub pre-release {release["tag"]} (NOT latest), '
+        print(f'Beta: upload {assets} to a GitHub pre-release {release["tag"]} (NOT latest), '
               f'then replace tower-release.json in the pre-release tagged "beta" with {release_dir / "tower-release.json"}')
     else:
-        print(f'Upload to GitHub release {release["tag"]} (latest): {archive.name}, {release_dir / "tower-release.json"}, '
-              f'{release_dir / release["pack"]["asset"]}')
+        print(f'Upload to GitHub release {release["tag"]} (latest): {release_dir / "tower-release.json"}, '
+              f'{assets}')
 if args.upload:
     import sys
     for phase in ['files', 'beta' if args.beta else 'latest']:

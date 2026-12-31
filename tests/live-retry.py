@@ -540,8 +540,16 @@ if __name__ == "__main__":
     elif scenario == "detail":
         record.update(frames=sorted(f.name for f in root.glob("*.png")))
     elif scenario == "affinity":
+        movie = root / "loader/affinity/KnowYourAffinity.log"
+        profile = root / ("yafsml.launch.ini" if record["loader"] == "YAFSML" else "preview.launch.me3")
+        config = profile.read_text(encoding="utf-8-sig").replace("\\", "/").lower() if profile.exists() else ""
         record.update(menu_open="LIVE_TEST affinity menu open" in trace,
+                      movie_loaded=movie.exists() and b"Movie opened, ours handed over" in movie.read_bytes(),
+                      builtin_only=config.count("knowyouraffinity.dll") == 1 and "/loader/affinity/knowyouraffinity.dll" in config and "er_fast_load.dll" not in config,
+                      reveals=re.findall(r"LIVE_FADE count=(\d+) reveal=0\.375", trace),
                       frames=[f.name for f in root.glob("menu-*.png")])
+        if result == "pass" and not all(record[key] for key in ("movie_loaded", "builtin_only", "reveals")):
+            record[scenario] = result = "builtin verification failed"
     elif scenario == "orbs":
         record.update(bursts=re.findall(r"ARMOR_PREFIX orb burst (.*)", trace),
                       meter=re.findall(r"DUMMY_DAMAGE .* measured=(\d+)", trace))

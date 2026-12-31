@@ -66,9 +66,7 @@ namespace Tower.Launcher
                 settings.ExpansionId = "";
                 settings.PreviousProfile = "";
             }
-            if (settings.PreviousProfile == "")
-                settings.PreviousProfile = Expansion.Ids.Contains(settings.ExpansionId) && !Expansion.IsMainProfile(settings.ExpansionId)
-                    ? settings.ExpansionId : "base";
+            if (settings.PreviousProfile != "none") settings.PreviousProfile = "auto";
             settings.ExpansionId = Expansion.MainProfile(settings.ExpansionId);
             settings.ExpansionRoot = paths.InstallDir;
             UpdateLauncherLanguage();
@@ -150,15 +148,6 @@ namespace Tower.Launcher
                 case "app.checkUpdate": _ = CheckAsync(true); break;
                 case "game.queryStatus": PushStatus(); PushExpansion(); break;
                 case "expansion.list": PushExpansion(); break;
-                case "expansion.legacy": _ = LaunchLegacyAsync(Text(payload,"id")); break;
-                case "expansion.source":
-                    var source = Text(payload,"id");
-                    if (source == "none" || source == "base" || IsLegacy(source)) {
-                        settings.PreviousProfile = source;
-                        settings.Save(paths.SettingsFile);
-                        PushExpansion();
-                    }
-                    break;
                 case "expansion.select": _ = SelectExpansionAsync(Text(payload,"id")); break;
                 case "expansion.convert": _ = ConvertExpansionAsync(Text(payload,"id")); break;
                 case "expansion.download": _ = DownloadExpansionAsync(Text(payload,"id")); break;
@@ -577,6 +566,8 @@ namespace Tower.Launcher
                 case "releaseHistory": _ = HistoryAsync(); break;
                 case "switchVersion": _ = UpdateAsync(false, Text(data, "tag")); break;
                 case "restartLauncher": Restart(); break;
+                case "cleanPackCache": _ = CleanExpansionsAsync(true); break;
+                case "cleanPackSources": _ = CleanExpansionsAsync(true, true); break;
                 case "crashDumps": _ = CrashDumpsAsync(true); break;
                 case "crashDumpsClean": _ = CleanCrashDumpsAsync(); break;
                 case "crashDumpsFix": FixDumpType(); break;
@@ -825,6 +816,7 @@ namespace Tower.Launcher
                 Log.Write($"{(verify ? "校验" : "更新")}到 {Label(target)}（{lines.Chosen}）：写入 {plan.Writes.Count} 个文件，删除 {plan.Deletes.Count} 个，下载 {Size(plan.DownloadBytes)}");
                 await Task.Run(() => new Updater(paths.InstallDir, lines).ApplyAsync(plan, reporter, cancel.Token), cancel.Token);
                 Expansion.SyncCoreRuntime(paths.InstallDir, Log.Write);
+                await CleanExpansionsAsync(false);
                 sessionTotal = -1;
                 Progress(kind, "finished", 100);
                 SetStatus($"当前版本：{Label(target)}（{lines.Chosen}）");
@@ -1387,7 +1379,6 @@ namespace Tower.Launcher
             var downloadable = Array.Empty<string>();
             form.Post("expansion", "state", new {
                 active = settings.ExpansionId,
-                previous = settings.PreviousProfile,
                 combining,
                 packStep,
                 packDetail,
@@ -2001,6 +1992,7 @@ namespace Tower.Launcher
                     if (form.IsDisposed) return;
                     if (proc.ExitCode != 0 || !Expansion.Ready(paths.InstallDir,id))
                         throw new InvalidOperationException("请查看生成日志 " + logs);
+                    await CleanExpansionsAsync(false);
                 } catch (Exception ex) {
                     ModLogs.RecordFailure(logs,packStep,ex.Message);
                     if (!form.IsDisposed) Toast("合并失败，保留原选择。" + ex.Message,"error",9000);
@@ -2021,23 +2013,10 @@ namespace Tower.Launcher
             Toast("已保存，下次启动游戏生效","success");
         }
 
-        bool IsLegacy(string id) => Expansion.Ids.Contains(id) && !Expansion.IsMainProfile(id) && Expansion.Ready(paths.InstallDir,id);
-
-        async Task LaunchLegacyAsync(string id)
+        async Task LaunchAsync(bool lobbyHost = false, Func<bool>? prepare = null)
         {
-            if (lobbyConnecting || (id != "base" && !IsLegacy(id))) return;
-            if (MessageBox.Show(form, LauncherLanguage.Pick("本次使用旧版资源和原存档启动，游戏会正常写入原档。继续吗？",
-                "本次使用舊版資源和原存檔啟動，遊戲會正常寫入原檔。繼續嗎？",
-                "Launch the legacy profile using its original writable save?"), id, MessageBoxButtons.OKCancel,
-                MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2) == DialogResult.OK)
-                await LaunchAsync(legacy: id);
-        }
-
-        async Task LaunchAsync(bool lobbyHost = false, Func<bool>? prepare = null, string? legacy = null)
-        {
-            if (!CanPrepareLaunch()) return;
-            if (legacy == null && (!await EnsureMainAsync() || !CanPrepareLaunch())) return;
-            var pack = legacy == "base" ? "" : legacy ?? settings.ExpansionId;
+            if (!CanPrepareLaunch() || !await EnsureMainAsync() || !CanPrepareLaunch()) return;
+            var pack = settings.ExpansionId;
             var expanded = !string.IsNullOrEmpty(pack);
             if (expanded) Expansion.SyncCoreRuntime(paths.InstallDir, Log.Write);
             if (expanded && !Expansion.Ready(paths.InstallDir,pack)) { Toast("拓展包缺失或不完整，请重新转换或切回主包","error"); return; }
@@ -2138,21 +2117,20 @@ namespace Tower.Launcher
                 var loader = expanded ? HostSettings.Me3 : settings.Loader;
                 var arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Mode {mode} -Network {settings.Network} -Loader {loader} -GameDir {Quote(gameDir)} -ErrorFile {Quote(errorFile)}";
                 if (expanded) arguments += $" -Expansion {pack}";
-                if (legacy != null) arguments += " -LegacyProfile";
-                else {
-                    var previous = settings.PreviousProfile;
-                    if (previous != "base" && (!Expansion.Ids.Contains(previous) || Expansion.IsMainProfile(previous))) previous = "none";
-                    if (Expansion.MainProfile(previous) != pack) previous = pack == Expansion.Main ? "base" : "none";
-                    arguments += $" -ExpansionVersion {LobbyVersion()} -PreviousProfile {previous}";
-                }
-                Log.Write("开始游戏：" + arguments);
+                arguments += $" -ExpansionVersion {LobbyVersion()}";
+                var autoImport = settings.PreviousProfile != "none";
+                const int saveImportConflict = 42; // Start-Tower.ps1
+                var initialArguments = arguments + (autoImport ? " -PreviousProfile auto" : " -PreviousProfile none");
+                Log.Write("开始游戏：" + initialArguments);
                 var output = new LaunchLogReader(Path.Combine(logs, "stdout.log"));
                 var nativeLog = new LaunchLogReader(Path.Combine(launchDir,
                     mode == HostSettings.Seamless ? "seamless-entry/" + NetworkProfile.Runtime(settings.Network) + "/tower-preview.log" : "tower-preview.log"), true);
                 var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-                var process = LoggedLaunch.Start(powershell, arguments, launchDir, logs);
+                var process = LoggedLaunch.Start(powershell, initialArguments, launchDir, logs);
                 launchWorker = (process.Id, process.StartTime.ToUniversalTime());
-                var localAssets = !expanded && UsesLocalAssets();
+                var localAssets = expanded
+                    ? pack == Expansion.Main && File.Exists(Path.Combine(paths.InstallDir, "asset-patches", "main", "index.json"))
+                    : UsesLocalAssets();
                 launchProgress.Set(localAssets ? "checking" : "starting", localAssets ? "正在检查本地资源" : "正在启动加载器");
                 PushLaunchProgress();
                 var launchWaitTicks = localAssets ? 3600 : 120;
@@ -2164,7 +2142,28 @@ namespace Tower.Launcher
                     await Task.Delay(500);
                     foreach (var line in output.Read()) launchProgress.Output(line);
                     foreach (var line in nativeLog.Read()) launchProgress.Native(line);
-                    if (process.HasExited && process.ExitCode != 0) break;
+                    if (process.HasExited && process.ExitCode != 0)
+                    {
+                        if (!autoImport || process.ExitCode != saveImportConflict || lifetime.GameSeen || GameRunning() || !File.Exists(errorFile)) break;
+                        await process.Completion;
+                        var reason = LaunchResult.Summary(errorFile, logs, process.ExitCode);
+                        Log.Write("跳过自动迁移：" + reason);
+                        var prompt = LauncherLanguage.Pick(
+                            reason + "\n\n旧档已保留。本次跳过导入，使用新存档启动吗？",
+                            "無法安全匯入舊存檔，原檔已保留。本次跳過匯入，使用新存檔啟動嗎？",
+                            "The old saves could not be imported safely. They are unchanged. Start with a new save this time?");
+                        if (form.IsDisposed || MessageBox.Show(form, prompt, LauncherLanguage.Pick("存档迁移", "存檔遷移", "Save migration"),
+                            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                            return;
+                        autoImport = false;
+                        File.Delete(errorFile);
+                        logs = Path.Combine(logs, "skip-import");
+                        output = new LaunchLogReader(Path.Combine(logs, "stdout.log"));
+                        process = LoggedLaunch.Start(powershell, arguments + " -PreviousProfile none", launchDir, logs);
+                        launchWorker = (process.Id, process.StartTime.ToUniversalTime());
+                        waited = -1;
+                        continue;
+                    }
                     var seen = lifetime.GameSeen;
                     var observation = lifetime.Observe(GameRunning(), launchProgress.FrameReady, waited);
                     if (!seen && lifetime.GameSeen) {
@@ -2430,6 +2429,70 @@ namespace Tower.Launcher
         const string LocalDumpsKey = @"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps";
         const long DumpWarnBytes = 1L << 30;
         bool dumpsChecked;
+        bool cleaning;
+
+        async Task CleanExpansionsAsync(bool manual, bool sources = false)
+        {
+            string T(string cn, string tw, string en) => LauncherLanguage.Pick(cn, tw, en);
+            bool Busy() => form.IsDisposed || GameRunning() || ExpansionDedupe.Busy;
+            if (cleaning || Busy() || LocalAssetPreparationBusy() || (manual && (lobbyConnecting || !CanPrepareLaunch())))
+            {
+                if (manual && !form.IsDisposed) Toast(T("请先退出游戏并等待当前任务完成", "請先退出遊戲並等待目前工作完成", "Close the game and wait for other tasks to finish."), "warn");
+                return;
+            }
+            var root = paths.InstallDir;
+            var reserve = combining == "" && running == null;
+            cleaning = true;
+            if (reserve) combining = "cleanup";
+            try
+            {
+                if (manual) Toast(T("正在核对文件和共享空间…", "正在核對檔案和共用空間…", "Checking files and shared storage…"), "info");
+                var plan = await Task.Run(() => ExpansionCleanup.Scan(root, sources, manual));
+                if (form.IsDisposed || paths.InstallDir != root) return;
+                if (plan.Count == 0 || (sources && plan.Bytes == 0))
+                {
+                    if (manual) Toast(sources
+                        ? T("没有可释放的单包资源，或主包尚未通过检查", "沒有可釋放的單包資源，或主包尚未通過檢查", "No reclaimable source files or the merged pack is not ready.")
+                        : T("没有过期缓存或可清理的旧组合包", "沒有過期快取或可清理的舊組合包", "No expired cache or unused legacy packs."), "info");
+                    return;
+                }
+                if (manual)
+                {
+                    var names = string.Join("、", plan.Packs.Select(id => id == "convergence" ? T("法魂","法魂","Convergence") : id == "erte" ? "ERTE" : id));
+                    var what = sources ? names + T(" 的单包资源。重建主包或首次生成剑心版时需重新下载缺少的组件。",
+                        " 的單包資源。重建主包或首次產生劍心版時需重新下載缺少的元件。",
+                        " source files. Rebuilding the main pack or creating Shura will require downloading missing components.")
+                        : T("超过 24 小时的缓存和未使用的旧组合资源。", "超過 24 小時的快取和未使用的舊組合資源。", "Cache and unused legacy resources older than 24 hours. ") + names;
+                    var size = Size(plan.Bytes);
+                    var question = T($"将清理{what}\n\n预计释放 {size}。保留存档、迁移表和当前合并包。继续吗？",
+                        $"將清理{what}\n\n預計釋放 {size}。保留存檔、遷移表和目前合併包。繼續嗎？",
+                        $"Remove {what}\n\nEstimated savings: {size}. Saves, migration tables and current merged packs are kept. Continue?");
+                    if (MessageBox.Show(form, question, T("清理无用资源","清理無用資源","Storage cleanup"),
+                        MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+                }
+                var result = await Task.Run(() => plan.Apply(Busy));
+                Log.Write($"Expansion cleanup: files={plan.Count}, freed={result.Freed}, skipped={result.Failed}");
+                if (form.IsDisposed) return;
+                if (manual || result.Freed > 0)
+                {
+                    var size = Size(result.Freed);
+                    var skipped = result.Failed;
+                    Toast(T($"已释放 {size}，跳过 {skipped} 个文件", $"已釋放 {size}，跳過 {skipped} 個檔案", $"Freed {size}, skipped {skipped} files."), skipped == 0 ? "success" : "warn");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Expansion cleanup skipped: " + ex.Message);
+                if (manual && !form.IsDisposed) Toast(T("文件有变化或被占用，请稍后重新扫描", "檔案有變化或被佔用，請稍後重新掃描", "Files changed or are busy. Scan again later."), "warn");
+            }
+            finally
+            {
+                cleaning = false;
+                if (reserve) combining = "";
+                if (manual && !form.IsDisposed) PushExpansion();
+            }
+        }
+
         bool dedupeChecked;
 
         async Task DedupeExpansionsOnStartupAsync()
@@ -2445,6 +2508,8 @@ namespace Tower.Launcher
                     () => form.IsDisposed || GameRunning() || installing || !string.IsNullOrEmpty(combining),
                     Log.Write));
 
+                if (!form.IsDisposed && running == null && combining == "" && !launching && !lobbyConnecting)
+                    await CleanExpansionsAsync(false);
                 if (!form.IsDisposed && result.LinkedFiles > 0 && result.SavedBytes >= 10L * 1024 * 1024)
                 {
                     var gb = result.SavedBytes / 1073741824.0;

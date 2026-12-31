@@ -2733,7 +2733,31 @@ ol.lobby-steps li::before { content: counter(step); color: #d9bd7c; font: 600 16
 #packList.set-expansions,
 #app .sky-page #packList { padding: 4px 0 0 28px; }
 
+#app .sky-page #packList [hidden] { display: none !important; }
+#packList .pack-tools { margin-top: 20px; border-top: 1px solid #c8a56240; }
+#packList .pack-tools summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 0;
+  color: var(--er-dim);
+  font: 400 14px/22px var(--er-face);
+  cursor: pointer;
+}
+#packList .pack-tools summary::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid #d5b97f;
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+}
+#packList .pack-tools[open] summary::before { transform: rotate(135deg); }
+#packList .pack-tools summary:hover, #packList .pack-tools[open] summary { color: #f0d492; }
+
 #app .sky-page #packList .pack-current {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
   justify-content: flex-start;
   gap: 12px;
   font-size: 15.5px;
@@ -2750,7 +2774,7 @@ ol.lobby-steps li::before { content: counter(step); color: #d9bd7c; font: 600 16
 
 #app .sky-page #packList .pack-current .btn-ghost,
 #app .sky-page #packList .pack-actions .btn-ghost { min-width: var(--cell); padding-inline: 10px !important; }
-#app .sky-page #packList .pack-current .btn-ghost { margin-left: auto; }
+#packList .pack-current strong { margin-right: auto; }
 
 #app .sky-page #packList .pack-foot {
   display: flex;

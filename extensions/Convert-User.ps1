@@ -54,6 +54,11 @@ if (Get-Process eldenring -ErrorAction SilentlyContinue) {
     throw '请先完全退出《艾尔登法环》后再进行拓展包转换。'
 }
 
+if (Test-Path -LiteralPath (Join-Path $Tower 'asset-patches\manifest.json')) {
+    . "$Tower\Tower-Loader.ps1"
+    Restore-TowerAssets $Tower $Game
+}
+
 # 校验基础资源是否已还原且通用 DLL 就绪
 foreach ($mode in 'hi', 'low') {
     foreach ($ext in 'tpfbhd', 'tpfbdt') {

@@ -1065,147 +1065,102 @@
     steps.routing = en ? 'Checking weapon behaviors' : '核对武器攻击判定';
     var busyText = packs.packDetail || (steps[packs.packStep] || (en ? 'Working' : '处理中'));
     var hint = busy ? (busyText + (en ? ' · Keep this window open' : ' · 请保持启动器开启')) :
-      cached ? (en ? 'Ready' : '已就绪') :
+      cached ? (id === mainPack ? (en ? 'Uses the main save.' : '使用主包存档。') : (en ? 'Shura uses a separate save.' : '剑心修罗使用独立存档。')) :
       canBuild ? (en ? 'Existing files will be reused. Only missing content will be downloaded.' : '优先复用已安装资源，仅下载缺少的组件。') :
       (en ? 'Import Shura first.' : '请先导入剑心修罗。');
-    var legacy = ['base'].concat((packs.ready || []).filter(function (k) { return ['erte','convergence','shs','erte-shs','convergence-shs'].indexOf(k) >= 0; }));
-    var sig = legacy.join('.') + ':' + packs.previous + ':' + lang + ':' + (packs.canConvertTools ? 'c1:' : 'c0:') + (packs.downloadable || []).join('.') + ':' + packOrder.map(function (k) {
+    var sig = (packs.convertible || []).join('.') + ':' + lang + ':' + (packs.canConvertTools ? 'c1:' : 'c0:') + (packs.downloadable || []).join('.') + ':' + packOrder.map(function (k) {
       return k + ':' + (((packs.ready || []).indexOf(k) >= 0) ? '1' : '0');
     }).join(',');
-    var existing = container.querySelector('#packList');
-    if (existing && existing.dataset.sig === sig) {
-      var curStrong = existing.querySelector('.pack-current strong');
-      if (curStrong) curStrong.textContent = packName(packs.active, en);
-      existing.querySelectorAll('[data-pack]').forEach(function (card) {
-        var key = card.dataset.pack;
-        var checked = selected.indexOf(key) >= 0;
+    var list = container.querySelector('#packList');
+    if (!list || list.dataset.sig !== sig) {
+      var expanded = list && list.querySelector('.pack-tools[open]');
+      var management = '';
+      var cards = packOrder.map(function (key) {
         var ready = (packs.ready || []).indexOf(key) >= 0;
-        var isOff = !!(busy || (!ready && !checked));
-        card.setAttribute('aria-pressed', String(checked));
-        card.dataset.disabled = String(isOff);
-        card.tabIndex = isOff ? -1 : 0;
-        card.onclick = function (e) {
-          if (isOff || e.target.closest('.pack-import, .pack-link')) return;
-          renderPackList(container, packOrder.filter(function (k) { return (selected.indexOf(k) >= 0) !== (k === key); }).join('-'));
-        };
-      });
-      existing.querySelectorAll('[data-pack-import]').forEach(function (btn) {
-        var key = btn.dataset.packImport;
-        btn.disabled = !!busy;
-        btn.onclick = function (e) { e.stopPropagation(); bridge.expansion.convert(key); };
-      });
-      existing.querySelectorAll('[data-pack-download]').forEach(function (btn) {
-        var key = btn.dataset.packDownload;
-        btn.disabled = !!busy;
-        btn.onclick = function (e) { e.stopPropagation(); bridge.expansion.download(key); };
-      });
-      var sumStrong = existing.querySelector('.pack-summary strong');
-      var sumSmall = existing.querySelector('.pack-summary small');
-      if (sumStrong) sumStrong.textContent = packName(id, en);
-      if (sumSmall) sumSmall.textContent = hint;
-      syncPackProgress(existing.querySelector('.pack-foot'), busy, busyText, en);
-      var offBtn = existing.querySelector('#packOff');
-      var applyBtn = existing.querySelector('#packApply');
-      if (offBtn) {
-        if (busy && packs.packCanCancel) {
-          offBtn.disabled = false;
-          offBtn.textContent = en ? 'Cancel download' : '取消下载';
-          offBtn.onclick = function () { bridge.expansion.cancel(); };
-        } else {
-          offBtn.disabled = !!(busy || (packs.active === mainPack && id === mainPack));
-          offBtn.textContent = en ? 'Main only' : '仅主包';
-          offBtn.onclick = function () { packDraft = null; if (packs.active !== mainPack) bridge.expansion.select(mainPack); else renderPackList(container, ''); };
-        }
-      }
-      if (applyBtn) {
-        applyBtn.disabled = !!disabled;
-        applyBtn.textContent = busy ? (en ? 'Working…' : '处理中…') : !cached ? (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择');
-        applyBtn.onclick = function () { packDraft = null; bridge.expansion.select(id); };
-      }
-      return;
-    }
-    container.innerHTML =
-      '<div id="packList" data-sig="' + esc(sig) + '"><div class="pack-current">' + (en ? 'Active' : '当前启用') +
-      '<strong>' + esc(packName(packs.active,en)) + '</strong><button class="btn-ghost" id="packsFolder">' + (en ? 'Folder' : '打开目录') + '</button></div><p>' +
-      (en ? 'The main game includes Convergence and Dark Souls III. Shura uses a separate save.' :
-       '法魂与黑暗之魂3（ERTE）已并入主包。启用剑心修罗后使用独立存档。') + '</p>' +
-      '<div class="pack-current">' + (en ? 'Import once if empty' : '主包无档时复制') +
-      '<select class="btn-ghost" id="saveSource">' + legacy.concat(['none']).map(function (k) {
-        return '<option style="color:#222" value="' + k + '"' + (k === packs.previous ? ' selected' : '') + '>' +
-          esc(k === 'none' ? (en ? 'No import' : '不导入旧档') : packName(k === 'base' ? '' : k,en)) + '</option>';
-      }).join('') + '</select><button class="btn-ghost" id="legacyLaunch">' + (en ? 'Play original save' : '启动所选旧版') + '</button></div>' +
-      packOrder.map(function (key) {
-        var checked = selected.indexOf(key) >= 0, ready = (packs.ready || []).indexOf(key) >= 0;
-        var isOff = !!(busy || (!ready && !checked));
         var label = packSingleName(key,en);
         var allowDirectDownload = isDownloadableSingle(key) && (key !== 'convergence' || zhCN);
         var actionBtns = [];
         if (allowDirectDownload) {
-          actionBtns.push('<button type="button" class="pack-import" data-pack-download="' + key + '"' + (busy ? ' disabled' : '') + '>' +
+          actionBtns.push('<button type="button" class="' + (ready ? 'btn-ghost ' : '') + 'pack-import" data-pack-download="' + key + '"' + (busy ? ' disabled' : '') + '>' +
             (ready ? (en ? 'Re-download' : '重新下载') : (en ? 'One-click Download' : '一键下载')) + '</button>');
         }
         if (isConvertibleSingle(key)) {
-          actionBtns.push('<button type="button" class="pack-import" data-pack-import="' + key + '"' + (busy ? ' disabled' : '') + '>' +
+          actionBtns.push('<button type="button" class="' + (ready ? 'btn-ghost ' : '') + 'pack-import" data-pack-import="' + key + '"' + (busy ? ' disabled' : '') + '>' +
             (ready ? (en ? 'Re-import' : '重新导入') : (en ? 'Import Mod' : '导入原 Mod')) + '</button>');
         }
-        var actionBtn = actionBtns.join('');
+        if (ready) management += actionBtns.join('');
+        var actionBtn = ready ? '' : actionBtns.join('');
         var sub = '';
         if (key === 'shs') {
           sub = '<span class="pack-sub">' +
-            (en ? 'v0.4.6 / 0.5 (SHS/ + dll/) · ' : 'v0.4.6 / 0.5（选 SHS 目录）· ') +
+            'v0.4.6 / 0.5 · ' + (ready ? '' : (en ? 'Select SHS/ + dll/ · ' : '选择 SHS 目录 · ')) +
             '<a href="https://www.bilibili.com/video/BV1CxqBBzEGF/" class="pack-link" data-pack-url="https://www.bilibili.com/video/BV1CxqBBzEGF/">' +
             (en ? 'Author Page (Bilibili)' : '作者发布页 (B站)') + '</a></span>';
         }
-        return '<div class="pack-option" data-pack="' + key + '" role="button" tabindex="' + (isOff ? '-1' : '0') +
-          '" aria-pressed="' + checked + '" data-disabled="' + isOff + '">' +
+        return '<div class="pack-option" data-pack="' + key + '" role="button">' +
           '<span class="pack-info"><strong class="pack-title">' + esc(label) + '</strong>' + sub + '</span>' +
           actionBtn +
           (!ready ? '<small>' + (en ? 'Not installed' : '未生成') + '</small>' : '<i aria-hidden="true"></i>') + '</div>';
-      }).join('') +
-      '<div class="pack-foot"><div class="pack-summary"><strong>' + esc(packName(id,en)) + '</strong><small>' + hint + '</small></div>' +
-      '<div class="pack-actions"><button class="btn-ghost" id="packOff"' + ((busy && !packs.packCanCancel) || (!busy && packs.active === mainPack && id === mainPack) ? ' disabled' : '') + '>' +
-      (busy && packs.packCanCancel ? (en ? 'Cancel download' : '取消下载') : (en ? 'Main only' : '仅主包')) + '</button><button class="btn-ghost primary" id="packApply"' +
-      (disabled ? ' disabled' : '') + '>' + (busy ? (en ? 'Working…' : '处理中…') : !cached ?
-      (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择')) + '</button></div></div></div>';
-    var source = container.querySelector('#saveSource'), oldLaunch = container.querySelector('#legacyLaunch');
-    oldLaunch.disabled = source.value === 'none';
-    source.onchange = function () { oldLaunch.disabled = source.value === 'none'; bridge.expansion.source(source.value); };
-    oldLaunch.onclick = function () { if (!packs.combining && source.value !== 'none') bridge.expansion.legacy(source.value); };
-    container.querySelectorAll('#packList [data-pack]').forEach(function (card) {
+      }).join('');
+      container.innerHTML = '<div id="packList" data-sig="' + esc(sig) + '">' + cards +
+        '<div class="pack-foot"><div class="pack-summary"><strong></strong><small></small></div>' +
+        '<div class="pack-actions"><button class="btn-ghost" id="packCancel">' + (en ? 'Cancel download' : '取消下载') +
+        '</button><button class="btn-ghost primary" id="packApply"></button></div></div>' +
+        '<details class="pack-tools"' + (expanded ? ' open' : '') + '><summary>' +
+        (en ? 'Manage Shura' : '管理剑心修罗') + '</summary>' +
+        '<div class="pack-current"><span>' + (en ? 'Active' : '当前启用') + '</span><strong></strong>' +
+        management +
+        '<button class="btn-ghost" id="packsFolder">' + (en ? 'Folder' : '打开目录') + '</button></div></details></div>';
+      list = container.querySelector('#packList');
+      list.querySelectorAll('[data-pack-url]').forEach(function (link) {
+        link.onclick = function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (bridge.openExternal) bridge.openExternal(link.dataset.packUrl);
+        };
+      });
+      list.querySelector('#packsFolder').onclick = bridge.expansion.open;
+      list.querySelector('#packCancel').onclick = function () { bridge.expansion.cancel(); };
+    }
+    list.querySelector('.pack-current strong').textContent = packName(packs.active, en);
+    list.querySelectorAll('[data-pack]').forEach(function (card) {
+      var key = card.dataset.pack;
+      var checked = selected.indexOf(key) >= 0;
+      var isOff = busy || (!checked && (packs.ready || []).indexOf(key) < 0);
+      card.setAttribute('aria-pressed', String(checked));
+      card.setAttribute('aria-label', packSingleName(key, en));
+      card.dataset.disabled = String(isOff);
+      card.tabIndex = isOff ? -1 : 0;
       card.onclick = function (e) {
-        if (card.dataset.disabled === 'true' || e.target.closest('.pack-import, .pack-link')) return;
-        var key = card.dataset.pack;
-        renderPackList(container, packOrder.filter(function (k) { return (selected.indexOf(k) >= 0) !== (k === key); }).join('-'));
+        if (isOff || e.target.closest('.pack-import, .pack-link')) return;
+        renderPackList(container, checked ? '' : key);
       };
       card.onkeydown = function (e) {
-        if ((e.key === 'Enter' || e.key === ' ') && e.target === card && card.dataset.disabled !== 'true') {
+        if ((e.key === 'Enter' || e.key === ' ') && e.target === card && !isOff) {
           e.preventDefault();
-          var key = card.dataset.pack;
-          renderPackList(container, packOrder.filter(function (k) { return (selected.indexOf(k) >= 0) !== (k === key); }).join('-'));
+          card.click();
         }
       };
     });
-    container.querySelectorAll('#packList [data-pack-import]').forEach(function (button) {
-      button.onclick = function (e) { e.stopPropagation(); bridge.expansion.convert(button.dataset.packImport); };
-    });
-    container.querySelectorAll('#packList [data-pack-download]').forEach(function (button) {
-      button.onclick = function (e) { e.stopPropagation(); bridge.expansion.download(button.dataset.packDownload); };
-    });
-    container.querySelectorAll('#packList [data-pack-url]').forEach(function (link) {
-      link.onclick = function (e) {
-        e.preventDefault();
+    list.querySelectorAll('[data-pack-import], [data-pack-download]').forEach(function (button) {
+      button.disabled = busy;
+      button.onclick = function (e) {
         e.stopPropagation();
-        if (bridge.openExternal) bridge.openExternal(link.dataset.packUrl);
+        if (button.dataset.packImport) bridge.expansion.convert(button.dataset.packImport);
+        else bridge.expansion.download(button.dataset.packDownload);
       };
     });
-    container.querySelector('#packsFolder').onclick = bridge.expansion.open;
-    container.querySelector('#packApply').onclick = function () { packDraft = null; bridge.expansion.select(id); };
-    container.querySelector('#packOff').onclick = function () {
-      if (busy && packs.packCanCancel) { bridge.expansion.cancel(); return; }
-      packDraft = null;
-      if (packs.active !== mainPack) bridge.expansion.select(mainPack); else renderPackList(container, '');
-    };
-    syncPackProgress(container.querySelector('#packList .pack-foot'), busy, busyText, en);
+    var foot = list.querySelector('.pack-foot');
+    foot.hidden = !busy && cached && id === packs.active;
+    foot.querySelector('strong').textContent = packName(id, en);
+    foot.querySelector('small').textContent = hint;
+    foot.querySelector('#packCancel').hidden = !(busy && packs.packCanCancel);
+    var apply = foot.querySelector('#packApply');
+    apply.hidden = busy;
+    apply.disabled = disabled;
+    apply.textContent = !cached ? (en ? 'Build & apply' : '合并并启用') : (en ? 'Apply' : '应用选择');
+    apply.onclick = function () { packDraft = null; bridge.expansion.select(id); };
+    syncPackProgress(foot, busy, busyText, en);
   }
   function showPacks(draft) {
     packDraft = typeof draft === 'string' ? draft : null;

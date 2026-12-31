@@ -12,6 +12,15 @@ from extension_build import build_converters
 from release_pack import build, collect
 
 
+COOP_DEFAULTS = ('seamless-preset.ini', 'SeamlessCoop/default.ini')
+
+
+def stage_coop_defaults(project, stage):
+    (stage / 'SeamlessCoop').mkdir(exist_ok=True)
+    for name in COOP_DEFAULTS:
+        shutil.copy2(project / name, stage / name)
+
+
 def is_launcher(path):
     name = path.lower()
     return name in ('erdtreetowerlauncher.exe', 'erdtreetowerlauncher.exe.config',
@@ -24,7 +33,7 @@ def is_launcher(path):
                     'extensions/goals-erte.dcx', 'extensions/goals-combined.dcx',
                     'extensions/runtime/quality.dll', 'extensions/runtime/pools.dll',
                     'extensions/runtime/import.dll', 'extensions/runtime/combine.dll',
-                    'extensions/runtime/roster.dll') or name.startswith(('launcher/', 'loader/yafsml/'))
+                    'extensions/runtime/roster.dll') or name.startswith(('launcher/', 'loader/yafsml/', 'loader/affinity/'))
 
 
 def build_update(stage, previous, version, launcher_version, output, notes=''):
@@ -38,11 +47,13 @@ def build_update(stage, previous, version, launcher_version, output, notes=''):
     if old.get('launcherVersion') and tuple(map(int, launcher_version.split('.'))) <= tuple(map(int, old['launcherVersion'].split('.'))):
         raise ValueError('Launcher version must increase')
     fresh = collect(Path(stage))
-    if any(not is_launcher(f['path']) for f in fresh):
+    if any(not is_launcher(f['path']) and f['path'] not in COOP_DEFAULTS for f in fresh):
         raise ValueError('Launcher-only stage contains Mod or unrelated files')
     if not any(f['path'] == 'ErdtreeTowerLauncher.exe' for f in fresh):
         raise ValueError('Missing launcher executable')
-    retained = [f for f in old['files'] if not is_launcher(f['path']) and f['path'] != 'SHA256SUMS.txt']
+    replaced = {f['path'].lower() for f in fresh if f['path'] in COOP_DEFAULTS}
+    retained = [f for f in old['files'] if not is_launcher(f['path']) and f['path'] != 'SHA256SUMS.txt'
+                and f['path'].lower() not in replaced]
     names = [f['path'].lower() for f in old['files']]
     if len(names) != len(set(names)) or any(f['sha256'] not in old['blobs'] for f in old['files']):
         raise ValueError('Invalid previous file list')
@@ -86,6 +97,7 @@ def main():
         subprocess.run(['dotnet', 'publish', str(csproj), '-c', 'Release', '-o', str(published)], check=True)
         stage = root / 'stage'
         (stage / 'launcher').mkdir(parents=True)
+        stage_coop_defaults(project, stage)
         for name in ('ErdtreeTowerLauncher.exe', 'ErdtreeTowerLauncher.exe.config'):
             shutil.copy2(published / name, stage / name)
         for dll in published.glob('*.dll'):
@@ -110,13 +122,15 @@ def main():
             ext_rt = project.parent / 'extensions' / 'runtime'
         build_converters(project, ext_rt, stage / 'extensions/runtime')
         shutil.copytree(project / 'loader/yafsml', stage / 'loader/yafsml')
+        shutil.copytree(project / 'loader/affinity', stage / 'loader/affinity', ignore=shutil.ignore_patterns('*.log'))
         release = build_update(stage, args.previous, args.build_number, version, args.output,
                                args.notes.read_text(encoding='utf-8') if args.notes else '')
     mirror = args.output / 'mirror/releases'
     for folder in (mirror / 'download' / release['tag'], mirror / 'latest/download'):
         folder.mkdir(parents=True)
         shutil.copy2(args.output / 'tower-release.json', folder / 'tower-release.json')
-    shutil.copy2(args.output / release['pack']['asset'], mirror / 'download' / release['tag'] / release['pack']['asset'])
+    for volume in release.get('packs', [release['pack']]):
+        shutil.copy2(args.output / volume['asset'], mirror / 'download' / release['tag'] / volume['asset'])
     print(f"Launcher {version}; Mod {release['displayVersion']}; {len(release['files'])} files preserved in full manifest")
 
 

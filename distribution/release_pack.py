@@ -1,6 +1,6 @@
 """Content-addressed update data for the launcher.
 
-Every release uploads two GitHub Release assets:
+Release assets:
   tower-pack-v<N>.bin   blobs (one per distinct file content) that no earlier release has, each raw-deflated or stored
   tower-release.json    the full file list of this version plus, for every file hash, where its blob lives
                         (release tag, pack asset, byte offset, length, method) — older blobs keep pointing at older packs
@@ -16,6 +16,7 @@ import hashlib
 import json
 import re
 import zlib
+import shutil
 from pathlib import Path
 
 SCHEMA = 1
@@ -25,14 +26,36 @@ PRIVATE = ('tower-install.json', 'GamePath.txt', 'tower-options.ini', 'preview.l
 PRIVATE_DIRS = ('.tower-update/', 'plugins/', 'config/', 'seamless-entry/')
 
 
+MAX_PACK = 1900 * 1024**2
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024**2), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def pack_name(version):
     return f'tower-pack-v{version}.bin'
 
 
-def deflate(data):
-    compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
-    packed = compressor.compress(data) + compressor.flush()
-    return ('deflate', packed) if len(packed) < len(data) else ('store', data)
+def write_blob(path, stream, size):
+    start = stream.tell()
+    with path.open('rb') as src:
+        if path.suffix.lower() not in ('.dcx', '.zst') or size < 1024**2:
+            compressor = zlib.compressobj(1 if size > 1024**2 else 6, zlib.DEFLATED, -15)
+            for chunk in iter(lambda: src.read(1024**2), b''):
+                stream.write(compressor.compress(chunk))
+            stream.write(compressor.flush())
+            if stream.tell() - start < size:
+                return 'deflate'
+            stream.seek(start)
+            stream.truncate()
+            src.seek(0)
+        shutil.copyfileobj(src, stream, 1024**2)
+    return 'store'
 
 
 def collect(stage):
@@ -41,8 +64,7 @@ def collect(stage):
         rel = path.relative_to(stage).as_posix()
         if rel in PRIVATE or rel.startswith(PRIVATE_DIRS):
             raise ValueError(f'Private file in release stage: {rel}')
-        data = path.read_bytes()
-        files.append({'path': rel, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'data': data})
+        files.append({'path': rel, 'size': path.stat().st_size, 'sha256': digest(path)})
     if not files:
         raise ValueError('Empty release stage')
     return files
@@ -68,21 +90,33 @@ def build(stage, version, output, previous=None, notes='', display_version='', l
             raise ValueError('Release version must increase')
         known = old['blobs']
     files = collect(stage)
-    blobs, offset = {}, 0
+    blobs, packs = {}, []
     pack = output / pack_name(version)
-    with pack.open('wb') as stream:
+    stream = pack.open('wb')
+    try:
         for entry in files:
-            sha = entry['sha256']
+            sha, size = entry['sha256'], entry['size']
             if sha in blobs:
                 continue
             if sha in known:
                 blobs[sha] = known[sha]
                 continue
-            method, payload = deflate(entry['data'])
-            stream.write(payload)
-            blobs[sha] = {'tag': tag, 'asset': pack.name, 'offset': offset, 'length': len(payload), 'method': method, 'size': entry['size']}
-            offset += len(payload)
-    pack_bytes = pack.read_bytes()
+            if size > MAX_PACK:
+                raise ValueError(f"Single file exceeds pack limit: {entry['path']}")
+            if stream.tell() + size > MAX_PACK:
+                stream.close()
+                packs.append(pack)
+                pack = output / f'tower-pack-{tag}-part{len(packs)+1}.bin'
+                stream = pack.open('wb')
+            offset = stream.tell()
+            method = write_blob(stage / entry['path'], stream, size)
+            blobs[sha] = {'tag': tag, 'asset': pack.name, 'offset': offset, 'length': stream.tell() - offset,
+                          'method': method, 'size': size}
+        packs.append(pack)
+    finally:
+        stream.close()
+    volumes = [{'asset': p.name, 'size': p.stat().st_size, 'sha256': digest(p)} for p in packs]
+    total = sum(v['size'] for v in volumes)
     # A bilingual Markdown release keeps the default notes readable by older launchers.
     parts = re.split(r'(?im)^#{1,3}[ \t]+English[ \t]*\r?$', notes, maxsplit=1)
     bilingual = len(parts) == 2 and parts[0].strip() and parts[1].strip()
@@ -98,11 +132,12 @@ def build(stage, version, output, previous=None, notes='', display_version='', l
         **({'channel': channel} if channel else {}),
         'files': [{'path': e['path'], 'size': e['size'], 'sha256': e['sha256']} for e in files],
         'blobs': dict(sorted(blobs.items())),
-        'pack': {'asset': pack.name, 'size': len(pack_bytes), 'sha256': hashlib.sha256(pack_bytes).hexdigest()},
+        'pack': volumes[0],
+        **({'packs': volumes} if len(volumes) > 1 else {}),
     }
     (output / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding='utf-8')
     fresh = sum(1 for b in blobs.values() if b['tag'] == tag)
-    print(f'{tag}: {len(files)} files, {len(blobs)} blobs ({fresh} new, {len(pack_bytes) / 1024 / 1024:.1f} MiB pack)')
+    print(f'{tag}: {len(files)} files, {len(blobs)} blobs ({fresh} new, {total / 1024 / 1024:.1f} MiB pack)')
     return manifest
 
 

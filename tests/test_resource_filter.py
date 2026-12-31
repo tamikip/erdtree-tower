@@ -17,6 +17,7 @@ class ResourceFilter(unittest.TestCase):
     def test_unknown_and_runtime_resources_remain(self):
         for name in ('theme-art/loading1.rgba', 'class-art/classes.rgba', 'law-art/icons.rgba',
                      'law-art/icons-line.rgba', 'fonts/ui-sans-glyphs.txt', 'fonts/ui-glyphs.txt',
+                     'affix-catalog.txt', 'affix-v2-catalog.txt', 'talisman-catalog.txt',
                      'reward-details.tsv', 'enemy-pools.txt', 'battlefields.txt',
                      'menu/hi/01_common.tpf.dcx', 'event/m11_10_00_00.emevd.dcx', 'new-data.tsv'):
             self.assertTrue(resources.include_scene_asset(name), name)
@@ -42,6 +43,7 @@ class ResourceFilter(unittest.TestCase):
             for path in (ROOT / folder).rglob('*'):
                 if path.suffix not in ('.cs', '.rs') or 'obj' in path.parts or 'bin' in path.parts:
                     continue
-                text = path.read_text(encoding='utf-8-sig')
+                text = '\n'.join(line for line in path.read_text(encoding='utf-8-sig').splitlines()
+                                 if not line.lstrip().startswith('//'))
                 for name in resources.BUILD_ONLY:
                     self.assertNotIn(Path(name).name, text, str(path))

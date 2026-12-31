@@ -116,16 +116,7 @@ if ($CheckOnly) {
     return
 }
 if (Get-Process -Name eldenring -ErrorAction SilentlyContinue) { throw '请先退出正在运行的艾尔登法环' }
-$assetMode = Join-Path $packageRoot 'asset-mode.txt'
-if ((Test-Path -LiteralPath $assetMode) -and [IO.File]::ReadAllText($assetMode).Trim() -notin @('full', 'local-v1')) { throw '资源包模式损坏，请校验并修复文件。' }
-if (-not (Test-Path -LiteralPath $assetMode) -and (Test-Path -LiteralPath (Join-Path $packageRoot 'asset-patches\manifest.json'))) { throw '缺少资源包模式，请校验并修复文件。' }
-if ((Test-Path -LiteralPath $assetMode) -and [IO.File]::ReadAllText($assetMode).Trim() -eq 'local-v1') {
-    if (-not (Test-Path -LiteralPath (Join-Path $packageRoot 'asset-patches\manifest.json'))) { throw '缺少资源补丁清单，请校验并修复文件。' }
-    $restore = Join-Path $packageRoot 'Tower.AssetRestore.exe'
-    if (-not (Test-Path -LiteralPath $restore)) { throw '缺少本地资源生成器，请校验并修复文件。' }
-    & $restore $packageRoot $GameDir
-    if ($LASTEXITCODE -ne 0) { throw '本地资源生成失败，请查看日志或使用完整整合包。' }
-}
+Restore-TowerAssets $packageRoot $GameDir
 $previousMarker = $env:ERDTREE_TOWER_PREVIEW
 $previousLogDir = $env:ERDTREE_TOWER_LOG_DIR
 $previousCompat = $env:__COMPAT_LAYER
@@ -155,13 +146,15 @@ try {
             }
         }
     }
-    if ($plugins.Count -gt 0) {
+    $original = [IO.File]::ReadAllText($profile)
+    $text = Set-TowerBuiltinNatives $original $pluginRoots[0]
+    if ($plugins.Count -gt 0 -or $text -cne $original) {
         # The shipped preview.me3 stays untouched (updates replace it); plugins go into a generated launch profile next to it
         $launchProfile = Join-Path $packageRoot 'preview.launch.me3'
-        $text = [System.IO.File]::ReadAllText($profile).TrimEnd() + "`r`n`r`n" + ($plugins -join "`r`n`r`n") + "`r`n"
+        $text = $text.TrimEnd() + "`r`n`r`n" + ($plugins -join "`r`n`r`n") + "`r`n"
         [System.IO.File]::WriteAllText($launchProfile, $text, (New-Object System.Text.UTF8Encoding($false)))
         $profile = $launchProfile
-        Write-Host "额外 DLL 插件：$($plugins.Count) 个"
+        if ($plugins.Count) { Write-Host "额外 DLL 插件：$($plugins.Count) 个" }
     }
     Invoke-TowerLoader $packageRoot $Loader $exePath $profile
 } finally {

@@ -3,6 +3,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location('release_pack', Path(__file__).resolve().parents[1] / 'distribution/release_pack.py')
@@ -62,6 +63,23 @@ class ReleasePack(unittest.TestCase):
             self.assertEqual(data, (self.root / 'v2' / entry['path']).read_bytes())
         self.assertEqual(json.loads((self.root / 'out2' / pack.MANIFEST).read_text(encoding='utf-8'))['version'], 2)
         self.assertEqual(first['pack']['size'], len(packs['v1']))
+
+    def test_split_pack_roundtrip(self):
+        files = {'a': b'one', 'b': b'two', 'c': b'one', 'd': b'1234'}
+        write(self.root / 'stage', files)
+        with patch.object(pack, 'MAX_PACK', 5):
+            result = pack.build(self.root / 'stage', 9, self.root / 'out')
+        self.assertEqual(result['pack'], result['packs'][0])
+        self.assertEqual(len(result['packs']), 3)
+        self.assertEqual(len(result['blobs']), 3)
+        for volume in result['packs']:
+            data = (self.root / 'out' / volume['asset']).read_bytes()
+            self.assertLessEqual(len(data), 5)
+            self.assertEqual(hashlib.sha256(data).hexdigest(), volume['sha256'])
+        for entry in result['files']:
+            blob = result['blobs'][entry['sha256']]
+            raw = (self.root / 'out' / blob['asset']).read_bytes()
+            self.assertEqual(pack.read_blob(raw, blob), files[entry['path']])
 
     def test_incompressible_content_is_stored(self):
         import os

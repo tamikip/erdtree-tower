@@ -67,6 +67,7 @@ mod live_test;
 mod items;
 mod loot;
 mod loadout;
+mod load_fade;
 mod level_cost;
 mod map_ui;
 mod party_compat;

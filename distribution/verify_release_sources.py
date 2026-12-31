@@ -5,10 +5,10 @@ import hashlib
 import json
 import subprocess
 
-INPUTS = ('src', 'native', 'scene-builder', 'scene-assets', 'distribution', 'launcher', 'tests', 'localization',
+INPUTS = ('src', 'native', 'scene-builder', 'scene-assets', 'extensions', 'distribution', 'launcher', 'tests', 'localization',
           'Cargo.toml', 'Cargo.lock', 'release-preview/preview.me3', 'Launch-Preview.ps1',
           'Launch-Seamless-Tower.ps1', 'seamless-preset.ini', 'THIRD_PARTY_NOTICES.md',
-          'SeamlessCoop/default.ini', 'SeamlessCoop/README.md', 'licenses', 'loader/yafsml')
+          'SeamlessCoop/default.ini', 'SeamlessCoop/README.md', 'licenses', 'loader/yafsml', 'loader/affinity')
 
 
 def require_committed(root):
@@ -53,6 +53,11 @@ def audit(root, baseline, deviations):
             raise ValueError('Unexplained release resource mismatch: ' + relative)
     if set(exceptions) != set(allowed):
         raise ValueError('Unused or stale deviation declarations')
+    verify_arenas(root)
+    return {'checked': checked, 'exact': exact, 'newlineOnly': normalized, 'documentedDifferences': exceptions}
+
+
+def verify_arenas(root):
     for line in (root / 'scene-assets/arenas-resources.txt').read_text(encoding='utf-8-sig').splitlines():
         if not line.strip():
             continue
@@ -66,7 +71,6 @@ def audit(root, baseline, deviations):
             value = ((value ^ byte) * 1099511628211) & ((1 << 64) - 1)
         if len(data) != int(size) or value != int(expected, 16):
             raise ValueError('Arena fingerprint mismatch: ' + relative)
-    return {'checked': checked, 'exact': exact, 'newlineOnly': normalized, 'documentedDifferences': exceptions}
 
 
 if __name__ == '__main__':

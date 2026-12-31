@@ -29,6 +29,25 @@ enabled = false
 [[packages]]
 path = 'assets'
 '@
+    $legacy=@"
+[[natives]]
+path = 'plugins\ER_FAST_LOAD.DLL'
+[[natives]]
+path = "plugins/addon/KnowYourAffinity.dll"
+enabled = true
+"@
+    $mixed=$profile.Replace('[[packages]]',$legacy+[Environment]::NewLine+'[[packages]]')
+    Assert ((Set-TowerBuiltinNatives $mixed $root) -ceq $profile) 'Unexpected legacy fallback or unrelated change'
+    New-Item -ItemType Directory -Path "$root/loader/affinity" -Force | Out-Null
+    [IO.File]::WriteAllText("$root/loader/affinity/KnowYourAffinity.dll",'test')
+    $built=Set-TowerBuiltinNatives $mixed $root
+    Assert ((Set-TowerBuiltinNatives $built $root) -ceq $built) 'Built-in profile must be idempotent'
+    Assert ($built.StartsWith($profile)) 'Other plugins or packages changed'
+    foreach($text in $built,(Add-TowerSessionGate $built)){
+        $converted=ConvertTo-TowerYafsmlConfig $text $root
+        Assert ([regex]::Matches($converted,'(?i)KnowYourAffinity\.dll').Count -eq 1) 'Expected exactly one affinity DLL'
+        Assert ($converted.Contains('loader/affinity/KnowYourAffinity.dll') -and $converted -notmatch 'er_fast_load') 'Unexpected DLL in generated profile'
+    }
     $previousHeap=$env:ERDTREE_TOWER_NATIVE_HEAP
     try {
         $env:ERDTREE_TOWER_NATIVE_HEAP=$null
@@ -41,8 +60,8 @@ path = 'assets'
             foreach($key in 'patch_mem','patch_mem_dedicated_heap'){
                 Assert ($packIni.Contains("$key=$expected")) "Unexpected YAFSML setting for $pack $key"
             }
-            Assert ((Test-TowerSkipPlugin $root 'plugins/er_fast_load.dll') -eq ($pack -ne 'shs')) "Unexpected fast load policy for $pack"
-            Assert (!(Test-TowerSkipPlugin $root 'plugins/KnowYourAffinity.dll')) "Affinity unavailable for $pack"
+            Assert (Test-TowerSkipPlugin $root 'plugins/er_fast_load.dll') "Legacy fast load enabled for $pack"
+            Assert (Test-TowerSkipPlugin $root 'plugins/KnowYourAffinity.dll') "Duplicate affinity enabled for $pack"
         }
         $env:ERDTREE_TOWER_NATIVE_HEAP='0'
         [IO.File]::WriteAllText("$root/pack.id",'erte')

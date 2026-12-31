@@ -1,7 +1,8 @@
 ﻿param(
     [Parameter(Mandatory)][ValidateSet('convergence-shs', 'erte-convergence', 'erte-shs', 'erte-convergence-shs')][string]$Pack,
     [string]$Tower,
-    [string]$Game
+    [string]$Game,
+    [string]$InputsRoot
 )
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
@@ -46,6 +47,11 @@ if (Get-Process eldenring -ErrorAction SilentlyContinue) {
     throw '请先完全退出《艾尔登法环》后再合并组合包。'
 }
 
+if (Test-Path -LiteralPath (Join-Path $Tower 'asset-patches\manifest.json')) {
+    . "$Tower\Tower-Loader.ps1"
+    Restore-TowerAssets $Tower $Game
+}
+
 $BaseAssets = Join-Path $Tower 'scene-assets'
 $baseProfilePath = Join-Path $Tower 'preview.me3'
 $baseProfileRaw = if (Test-Path -LiteralPath $baseProfilePath -PathType Leaf) { [IO.File]::ReadAllText($baseProfilePath) } else { '' }
@@ -62,10 +68,15 @@ $baseHash = (Get-FileHash -LiteralPath (Join-Path $BaseAssets 'regulation.bin') 
 
 $packs = @('shs', 'erte', 'convergence' | Where-Object { $_ -in $Pack.Split('-') })
 $inputs = $ExpRoot
-if (Test-Path -LiteralPath (Join-Path $ExpRoot '.merge-inputs') -PathType Container) {
+if ($InputsRoot) {
+    $inputs = (Get-Item -LiteralPath $InputsRoot).FullName
+} elseif (Test-Path -LiteralPath (Join-Path $ExpRoot '.merge-inputs') -PathType Container) {
     $inputs = Join-Path $ExpRoot '.merge-inputs'
 }
 foreach ($id in $packs) {
+    if (!(Test-Path -LiteralPath (Join-Path $inputs "$id\scene-assets\regulation.bin") -PathType Leaf)) {
+        throw "缺少 $id 单包资源，请从启动器重新下载或导入。"
+    }
     $pidFile = Join-Path $inputs "$id\pack.id"
     if (!(Test-Path -LiteralPath $pidFile) -or ([IO.File]::ReadAllText($pidFile).Trim() -cne $id)) {
         throw "缺少前置单包：$id，请先导入转换该拓展包。"
