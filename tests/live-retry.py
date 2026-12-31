@@ -58,6 +58,39 @@ npc = targets.get(scenario, 0)
 model = int(scenario) if scenario in {str(m) for m in fx_models} else npc // 10000
 
 
+def plague_checkpoint(s):
+    actor = re.search(r"LIVE_TEST plague me=(.+) target=(.+)", s)
+    before_poison, phase, poison = s.partition("LIVE_TEST plague poison phase")
+    if not actor or not phase:
+        return "plague: incomplete controls"
+    hit = rf"LIVE_TEST plague hit damage=([1-9]\d*) source={re.escape(actor[1])} target={re.escape(actor[2])}"
+    baseline, equipped, rot = before_poison.partition("LIVE_TEST plague equipped")
+    burst = "WEAPON_MECHANIC plague burst"
+    if not equipped or not re.search(hit + r"\n[^\n]*LIVE_TEST plague ms=.*?tier=None .*?status=\[\(\d+, 2, ", baseline) or burst in baseline:
+        return "plague: invalid baseline"
+    failures = []
+    for label, part, state, bonus in [("rot", rot, 5, 450), ("poison", poison, 2, 300)]:
+        contact = re.search(hit + rf"\n[^\n]*LIVE_TEST plague ms=.*?tier=Some\(3\).*?status=\[\(\d+, {state}, ", part)
+        if not contact:
+            failures.append(label + " missing hit on afflicted target")
+            continue
+        outcome = re.search(rf"{burst} damage=(\d+) remaining_dot=([1-9]\d*) bonus={bonus} max_hp=5000 boss=false fx={label} dispatched=true target={re.escape(actor[2])}", part)
+        if not outcome:
+            failures.append(label + (" wrong payout" if burst in part else " no detonation"))
+            continue
+        gap = part[contact.end():outcome.start()]
+        if (part.count(burst) != 1 or outcome.start() < contact.end() or "LIVE_TEST plague ms=" in gap
+                or "DUMMY_DAMAGE" in gap or int(outcome[1]) != int(outcome[2]) + bonus):
+            failures.append(label + " unexpected trigger")
+            continue
+        meter = re.search(r"DUMMY_DAMAGE .*measured=(\d+)", part[outcome.end():])
+        if not meter or int(meter[1]) != min(5000, int(contact[1]) + int(outcome[1])):
+            failures.append(label + " meter mismatch")
+    if not re.search(hit + r"\n[^\n]*LIVE_TEST plague ms=.*?tier=Some\(3\).*?status=\[\]", poison.partition(burst)[2]):
+        failures.append("missing clean follow-up hit")
+    return "plague: " + ", ".join(failures) if failures else "pass"
+
+
 def checkpoint(s, completed=None):
     if re.search(r"LIVE_TEST title confirm \d+ foreground=true", s):
         return "foreground title input"
@@ -77,6 +110,34 @@ def checkpoint(s, completed=None):
         pos = match.end()
         if completed is not None:
             completed[stage] = s[s.rfind("\n", 0, match.start()) + 1:match.start()].strip()
+    if scenario == "orbs":
+        if "LIVE_TEST orbs complete" in s:
+            bursts = re.findall(r"ARMOR_PREFIX orb burst count=(\d+) dmg=(\d+) authority=true", s)
+            if bursts != [("3", "480"), ("7", "1120")]:
+                return "orbs: unexpected burst sequence"
+            pebbles, _, heal = s.partition("LIVE_TEST orbs urgent heal")
+            casts = re.compile(r"ARMOR_PREFIX orb cast .*?before=(\d+/\d+)")
+            if casts.findall(pebbles) != [f"{i}/{cap}" for cap in (3, 7) for i in range(cap + 1)]:
+                return "orbs: unexpected pebble cast sequence"
+            if casts.findall(heal) != ["0/7"]:
+                return "orbs: expected one urgent heal cast"
+            active = re.search(r"LIVE_TEST orbs ms=(\d+) .* count=1/7 effects=\[\d+", heal)
+            if not active:
+                return "orbs: missing urgent heal stack"
+            cleared = re.search(r"LIVE_TEST orbs ms=(\d+) .* count=0/7 effects=\[\]", heal[active.end():])
+            if not cleared or not 19000 <= int(cleared[1]) - int(active[1]) <= 21000:
+                return "orbs: expected stacks to expire after 20s"
+            for cap in (3, 7):
+                if not all(f"count={i}/{cap} " in pebbles for i in range(cap + 1)):
+                    return "orbs: missing stack"
+                if not re.search(rf"DUMMY_DAMAGE .* measured={cap*160} ", s):
+                    return "orbs: missing damage"
+            return "pass"
+        return "measuring orbs" if "LIVE_TEST orbs ms=" in s else "enter camp"
+    if scenario == "plague":
+        if "LIVE_TEST plague complete" in s:
+            return plague_checkpoint(s)
+        return "measuring dummy" if "LIVE_TEST plague ms=" in s else "enter camp"
     if scenario in ("camp", "camp4", "mage4"):
         if scenario != "camp":
             cls = "Prophet" if scenario == "camp4" else "Astrologer"
@@ -203,6 +264,9 @@ def detail_frames(root, hwnd):
     return "captured" if len(list(root.glob("*.png"))) >= 17 else "missing frames"
 
 
+session_head = re.compile(r"^(?:LOG_CONTEXT )?\d{4}-\d\d-\d\dT\S+ pid=(\d+) seq=1 ", re.M)
+
+
 def run(root):
     log = root / "tower-preview.log"
     menu_start = None
@@ -218,7 +282,7 @@ def run(root):
     completed_at = None
     while time.monotonic() < deadline:
         s = log.read_text(encoding="utf-8-sig", errors="replace") if log.exists() else ""
-        head = re.search(r"LOG_CONTEXT .*? pid=(\d+) seq=1 ", s)
+        head = session_head.search(s)
         if not head or 'log="' not in s:
             if time.monotonic() > started + 90:
                 return "incomplete: launcher"
@@ -246,6 +310,20 @@ def run(root):
         if "LIVE_TEST preparation failed" in s:
             return "preparation failed"
         stage = checkpoint(s)
+        if scenario == "orbs" and hwnd and fx_frames < 1 and "count=7/7 " in s:
+            try:
+                affinity_frame(hwnd, root / "orbs.png")
+            except Exception as exc:
+                print("capture failed", exc)
+            fx_frames += 1
+        if scenario == "plague" and hwnd and os.environ.get("TOWER_TEST_PLAGUE_FRAMES") == "1":
+            bursts = s.count("WEAPON_MECHANIC plague burst")
+            if fx_frames < bursts * 3:
+                try:
+                    affinity_frame(hwnd, root / f"plague-{fx_frames:02}.png")
+                except Exception as exc:
+                    print("capture failed", exc)
+                fx_frames += 1
         if model in fx_models and hwnd and "LIVE_TEST bound model=" in s and fx_frames < 36:
             try:
                 affinity_frame(hwnd, root / f"boss-{fx_frames:02}.png")
@@ -294,7 +372,7 @@ def run(root):
             completed_at = completed_at or time.monotonic()
             if time.monotonic() - completed_at < 10:
                 stage = "post-route observation"
-        if stage in ("pass", "wrong retry count", "foreground title input"):
+        if stage.startswith(("plague: ", "orbs: ")) or stage in ("pass", "wrong retry count", "foreground title input"):
             return stage
         if stage == "waiting for character" and "LIVE_TEST title confirm 8 " in s:
             exhausted = exhausted or time.monotonic()
@@ -313,7 +391,7 @@ if __name__ == "__main__":
     root = Path(sys.argv[1])
     if not root.name.startswith("tower-live-") or os.environ.get("TOWER_TEST_ROOT") != str(root):
         sys.exit("Expected isolated test launcher")
-    if scenario in ("affinity","detail"):
+    if scenario in ("affinity","detail","plague","orbs"):
         user.SetProcessDPIAware()
     desktop = launch(root)
     result = run(root)
@@ -347,6 +425,13 @@ if __name__ == "__main__":
     elif scenario == "affinity":
         record.update(menu_open="LIVE_TEST affinity menu open" in trace,
                       frames=[f.name for f in root.glob("menu-*.png")])
+    elif scenario == "orbs":
+        record.update(bursts=re.findall(r"ARMOR_PREFIX orb burst (.*)", trace),
+                      meter=re.findall(r"DUMMY_DAMAGE .* measured=(\d+)", trace))
+    elif scenario == "plague":
+        record.update(contacts=re.findall(r"LIVE_TEST plague hit (.*)", trace),
+                      bursts=re.findall(r"WEAPON_MECHANIC plague burst (.*)", trace),
+                      meter=re.findall(r"DUMMY_DAMAGE (.*)", trace))
     elif scenario in ("camp", "camp4", "mage4"):
         record.update(visits=re.findall(r"LIVE_TEST visit (.*)", trace),
                       grants=re.findall(r"STARTING_SPELL (.*)", trace),
@@ -354,7 +439,7 @@ if __name__ == "__main__":
     elif result == "pass":
         record.update(title="loaded", contract=0, gear=0, death="forced", retry_consumed=1)
     if trace and result != "test package mismatch" and not result.startswith("process "):
-        head = re.search(r"LOG_CONTEXT .*? pid=(\d+) seq=1 ", trace)
+        head = session_head.search(trace)
         if head and f'log="{log}"' in trace and (hwnd := game_window(int(head[1]))):
             import win32api
             import win32event

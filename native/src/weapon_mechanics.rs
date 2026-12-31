@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use eldenring::cs::{
@@ -137,6 +137,23 @@ struct State {
     rng: u64,
 }
 
+// Only after_hp confirms an actual strike. Periodic damage has no such event.
+static PLAGUE_OWNER:AtomicU64=AtomicU64::new(0);
+static PLAGUE_HITS:Mutex<Vec<(FieldInsHandle,usize,Instant)>>=Mutex::new(Vec::new());
+
+pub fn record_plague_hit(by:FieldInsHandle,target:&ChrIns) {
+    let owner=PLAGUE_OWNER.load(Ordering::Acquire);
+    if owner==0 || owner!=super::deadeye_ids::handle_key(&by) || target.field_ins_handle==by {return;}
+    if let Ok(mut hits)=PLAGUE_HITS.lock() {
+        let address=std::ptr::from_ref(target) as usize;
+        if let Some(hit)=hits.iter_mut().find(|h|h.0==target.field_ins_handle && h.1==address) {
+            hit.2=Instant::now();
+        } else if hits.len()<64 {
+            hits.push((target.field_ins_handle,address,Instant::now()));
+        }
+    }
+}
+
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -189,6 +206,12 @@ fn drop_rage(s: &mut State, chr: &mut ChrIns) {
 
 /// 玩家侧：血狂叠层 / 清空，积蓄窗口
 pub fn sync(world: &mut WorldChrMan, in_active_run: bool) {
+    let owner=world.main_player.as_ref().filter(|p|in_active_run &&
+        super::dark_mechanics::weapon_trait_tier(p,PLAGUE_BURST_KIND).is_some())
+        .map_or(0,|p|super::deadeye_ids::handle_key(&p.chr_ins.field_ins_handle));
+    if PLAGUE_OWNER.swap(owner,Ordering::AcqRel)!=owner && let Ok(mut hits)=PLAGUE_HITS.lock() {
+        hits.clear();
+    }
     let Some(player) = world.main_player.as_mut() else {
         with(|s| *s = State { rng: s.rng, ..State::default() });
         return;
@@ -279,10 +302,13 @@ fn plague_damage(tier:u8,boss:bool,max_hp:i32,remaining:i32,ailments:&[Ailment])
 }
 
 /// 单机、房主共用同一结算，客机不扣血、不移除异常。
-pub fn detonate(chr:&mut ChrIns,tier:u8,boss:bool) {
-    let max=chr.modules.data.max_hp;
-    if max<=0 || chr.modules.data.hp<=0 || chr.chr_flags1c5.death_flag() || chr.chr_flags1c5.is_invincible() {return;}
-    let Ok(repo)=(unsafe {SoloParamRepository::instance()}) else{return};
+pub fn detonate(chr:&mut ChrIns,tier:u8,boss:bool)->Option<bool> {
+    detonate_at_hp(chr,tier,boss,chr.modules.data.max_hp)
+}
+
+pub fn detonate_at_hp(chr:&mut ChrIns,tier:u8,boss:bool,max:i32)->Option<bool> {
+    if max<=0 || chr.modules.data.hp<=0 || chr.chr_flags1c5.death_flag() || chr.chr_flags1c5.is_invincible() {return None;}
+    let repo=unsafe {SoloParamRepository::instance()}.ok()?;
     let mut ids=Vec::new();
     let mut kinds=Vec::new();
     let mut remaining=0i32;
@@ -299,10 +325,14 @@ pub fn detonate(chr:&mut ChrIns,tier:u8,boss:bool) {
         kinds.push(kind);
     }
     let damage=plague_damage(tier,boss,max,remaining,&kinds);
-    if damage==0 {return;}
+    if damage==0 {return None;}
     for id in ids {chr.remove_speffect(id);}
     chr.modules.data.hp=chr.modules.data.hp.saturating_sub(damage).max(0);
-    super::log(format!("WEAPON_MECHANIC plague burst damage={damage} remaining_dot={remaining} bonus={} max_hp={max} boss={boss}",damage-remaining));
+    let rot=kinds.contains(&Ailment::Rot);
+    let fx=if rot {"rot"} else {"poison"};
+    let played=super::plague_fx::burst(chr,rot);
+    super::log(format!("WEAPON_MECHANIC plague burst damage={damage} remaining_dot={remaining} bonus={} max_hp={max} boss={boss} fx={fx} dispatched={played} target={}",damage-remaining,chr.field_ins_handle));
+    Some(rot)
 }
 
 fn apply_buildup(s:&mut State,chr:&mut ChrIns,repo:Option<&SoloParamRepository>,hit:Option<&super::deadeye_mark::PrefixHit>) {
@@ -338,11 +368,23 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut p
     let verified=super::deadeye_mark::take_prefix_hits(foes);
     let (thirst, plague)=(tier(THIRST_KIND),tier(PLAGUE_BURST_KIND));
     let awaken=if super::deadeye_mark::observing() {None}else{tier(AWAKEN_KIND)};
-    if thirst.is_none() && plague.is_none() && awaken.is_none() && verified.is_empty() {
+    let player_max = player.chr_ins.modules.data.max_hp.max(1);
+    if let Some(tier)=plague && let Ok(mut pending)=PLAGUE_HITS.lock() {
+        let hits=std::mem::take(&mut *pending);
+        drop(pending);
+        for (target,address,at) in hits {
+            if at.elapsed()>Duration::from_millis(250) {continue;}
+            if let Some(&(_,_,slot))=foes.iter().find(|f|f.0==target)
+                && let Some(chr)=world.chr_ins_by_handle_mut(&target)
+                && std::ptr::from_ref(chr) as usize==address && chr.modules.data.hp>0 {
+                plague_hit(chr,slot,tier);
+            }
+        }
+    }
+    if thirst.is_none() && awaken.is_none() && verified.is_empty() {
         with(|s| s.foes.clear());
         return;
     }
-    let player_max = player.chr_ins.modules.data.max_hp.max(1);
     let repo = unsafe { SoloParamRepository::instance() }.ok();
     let now = Instant::now();
     let mut heal = 0i32;
@@ -358,9 +400,9 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut p
             }
             apply_buildup(s,chr,repo,Some(&hit));
         }
-        if thirst.is_none()&&plague.is_none()&&awaken.is_none() {s.foes.clear();return;}
+        if thirst.is_none()&&awaken.is_none() {s.foes.clear();return;}
         let mut seen = Vec::new();
-        for &(handle, _, slot) in foes {
+        for &(handle, _, _) in foes {
             let Some(chr) = world.chr_ins_by_handle_mut(&handle) else { continue };
             let addr = chr as *const ChrIns as usize;
             let (hp, max_hp) = (chr.modules.data.hp, chr.modules.data.max_hp);
@@ -398,11 +440,6 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], mut p
                 heal += (player_max as f32 * weapon_rolls::thirst_percent(t) / 100.0).max(1.0) as i32;
             }
 
-            if let Some(tier) = plague {
-                plague_hit(chr,slot,tier);
-                foe.hp=chr.modules.data.hp;
-                if foe.hp<=0 {continue;}
-            }
             if awaken.is_some() {apply_buildup(s,chr,repo,None);}
         }
         s.foes.retain(|a, _| seen.contains(a));

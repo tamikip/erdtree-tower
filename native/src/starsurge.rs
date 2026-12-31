@@ -442,6 +442,26 @@ fn native_hud_shown()->bool {
 }
 /// shown：调用方判断的「正在游戏中」（不在读图、过场、旅程界面）
 pub fn draw_hud(ui:&hudhook::imgui::Ui,icon:&mut dyn FnMut(u32)->Option<hudhook::imgui::TextureId>,shown:bool) {
+    let (orbs,limit)=super::armor_mechanics::orb_hud();
+    if limit>0 && shown && native_hud_shown() {
+        use hudhook::imgui::ImColor32 as Color;
+        let scale=(ui.io().display_size[1]/1080.0).max(0.5);
+        let [x,y,size]=HUD_LAYOUT.map(|v|v*scale);
+        let draw=ui.get_foreground_draw_list();
+        let r=size*0.17;
+        for i in 0..limit {
+            let at=[x+size*(3.25+0.52*f32::from(i)),y+size*0.5];
+            let full=orbs==limit;
+            let rim=if full {Color::from_rgba(255,224,153,245)} else {Color::from_rgba(175,200,209,195)};
+            draw.add_circle(at,r,Color::from_rgba(9,18,28,205)).filled(true).build();
+            if i<orbs {
+                draw.add_circle(at,r*1.55,Color::from_rgba(81,192,255,60)).filled(true).build();
+                draw.add_circle(at,r*0.86,Color::from_rgba(76,190,244,255)).filled(true).build();
+                draw.add_circle([at[0]-r*0.2,at[1]-r*0.24],r*0.42,Color::from_rgba(224,252,255,255)).filled(true).build();
+            }
+            draw.add_circle(at,r,rim).thickness(scale.max(1.0)).build();
+        }
+    }
     let packed=HUD.load(Ordering::Relaxed);
     let (layers,cap)=((packed>>32) as u32,packed as u32);
     // 只要是星辉术士、原生状态栏在显示就画（没有叠层时显示 0/3）

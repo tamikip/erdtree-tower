@@ -183,6 +183,8 @@ pub enum Order {
     FoolPoses(Vec<(u64,FoolPose)>),
     FrostShackles{epoch:u64,remaining:Vec<(u8,u16)>},
     RosterStage{epoch:u64,model:i32},
+    /// 一帧内已结算的瘟疫爆发，按敌人槽位及是否腐败播放。
+    PlagueBursts{epoch:u64,sequence:u64,bursts:Vec<(u8,bool)>},
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Stage {Map,Travel,Combat,Fighting,Service,Reward,Stopped}

@@ -167,15 +167,6 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
 fn has_observer(observer:usize,deadeye:usize)->bool {observer!=0||deadeye!=0}
 unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
     let _=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // HansFix 失衡保底：玩家打中敌人时记下目标和那一刻的失衡值（stance_floor 下一帧补到至少 1 点）
-        if module!=0&&packet!=0&&hp>0&&attacker!=0 {
-            let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
-            if let Some(chr)=unsafe {target.as_ref()} {
-                let by=unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()};
-                let (handle,stance)=(chr.field_ins_handle,chr.modules.super_armor.sa_durability);
-                let _=std::panic::catch_unwind(||super::stance_floor::on_hit(by,handle,stance));
-            }
-        }
         let (observer,deadeye)=(OBSERVER.load(Ordering::Acquire),DEADEYE_OBSERVER.load(Ordering::Acquire));
         if module==0||packet==0||hp<=0 {return;}
         let target=unsafe {((module+8) as *const *const ChrIns).read_unaligned()};
@@ -183,6 +174,15 @@ unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
         let damage=hp.saturating_sub(chr.modules.data.hp);
         if damage<=0 {return;}
         let attacker_handle=if attacker==0 {None}else{Some(unsafe {((attacker+8) as *const FieldInsHandle).read_unaligned()})};
+        #[cfg(feature="live-test")]
+        if super::live_test::plague::active() && chr.npc_param_id==81320000 {
+            super::log(format!("LIVE_TEST plague hit damage={damage} source={} target={}",attacker_handle.map_or_else(||"none".into(),|h|h.to_string()),chr.field_ins_handle));
+        }
+        if let Some(by)=attacker_handle {
+            super::weapon_mechanics::record_plague_hit(by,chr);
+            let (handle,stance)=(chr.field_ins_handle,chr.modules.super_armor.sa_durability);
+            let _=std::panic::catch_unwind(||super::stance_floor::on_hit(by,handle,stance));
+        }
         let _=std::panic::catch_unwind(||super::possess::record_coop_hit(attacker_handle,chr.event_entity_id,damage,chr.modules.data.hp<=0));
         let _=std::panic::catch_unwind(||super::dark_mechanics::observe_reckless_hit(attacker_handle,chr.field_ins_handle));
         super::charms::observe(attacker_handle,chr.field_ins_handle,ids(packet).1);

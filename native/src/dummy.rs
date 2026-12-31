@@ -225,6 +225,9 @@ impl Dummy {
                 if !chr.special_effect.entries().any(|e|e.param_id==id) {chr.apply_speffect(id,false);}
             }
         }
+        if self.kind==Kind::Standard && chr.special_effect.entries().any(|e|e.param_id==90000) {
+            chr.remove_speffect(90000);
+        }
         if let Some(effect)=self.no_dead_speffect()
             &&!chr.special_effect.entries().any(|e|e.param_id==effect)
         {
@@ -276,7 +279,10 @@ impl Dummy {
                 } else {
                     self.meter.hit(damage,now);
                 }
-                if super::debug_menu::enabled() {
+                let trace=super::debug_menu::enabled();
+                #[cfg(feature="live-test")]
+                let trace=trace||super::live_test::plague::active()||super::live_test::orbs::active();
+                if trace {
                     super::log(format!("DUMMY_DAMAGE target={handle:?} measured={damage} round_total={}",self.meter.current.total));
                 }
             }

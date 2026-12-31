@@ -3243,9 +3243,15 @@ fn tick_locked() {
         if member {super::starsurge::fight_unsynced(world);}else{super::starsurge::fight(world,&[],state.party.is_some(),None);}
         super::frost_shackle::observe(world,key,&foes,held.contains(&erdtree_tower::embers::Ember::FrostShackle));
         super::spirit_affixes::tick(world,&foes,!member,|_| false);
-        super::armor_mechanics::observe(world,&foes,!member);
+        super::armor_mechanics::observe(world,&foes,!member,local_orb_hit);
         // 营地假人只存在于本机。
-        super::weapon_mechanics::observe(world,&foes,|chr,_,tier|super::weapon_mechanics::detonate(chr,tier,false));
+        #[cfg(feature="live-test")]
+        super::live_test::plague::tick(world,&foes);
+        #[cfg(feature="live-test")]
+        super::live_test::orbs::tick(world,&foes);
+        super::weapon_mechanics::observe(world,&foes,|chr,slot,tier|{
+            if slot==0 {let _=super::weapon_mechanics::detonate_at_hp(chr,tier,false,super::dummy::health(key.1));}
+        });
         // 巨人杀手、碎冰裂血按目标最大生命扣血，仅在普通假人上结算。
         let standard=&foes[..foes.iter().take_while(|(_,_,slot)|*slot==0).count()];
         super::dark_mechanics::observe_combat(world,key,standard,held.contains(&erdtree_tower::embers::Ember::Shatter),!member);
@@ -5094,7 +5100,7 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         super::frost_shackle::observe(world,key,&foes,enabled);
         super::spirit_affixes::tick(world,&foes,true,|slot|
             state.pending.as_ref().is_some_and(|pending|pending_boss(pending,slot)));
-        super::armor_mechanics::observe(world,&foes,true);
+        super::armor_mechanics::observe(world,&foes,true,local_orb_hit);
         let Some(pending)=state.pending.as_ref() else{return};
         let mut plague=std::collections::BTreeMap::<u8,u8>::new();
         if let Some(link)=state.party.as_mut().filter(|p|p.fighting&&!p.victory&&!p.defeated) {
@@ -5105,21 +5111,29 @@ fn host_embers(state:&mut Runtime,world:&mut WorldChrMan) {
                 }
             }
         }
-        let boss=|slot:u8|pending_boss(pending,slot);
+        let mut bursts=Vec::new();
+        let mut detonate=|chr:&mut eldenring::cs::ChrIns,slot,tier|{
+            if let Some(rot)=super::weapon_mechanics::detonate(chr,tier,pending_boss(pending,slot)) {
+                bursts.push((slot,rot));
+            }
+        };
         super::weapon_mechanics::observe(world,&foes,|chr,slot,tier|{
             let tier=plague.remove(&slot).map_or(tier,|other|tier.max(other));
-            super::weapon_mechanics::detonate(chr,tier,boss(slot));
+            detonate(chr,slot,tier);
         });
         for (slot,tier) in plague {
             if let Some((h,_,_))=foes.iter().find(|f|f.2==slot)
                 && let Some(chr)=world.chr_ins_by_handle_mut(h) {
-                super::weapon_mechanics::detonate(chr,tier,boss(slot));
+                detonate(chr,slot,tier);
             }
         }
         let shatter=erdtree_tower::embers::Ember::Shatter;
         let shatter_on=embers.contains(&shatter)||state.party.as_ref().is_some_and(|p|p.gate.held_embers().contains(&shatter));
         super::dark_mechanics::observe_combat(world,key,&foes,shatter_on,true);
-        if let Some(link)=state.party.as_mut(){link.frost_shackles(super::frost_shackle::snapshot());}
+        if let Some(link)=state.party.as_mut(){
+            link.plague_bursts(bursts);
+            link.frost_shackles(super::frost_shackle::snapshot());
+        }
     }
 }
 /// 联机成员在战斗里：敌人已同步，直到传送门结算前都算（房主在生命归零时就判定胜利，被处决的敌人在成员这边要等动画播完才倒下，
@@ -5199,6 +5213,10 @@ fn member_combat(state:&mut Runtime,world:&mut WorldChrMan) {
     }
     if member_fighting(state) {member_embers(state,world);}
 }
+fn local_orb_hit(chr:&mut eldenring::cs::ChrIns,_slot:u8,amount:i32)->bool {
+    chr.modules.data.hp=chr.modules.data.hp.saturating_sub(amount).max(0);
+    true
+}
 fn enqueue_burst(requests:&mut std::collections::VecDeque<erdtree_tower::party_game::StarBurst>,slot:u8,amount:i32) {
     let sequence=requests.back().map_or(1,|b|b.sequence.saturating_add(1));
     if requests.len()==erdtree_tower::embers::STRIKE_WINDOW {requests.pop_front();}
@@ -5216,9 +5234,20 @@ fn member_embers(state:&mut Runtime,world:&mut WorldChrMan) {
         Some((s.handle?,super::enemies::bar_rank(spec),slot as u8))).collect();
     super::deadeye_mark::set_ranks(&foes);
     let key=(run.seed,run.act,id);
-    if let Some(link)=state.party.as_ref(){super::frost_shackle::receive(world,key,&foes,&link.event.frost_shackles);}
+    if let Some(link)=state.party.as_mut(){
+        super::frost_shackle::receive(world,key,&foes,&link.event.frost_shackles);
+        link.play_plague_bursts(|slot,rot|{
+            let Some(handle)=view.slots.get(usize::from(slot)).and_then(|s|s.handle) else{return false};
+            let Some(chr)=world.chr_ins_by_handle_mut(&handle) else{return false};
+            !chr.debug_flags.character_disabled()&&super::plague_fx::burst(chr,rot)
+        });
+    }
     super::spirit_affixes::tick(world,&foes,false,|_| false);
-    super::armor_mechanics::observe(world,&foes,false);
+    super::armor_mechanics::observe(world,&foes,false,|_,slot,amount|{
+        let Some(link)=state.party.as_mut().filter(|p|p.fighting&&!p.victory&&!p.defeated) else{return false};
+        enqueue_burst(&mut link.event.star_requests,slot,amount);
+        true
+    });
     super::weapon_mechanics::observe(world,&foes,|_,slot,tier|{
         if let Some(link)=state.party.as_mut() {
             let requests=&mut link.event.plague_requests;

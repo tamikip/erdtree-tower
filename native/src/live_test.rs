@@ -4,6 +4,8 @@ use std::{
     time::Duration,
 };
 
+pub mod plague;
+pub mod orbs;
 pub const SEED: u64 = 1798390521204986900;
 use super::runtime::Action;
 enum Step {
@@ -96,7 +98,7 @@ pub fn route(run: &mut Run) -> Option<Action> {
         super::log(format!("LIVE_TEST visit {round} {:?} node={id} act={}",run.nodes[id].kind,run.act));
         return Some(Action::Enter(id));
     }
-    if std::env::var("TOWER_TEST_SCENARIO").as_deref()==Ok("camp") {
+    if std::env::var("TOWER_TEST_SCENARIO").as_deref()==Ok("camp") || *plague::ENABLED || *orbs::ENABLED {
         use erdtree_tower::NodeKind;
         let round=match *step {Step::Departed(n)=>n+1,_=>1};
         if round>9 {
@@ -142,6 +144,7 @@ pub fn route(run: &mut Run) -> Option<Action> {
 }
 
 pub fn leave_room(node:usize)->bool {
+    if *plague::ENABLED || *orbs::ENABLED {return false;}
     let Ok(mut step)=STEP.lock() else{return false};
     let Step::Room(round,id,ready)=&mut *step else{return false};
     if *id!=node||ready.get_or_insert_with(std::time::Instant::now).elapsed()<Duration::from_secs(5) {return false;}
@@ -320,7 +323,7 @@ pub fn title_tick(on_title: bool) {
     use eldenring::fd4::FD4PadManager;
     use fromsoftware_shared::FromStatic;
     affinity_tick();
-    if (BOSS.load(Ordering::Acquire) != 0 || AFFINITY_OPEN.get().is_some())
+    if (plague::active() || orbs::active() || BOSS.load(Ordering::Acquire) != 0 || AFFINITY_OPEN.get().is_some())
         && let Ok(manager) = unsafe { FD4PadManager::instance_mut() }
     {
         MENU_WINDOW.store(manager.window_handle, Ordering::Release);

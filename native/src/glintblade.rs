@@ -46,7 +46,7 @@ fn casting_bullets(roots:&[i32],lookup:impl Fn(i32)->Option<(i32,[i32;2])>)->BTr
         false
     }).collect()
 }
-fn casting_bullet(magic:i32,bullet:i32)->bool {
+pub(super) fn casting_bullet(magic:i32,bullet:i32)->bool {
     let Ok(mut cache)=ROOTS.lock() else{return false};
     if let Some(roots)=cache.get(&magic){return roots.contains(&bullet);}
     let Ok(params)=(unsafe {SoloParamRepository::instance()}) else{return false};

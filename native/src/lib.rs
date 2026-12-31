@@ -199,6 +199,7 @@ mod card_affixes;
 mod catalyst_tip;
 mod dark_mechanics;
 mod armor_mechanics;
+mod plague_fx;
 mod weapon_mechanics;
 mod weapon_panel;
 mod weapon_traits;
@@ -637,6 +638,7 @@ impl ImguiRenderLoop for TowerPreview {
         law_art::initialize(renderer);
         dance_art::initialize(renderer);
         terra_fx::initialize(renderer);
+        plague_fx::initialize(renderer);
         title_fx::initialize(renderer);
         plugin_art::reset();
         log("DX12 renderer initialized");
@@ -733,6 +735,7 @@ impl ImguiRenderLoop for TowerPreview {
         diagnostics::frame();
         title_fx::draw(ui);
         terra_fx::draw(ui);
+        plague_fx::draw(ui);
         title_bgm::tick();
         // 击杀结算演出占满屏幕：什么都不叠；结束后从黑里淡入
         if wipeout::covering() {return;}

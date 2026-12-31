@@ -3,7 +3,7 @@
 //! 事件类（击杀、近战命中、打崩架势、致命一击、反震、坠星、碾压、狂乱共鸣、迸发）在战斗观察里触发；
 //! 无敌、碾压去无敌、见切由 dark_mechanics 汇总。只作用于本机玩家。
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -94,17 +94,19 @@ const ORB_BURST_RADIUS: f32 = 25.0;
 
 /// 本机玩家的 FieldInsHandle 比特（供弹体生成挂钩无锁判断归属）
 static LOCAL_OWNER: AtomicU64 = AtomicU64::new(0);
-/// 弹体生成挂钩检测到本机玩家施放了魔法 / 祷告
+/// 高四位是上限，低四位是当前层数。
+static ORB_HUD: AtomicU8 = AtomicU8::new(0);
 static SPELL_BULLET_SEEN: AtomicBool = AtomicBool::new(false);
 
-/// 弹体生成挂钩里调用（游戏线程，无锁）：记录本机玩家的魔法 / 祷告施法
+/// 排除施法前摇的辅助弹体和命中后派生的子弹。
 pub fn observe_bullet_spawn(data: &super::glintblade::SpawnData) {
     let owner = LOCAL_OWNER.load(Ordering::Relaxed);
-    if owner == 0 || u64::from_le_bytes(data.0[0..8].try_into().unwrap()) != owner {
+    if ORB_HUD.load(Ordering::Relaxed) == 0 || owner == 0 || u64::from_le_bytes(data.0[0..8].try_into().unwrap()) != owner {
         return;
     }
     let magic = i32::from_le_bytes(data.0[0x0c..0x10].try_into().unwrap());
-    if magic > 0 {
+    let bullet = i32::from_le_bytes(data.0[0x14..0x18].try_into().unwrap());
+    if magic > 0 && super::glintblade::casting_bullet(magic, bullet) {
         SPELL_BULLET_SEEN.store(true, Ordering::Relaxed);
     }
 }
@@ -114,7 +116,7 @@ enum PendingPulse {
     Recoil { stacks: u8, tier: u8 },
     Meteor { tier: u8 },
     Crush { tier: u8 },
-    OrbBurst { count: u8, tier: u8 },
+    OrbBurst { count: u8, tier: u8, at: Instant },
 }
 
 #[derive(Default)]
@@ -199,6 +201,11 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+pub fn orb_hud() -> (u8, u8) {
+    let v = ORB_HUD.load(Ordering::Relaxed);
+    (v & 15, v >> 4)
+}
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -457,6 +464,7 @@ fn active_ailment_count(repo: Option<&SoloParamRepository>, chr: &ChrIns) -> u8 
 pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtree_tower::inscription::Modifiers) {
     let now = Instant::now();
     let Some(player) = world.main_player.as_mut() else {
+        ORB_HUD.store(0, Ordering::Relaxed);
         LOCAL_OWNER.store(0, Ordering::Relaxed);
         super::embers::composure_critical(0);
         SPELL_BULLET_SEEN.store(false, Ordering::Relaxed);
@@ -747,7 +755,7 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
         let burst_tier = t(ArmorPrefix::OrbBurst);
         let hawk_tier = t(ArmorPrefix::Hawk);
         let orb_active = orb_tier.is_some() || flow_tier.is_some() || burst_tier.is_some();
-        if orb_active {
+        if alive && orb_active {
             let max_orbs = ArmorPrefix::orb_max(orb_tier, hawk_tier).min(ArmorPrefix::ORB_MAX);
             if s.orb_until.is_some_and(|u| now >= u) {
                 s.orbs = 0;
@@ -756,18 +764,19 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
             s.orbs = s.orbs.min(max_orbs);
             let fp_cast = fp < s.last_fp && (cast_button || is_spell_anim(anim_id));
             if (bullet_cast || fp_cast) && s.last_cast_at.is_none_or(|c| now.duration_since(c) >= CAST_DEBOUNCE) {
+                #[cfg(feature="live-test")]
+                if *super::live_test::orbs::ENABLED {
+                    logs.push(format!("orb cast bullet={bullet_cast} fp={fp_cast} before={}/{max_orbs}", s.orbs));
+                }
                 s.last_cast_at = Some(now);
+                s.orb_until = Some(now + ORB_WINDOW);
                 if let Some(btr) = burst_tier && s.orbs >= max_orbs && s.orbs > 0 {
-                    let count = s.orbs;
-                    s.orbs = 0;
-                    s.orb_until = None;
-                    s.pulses.push(PendingPulse::OrbBurst { count, tier: btr });
-                    logs.push(format!("orb burst fired count={count} tier={btr}"));
+                    s.pulses.push(PendingPulse::OrbBurst { count: s.orbs, tier: btr, at: now });
                 } else {
                     s.orbs = (s.orbs + 1).min(max_orbs);
-                    s.orb_until = Some(now + ORB_WINDOW);
                 }
             }
+            ORB_HUD.store((max_orbs << 4) | s.orbs, Ordering::Relaxed);
             if s.orbs > 0 {
                 if let Some(tr) = orb_tier {
                     want.insert(row(ArmorPrefix::Orb, tr, s.orbs - 1));
@@ -780,6 +789,8 @@ pub fn sync(world: &mut WorldChrMan, in_active_run: bool, modifiers: &mut erdtre
         } else {
             s.orbs = 0;
             s.orb_until = None;
+            s.last_cast_at = None;
+            ORB_HUD.store(0, Ordering::Relaxed);
         }
 
         // 疾风与处刑通过原生特效结算。
@@ -876,7 +887,7 @@ fn apply_poise_damage(chr: &mut ChrIns, poise: f32) {
 
 /// 战斗观察（房主与队员都调）：击杀回血（饮血）、近战命中（回光 / 乘势）、打崩架势（破绽）、
 /// 狂乱共鸣易伤，以及反震 / 坠星 / 碾压 / 迸发的伤害结算（扣敌人血与削韧只在 `authority` 上做）
-pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], authority: bool) {
+pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], authority: bool, mut orb_hit: impl FnMut(&mut ChrIns, u8, i32) -> bool) {
     let Some(player) = world.main_player.as_ref() else { return };
     let anim_id = current_anim(&player.chr_ins);
     let me = player.chr_ins.field_ins_handle;
@@ -1094,17 +1105,26 @@ pub fn observe(world: &mut WorldChrMan, foes: &[(FieldInsHandle, u8, u8)], autho
                     super::log(format!("ARMOR_PREFIX crush hit {hits} foes dmg={dmg} poise={poise:.0} authority={authority}"));
                 }
             }
-            PendingPulse::OrbBurst { count, tier } => {
+            PendingPulse::OrbBurst { count, tier, at } => {
+                if now.duration_since(at) >= CAST_DEBOUNCE || tiers.get(&ArmorPrefix::OrbBurst) != Some(&tier) {
+                    continue;
+                }
                 let dmg = (ArmorPrefix::OrbBurst.value(tier) * f32::from(count)).round().max(1.0) as i32;
                 let nearest = live_foes
                     .iter()
                     .copied()
-                    .filter(|&(_, dsq)| dsq <= ORB_BURST_RADIUS * ORB_BURST_RADIUS)
+                    .filter(|&(h, dsq)| dsq <= ORB_BURST_RADIUS * ORB_BURST_RADIUS
+                        && world.chr_ins_by_handle(&h).is_some_and(|c| !c.chr_flags1c5.is_invincible() && !c.debug_flags.character_disabled()))
                     .min_by(|a, b| a.1.total_cmp(&b.1));
-                if let Some((h, _)) = nearest {
-                    if authority && let Some(chr) = world.chr_ins_by_handle_mut(&h) {
-                        chr.modules.data.hp = (chr.modules.data.hp - dmg).max(0);
-                    }
+                if let Some((h, _)) = nearest
+                    && let Some(&(_, _, slot)) = foes.iter().find(|f| f.0 == h)
+                    && let Some(chr) = world.chr_ins_by_handle_mut(&h)
+                    && with(|s| s.orbs == count && s.last_cast_at == Some(at))
+                    && orb_hit(chr, slot, dmg)
+                {
+                    super::starsurge::burst_fx(chr);
+                    with(|s| { s.orbs = 0; s.orb_until = None; });
+                    ORB_HUD.fetch_and(0xf0, Ordering::Relaxed);
                     super::log(format!("ARMOR_PREFIX orb burst count={count} dmg={dmg} authority={authority}"));
                 }
             }

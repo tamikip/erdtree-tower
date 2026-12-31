@@ -23,7 +23,7 @@ const VICTORY_RESEND_INTERVAL:Duration=Duration::from_millis(1500);
 static LAST_DROPS:std::sync::Mutex<Vec<(u64,erdtree_tower::party_game::DroppedItem)>>=std::sync::Mutex::new(Vec::new());
 
 fn is_critical_order(order:&Order)->bool {
-    !matches!(order,Order::ForceEnd|Order::Stop(_)|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_)|Order::FoolPoses(_)|Order::EndingRelics(_)|Order::SummitVotes{..}|Order::FrostShackles{..}|Order::RosterStage{..}|Order::ChariotPose{..}|Order::Votes{..})
+    !matches!(order,Order::ForceEnd|Order::Stop(_)|Order::MapDrawing(_)|Order::Titles(_)|Order::Drops(_)|Order::FoolPoses(_)|Order::EndingRelics(_)|Order::SummitVotes{..}|Order::FrostShackles{..}|Order::PlagueBursts{..}|Order::RosterStage{..}|Order::ChariotPose{..}|Order::Votes{..})
 }
 
 #[derive(Default)]
@@ -108,6 +108,8 @@ pub struct EventSync {
     pub star_seen:std::collections::HashMap<u64,u32>,
     pub plague_requests:std::collections::VecDeque<erdtree_tower::party_game::PlagueHit>,
     pub plague_seen:std::collections::HashMap<u64,u32>,
+    plague_fx_sequence:u64,
+    plague_fx:std::collections::VecDeque<(u8,bool,Instant)>,
     pub fool_requests:std::collections::VecDeque<erdtree_tower::party_game::FoolHit>,
     pub fool_seen:std::collections::HashMap<u64,u32>,
     pub arena_done:Option<u8>,
@@ -288,6 +290,18 @@ impl Link {
         if self.send(Send::Broadcast(Order::RosterStage{epoch:self.epoch,model})).is_ok(){
             self.event.roster_stage=Some(model);self.event.roster_sent=Some(Instant::now());
         }
+    }
+    pub fn plague_bursts(&mut self,mut bursts:Vec<(u8,bool)>) {
+        if bursts.is_empty()||!self.host()||!self.fighting||self.victory||self.defeated||self.stopped.is_some(){return;}
+        bursts.drain(..bursts.len().saturating_sub(super::plague_fx::MAX));
+        self.event.plague_fx_sequence+=1;
+        let order=Order::PlagueBursts{epoch:self.epoch,sequence:self.event.plague_fx_sequence,bursts};
+        let _=self.send(Send::Broadcast(order));
+    }
+    pub fn play_plague_bursts(&mut self,mut play:impl FnMut(u8,bool)->bool) {
+        if self.event.plague_fx.is_empty(){return;}
+        let now=Instant::now();
+        self.event.plague_fx.retain(|&(slot,rot,until)|now<until&&!play(slot,rot));
     }
     pub fn frost_shackles(&mut self,remaining:Vec<(u8,u16)>) {
         if !self.host()||self.event.frost_sent.is_some_and(|t|t.elapsed()<Duration::from_millis(250)){return;}
@@ -837,7 +851,23 @@ impl Link {
             return Ok(false);
         }
         if let Order::RosterStage{epoch,model}=order {
-            if !self.host()&&*epoch==self.epoch&&!self.victory&&!self.defeated{self.event.roster_stage=Some(*model);}
+            if !self.host()&&*epoch==self.epoch&&!self.victory&&!self.defeated&&self.event.roster_stage!=Some(*model){
+                self.event.plague_fx.clear();
+                self.event.roster_stage=Some(*model);
+            }
+            return Ok(false);
+        }
+        if let Order::PlagueBursts{epoch,sequence,bursts}=order {
+            if !self.host()&&*epoch==self.epoch&&self.fighting&&!self.victory&&!self.defeated
+                &&*sequence>self.event.plague_fx_sequence&&(1..=super::plague_fx::MAX).contains(&bursts.len())
+                &&bursts.iter().enumerate().all(|(i,(slot,_))|!bursts[..i].iter().any(|b|b.0==*slot)) {
+                self.event.plague_fx_sequence=*sequence;
+                let until=Instant::now()+Duration::from_millis(350);
+                for &(slot,rot) in bursts {
+                    if self.event.plague_fx.len()==super::plague_fx::MAX {self.event.plague_fx.pop_front();}
+                    self.event.plague_fx.push_back((slot,rot,until));
+                }
+            }
             return Ok(false);
         }
         if let Order::FrostShackles{epoch,remaining}=order {
@@ -1077,6 +1107,7 @@ impl Link {
                                 self.queued.clear();self.queued.push_back(event);continue;
                             }
                             if self.queued.iter().any(|e|matches!(e,Receive::Order(Order::ForceEnd))){continue;}
+                            if self.queued.len()>=QUEUE&&matches!(event,Receive::Order(Order::PlagueBursts{..})){continue;}
                             if self.queued.len()>=QUEUE {return Err("队伍接收队列已满".into());}
                             self.queued.push_back(event);
                         },
@@ -1120,8 +1151,6 @@ impl Link {
                 report.dance=self.event.dance;
                 if !self.host() && matches!(run.phase,erdtree_tower::Phase::Combat{..}) {
                     report.plague_hits=self.event.plague_requests.iter().copied().collect();
-                }
-                if !self.host() && matches!(run.class,erdtree_tower::Class::Astrologer|erdtree_tower::Class::DeadEye) && matches!(run.phase,erdtree_tower::Phase::Combat{..}) {
                     report.star_bursts=self.event.star_requests.iter().copied().collect();
                 }
                 if !self.host() && !self.event.fool_requests.is_empty() {
@@ -1534,6 +1563,74 @@ mod tests {
         assert!(guest.event.roster_stage.is_none());
         guest.accept(&Order::RosterStage{epoch,model:7900}).unwrap();
         assert_eq!(guest.event.roster_stage,Some(7900));
+    }
+    #[test]
+    fn plague_bursts_round_trip_once_even_on_winning_hit() {
+        use super::*;
+        use erdtree_tower::party_handshake::Payload;
+        let (mut host,_host_events,commands)=test_link(1);
+        let (mut guest,events,outgoing)=test_link(2);
+        let epoch=host.epoch;
+        host.plague_bursts(vec![]);
+        guest.plague_bursts(vec![(1,false)]);
+        assert!(commands.try_recv().is_err()&&outgoing.try_recv().is_err());
+        host.plague_bursts(vec![(1,false),(3,true)]);
+        let Send::Broadcast(order)=commands.try_recv().unwrap() else{panic!()};
+        assert!(!is_critical_order(&order));
+        let bytes=Payload::Order{session:host.config.session,order}.encode().unwrap();
+        let packet=Payload::decode(&bytes).unwrap();
+        assert!(steam_event(&guest.config,3,packet.clone()).is_err());
+        assert!(steam_event(&host.config,2,packet.clone()).is_err());
+        for _ in 0..2 {
+            events.send(steam_event(&guest.config,1,packet.clone()).unwrap().unwrap()).unwrap();
+        }
+        events.send(Receive::Order(Order::Victory{epoch})).unwrap();
+        let orders=guest.poll(None,true,false,false);
+        assert_eq!(orders.len(),3);
+        for order in orders {guest.accept(&order).unwrap();}
+        assert!(guest.victory);
+        let mut played=Vec::new();
+        guest.play_plague_bursts(|slot,rot|{
+            if slot==3{return false;}
+            played.push((slot,rot));true
+        });
+        guest.play_plague_bursts(|slot,rot|{played.push((slot,rot));true});
+        guest.play_plague_bursts(|_,_|panic!());
+        assert_eq!(played,vec![(1,false),(3,true)]);
+        assert!(guest.event.plague_requests.is_empty());
+    }
+    #[test]
+    fn plague_bursts_drop_invalid_expired_and_previous_room_events() {
+        use super::*;
+        let (mut guest,_,_)=test_link(2);
+        let epoch=guest.epoch;
+        let fx=|sequence,bursts|Order::PlagueBursts{epoch,sequence,bursts};
+        for order in [fx(0,vec![(0,false)]),fx(99,vec![(1,true),(1,false)]),
+                      fx(99,(0..9).map(|s|(s,true)).collect()),fx(99,vec![])] {
+            assert!(!guest.accept(&order).unwrap());
+        }
+        assert!(guest.event.plague_fx.is_empty());
+        guest.accept(&fx(2,vec![(1,true)])).unwrap();
+        guest.accept(&fx(1,vec![(2,false)])).unwrap();
+        assert_eq!(guest.event.plague_fx.len(),1);
+        guest.event.plague_fx[0].2=Instant::now();
+        guest.play_plague_bursts(|_,_|panic!());
+        assert!(guest.event.plague_fx.is_empty());
+        guest.accept(&fx(3,vec![(0,false)])).unwrap();
+        guest.accept(&Order::Enter{epoch:epoch+1,act:1,visited:vec![],node:0,has_stonesword_key:false}).unwrap();
+        guest.accept(&Order::Spawn{epoch:epoch+1}).unwrap();
+        guest.accept(&Order::Engage{epoch:epoch+1}).unwrap();
+        guest.accept(&fx(4,vec![(0,false)])).unwrap();
+        assert!(guest.event.plague_fx.is_empty());
+        guest.accept(&Order::PlagueBursts{epoch:epoch+1,sequence:1,bursts:vec![(0,true)]}).unwrap();
+        assert_eq!(guest.event.plague_fx.len(),1);
+        guest.accept(&Order::RosterStage{epoch:epoch+1,model:7900}).unwrap();
+        assert!(guest.event.plague_fx.is_empty());
+        guest.accept(&Order::PlagueBursts{epoch:epoch+1,sequence:2,bursts:vec![(0,false)]}).unwrap();
+        guest.accept(&Order::RosterStage{epoch:epoch+1,model:7900}).unwrap();
+        assert_eq!(guest.event.plague_fx.len(),1);
+        guest.accept(&Order::Defeat{epoch:epoch+1}).unwrap();
+        assert!(guest.event.plague_fx.is_empty());
     }
     #[test]
     fn frost_shackles_sync_without_local_ownership_and_clear_on_new_room() {
@@ -2117,17 +2214,27 @@ mod tests {
             }
         }
         let mut connected=[false;2];let mut received=[false;2];
+        let mut sent=false;let mut bursts=[0;2];
         while Instant::now()<deadline&&!received.iter().all(|r|*r) {
             for (i,client) in clients.iter_mut().enumerate() {for event in client.poll() {match event {
                 ClientEvent::Connected(_)=>connected[i]=true,
+                ClientEvent::Message(HostMessage::Game(Order::PlagueBursts{epoch:4,sequence:1,bursts:fx}))=>{
+                    assert_eq!(fx,vec![(0,true),(2,false)]);
+                    bursts[i]+=1;
+                },
                 ClientEvent::Message(HostMessage::Game(Order::ForceEnd))=>received[i]=true,
                 ClientEvent::Disconnected=>panic!("host dropped before suspend delivery"),
                 _=>{},
             }}}
-            if connected.iter().all(|r|*r){tx.send(Send::Broadcast(Order::ForceEnd)).unwrap();}
+            if !sent&&connected.iter().all(|r|*r){
+                tx.send(Send::Broadcast(Order::PlagueBursts{epoch:4,sequence:1,bursts:vec![(0,true),(2,false)]})).unwrap();
+                tx.send(Send::Broadcast(Order::ForceEnd)).unwrap();
+                sent=true;
+            }
             thread::sleep(Duration::from_millis(10));
         }
         drop(guard);assert!(task.join().unwrap().is_ok());
+        assert_eq!(bursts,[1,1]);
         assert!(received.iter().all(|r|*r));
     }
     #[test]
@@ -2226,6 +2333,10 @@ fn worker(config:Config,commands:Receiver<Send>,events:&SyncSender<Receive>,runn
                 if matches!(order,Order::Votes{..}) {votes=Some(order.clone());}
                 if matches!(order,Order::Enter{..}|Order::BossTest{..}|Order::EventTest{..}|Order::NewRun{..}|Order::Stop(_)) {votes=None;}
                 for p in &config.peers{
+                    if matches!(order,Order::PlagueBursts{..}){
+                        if connected.contains(&p.player){let _=host.send(p.player,HostMessage::Game(order.clone()));}
+                        continue;
+                    }
                     if snapshot&&!connected.contains(&p.player) {continue;}
                     if let Err(error)=host.send(p.player,HostMessage::Game(order.clone())) {
                         if matches!(order,Order::MapDrawing(_)){ignored(p.player,&format!("地图标记发送失败，稍后重试：{error}"));continue;}
@@ -2252,6 +2363,7 @@ fn worker(config:Config,commands:Receiver<Send>,events:&SyncSender<Receive>,runn
                 ClientEvent::Message(HostMessage::Chat{sender,text})=>{
                     if text.len()<=480 {let _=events.try_send(Receive::Chat(sender,text));}
                 },
+                ClientEvent::Message(HostMessage::Game(order@Order::PlagueBursts{..}))=>{let _=backlog.push(Receive::Order(order));},
                 ClientEvent::Message(HostMessage::Game(order@Order::MapDrawing(_)))=>backlog.latest(0,Receive::Order(order)),
                 ClientEvent::Message(HostMessage::Game(order))=>emit(&mut backlog,Receive::Order(order))?,
                 ClientEvent::Mismatch(version)=>return Err(format!("爬塔协议版本不匹配：本机 {VERSION}，房主 {version}。请所有玩家更新同一版爬塔补丁。")),
