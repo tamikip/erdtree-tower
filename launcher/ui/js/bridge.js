@@ -73,8 +73,11 @@
         post('game', 'download', { game: gameKey });
       },
       /* 启动已安装的游戏 */
-      launch: function (gameKey) {
-        post('game', 'launch', { game: gameKey });
+      inheritance: function (request, answer) {
+        post('game', 'inheritance', { request: request, answer: String(answer) });
+      },
+      launch: function (gameKey, reopen) {
+        post('game', 'launch', { game: gameKey, reopen: !!reopen });
       },
       /* 定位游戏安装目录 */
       locate: function (gameKey) {
@@ -237,7 +240,7 @@
         bridge.game.cancel(game);
         break;
       case 'launch':
-        bridge.game.launch(game);
+        bridge.game.launch(game, e.shiftKey);
         break;
       case 'locate':
         bridge.game.locate(game);

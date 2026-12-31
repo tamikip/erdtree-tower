@@ -38,6 +38,25 @@ class LauncherReleaseTests(unittest.TestCase):
             self.assertTrue(any(f['path'] == 'loader/yafsml/YAFSML.exe' for f in result['files']))
             self.assertTrue(any(f['path'] == 'loader/affinity/KnowYourAffinity.dll' for f in result['files']))
 
+    def test_client_only_preserves_loader_scripts_and_rejects_non_client_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root / 'stage'
+            stage.mkdir()
+            (stage / 'Start-Tower.ps1').write_bytes(b'old script')
+            (stage / 'ErdtreeTowerLauncher.exe').write_bytes(b'old')
+            old = build(stage, 156, root / 'old', channel='beta')
+            previous = root / 'old/tower-release.json'
+            (stage / 'ErdtreeTowerLauncher.exe').write_bytes(b'new')
+            with self.assertRaises(ValueError):
+                build_update(stage, previous, 157, '1.9.17', root / 'bad', client_only=True)
+            (stage / 'Start-Tower.ps1').unlink()
+            result = build_update(stage, previous, 157, '1.9.17', root / 'new', client_only=True)
+            self.assertEqual('beta', result['channel'])
+            script = next(f for f in old['files'] if f['path'] == 'Start-Tower.ps1')
+            self.assertIn(script, result['files'])
+            self.assertEqual(old['blobs'][script['sha256']], result['blobs'][script['sha256']])
+
     def test_launcher_upgrade_replaces_both_coop_defaults(self):
         project = Path(__file__).resolve().parents[1]
         defaults = ('seamless-preset.ini', 'SeamlessCoop/default.ini')

@@ -21,6 +21,11 @@ def stage_coop_defaults(project, stage):
         shutil.copy2(project / name, stage / name)
 
 
+def is_client(path):
+    name = path.lower()
+    return name in ('erdtreetowerlauncher.exe', 'erdtreetowerlauncher.exe.config') or name.startswith('launcher/')
+
+
 def is_launcher(path):
     name = path.lower()
     return name in ('erdtreetowerlauncher.exe', 'erdtreetowerlauncher.exe.config',
@@ -36,7 +41,7 @@ def is_launcher(path):
                     'extensions/runtime/roster.dll') or name.startswith(('launcher/', 'loader/yafsml/', 'loader/affinity/'))
 
 
-def build_update(stage, previous, version, launcher_version, output, notes=''):
+def build_update(stage, previous, version, launcher_version, output, notes='', *, client_only=False):
     old = json.loads(Path(previous).read_text(encoding='utf-8'))
     if old.get('schema') != 1 or not old.get('files') or not old.get('blobs'):
         raise ValueError('A complete previous release manifest is required')
@@ -47,12 +52,13 @@ def build_update(stage, previous, version, launcher_version, output, notes=''):
     if old.get('launcherVersion') and tuple(map(int, launcher_version.split('.'))) <= tuple(map(int, old['launcherVersion'].split('.'))):
         raise ValueError('Launcher version must increase')
     fresh = collect(Path(stage))
-    if any(not is_launcher(f['path']) and f['path'] not in COOP_DEFAULTS for f in fresh):
+    owned = is_client if client_only else is_launcher
+    if any(not owned(f['path']) and (client_only or f['path'] not in COOP_DEFAULTS) for f in fresh):
         raise ValueError('Launcher-only stage contains Mod or unrelated files')
     if not any(f['path'] == 'ErdtreeTowerLauncher.exe' for f in fresh):
         raise ValueError('Missing launcher executable')
     replaced = {f['path'].lower() for f in fresh if f['path'] in COOP_DEFAULTS}
-    retained = [f for f in old['files'] if not is_launcher(f['path']) and f['path'] != 'SHA256SUMS.txt'
+    retained = [f for f in old['files'] if not owned(f['path']) and f['path'] != 'SHA256SUMS.txt'
                 and f['path'].lower() not in replaced]
     names = [f['path'].lower() for f in old['files']]
     if len(names) != len(set(names)) or any(f['sha256'] not in old['blobs'] for f in old['files']):
@@ -82,6 +88,7 @@ def main():
     parser.add_argument('--build-number', required=True, type=int)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--notes', type=Path)
+    parser.add_argument('--client-only', action='store_true', help='Only replace the launcher executable, config and launcher/ directory')
     args = parser.parse_args()
     if args.output.exists():
         parser.error('Output already exists')
@@ -97,7 +104,6 @@ def main():
         subprocess.run(['dotnet', 'publish', str(csproj), '-c', 'Release', '-o', str(published)], check=True)
         stage = root / 'stage'
         (stage / 'launcher').mkdir(parents=True)
-        stage_coop_defaults(project, stage)
         for name in ('ErdtreeTowerLauncher.exe', 'ErdtreeTowerLauncher.exe.config'):
             shutil.copy2(published / name, stage / name)
         for dll in published.glob('*.dll'):
@@ -106,25 +112,29 @@ def main():
         shutil.copy2(published / 'runtimes/win-x64/native/WebView2Loader.dll', stage / 'launcher/WebView2Loader.dll')
         shutil.copytree(published / 'launcher/ui', stage / 'launcher/ui')
         shutil.copy2(published / 'launcher/sources.json', stage / 'launcher/sources.json')
-        for name in ('Start-Tower.ps1', 'Launch-Logged.ps1', 'Tower-Loader.ps1', 'Diagnose-Startup.ps1', '启动崩溃诊断.cmd'):
-            shutil.copy2(project / 'distribution' / name, stage / name)
-        for name in ('Launch-Preview.ps1', 'Launch-Seamless-Tower.ps1'):
-            shutil.copy2(project / name, stage / name)
-        (stage / 'Start-Tower.cmd').write_text(
-            '@echo off\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" '
-            '-NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Tower.ps1" %*\n', encoding='ascii')
-        (stage / 'extensions' / 'runtime').mkdir(parents=True, exist_ok=True)
-        for name in ('Import-MainSave.ps1', 'Select-User.ps1', 'Install-ErteSlim.ps1', 'Install-ConvSlim.ps1', 'InstallGoals.ps1',
-                     'goals-erte.dcx', 'goals-combined.dcx', 'Convert-User.ps1', 'Combine-User.ps1', 'Dedupe-ExpansionAssets.ps1'):
-            shutil.copy2(project / 'extensions' / name, stage / 'extensions' / name)
-        ext_rt = project / 'extensions' / 'runtime'
-        if not ext_rt.is_dir():
-            ext_rt = project.parent / 'extensions' / 'runtime'
-        build_converters(project, ext_rt, stage / 'extensions/runtime')
-        shutil.copytree(project / 'loader/yafsml', stage / 'loader/yafsml')
-        shutil.copytree(project / 'loader/affinity', stage / 'loader/affinity', ignore=shutil.ignore_patterns('*.log'))
+        if not args.client_only:
+            stage_coop_defaults(project, stage)
+            for name in ('Start-Tower.ps1', 'Launch-Logged.ps1', 'Tower-Loader.ps1', 'Diagnose-Startup.ps1', '启动崩溃诊断.cmd'):
+                shutil.copy2(project / 'distribution' / name, stage / name)
+            for name in ('Launch-Preview.ps1', 'Launch-Seamless-Tower.ps1'):
+                shutil.copy2(project / name, stage / name)
+            (stage / 'Start-Tower.cmd').write_text(
+                '@echo off\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" '
+                '-NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Tower.ps1" %*\n', encoding='ascii')
+            (stage / 'extensions' / 'runtime').mkdir(parents=True, exist_ok=True)
+            for name in ('Import-MainSave.ps1', 'Select-User.ps1', 'Install-ErteSlim.ps1', 'Install-ConvSlim.ps1', 'InstallGoals.ps1',
+                         'goals-erte.dcx', 'goals-combined.dcx', 'Convert-User.ps1', 'Combine-User.ps1', 'Dedupe-ExpansionAssets.ps1'):
+                shutil.copy2(project / 'extensions' / name, stage / 'extensions' / name)
+            ext_rt = project / 'extensions' / 'runtime'
+            if not ext_rt.is_dir():
+                ext_rt = project.parent / 'extensions' / 'runtime'
+            build_converters(project, ext_rt, stage / 'extensions/runtime')
+            shutil.copytree(project / 'loader/yafsml', stage / 'loader/yafsml')
+            shutil.copytree(project / 'loader/affinity', stage / 'loader/affinity', ignore=shutil.ignore_patterns('*.log'))
         release = build_update(stage, args.previous, args.build_number, version, args.output,
-                               args.notes.read_text(encoding='utf-8') if args.notes else '')
+                               args.notes.read_text(encoding='utf-8') if args.notes else '', client_only=args.client_only)
+        if args.client_only:
+            shutil.make_archive(str(args.output / f'ErdtreeTowerLauncher-{version}'), 'zip', stage)
     mirror = args.output / 'mirror/releases'
     for folder in (mirror / 'download' / release['tag'], mirror / 'latest/download'):
         folder.mkdir(parents=True)

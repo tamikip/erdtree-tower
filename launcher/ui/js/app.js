@@ -614,6 +614,7 @@
     var btn = el('button', 'btn-primary');
     btn.setAttribute('data-game', key);
     btn.setAttribute('data-action', installed ? 'launch' : 'download');
+    btn.title = installed ? (document.documentElement.lang === 'en-US' ? 'Shift + click to choose previous progression' : '按住 Shift 点击可重新选择局外养成') : '';
     btn.innerHTML =
       (installed
         ? '<span class="disc">' + CONTROL_PLAY_SVG + '</span>'
@@ -3734,6 +3735,7 @@
           ? ((g.cta && g.cta.launchText) || '开始游戏')
           : ((g.cta && g.cta.text) || '获取游戏');
         btn.setAttribute('data-action', inst ? 'launch' : 'download');
+        btn.title = inst ? (document.documentElement.lang === 'en-US' ? 'Shift + click to choose previous progression' : '按住 Shift 点击可重新选择局外养成') : '';
         var disc = btn.querySelector('.disc');
         if (disc) disc.innerHTML = inst ? CONTROL_PLAY_SVG : '<i class="arrow"></i>';
         btn.classList.remove('is-busy', 'is-paused', 'is-failed', 'entering');
@@ -3919,6 +3921,7 @@
       '<div class="uid">整合包 ' + esc(g.version || '—') + '</div></div></div>';
     if (g.installed) {
       html += '<button class="pop-item" data-a="launch">' + esc(T('menu.launch', '启动游戏')) + '</button>' + (g.updateTo ? '<button class="pop-item" data-a="download">立即更新</button>' : '') +
+        '<button class="pop-item" data-a="inherit">' + (document.documentElement.lang === 'en-US' ? 'Inherit progression' : '继承局外养成') + '</button>' +
         '<button class="pop-item" data-a="locate">' + esc(T('menu.locate', '打开安装目录')) + '</button>' +
         '<button class="pop-item" data-a="verify">' + esc(T('menu.verify', '校验文件完整性')) + '</button>';
     } else {
@@ -3930,7 +3933,8 @@
       if (!it) return;
       var a = it.getAttribute('data-a');
       UI.closePopup();
-      if (a === 'launch') { bridge.game.launch(key); toast(T('menu.launched', '已请求启动'), 'success'); }
+      if (a === 'launch') { bridge.game.launch(key, e.shiftKey); toast(T('menu.launched', '已请求启动'), 'success'); }
+      else if (a === 'inherit') bridge.game.launch(key, true);
       else if (a === 'locate') bridge.game.locate(key);
       else if (a === 'verify') { toast(T('menu.verifying', '开始校验文件…'), 'info'); bridge.settings.action('verify'); }
       else if (a === 'download') taskStart(key, g.updateTo ? 'update' : 'install');

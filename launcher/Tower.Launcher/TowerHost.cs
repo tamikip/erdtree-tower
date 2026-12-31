@@ -108,6 +108,7 @@ namespace Tower.Launcher
 
         public void Dispose()
         {
+            inheritanceAnswer?.TrySetResult("cancel");
             running?.Cancel();
             packDownloadCts?.Cancel();
             CloseLobby();
@@ -157,7 +158,14 @@ namespace Tower.Launcher
                 case "game.resume": _ = UpdateAsync(lastVerify, lastTargetTag, true); break;
                 case "game.pause": Stop(true); break;
                 case "game.cancel": Stop(false); break;
-                case "game.launch": _ = LaunchAsync(); break;
+                case "game.inheritance":
+                    if (inheritanceAnswer != null && Text(payload, "request") == inheritanceRequest) {
+                        var answer = Text(payload, "answer");
+                        if (answer == "visible") inheritanceVisible = true;
+                        else inheritanceAnswer.TrySetResult(answer);
+                    }
+                    break;
+                case "game.launch": _ = LaunchAsync(reopen: Flag(payload,"reopen")); break;
                 case "lobby.list": _ = LobbyListAsync(Text(payload, "query")); break;
                 case "lobby.host": _ = LobbyHostAsync(payload); break;
                 case "lobby.join": _ = LobbyJoinAsync(payload); break;
@@ -580,6 +588,7 @@ namespace Tower.Launcher
 
         public void PageReady()
         {
+            inheritanceAnswer?.TrySetResult("cancel");
             form.Post("app", "hostTakeover", new { download = true });
             PushStatus();
             if (pendingToast is { } toast) { pendingToast = null; Done(toast.text, toast.ms, toast.restart); }
@@ -2013,7 +2022,41 @@ namespace Tower.Launcher
             Toast("已保存，下次启动游戏生效","success");
         }
 
-        async Task LaunchAsync(bool lobbyHost = false, Func<bool>? prepare = null)
+        TaskCompletionSource<string>? inheritanceAnswer;
+        string inheritanceRequest = "";
+        bool inheritanceVisible;
+
+        async Task<(string data, LegacyInheritance.Target? target)?> ChooseLegacyAsync(string pack, string network, bool reopen)
+        {
+            if (!Expansion.IsMainProfile(pack) || (!reopen && settings.PreviousProfile == "none")) return ("", null);
+            var accounts = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "EldenRing");
+            var offer = await Task.Run(() => LegacyInheritance.Scan(paths.InstallDir, accounts, pack, network, reopen));
+            if (form.IsDisposed) return null;
+            if (!offer.Needed && !reopen) return ("", null);
+            var folder = Expansion.Folder(paths.InstallDir,pack);
+            var targets = await Task.Run(() => offer.Items.Count == 0 || LegacyInheritance.Supported(folder)
+                ? null : LegacyInheritance.Targets(folder, network));
+            if (form.IsDisposed) return null;
+            var answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            inheritanceRequest = Guid.NewGuid().ToString("N");
+            inheritanceAnswer = answer;
+            inheritanceVisible = false;
+            try {
+                form.Post("game", "chooseLegacy", new { request = inheritanceRequest, items = offer.Items, targets, invalid = offer.Invalid,
+                    shura = pack == Expansion.Shura, network = network == NetworkProfile.OnlineFix ? "Spacewar" : "Steam" });
+                if (await Task.WhenAny(answer.Task, Task.Delay(10000)) != answer.Task && !inheritanceVisible)
+                    throw new InvalidOperationException("继承界面未能打开，请更新启动器。");
+                var choice = await answer.Task;
+                if (choice == "skip") return ("", null);
+                var parts = choice.Split(':');
+                if (!int.TryParse(parts[0], out var i) || i < 0 || i >= offer.Items.Count) return null;
+                if (targets == null) return (offer.Items[i].Data, null);
+                if (parts.Length != 2 || !int.TryParse(parts[1],out var j) || j < 0 || j >= targets.Count) return null;
+                return (offer.Items[i].Data, targets[j]);
+            } finally { inheritanceAnswer = null; }
+        }
+
+        async Task LaunchAsync(bool lobbyHost = false, Func<bool>? prepare = null, bool reopen = false)
         {
             if (!CanPrepareLaunch() || !await EnsureMainAsync() || !CanPrepareLaunch()) return;
             var pack = settings.ExpansionId;
@@ -2091,9 +2134,12 @@ namespace Tower.Launcher
                             "success", 5000);
                     }
                 }
+                ValidateNetwork(gameDir);
+                var network = settings.Network;
+                var legacy = await ChooseLegacyAsync(pack, network, reopen);
+                if (legacy == null || form.IsDisposed || GameRunning() || pack != settings.ExpansionId || network != settings.Network) return;
                 if (prepare != null && !prepare()) return;
                 CloseLobby();
-                ValidateNetwork(gameDir);
                 if (!lobbyHost && File.Exists(LobbyFile)) File.Delete(LobbyFile);
                 var options = TowerOptions.Read(OptionsFile);
                 options.TryGetValue("dlc", out var dlcMode);
@@ -2118,15 +2164,20 @@ namespace Tower.Launcher
                 var arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Mode {mode} -Network {settings.Network} -Loader {loader} -GameDir {Quote(gameDir)} -ErrorFile {Quote(errorFile)}";
                 if (expanded) arguments += $" -Expansion {pack}";
                 arguments += $" -ExpansionVersion {LobbyVersion()}";
-                var autoImport = settings.PreviousProfile != "none";
-                const int saveImportConflict = 42; // Start-Tower.ps1
-                var initialArguments = arguments + (autoImport ? " -PreviousProfile auto" : " -PreviousProfile none");
+                var initialArguments = arguments + " -PreviousProfile none";
                 Log.Write("开始游戏：" + initialArguments);
                 var output = new LaunchLogReader(Path.Combine(logs, "stdout.log"));
                 var nativeLog = new LaunchLogReader(Path.Combine(launchDir,
                     mode == HostSettings.Seamless ? "seamless-entry/" + NetworkProfile.Runtime(settings.Network) + "/tower-preview.log" : "tower-preview.log"), true);
                 var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-                var process = LoggedLaunch.Start(powershell, initialArguments, launchDir, logs);
+                var (payload, target) = legacy.Value;
+                if (target != null) {
+                    if (GameRunning() || pack != settings.ExpansionId || network != settings.Network) return;
+                    LegacyInheritance.Import(launchDir,network,target,payload);
+                    payload = "";
+                    Toast(LauncherLanguage.Pick("局外养成已写入角色 ", "局外養成已寫入角色 ", "Progress imported to slot ") + target.slot,"success");
+                }
+                var process = LoggedLaunch.Start(powershell, initialArguments, launchDir, logs, payload);
                 launchWorker = (process.Id, process.StartTime.ToUniversalTime());
                 var localAssets = expanded
                     ? pack == Expansion.Main && File.Exists(Path.Combine(paths.InstallDir, "asset-patches", "main", "index.json"))
@@ -2142,28 +2193,7 @@ namespace Tower.Launcher
                     await Task.Delay(500);
                     foreach (var line in output.Read()) launchProgress.Output(line);
                     foreach (var line in nativeLog.Read()) launchProgress.Native(line);
-                    if (process.HasExited && process.ExitCode != 0)
-                    {
-                        if (!autoImport || process.ExitCode != saveImportConflict || lifetime.GameSeen || GameRunning() || !File.Exists(errorFile)) break;
-                        await process.Completion;
-                        var reason = LaunchResult.Summary(errorFile, logs, process.ExitCode);
-                        Log.Write("跳过自动迁移：" + reason);
-                        var prompt = LauncherLanguage.Pick(
-                            reason + "\n\n旧档已保留。本次跳过导入，使用新存档启动吗？",
-                            "無法安全匯入舊存檔，原檔已保留。本次跳過匯入，使用新存檔啟動嗎？",
-                            "The old saves could not be imported safely. They are unchanged. Start with a new save this time?");
-                        if (form.IsDisposed || MessageBox.Show(form, prompt, LauncherLanguage.Pick("存档迁移", "存檔遷移", "Save migration"),
-                            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                            return;
-                        autoImport = false;
-                        File.Delete(errorFile);
-                        logs = Path.Combine(logs, "skip-import");
-                        output = new LaunchLogReader(Path.Combine(logs, "stdout.log"));
-                        process = LoggedLaunch.Start(powershell, arguments + " -PreviousProfile none", launchDir, logs);
-                        launchWorker = (process.Id, process.StartTime.ToUniversalTime());
-                        waited = -1;
-                        continue;
-                    }
+                    if (process.HasExited && process.ExitCode != 0) break;
                     var seen = lifetime.GameSeen;
                     var observation = lifetime.Observe(GameRunning(), launchProgress.FrameReady, waited);
                     if (!seen && lifetime.GameSeen) {

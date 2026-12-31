@@ -23,7 +23,7 @@ namespace Tower.Launcher
             Completion = Capture(process, directory, stdout, stderr);
         }
 
-        public static LoggedLaunch Start(string executable, string arguments, string workingDirectory, string logDirectory)
+        public static LoggedLaunch Start(string executable, string arguments, string workingDirectory, string logDirectory, string legacy = "")
         {
             Directory.CreateDirectory(logDirectory);
             StreamWriter Writer(string name) => new StreamWriter(new FileStream(Path.Combine(logDirectory, name),
@@ -36,6 +36,8 @@ namespace Tower.Launcher
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             }};
             try {
+                if (legacy.Length > 0) process.StartInfo.EnvironmentVariables[LegacyInheritance.Variable] = legacy;
+                else process.StartInfo.EnvironmentVariables.Remove(LegacyInheritance.Variable);
                 stderr = Writer("stderr.log");
                 if (!process.Start()) throw new InvalidOperationException("无法创建启动进程");
                 return new LoggedLaunch(process, logDirectory, stdout, stderr);
