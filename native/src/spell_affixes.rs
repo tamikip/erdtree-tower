@@ -1,5 +1,5 @@
 use std::{collections::{HashMap,HashSet},sync::{Mutex,OnceLock,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
-use eldenring::{cs::{AtkParam_Pc,Bullet,EquipParamGoods,ItemCategory,Magic,PlayerGameData,SoloParamRepository},param::MAGIC_PARAM_ST};
+use eldenring::{cs::{AtkParam_Pc,BehaviorParam_PC,Bullet,EquipParamGoods,ItemCategory,Magic,PlayerGameData,SoloParam,SoloParamRepository},param::{ATK_PARAM_ST,MAGIC_PARAM_ST}};
 use erdtree_tower::spell_affixes as rules;
 use fromsoftware_shared::FromStatic;
 
@@ -22,106 +22,153 @@ fn magic_refs(m:&MAGIC_PARAM_ST)->[(u8,i32);10] {
     ]
 }
 
-fn collect_spell_atks(repo:&SoloParamRepository,magic:&MAGIC_PARAM_ST)->Vec<u32> {
-    let mut atks=Vec::new();
-    let mut todo_bullets=Vec::new();
-    let mut seen_bullets=HashSet::new();
-    for (cat,rid) in magic_refs(magic) {
-        if rid<=0 {continue;}
-        match cat {
-            0=>atks.push(rid as u32),
-            1=>if seen_bullets.insert(rid as u32) {todo_bullets.push(rid as u32);},
+#[derive(Default)]
+struct Family {
+    spells:Vec<u32>,
+    attacks:HashSet<u32>,
+    bullets:Vec<u32>,
+    incomplete:bool,
+}
+impl Family {
+    fn add(&mut self,category:u8,id:i32) {
+        if id<=0 {return;}
+        match category {
+            0=>{self.attacks.insert(id as u32);}
+            1=>self.bullets.push(id as u32),
             _=>{}
         }
     }
-    while let Some(bid)=todo_bullets.pop() {
-        let Some(b)=repo.get::<Bullet>(bid) else{continue};
-        let aid=b.atk_id_bullet();
-        if aid>0 {atks.push(aid as u32);}
-        for next in [b.hit_bullet_id(),b.interval_create_bullet_id()] {
-            if next>0 && seen_bullets.insert(next as u32) {todo_bullets.push(next as u32);}
+    fn resolve(&mut self,mut bullet:impl FnMut(u32)->Option<(i32,i32,i32)>) {
+        let mut seen=HashSet::new();
+        while let Some(id)=self.bullets.pop() {
+            if !seen.insert(id){continue;}
+            let Some((atk,hit,interval))=bullet(id) else {self.incomplete=true;continue;};
+            self.add(0,atk);
+            self.add(1,hit);
+            self.add(1,interval);
         }
     }
-    atks.sort_unstable();atks.dedup();
-    atks
 }
 
-/// 为拓展包导入且未预生成静态词条变体的魔法/祷告（如融合的龙人魔法等）按原版品质一次性套用运行时词条（强效 / 节能 / 轻盈）
-pub fn ensure_imported_applied() {
-    if IMPORTED_ATTEMPTED.load(Ordering::Relaxed) {return;}
-    let Ok(repo)=(unsafe {SoloParamRepository::instance_mut()}) else{return;};
-    if repo.get::<EquipParamGoods>(4000).is_none() {return;}
-    if IMPORTED_ATTEMPTED.swap(true,Ordering::AcqRel) {return;}
+// 0 表示外部或共享。必须先检查所有引用，再决定能否修改整条攻击链。
+fn claim(owners:&mut HashMap<u32,u32>,id:u32,owner:u32) {
+    let old=owners.entry(id).or_insert(owner);
+    if *old!=owner {*old=0;}
+}
+fn spell_owner(id:u32,imported:&HashSet<u32>,parents:&HashMap<u32,u32>)->u32 {
+    let mut root=id;
+    for _ in 0..=parents.len() {
+        if imported.contains(&root) {return root;}
+        match parents.get(&root) {
+            Some(&parent) if parent!=0=>root=parent,
+            _=>return 0,
+        }
+    }
+    0
+}
 
-    let imported:Vec<u32>=erdtree_tower::rewards::CATALOG.iter()
-        .filter(|i|rules::is_imported_spell(i.id))
-        .map(|i|i.id)
-        .collect();
+fn attack_values(a:&ATK_PARAM_ST)->[u16;5] {
+    [a.atk_phys(),a.atk_mag(),a.atk_fire(),a.atk_thun(),a.atk_dark()]
+}
+fn scale(v:u16,pct:u32)->u16 {
+    ((u32::from(v)*(100+pct)+50)/100).min(u32::from(u16::MAX)) as u16
+}
+fn cut(v:i16,pct:u32)->i16 {
+    if v<=1 {v} else {(i32::from(v)*(100-pct as i32)/100).max(1) as i16}
+}
+fn can_boost(raw:u32,family:&Family,owners:&HashMap<u32,u32>,pct:u32,
+    mut damage:impl FnMut(u32)->Option<[u16;5]>)->bool {
+    if family.incomplete {return false;}
+    let mut changed=false;
+    for &aid in &family.attacks {
+        let Some(values)=damage(aid) else {return false;};
+        if values==[0;5] {continue;}
+        if owners.get(&aid)!=Some(&raw)||values.map(|v|scale(v,pct))==values {return false;}
+        changed=true;
+    }
+    changed
+}
+fn select_affix(want:u8,potent:bool,mp:[i16;2],st:[i16;2])->Option<u8> {
+    if want==0&&potent {Some(0)}
+    else if mp.into_iter().any(|v|v>1) {Some(1)}
+    else if st.into_iter().any(|v|v>1) {Some(2)}
+    else {potent.then_some(0)}
+}
+
+fn params_ready(repo:&SoloParamRepository)->bool {
+    [EquipParamGoods::INDEX,Magic::INDEX,Bullet::INDEX,AtkParam_Pc::INDEX,BehaviorParam_PC::INDEX]
+        .into_iter().all(|i|repo.solo_param_holders[i as usize].get_res_cap(0).is_some())
+        &&repo.get::<EquipParamGoods>(4000).is_some()&&repo.get::<Magic>(4000).is_some()
+        &&repo.get::<Bullet>(10400000).is_some()&&repo.get::<AtkParam_Pc>(40000).is_some()
+        &&repo.get::<BehaviorParam_PC>(0).is_some()
+}
+
+pub fn ensure_imported_applied() {
+    if IMPORTED_ATTEMPTED.load(Ordering::Acquire) {return;}
+    let Ok(repo)=(unsafe {SoloParamRepository::instance_mut()}) else{return;};
+    if !params_ready(repo)||IMPORTED_ATTEMPTED.swap(true,Ordering::AcqRel) {return;}
+    let imported:HashSet<_>=rules::imported_spells().map(|id|id&0x0fffffff).collect();
     if imported.is_empty() {
         let _=IMPORTED_AFFIXES.set(HashMap::new());
         return;
     }
-
-    let imported_raw:HashSet<u32>=imported.iter().map(|id|id&0x0fffffff).collect();
-    // 收集所有非导入法术引用的 AtkParam_Pc，避免误改原版法术的共享攻击行
-    let mut vanilla_atks=HashSet::new();
+    let mut parents=HashMap::new();
     for (mid,m) in repo.rows::<Magic>() {
-        if !imported_raw.contains(&mid) {
-            for aid in collect_spell_atks(repo,m) {vanilla_atks.insert(aid);}
+        for child in [i32::from(m.replace_magic_id()),m.replacement_magic1(),m.replacement_magic2(),
+            m.replacement_magic3(),m.replacement_magic4()] {
+            if child>0&&child as u32!=mid {claim(&mut parents,child as u32,mid);}
         }
     }
-    let mut scaled_atks=HashSet::new();
-    let mut map=HashMap::with_capacity(imported.len());
-    let mut potent_n=0usize;let mut efficient_n=0usize;let mut light_n=0usize;
-
-    for &full_id in &imported {
-        let raw=full_id&0x0fffffff;
-        let tier=repo.get::<EquipParamGoods>(raw).map_or(1,|g|g.rarity().min(3));
-        let want=rules::imported_affix_kind(full_id);
-        let dedicated_atks=repo.get::<Magic>(raw).map(|m| {
-            collect_spell_atks(repo,m).into_iter().filter(|a|!vanilla_atks.contains(a)&&!scaled_atks.contains(a)).collect::<Vec<_>>()
-        }).unwrap_or_default();
-
-        let applied_kind=if want==0 && !dedicated_atks.is_empty() {
-            let pct=rules::imported_affix_percent(0,tier);
-            let scale=|v:u16|->u16 {if v==0 {0} else {((u32::from(v)*(100+pct)+50)/100).min(u32::from(u16::MAX)) as u16}};
-            let mut changed=false;
-            for aid in &dedicated_atks {
-                if let Some(a)=repo.get_mut::<AtkParam_Pc>(*aid) {
-                    let (p,m,f,t,d)=(a.atk_phys(),a.atk_mag(),a.atk_fire(),a.atk_thun(),a.atk_dark());
-                    if p>0||m>0||f>0||t>0||d>0 {
-                        a.set_atk_phys(scale(p));a.set_atk_mag(scale(m));a.set_atk_fire(scale(f));
-                        a.set_atk_thun(scale(t));a.set_atk_dark(scale(d));
-                        scaled_atks.insert(*aid);
-                        changed=true;
-                    }
-                }
-            }
-            if changed {potent_n+=1;0} else {1}
-        } else {1};
-
-        let final_kind=if applied_kind==1 {
-            let pct=rules::imported_affix_percent(1,tier) as i32;
-            let cut=|v:i16|->i16 {if v<=1 {v} else {((i32::from(v)*(100-pct)+50)/100).max(1) as i16}};
-            if let Some(m)=repo.get_mut::<Magic>(raw) {
-                let (mp,mpc)=(m.mp(),m.mp_charge());
-                if mp>1||mpc>1 {
-                    m.set_mp(cut(mp));m.set_mp_charge(cut(mpc));
-                    efficient_n+=1;1
-                } else {
-                    let spct=rules::imported_affix_percent(2,tier) as i32;
-                    let scut=|v:i16|->i16 {if v<=1 {v} else {((i32::from(v)*(100-spct)+50)/100).max(1) as i16}};
-                    let (st,stc)=(m.stamina(),m.stamina_charge());
-                    if st>1||stc>1 {m.set_stamina(scut(st));m.set_stamina_charge(scut(stc));}
-                    light_n+=1;2
-                }
-            } else {1}
-        } else {0};
-
-        map.insert(full_id,(tier,final_kind));
+    parents.retain(|&child,_|repo.get::<EquipParamGoods>(child).is_none());
+    let mut groups=HashMap::<u32,Family>::new();
+    for (mid,m) in repo.rows::<Magic>() {
+        let root=spell_owner(mid,&imported,&parents);
+        let family=groups.entry(root).or_default();
+        if root!=0 {family.spells.push(mid);}
+        for (cat,id) in magic_refs(m) {family.add(cat,id);}
+    }
+    let external=groups.entry(0).or_default();
+    for (_,r) in repo.rows::<BehaviorParam_PC>() {external.add(r.ref_type(),r.ref_id());}
+    for (_,g) in repo.rows::<EquipParamGoods>() {
+        if g.ref_category()==1 {external.add(1,g.ref_id_default());external.add(1,g.ref_id_1());}
+    }
+    let mut owners=HashMap::new();
+    for (&root,family) in &mut groups {
+        family.resolve(|id|repo.get::<Bullet>(id).map(|b|(b.atk_id_bullet(),b.hit_bullet_id(),b.interval_create_bullet_id())));
+        for &aid in &family.attacks {claim(&mut owners,aid,root);}
     }
 
-    super::log(format!("SPELL_AFFIX imported runtime affixes applied: total={} (potent={}, efficient={}, light={})",map.len(),potent_n,efficient_n,light_n));
+    let mut map=HashMap::with_capacity(imported.len());
+    let mut counts=[0usize;3];
+    for &raw in &imported {
+        let full_id=0x40000000|raw;
+        let (Some(g),Some(m),Some(family))=(repo.get::<EquipParamGoods>(raw),repo.get::<Magic>(raw),groups.get(&raw)) else{continue;};
+        let tier=g.rarity().min(3);
+        let potent=can_boost(raw,family,&owners,rules::imported_affix_percent(0,tier),
+            |id|repo.get::<AtkParam_Pc>(id).map(attack_values));
+        let Some(kind)=select_affix(rules::imported_affix_kind(full_id),potent,
+            [m.mp(),m.mp_charge()],[m.stamina(),m.stamina_charge()]) else{continue;};
+        let pct=rules::imported_affix_percent(kind,tier);
+        if kind==0 {
+            for &id in &family.attacks {
+                let Some(a)=repo.get_mut::<AtkParam_Pc>(id) else{continue;};
+                let values=attack_values(a);
+                if values==[0;5] {continue;}
+                let [p,m,f,t,d]=values.map(|v|scale(v,pct));
+                a.set_atk_phys(p);a.set_atk_mag(m);a.set_atk_fire(f);a.set_atk_thun(t);a.set_atk_dark(d);
+            }
+        } else {
+            for &id in &family.spells {
+                let Some(row)=repo.get_mut::<Magic>(id) else{continue;};
+                if kind==1 {row.set_mp(cut(row.mp(),pct));row.set_mp_charge(cut(row.mp_charge(),pct));}
+                else {row.set_stamina(cut(row.stamina(),pct));row.set_stamina_charge(cut(row.stamina_charge(),pct));}
+            }
+        }
+        counts[kind as usize]+=1;
+        map.insert(full_id,(tier,kind));
+    }
+    let [potent,efficient,light]=counts;
+    super::log(format!("SPELL_AFFIX imported runtime affixes applied: total={} (potent={potent}, efficient={efficient}, light={light}) skipped={}",map.len(),imported.len()-map.len()));
     let _=IMPORTED_AFFIXES.set(map);
 }
 pub fn granted(entries:&[(i32,i32,i32)]) {
@@ -180,6 +227,49 @@ pub fn sync(data:&mut PlayerGameData)->Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_or_incomplete_attack_chains_never_get_a_partial_boost() {
+        let mut f=Family::default();
+        f.add(1,11);
+        f.resolve(|id|match id {
+            11=>Some((101,12,13)),12=>Some((102,11,0)),13=>Some((101,0,0)),_=>None,
+        });
+        assert_eq!(f.attacks,HashSet::from([101,102]));
+        let mut owners=HashMap::from([(101,70),(102,70)]);
+        let damage=|_|Some([0,10,0,0,0]);
+        assert!(can_boost(70,&f,&owners,18,damage));
+        assert!(!can_boost(70,&f,&owners,10,|_|Some([1,0,0,0,0])));
+        claim(&mut owners,102,71);
+        claim(&mut owners,102,70);
+        assert!(!can_boost(70,&f,&owners,18,damage));
+        assert!(can_boost(70,&f,&owners,18,|id|if id==102 {Some([0;5])} else {damage(id)}));
+        claim(&mut owners,101,0);
+        assert_eq!(owners[&101],0);
+        f.add(1,14);
+        f.resolve(|_|None);
+        assert!(!can_boost(70,&f,&HashMap::from([(101,70),(102,70)]),18,damage));
+    }
+    #[test]
+    fn only_exclusive_replacement_casts_inherit_a_spell() {
+        let imported=HashSet::from([4690,4780]);
+        let mut parents=HashMap::from([(4691,4690),(4692,4691),(4781,4780),(30000,4780),(2,3),(3,2)]);
+        assert_eq!(spell_owner(4692,&imported,&parents),4690);
+        assert_eq!(spell_owner(4781,&imported,&parents),4780);
+        claim(&mut parents,30000,4690);
+        assert_eq!(spell_owner(30000,&imported,&parents),0);
+        assert_eq!(spell_owner(2,&imported,&parents),0);
+        assert_eq!(spell_owner(4000,&imported,&parents),0);
+    }
+    #[test]
+    fn cost_reductions_match_static_affixes_and_never_advertise_no_effect() {
+        assert_eq!([-1,0,1,2,9,10].map(|v|cut(v,18)),[-1,0,1,1,7,8]);
+        assert_eq!(select_affix(0,false,[2,0],[1,1]),Some(1));
+        assert_eq!(select_affix(1,true,[0,3],[0,0]),Some(1));
+        assert_eq!(select_affix(0,false,[1,0],[0,3]),Some(2));
+        assert_eq!(select_affix(1,true,[0,0],[-1,0]),Some(0));
+        assert_eq!(select_affix(0,false,[1,0],[1,1]),None);
+        assert_eq!(scale(u16::MAX,40),u16::MAX);
+    }
     #[test]
     fn replacement_keeps_one_family_and_honors_selected_affix() {
         let base=0x40000000|4000;

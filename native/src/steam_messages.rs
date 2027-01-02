@@ -24,7 +24,9 @@ type ConnectionInfo=unsafe extern "C" fn(*mut c_void,*const Identity,*mut c_void
 #[repr(C)]
 #[derive(Default)]
 struct RealtimeStatus {
-    state:i32,ping:i32,quality:[f32;2],rates:[f32;4],counters:[i32;4],queue_time:i64,reserved:[u32;16],
+    state:i32,ping:i32,quality:[f32;2],rates:[f32;4],
+    send_rate_bps:i32,pending_unreliable:i32,pending_reliable:i32,unacked_reliable:i32,
+    queue_time:i64,reserved:[u32;16],
 }
 // Steamworks SteamNetConnectionInfo_t：断线时读 end_reason / end_debug，弄清 Steam 连接为何中断。
 #[repr(C)]
@@ -247,8 +249,9 @@ impl Transport {
             query(self.interface.as_ptr(),&identity,(&mut info as *mut ConnInfo).cast(),&mut status)
         };
         let text=|bytes:&[u8]|{let end=bytes.iter().position(|&b|b==0).unwrap_or(bytes.len());String::from_utf8_lossy(&bytes[..end]).into_owned()};
-        format!("peer={peer} state={state} info_state={} end_reason={} end_debug=\"{}\" relay={} ping={} quality={:.2}/{:.2} pending={}/{}",
-            info.state,info.end_reason,text(&info.end_debug),info.pop_relay!=0,status.ping,status.quality[0],status.quality[1],status.counters[0],status.counters[1])
+        format!("peer={peer} state={state} info_state={} end_reason={} end_debug=\"{}\" relay={} ping={} quality={:.2}/{:.2} pending={}/{} unacked={} send_bytes_per_sec={} queue_us={}",
+            info.state,info.end_reason,text(&info.end_debug),info.pop_relay!=0,status.ping,status.quality[0],status.quality[1],
+            status.pending_unreliable,status.pending_reliable,status.unacked_reliable,status.send_rate_bps,status.queue_time)
     }
     fn periodic_log(&self) {
         if self.net_logged.get().is_some_and(|at|at.elapsed()<NET_LOG_INTERVAL){return;}
@@ -376,6 +379,10 @@ mod tests {
         assert_eq!(std::mem::size_of::<RealtimeStatus>(),120);
         assert_eq!(std::mem::align_of::<RealtimeStatus>(),8);
         assert_eq!(std::mem::offset_of!(RealtimeStatus,ping),4);
+        assert_eq!(std::mem::offset_of!(RealtimeStatus,send_rate_bps),32);
+        assert_eq!(std::mem::offset_of!(RealtimeStatus,pending_unreliable),36);
+        assert_eq!(std::mem::offset_of!(RealtimeStatus,pending_reliable),40);
+        assert_eq!(std::mem::offset_of!(RealtimeStatus,unacked_reliable),44);
         assert_eq!(std::mem::offset_of!(RealtimeStatus,queue_time),48);
         assert_eq!(std::mem::offset_of!(RealtimeStatus,reserved),56);
     }

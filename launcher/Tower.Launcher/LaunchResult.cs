@@ -24,6 +24,26 @@ namespace Tower.Launcher
             reason = reason.Replace('\r', ' ').Replace('\n', ' ').Trim();
             return reason.Length == 0 ? $"脚本退出码 {exitCode}，请打开日志查看详情" : WithHint(reason.Substring(0, Math.Min(300, reason.Length)));
         }
+        internal static string Failure(Exception error,string step)
+        {
+            if (!(error is FileNotFoundException || error is DirectoryNotFoundException ||
+                error is System.ComponentModel.Win32Exception win && (win.NativeErrorCode==2 || win.NativeErrorCode==3)))
+                return WithHint(error.Message);
+            var detail=error.Message;
+            if(error is FileNotFoundException file && !string.IsNullOrEmpty(file.FileName)){
+                var name=file.FileName.Replace('\\','/').Split('/').Last();
+                if(name.Length>0) detail=LauncherLanguage.Pick("找不到文件 ","找不到檔案 ","File not found ")+name;
+            }
+            var context=step switch {
+                "quality"=>LauncherLanguage.Pick("检查品质修复工具","檢查品質修復工具","Checking quality repair tools"),
+                "inherit"=>LauncherLanguage.Pick("读取局外进度","讀取局外進度","Reading player progression"),
+                "options"=>LauncherLanguage.Pick("准备启动配置","準備啟動設定","Preparing launch settings"),
+                "powershell"=>"Windows PowerShell",
+                "loader"=>LauncherLanguage.Pick("等待加载器","等待載入器","Waiting for loader"),
+                _=>LauncherLanguage.Pick("启动准备","啟動準備","Preparing launch")
+            };
+            return $"[{context}] {detail}";
+        }
         internal static string WithHint(string reason)
         {
             if (reason.IndexOf("函数不正确", StringComparison.OrdinalIgnoreCase) < 0 &&

@@ -5,6 +5,24 @@ using Xunit;
 public class LoggedLaunchTests
 {
     [Fact]
+    public async Task SkippingVisionDoesNotChangeTheNextWorker()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory();
+        try {
+            var shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            var previous = Environment.GetEnvironmentVariable(LoggedLaunch.SkipVision);
+            foreach (var skip in new[] { true, false }) {
+                var worker = LoggedLaunch.Start(shell, $"/d /c if defined {LoggedLaunch.SkipVision} (echo skip) else (echo normal)",
+                    root.FullName, root.FullName, skipVision: skip);
+                await worker.Completion.WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.Equal(skip ? "skip" : "normal", File.ReadAllText(Path.Combine(root.FullName, "stdout.log")).Trim());
+                Assert.Equal(previous, Environment.GetEnvironmentVariable(LoggedLaunch.SkipVision));
+            }
+        } finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task DirectWorkerStreamsUtf8AndKeepsLoggingAfterFirstFrame()
     {
         if (!OperatingSystem.IsWindows()) return; // 依赖 Windows PowerShell

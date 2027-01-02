@@ -165,6 +165,15 @@ unsafe fn before_hp_filters(module:usize,packet:usize,hp:i32,attacker:usize) {
 }
 
 fn has_observer(observer:usize,deadeye:usize)->bool {observer!=0||deadeye!=0}
+fn nightlord_wraith(atk:i32)->bool {matches!(atk,7580480|7580481)}
+fn trace_wraith(chr:&ChrIns,behavior:i32,atk:i32,damage:i32) {
+    static COUNT:AtomicUsize=AtomicUsize::new(0);
+    if !nightlord_wraith(atk)||COUNT.fetch_add(1,Ordering::Relaxed)>=48 {return;}
+    let time=&chr.modules.time_act;
+    let (anim,elapsed)=time.anim_queue.get(time.read_idx as usize).map_or((-1,0.),|a|(a.anim_id,a.play_time));
+    super::log(format!("WRAITH_HIT target={} model={} behavior={behavior} atk={atk} damage={damage} anim={anim} elapsed={elapsed:.3} chr_invincible={}",
+        chr.field_ins_handle,chr.npc_id,chr.chr_flags1c5.is_invincible()));
+}
 unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
     let _=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let (observer,deadeye)=(OBSERVER.load(Ordering::Acquire),DEADEYE_OBSERVER.load(Ordering::Acquire));
@@ -185,14 +194,17 @@ unsafe extern "C" fn after_hp(module:usize,packet:usize,hp:i32,attacker:usize) {
         }
         let _=std::panic::catch_unwind(||super::possess::record_coop_hit(attacker_handle,chr.event_entity_id,damage,chr.modules.data.hp<=0));
         let _=std::panic::catch_unwind(||super::dark_mechanics::observe_reckless_hit(attacker_handle,chr.field_ins_handle));
-        super::charms::observe(attacker_handle,chr.field_ins_handle,ids(packet).1);
-        if chr.modules.data.hp<=0&&ids(packet).1==super::charms::prism::ID {super::charms::prism::kill(attacker_handle,chr.field_ins_handle);}
+        let (behavior,atk)=ids(packet);
+        trace_wraith(chr,behavior,atk,damage.min(hp));
+        super::dark_mechanics::soul_tether::hit(attacker_handle,chr.field_ins_handle,atk,damage.min(hp),chr.modules.data.hp<=0);
+        super::charms::observe(attacker_handle,chr.field_ins_handle,atk);
+        if chr.modules.data.hp<=0&&atk==super::charms::prism::ID {super::charms::prism::kill(attacker_handle,chr.field_ins_handle);}
         let _=std::panic::catch_unwind(||super::plugin_host::on_damage_hit(chr.field_ins_handle,attacker_handle,damage,hp));
         if attacker_handle.is_none()||!has_observer(observer,deadeye) {return;}
         let hit=Hit{attacker:attacker_handle,
             target:chr.field_ins_handle,target_address:target as usize,hp_before:hp,damage,
             power:unsafe {(packet as *const [f32;5]).read_unaligned()},
-            percent:unsafe {((packet+0x1e8) as *const [f32;5]).read_unaligned()},behavior:ids(packet).0,atk:ids(packet).1};
+            percent:unsafe {((packet+0x1e8) as *const [f32;5]).read_unaligned()},behavior,atk};
         for f in [observer,deadeye] {
             if f==0 {continue;}
             let callback:Observer=unsafe {std::mem::transmute(f)};
@@ -274,6 +286,11 @@ pub unsafe fn install()->Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wraith_diagnostics_only_accept_enemy_impact_and_explosion_attacks() {
+        for id in [7580480,7580481] {assert!(nightlord_wraith(id));}
+        for id in [7580479,7580482,7580499,275800480,900051610,900051616] {assert!(!nightlord_wraith(id));}
+    }
     #[test]
     fn deadeye_observes_hits_without_a_leech_tracker() {
         assert!(has_observer(0,1));

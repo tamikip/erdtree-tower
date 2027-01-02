@@ -6,6 +6,8 @@ import sys
 import time
 from pathlib import Path
 
+from camp_trace import camp_failure
+
 user = c.WinDLL("user32")
 user.FindWindowW.restype = c.c_void_p
 user.GetForegroundWindow.restype = c.c_void_p
@@ -56,7 +58,8 @@ trio = (75200020, 75300010, 75210000)
 targets = {"nightlord":75802010, "dreglord":76100010, "4901":49010010, "7500":75000084,
            "7511":75110010, "7561":75610000, "7600":76000010, "7620":76200000, "7520":75200020}
 deacons = {9380, 9381, 9382, 9383, 9385, 9386, 9387}
-fx_models = deacons | {3709, 9431, 2500, 9190, 8580, 8500}
+phase_models = {7910: 7900, 8671: 8670}
+fx_models = deacons | {3709, 9431, 2500, 9190, 8580, 8500, 9400, 8540} | set(phase_models)
 targets.update({str(m): (950000074 if m == 2500 else 987000000 + m) for m in fx_models})
 targets["4911"] = 950000228
 npc = targets.get(scenario, 0)
@@ -211,6 +214,8 @@ def checkpoint(s, completed=None):
             ("activate", r"LIVE_TEST switch node=\d+ attempt=1" if model == 3709 else "LIVE_TEST switch node=2 attempt=1"),
             ("bound", rf"LIVE_TEST bound model={model} npc={npc} hp=[1-9]\d*/[1-9]\d*"),
             ("hit", r"LIVE_TEST strike raw=[1-9]\d* boosted=\d+"),
+            *([("phase2", rf"LIVE_TEST bound model={phase_models[model]} npc={987000000 + phase_models[model]} hp=[1-9]\d*/[1-9]\d*"),
+               ("phase2 hit", r"LIVE_TEST strike raw=[1-9]\d* boosted=\d+")] if model in phase_models else []),
             ("portal", "LIVE_TEST combat input stopped" if model == 3709 else "LIVE_TEST nightlord portal settle"),
             ("settle", "传送门已激活，交互后领取奖励" if model == 3709 else "LIVE_TEST nightlord result Won"),
         ]:
@@ -347,6 +352,7 @@ def run(root):
     started = time.monotonic()
     deadline = started + (130 if scenario == "affinity" else 360)
     fx_frames = 0
+    second_form = False
     stage = "boot"
     last = None
     exhausted = None
@@ -364,8 +370,9 @@ def run(root):
             return "test package mismatch"
         if scenario in camp_scenarios:
             crash = root / "crash-trace.txt"
-            if crash.exists() and "11b2f1a" in crash.read_text(errors="replace").lower():
-                return "camp crash signature"
+            trace = crash.read_text(encoding="utf-8-sig", errors="replace") if crash.exists() else ""
+            if failure := camp_failure(s[head.start():], trace, head[1]):
+                return failure
         if re.search(r"HEALTH .*stalled=true", s):
             return "stall"
         pid = int(head[1])
@@ -396,9 +403,12 @@ def run(root):
                 except Exception as exc:
                     print("capture failed", exc)
                 fx_frames += 1
-        if model in fx_models and hwnd and "LIVE_TEST bound model=" in s and fx_frames < (60 if model in deacons else 36):
+        if model in phase_models and not second_form and f"LIVE_TEST bound model={phase_models[model]} " in s:
+            second_form = True
+            fx_frames = 0
+        if model in fx_models and hwnd and "LIVE_TEST bound model=" in s and fx_frames < (60 if model in deacons or model in (8500, 9400, 8540) else 36):
             try:
-                affinity_frame(hwnd, root / f"boss-{fx_frames:02}.png")
+                affinity_frame(hwnd, root / f"boss-{'p2-' if second_form else ''}{fx_frames:02}.png")
             except Exception as exc:
                 print("capture failed", exc)
             fx_frames += 1
@@ -472,6 +482,14 @@ def run(root):
                     return "repeated 1 HP lock"
         if stage == "boot" and time.monotonic() > started + 150:
             return "incomplete: boot"
+        if stage == "pass" and model in fx_models and model != 3709:
+            returned = s.partition("LIVE_TEST nightlord result Won")[2]
+            if not re.search(r"LOAD_TRACE .*stage=room_ready end=true .*player=(?:0b0a0000/alive|Some\(\(185204736, false\)\)) .*grounded=true", returned):
+                stage = "return to hub"
+            else:
+                completed_at = completed_at or time.monotonic()
+                if time.monotonic() - completed_at < 3:
+                    stage = "hub observation"
         if stage == "pass" and scenario in camp_scenarios:
             completed_at = completed_at or time.monotonic()
             if time.monotonic() - completed_at < 10:

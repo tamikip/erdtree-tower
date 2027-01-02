@@ -2,12 +2,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using SoulsFormats;
+using static EmberAtlas;
 
 static class EmberPickupAssets {
-    const int GoodsBase=9900000,IconBase=65000;
-    // 65070–65080 belong to TowerRelics.
-    static int Icon(int index)=>IconBase+index+(index>=70?11:0);
-    const string Atlas="SB_Icon_TowerEmbers";
     public static void Build(string input,string output,bool iconsOnly=false) {
         var source=File.ReadAllText("src/embers.rs");
         var order=Regex.Match(source,@"pub const ALL:[^=]+?=\[(.*?)\];",RegexOptions.Singleline).Groups[1].Value;
@@ -15,7 +12,7 @@ static class EmberPickupAssets {
         var names=Regex.Matches(source,@"Self::(\w+)=>""([^""]+)""").GroupBy(m=>m.Groups[1].Value).ToDictionary(g=>g.Key,g=>g.First().Groups[2].Value);
         if(keys.Length!=86||keys.Distinct().Count()!=86||keys[85]!="AshLegacy"||keys[84]!="Wellspring"||keys[61]!="FoolSleeve"||keys[75]!="FoolLastCard"||keys[45]!="Unseen"||keys[46]!="Plague"||keys[47]!="FatalDance"||keys[48]!="Mikiri"||keys[49]!="Shatter"||keys[50]!="PhysicalArrow"||keys[51]!="CrossFletch"||keys[52]!="LightString"||keys[53]!="HawkLeap"||keys[54]!="DestinedEye"||keys[55]!="SilentEye"||keys[56]!="Seeker"||keys[57]!="Featherfall"||keys[58]!="Quiver"||keys[59]!="Convergence"||keys[60]!="ShieldParry"||keys[36]!="FrostShackle"||keys[37]!="Tent"||keys[38]!="Capture"||keys[39]!="Glintblade"||keys[40]!="Mind"||keys[41]!="Phalanx"||keys[42]!="HeavyCast"||keys[43]!="HunterMark"||keys[44]!="VenomFletch"||keys.Any(k=>!names.ContainsKey(k)))throw new Exception("Ember catalogue mismatch");
         int Index(int i)=>i>=36?i+1:i;
-        int ArtCount=Index(keys.Length-1)+1;
+        if(Index(keys.Length-1)+1!=ArtCount)throw new Exception("Ember art count mismatch");
         Directory.CreateDirectory(output);
         var reg=SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(Path.Combine(input,"regulation.bin"));
         var file=reg.Files.Single(f=>Path.GetFileNameWithoutExtension(f.Name)=="EquipParamGoods");
@@ -66,22 +63,9 @@ static class EmberPickupAssets {
             }
             var originalTextures=tpf.Textures.Where(t=>t.Name!=Atlas).ToArray();var originalLayouts=layout.Files.Where(f=>!f.Name.EndsWith(Atlas+".layout")).ToArray();
             tpf.Textures.RemoveAll(t=>t.Name==Atlas);layout.Files.RemoveAll(f=>f.Name.EndsWith(Atlas+".layout"));
-            int height=((ArtCount+7)/8)*160;
-            var pixels=new byte[1280*height*4];
-            for(int i=0;i<ArtCount;i++) {
-                var rgba=File.ReadAllBytes(Path.Combine(input,"reward-icons",$"{990000+i}.rgba"));
-                if(rgba.Length!=102400)throw new Exception("Invalid ember artwork");
-                for(int y=0;y<160;y++)for(int x=0;x<160;x++) {
-                    int src=(y*160+x)*4,dst=((i/8*160+y)*1280+i%8*160+x)*4;
-                    pixels[dst]=rgba[src+2];pixels[dst+1]=rgba[src+1];pixels[dst+2]=rgba[src];pixels[dst+3]=rgba[src+3];
-                }
-            }
-            var dds=new byte[128+pixels.Length];
-            void U(int offset,uint value)=>BitConverter.GetBytes(value).CopyTo(dds,offset);
-            U(0,0x20534444);U(4,124);U(8,0x100f);U(12,(uint)height);U(16,1280);U(20,5120);U(28,1);U(76,32);U(80,0x41);U(88,32);U(92,0xff0000);U(96,0xff00);U(100,0xff);U(104,0xff000000);U(108,0x1000);pixels.CopyTo(dds,128);
-            tpf.Textures.Add(new TPF.Texture(Atlas,9,0,dds,TPF.TPFPlatform.PC){Mipmaps=1});
-            var xmlOut=new XElement("TextureAtlas",new XAttribute("imagePath",Atlas+".png"));
-            for(int i=0;i<ArtCount;i++)xmlOut.Add(new XElement("SubTexture",new XAttribute("name",$"MENU_ItemIcon_{Icon(i)}.png"),new XAttribute("x",i%8*160),new XAttribute("y",i/8*160),new XAttribute("width",160),new XAttribute("height",160),new XAttribute("half",0)));
+            var (texture,xmlOut)=EmberAtlas.Create(input);
+            var dds=texture.Bytes;
+            tpf.Textures.Add(texture);
             var template=layout.Files.First(f=>f.Name.EndsWith(".layout"));
             var name=template.Name[..(template.Name.LastIndexOf('\\')+1)]+Atlas+".layout";
             layout.Files.Add(new BinderFile(template.Flags,layout.Files.Max(f=>f.ID)+1,name,Encoding.UTF8.GetBytes(xmlOut.ToString())){CompressionInfo=template.CompressionInfo});
@@ -165,7 +149,7 @@ static class EmberPickupAssets {
             var sourceTexture=TPF.Read(Path.Combine(shared,"01_common.tpf.dcx")).Textures.Single(t=>t.Name==Atlas);
             var sourceLayout=BND4.Read(Path.Combine(shared,"01_common.sblytbnd.dcx")).Files.Single(f=>f.Name.EndsWith(Atlas+".layout"));
             var xml=XElement.Parse(Encoding.UTF8.GetString(sourceLayout.Bytes));
-            foreach(var id in Enumerable.Range(0,87).Select(Icon))
+            foreach(var id in Enumerable.Range(0,ArtCount).Select(Icon))
                 if(!xml.Elements().Any(e=>(string?)e.Attribute("name")==$"MENU_ItemIcon_{id}.png"))throw new Exception("Missing new ember icon: "+id);
             var tpf=TPF.Read(Path.Combine(dir,"01_common.tpf.dcx"));var layout=BND4.Read(Path.Combine(dir,"01_common.sblytbnd.dcx"));
             var oldTextures=tpf.Textures.Where(t=>t.Name!=Atlas).ToArray();

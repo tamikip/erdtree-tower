@@ -100,7 +100,7 @@ impl Pending {
                         if members.len()>erdtree_tower::party_roster::MAX_PLAYERS||members.contains(&0)||!members.contains(&self.roster.local)||!members.contains(&self.roster.host)
                             ||members.windows(2).any(|p|p[0]>=p[1]){return Err("原队伍名单无效".into());}
                         let run=checkpoint.restore(&self.run)?;
-                        atomic_write(&super::hub::path(self.owner,"json"),&run.encode()?)?;
+                        super::runtime::session_write::checked(super::hub::path(self.owner,"json"),run.encode()?.into_bytes())?;
                         if block<0{return Err("房主重连场地尚未就绪".into());}
                         super::crash_trace::event(format_args!("reconnect=offer epoch={} block={block:08x} members={}",checkpoint.epoch,members.len()));
                         self.block=Some(block);self.members=members;self.offer=Some((checkpoint.epoch,run,dlc));

@@ -42,14 +42,17 @@ $hashes=@{
 $source=Join-Path $PSScriptRoot "goals-$kind.dcx"
 $dest=Join-Path $dir.FullName 'aicommon.luabnd.dcx'
 if((Get-FileHash -LiteralPath $source).Hash -ne $hashes[$kind]){throw "Invalid battle goals for $Pack"}
-$allowed=@($hashes.Values)+@('9C964B897E0097C032A12E2DB56E6334288DF9D23879162BF4E9111EE8529927','FEBC5CB3A067961CCF9B39B41DF7749A63308E7C92E11E772169FD38B61D7515')
+$battleCounts=@{
+    '9C964B897E0097C032A12E2DB56E6334288DF9D23879162BF4E9111EE8529927'=35
+    'FEBC5CB3A067961CCF9B39B41DF7749A63308E7C92E11E772169FD38B61D7515'=137
+    '2FF2A670BF371480EA67338CA21F72DD4EF4ED34AE90E39FEDF9874A2725ED33'=137
+}
 if(Test-Path -LiteralPath $dest){$registries+=$dest}
 $extra=@(foreach($path in $registries){
     $hash=(Get-FileHash -LiteralPath $path).Hash
-    if(((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) -or $hash -notin $allowed){throw "Unknown AI override: $path ($hash)"}
-    if($hash -notin $hashes.Values){
-        $required=if($hash.StartsWith('FEBC5CB3')){137}else{35}
-        if($path -ne $dest -and @(Get-ChildItem -LiteralPath (Split-Path $path) -File -Filter '*_battle.luabnd.dcx').Count -ne $required){throw "Incomplete battle scripts: $path"}
+    if(((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($hash -notin $hashes.Values -and !$battleCounts.ContainsKey($hash))){throw "Unknown AI override: $path ($hash)"}
+    if($battleCounts.ContainsKey($hash)){
+        if(($path -ne $dest -or !$Pack.Contains('-')) -and @(Get-ChildItem -LiteralPath (Split-Path $path) -File -Filter '*_battle.luabnd.dcx').Count -ne $battleCounts[$hash]){throw "Incomplete battle scripts: $path"}
         $path
     }
 })

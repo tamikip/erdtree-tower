@@ -296,8 +296,35 @@ fn heavy_cast_effective_mp(selected:u32,latch:Option<(u32,Instant)>,now:Instant)
     latch.filter(|&(_,until)|now<until).map_or(selected,|(mp,_)|selected.max(mp))
 }
 const PLAYER_STACKING:[Ember;4]=[Ember::Godslayer,Ember::Harvest,Ember::SoulEater,Ember::Chain];
-/// 处刑者的血宴：致命一击之后这么久之内自己打死的敌人算处决击杀（每次致命一击只算一只）
-const HARVEST_WINDOW:Duration=Duration::from_secs(4);
+// 多段处决可能在 350501 之前击杀。配对消失后只容忍短暂的死亡同步延迟。
+const HARVEST_GRACE:Duration=Duration::from_millis(300);
+#[derive(Default)]
+struct Harvest {
+    target:Option<FieldInsHandle>,
+    until:Option<Instant>,
+    spent:bool,
+}
+impl Harvest {
+    fn observe(&mut self,now:Instant,pair:Option<FieldInsHandle>,critical:bool) {
+        if self.until.is_some_and(|t|now>=t) {*self=Self::default();}
+        if let Some(target)=pair {
+            if self.target!=Some(target) {
+                *self=Self{target:Some(target),..Default::default()};
+            }
+            if !self.spent {self.until=Some(now+HARVEST_GRACE);}
+        } else if critical&&!self.spent {
+            self.until=Some(now+HARVEST_GRACE);
+        }
+    }
+    fn death(&mut self,now:Instant,enemy:FieldInsHandle,direct:bool,unknown:bool)->bool {
+        if self.spent||self.until.is_none_or(|t|now>=t)||self.target.is_some_and(|h|h!=enemy) {return false;}
+        if self.target.is_none()&&!direct {return false;}
+        // 配对目标已经死亡，即使由队友补刀也不能把迟到的标记转给另一只。
+        self.spent=true;
+        self.until=Some(now+Duration::from_secs(4));
+        direct||(unknown&&self.target==Some(enemy))
+    }
+}
 /// 无尽高层叠层余烬写入 SpEffectParam 时的引擎安全上限（所有叠层余烬联合总乘积）：防止伤害/生命溢出失效
 const SAFE_ATTACK_RATE_CAP:f32=16.0;
 const SAFE_HP_RATE_CAP:f32=10.0;
@@ -806,8 +833,7 @@ pub struct Fight {
     footwork:Footwork,arts_stamina:ArtsStamina,feasts:u8,missing:bool,
     /// 上一帧玩家身上有处刑之链的致命一击标记
     critical_edge:CriticalEdge,
-    /// 处刑者的血宴：最近一次致命一击的时间（之后 HARVEST_WINDOW 内自己打死的敌人算处决击杀，算过就清掉）
-    critical_at:Option<Instant>,
+    harvest:Harvest,
     /// 房主：每个成员已执行到的敌人侧效果序号
     remote:Vec<(u64,u32)>,
     /// 联机时这场战斗是否已记过第一次“自己的命中”与“别人的命中”（日志，用来核对 last_hit_by 的归属）
@@ -887,10 +913,16 @@ impl Fight {
         // 致命一击（原生处决事件，见 install_critical_trace）：处刑之链加层，无声处刑挂上精力减半
         if has(Ember::Chain)||has(Ember::Execution)||has(Ember::Harvest) {
             let marked=CRITICAL_PENDING.swap(false,Ordering::AcqRel);
-            let throwing=unsafe{std::ptr::addr_of!(player.chr_ins.modules.throw.throw_node.throw_state).cast::<u32>().read()}==3;
-            if self.critical_edge.observe(marked,throwing) {
+            let node=&player.chr_ins.modules.throw.throw_node;
+            let state=unsafe{std::ptr::addr_of!(node.throw_state).cast::<u32>().read()};
+            let critical=self.critical_edge.observe(marked,state==3);
+            if has(Ember::Harvest) {
+                let target=node.pair_anim_node.counter_party;
+                let pair=(matches!(state,3|5)&&!target.is_empty()).then_some(target);
+                self.harvest.observe(now,pair,critical);
+            }
+            if critical {
                 if has(Ember::Chain) {events.gains.push(Gain::Critical);}
-                if has(Ember::Harvest) {self.critical_at=Some(now);}
                 let count=CRITICAL_EVENTS.fetch_add(1,std::sync::atomic::Ordering::Relaxed)+1;
                 super::log(format!("CHAIN_TEST real critical marker observed count={count}"));
                 if has(Ember::Execution)&&ready(&[EXECUTION_RELIEF]) {
@@ -1055,6 +1087,16 @@ impl Fight {
                     if caught {captured.push(index);events.captures.push((chr.npc_id,slot));break;}
                 } else {super::log(format!("TOWER_CAPTURE above threshold model={} hp={}/{}",chr.npc_id,before,capture.max));}
             }
+            let prism_kill=died&&mine&&super::charms::prism::take_kill(handle);
+            if died&&has(Ember::Harvest) {
+                let direct=!prism_kill&&attacker==player_handle;
+                let unknown=!prism_kill&&attacker.is_empty()&&nearest_bullet.is_none();
+                if self.harvest.death(now,*handle,direct,unknown) {
+                    let rank=kill_rank(foe.rank);
+                    events.gains.push(Gain::CriticalKill{rank});
+                    super::log(format!("TOWER_EMBER harvest critical kill rank={rank} target={handle} paired={} direct={direct}",self.harvest.target.is_some()));
+                }
+            }
             if !mine {continue;}
             // 魔力辉剑：自己的弹体刚落在这只敌人附近、它掉了血，且还有一次没换过辉剑的施法
             if has(Ember::Glintblade)&&drop>0&&alive
@@ -1091,7 +1133,7 @@ impl Fight {
             }
             dealt+=i64::from(lost);
             if died {
-                let by_spirit=super::charms::prism::take_kill(handle)||killed_by_spirit(attacker.is_empty(),spirit_handles.contains(&attacker),nearest_bullet,pos,&spirit_at,&non_spirit_at);
+                let by_spirit=prism_kill||killed_by_spirit(attacker.is_empty(),spirit_handles.contains(&attacker),nearest_bullet,pos,&spirit_at,&non_spirit_at);
                 deaths.push((index,by_spirit));
             } else if hit {hits.push((index,drop));}
         }
@@ -1103,11 +1145,6 @@ impl Fight {
             }
         }
         for &(dead,by_spirit) in &deaths {events.gains.push(Gain::Kill{rank:kill_rank(self.foes[dead].rank),spirit:by_spirit});}
-        // 处刑者的血宴：致命一击之后不久自己打死的那一只（只算第一只，范围伤害顺带打死的不算）
-        if let Some(&(dead,_))=deaths.first()&&self.critical_at.is_some_and(|at|now.duration_since(at)<HARVEST_WINDOW) {
-            self.critical_at=None;let rank=kill_rank(self.foes[dead].rank);
-            events.gains.push(Gain::CriticalKill{rank});super::log(format!("TOWER_EMBER harvest critical kill rank={rank}"));
-        }
         // 灵魂收容：每只本机在场的召唤物挂上当前层数的效果
         if has(Ember::SpiritKeeper)&&!local_spirits.is_empty() {
             let present:Vec<i32>=local_spirits.iter().filter_map(|h|world.chr_ins_by_handle(h))
@@ -1402,6 +1439,39 @@ impl CriticalEdge {
         if marked||throwing {self.clear_frames=0;}else{self.clear_frames=self.clear_frames.saturating_add(1);if self.clear_frames>=2{self.counted=false;}}
         if marked&&!self.counted {self.counted=true;true}else{false}
     }
+}
+#[test]
+fn harvest_first_hit_binds_victim_and_ignores_late_marker() {
+    use eldenring::cs::{FieldInsSelector,BlockId};
+    let h=|n|FieldInsHandle{selector:FieldInsSelector(n),block_id:BlockId::from(-1)};
+    let now=Instant::now();
+    let mut harvest=Harvest::default();
+    harvest.observe(now,Some(h(1)),false);
+    assert!(!harvest.death(now,h(2),true,false));
+    assert!(harvest.death(now,h(1),true,false));
+    harvest.observe(now,Some(h(1)),false);
+    let late=now+Duration::from_secs(1);
+    harvest.observe(late,None,true);
+    assert!(!harvest.death(late,h(2),true,false));
+    harvest.observe(late,Some(h(2)),true);
+    assert!(harvest.death(late,h(2),false,true));
+    assert!(!harvest.death(late,h(2),true,false));
+}
+#[test]
+fn harvest_rejects_other_attackers_and_expired_pairs() {
+    use eldenring::cs::{FieldInsSelector,BlockId};
+    let enemy=FieldInsHandle{selector:FieldInsSelector(7),block_id:BlockId::from(-1)};
+    let now=Instant::now();
+    let mut harvest=Harvest::default();
+    harvest.observe(now,Some(enemy),true);
+    assert!(!harvest.death(now,enemy,false,false));
+    assert!(!harvest.death(now,enemy,true,false));
+    let mut harvest=Harvest::default();
+    harvest.observe(now,Some(enemy),false);
+    assert!(!harvest.death(now+HARVEST_GRACE,enemy,true,false));
+    harvest.observe(now+HARVEST_GRACE,None,true);
+    assert!(!harvest.death(now+HARVEST_GRACE,enemy,false,true));
+    assert!(harvest.death(now+HARVEST_GRACE,enemy,true,false));
 }
 #[test]
 fn critical_marker_counts_once_per_execution_not_per_damage_stage() {

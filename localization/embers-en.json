@@ -58,7 +58,7 @@
   "召唤物濒死时停止行动\n{SPIRIT_REVIVE_SECONDS} 秒内未再受伤则满血复活\n可重复触发": "Spirits stop acting on a lethal hit\nThey revive at full HP after {SPIRIT_REVIVE_SECONDS}s without further damage\nCan trigger repeatedly",
   "敌人倒下时\n召唤物回复 {SPIRIT_FEAST_HEAL_PERCENT}% 生命\n你回复 {SPIRIT_FEAST_FP_PERCENT}% 专注": "On enemy kills\nSpirits recover {SPIRIT_FEAST_HEAL_PERCENT}% HP\nYou recover {SPIRIT_FEAST_FP_PERCENT}% FP",
   "场上仅有 1 组召唤物时\n召唤物伤害 +{SPIRIT_COMMAND_PERCENT}%，减伤 {SPIRIT_COMMAND_CUT_PERCENT}%": "While only 1 local spirit group is active,\nspirits deal +{SPIRIT_COMMAND_PERCENT}% damage, take -{SPIRIT_COMMAND_CUT_PERCENT}% damage.",
-  "可同时召唤多组骨灰，受游戏本体限制\n单人最多24只，联机全队最多8只\n群体骨灰请预留整组空位\n空位不足时可能消耗骨灰却召唤失败": "Summon multiple groups within game limits\nUp to 24 spirits solo or 8 across the party\nLeave room for the entire group\nFailed summons may still consume ashes",
+  "可同时召唤多组骨灰，受游戏本体限制\n单人最多10只，联机全队最多8只\n群体骨灰请预留整组空位\n空位不足时可能消耗骨灰却召唤失败": "Summon multiple groups within game limits\nUp to 10 spirits solo or 8 across the party\nLeave room for the entire group\nFailed summons may still consume ashes",
   "全队召唤物已达上限（{budget}只）。请等空位足够再召唤，以免损失骨灰。": "Party spirit limit reached ({budget}). Wait for enough slots to avoid losing ashes.",
   "召唤物已达上限（{budget}只）。请等空位足够再召唤，以免损失骨灰。": "Spirit limit reached ({budget}). Wait for enough slots to avoid losing ashes.",
   "击倒得魂：小怪{} 精英{} Boss{}\n每层攻击 +{}%": "Souls per kill: normal {0}, elite {1}, boss {2}\nAttack +{3}% per stack",

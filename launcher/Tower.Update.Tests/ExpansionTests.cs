@@ -2,6 +2,23 @@ using Tower.Launcher;
 using Xunit;
 
 public class ExpansionTests {
+ [Fact]
+ public void A_locked_profile_never_selects_a_different_build_from_disk() {
+    var root = Directory.CreateTempSubdirectory();
+    try {
+        var dir = root.FullName;
+        var profile = Path.Combine(dir, "preview.me3");
+        const string valid = "erdtree_tower_preview_v156.dll";
+        foreach (var name in new[]{ valid, "erdtree_tower_preview_v7.dll", "erdtree_tower_preview_v99999999999.dll", "erdtree_tower_preview_v999.dll.old.dll" })
+            File.WriteAllText(Path.Combine(dir, name), "fixture");
+        Assert.Equal(valid, Expansion.ResolveBasePreviewDll(dir));
+        File.WriteAllText(profile, "path = 'erdtree_tower_preview_v7.dll'");
+        using(var locked = File.Open(profile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Null(Expansion.ResolveBasePreviewDll(dir));
+        Assert.Equal("erdtree_tower_preview_v7.dll", Expansion.ResolveBasePreviewDll(dir));
+    } finally { root.Delete(true); }
+ }
+
  [Theory]
  [InlineData("erte",false,"Install-ErteSlim.ps1,runtime/7z.exe,runtime/7z.dll,runtime/Combine.dll,runtime/Roster.dll")]
  [InlineData("convergence",false,"Install-ConvSlim.ps1,runtime/7z.exe,runtime/7z.dll")]
@@ -98,7 +115,16 @@ public class ExpansionTests {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 File.WriteAllText(path,"fixture");
             }
+            var me3=Path.Combine(dir,"preview.me3");
+            Assert.ThrowsAny<IOException>(()=>Expansion.NetworkVersion(root.FullName,id));
+            var active="path = 'erdtree_tower_preview_v178.dll'";
+            File.WriteAllText(me3,"# "+active);
+            Assert.ThrowsAny<IOException>(()=>Expansion.NetworkVersion(root.FullName,id));
+            File.WriteAllText(me3,active+"\n"+active);
+            Assert.ThrowsAny<IOException>(()=>Expansion.NetworkVersion(root.FullName,id));
+            File.WriteAllText(me3,"# path = 'erdtree_tower_preview_v140.dll'\r\n"+active+" # active\r\n");
             var version=Expansion.NetworkVersion(root.FullName,id);
+            Assert.StartsWith("178-",version);
             Assert.InRange(version.Length,1,32);
             Assert.True(versions.Add(version));
             Assert.NotEqual("2.6.1",version);
@@ -146,6 +172,12 @@ public class ExpansionTests {
             File.WriteAllText(Path.Combine(dir,"pack.id"),id);
             Assert.False(Expansion.Ready(root.FullName,id));
             File.WriteAllText(profile,$"savefile = \"{Expansion.Save(id)}\"\nstart_online = false\npath = 'erdtree_tower_preview_v149.dll'");
+            if (id.Split('-').Contains("shs")) {
+                Assert.False(Expansion.Ready(root.FullName,id));
+                Directory.CreateDirectory(Path.Combine(dir,"dll"));
+                File.WriteAllText(Path.Combine(dir,"dll","SHSHurtbox.dll"),"dll");
+                File.WriteAllText(Path.Combine(dir,"dll","SHSTime.dll"),"dll");
+            }
             Assert.True(Expansion.Ready(root.FullName,id));
             if (!id.Contains('-')) continue;
             Assert.True(Expansion.CanCombine(root.FullName,id));

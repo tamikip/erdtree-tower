@@ -78,10 +78,13 @@ pub fn held(data:&eldenring::cs::PlayerGameData,owns:impl Fn(eldenring::cs::Item
     let stored=data.storage.as_ref().map_or(0,|s|sum(s.items_data.normal_entries())+sum(s.items_data.key_entries()).max(sum(s.items_data.multiplay_key_entries())));
     sum(bag.normal_entries())+sum(bag.key_entries()).max(sum(bag.multiplay_key_entries()))+stored
 }
-fn locked_choice(roll:u64,weapons:&[u32],crystals:&[u32])->Result<u32,String> {
-    let pool=match roll%3 {2=>return Ok(0x40002724),1 if !crystals.is_empty()=>crystals,_=>weapons};
-    if pool.is_empty(){return Err("上锁宝箱奖励池为空".into());}
-    Ok(pool[(roll/3) as usize%pool.len()])
+fn locked_choice(roll:u64,weapons:&[u32],crystals:&[u32],prefs:&[erdtree_tower::weapon_training::Preference])->Result<u32,String> {
+    match roll%3 {
+        2=>Ok(0x40002724),
+        1 if !crystals.is_empty()=>Ok(crystals[(roll/3) as usize%crystals.len()]),
+        _ if weapons.is_empty()=>Err("上锁宝箱奖励池为空".into()),
+        _=>Ok(weapons[erdtree_tower::weapon_training::weapon_index(weapons,roll/3,prefs)]),
+    }
 }
 pub fn locked_reward(data:&eldenring::cs::PlayerGameData,run:&erdtree_tower::Run,node:usize)->Result<u32,String> {
     let params=unsafe {SoloParamRepository::instance()}.map_err(|_|"物品参数尚未加载")?;
@@ -90,18 +93,26 @@ pub fn locked_reward(data:&eldenring::cs::PlayerGameData,run:&erdtree_tower::Run
     let crystals:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Crystal&&i.random_eligible()&&count(data,i.id)==0).map(|i|i.id).collect();
     let mut n=run.seed ^ (node as u64).wrapping_mul(7919) ^ 0x10cced;
     n=(n^(n>>30)).wrapping_mul(0xbf58476d1ce4e5b9);n=(n^(n>>27)).wrapping_mul(0x94d049bb133111eb);n^=n>>31;
-    let id=locked_choice(n,&weapons,&crystals)?;
+    let id=locked_choice(n,&weapons,&crystals,run.preferences())?;
     erdtree_tower::affixes::roll_min(run,id,n,true,2).ok_or_else(||"词条奖励池为空".into())
 }
 #[test]
 fn locked_chest_gives_one_of_three_categories_and_handles_owned_crystals() {
     let weapons=[3150000,9060000];let crystals=[0x40000000|11000];
     for roll in 0..300 {
-        let item=locked_choice(roll,&weapons,&crystals).unwrap();
+        let item=locked_choice(roll,&weapons,&crystals,&[]).unwrap();
         assert!(match roll%3 {0=>weapons.contains(&item),1=>crystals.contains(&item),_=>item==0x40002724});
     }
-    assert!(weapons.contains(&locked_choice(1,&weapons,&[]).unwrap()));
-    assert!(locked_choice(0,&[],&[]).is_err());
+    assert!(weapons.contains(&locked_choice(1,&weapons,&[],&[]).unwrap()));
+    assert!(locked_choice(0,&[],&[],&[]).is_err());
+    let prefs=[erdtree_tower::weapon_training::Preference{kind:9,level:5}];
+    let mut selected=0;
+    for roll in 0..6300 {
+        let id=locked_choice(roll,&weapons,&crystals,&prefs).unwrap();
+        if roll%3==0 {selected+=usize::from(id==weapons[1]);}
+        else{assert_eq!(id,locked_choice(roll,&weapons,&crystals,&[]).unwrap());}
+    }
+    assert_eq!(selected,2000);
 }
 pub fn in_chest_blast(slot:usize,position:[f32;3])->bool {
     if slot>=3||position.iter().any(|p|!p.is_finite()){return false;}
@@ -157,6 +168,8 @@ fn scarab_slots_roll_distinct_base_spells_with_category_preference() {
 }
 fn choose_for_run(run:&erdtree_tower::Run,seed:u64,node:usize)->Loot {
     let mut item=choose(seed,node);
+    // Both rolls below already mix in reward_seed(), which often equals seed.
+    let entropy=loot_roll(seed^0x6368_6573_7400,node);
     if erdtree_tower::weapon_training::has_any_category_preference(run.preferences())
     {
         let weights=[
@@ -181,7 +194,7 @@ fn choose_for_run(run:&erdtree_tower::Run,seed:u64,node:usize)->Loot {
         }
     }
     if erdtree_tower::talisman_passives::is_jewel(item.id as u32)
-        && !erdtree_tower::talisman_passives::allow_jewel(run,seed^(node as u64))
+        && !erdtree_tower::talisman_passives::allow_jewel(run,entropy)
     {
         let non_jewels:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Talisman&&i.random_eligible()&&!erdtree_tower::talisman_passives::is_jewel(i.id)).collect();
         if !non_jewels.is_empty() {
@@ -200,7 +213,7 @@ fn choose_for_run(run:&erdtree_tower::Run,seed:u64,node:usize)->Loot {
             let armor:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Armor&&erdtree_tower::dlc::item_allowed(i.id)).collect();
             let a=armor[(seed as usize^node)%armor.len()];item=Loot{id:a.id as i32,name:a.name};
         }
-        if let Some(id)=erdtree_tower::affixes::roll(run,item.id as u32,seed^node as u64,true) {
+        if let Some(id)=erdtree_tower::affixes::roll(run,item.id as u32,entropy,true) {
             if let Some(i)=erdtree_tower::rewards::lookup(id){item=Loot{id:id as i32,name:i.name};}
         }
     }
@@ -213,6 +226,21 @@ pub fn chest_choice_for_run(run:&erdtree_tower::Run,node:usize,owned:impl Fn(u32
         if (item.id as u32)>>28!=4||!owned(item.id as u32){return Ok(item);}
     }
     Err("未找到可领取的宝箱物品".into())
+}
+#[test]
+fn chest_quality_is_not_fixed_by_node_and_item_across_runs() {
+    let mut run=erdtree_tower::Run::new(0,erdtree_tower::Class::Samurai);
+    let mut tiers=std::collections::HashMap::<u32,u8>::new();
+    for seed in 0..800 {
+        run.seed=seed;
+        let id=chest_choice_for_run(&run,8,|_|false).unwrap().id as u32;
+        if let Some(t)=erdtree_tower::affixes::tier(id) {
+            let mask=tiers.entry(erdtree_tower::affixes::base(id)).or_default();
+            *mask|=1<<t;
+            if mask.count_ones()>1 {return;}
+        }
+    }
+    panic!("chest quality was constant for every repeated base");
 }
 #[test]
 fn native_chest_and_event_equipment_is_affixed_and_repeatable() {

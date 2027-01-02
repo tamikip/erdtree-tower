@@ -192,6 +192,11 @@ if(pack=="convergence"){
   var ge=new[]{"residentSpEffectId","residentSpEffectId2","residentSpEffectId3"}.Select(k=>Get(gr,k)).Where(v=>v>0).ToHashSet();
   var ce=new[]{"residentSpEffectId","residentSpEffectId2","residentSpEffectId3"}.Select(k=>Get(cr,k)).Where(v=>v>0 && !ge.Contains(v)).Distinct().ToArray();
   if(ce.Length==0)continue;
+  // Corhyn's robe in 3.0.4.1 references a missing copy of the prophet robe passive.
+  if(id==620100 && ce.SequenceEqual(new[]{6062010}) && !srcSpMap.ContainsKey(6062010)
+     && srcSpMap.ContainsKey(6062110) && cProtMap.TryGetValue(621100,out var robe)
+     && new[]{"residentSpEffectId","residentSpEffectId2","residentSpEffectId3"}.Any(k=>Get(robe,k)==6062110))
+   ce[0]=6062110;
   foreach(int spId in ce){
    if(!dstSpSet.Contains(spId) && srcSpMap.TryGetValue(spId,out var spRow)){
     dstSp.Rows.Add(new PARAM.Row(spRow));dstSpSet.Add(spId);spDirty=true;
@@ -201,6 +206,7 @@ if(pack=="convergence"){
     }
    }
   }
+  if(!ce.All(dstSpSet.Contains))throw new InvalidDataException($"Missing armor passive for {id}: {string.Join(",",ce.Where(s=>!dstSpSet.Contains(s)))}");
   passiveLines.Add($"{id}\t{string.Join(",",ce)}\t{DiffCaption("zhocn",id)}\t{DiffCaption("engus",id)}");
  }
  if(spDirty){dstSp.Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));dstSpFile.Bytes=dstSp.Write();}
@@ -255,6 +261,7 @@ foreach(var path in Directory.GetFiles(source+"/chr","c0000*.dcx")){
  string rel="chr/"+Path.GetFileName(path);
  if(rel is "chr/c0000.anibnd.dcx" or "chr/c0000_a00_hi.anibnd.dcx" && File.Exists(dst+"/"+rel)){
  var b=BND4.Read(path);var tower=BND4.Read(dst+"/"+rel);
+ if(pack=="convergence" && rel=="chr/c0000.anibnd.dcx")HaloScythe.Repair(b);
  foreach(var f in tower.Files){
  var name=Path.GetFileName(f.Name);
  if(name is not ("a00.tae" or "a000_080720.hkx" or "a000_080721.hkx" or "a000_080722.hkx"))continue;
@@ -268,6 +275,9 @@ foreach(var path in Directory.GetFiles(source+"/chr","c0000*.dcx")){
  t.Animations.Sort((x,y)=>x.ID.CompareTo(y.ID));donor.Bytes=t.Write();
  }
  b.Write(dst+"/"+rel);
+ }else if(pack=="convergence" && rel=="chr/c0000.anibnd.dcx"){
+ var b=BND4.Read(path);
+ if(HaloScythe.Repair(b))b.Write(dst+"/"+rel);else Copy(rel);
  }else Copy(rel);
 }
 foreach(var rel in new[]{"action/eventnameid.txt","action/statenameid.txt","action/variablenameid.txt","action/script/c0000.hks"})Copy(rel);

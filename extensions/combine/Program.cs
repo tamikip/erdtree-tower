@@ -4,6 +4,22 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
+if(args.Length==3 && args[0] is "check-icons" or "repair-icons"){
+ ProfileIcons.Apply(args[1],args[2],args[0]=="repair-icons");
+ return;
+}
+if(args.Length>=4 && args[0] is "profile-check" or "profile-repair"){
+ ProfileAssets.Run(args[1],args[2],args[0]=="profile-repair",args[3],args.Skip(4));
+ return;
+}
+if(args.Length is 2 or 3 && args[0] is "erte-enemies" or "erte-enemies-release"){
+ ErteEnemies.Apply(args[1],args.ElementAtOrDefault(2)??Environment.GetEnvironmentVariable("TOWER_ERTE_SOURCE"),args[0]=="erte-enemies-release");
+ return;
+}
+if(args.Length==3 && args[0]=="classic-combat"){
+ ClassicCombat.Apply(args[1],args[2]);
+ return;
+}
 if(args.Length==2 && args[0]=="repair-erte-roll"){
  ErteRoll.Repair(args[1]);
  return;
@@ -60,6 +76,7 @@ if(args.Length==5){
  Assets.Merge(src,dst,Report);
  if(Path.GetFileName(Path.GetDirectoryName(src))=="convergence"){
   HoundAssault.Apply(src,dst);
+  BloodTransit.Apply(src,dst);
   Report("Hound Assault: Convergence startup and isolated follow-up");
  }
  return;
@@ -189,6 +206,7 @@ foreach(string n in tables){
  r.ID=Map(n,r.ID);dest.Rows.Add(new PARAM.Row(r));
  }
  dest.Rows.Sort((a,b)=>a.ID.CompareTo(b.ID));
+ if(n==M && Path.GetFileName(Path.GetDirectoryName(src))=="convergence")BloodTransit.Route(dest);
  if(dest.Rows.Count>65535 || dest.Rows.Select(r=>r.ID).Distinct().Count()!=dest.Rows.Count)throw new Exception("Invalid "+n);
  target.Bytes=dest.Write();
  if(kept!=0)Report($"{n}: priority retained for {kept} shared rows");

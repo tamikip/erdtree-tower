@@ -45,6 +45,11 @@ pub fn sync(chr:&mut ChrIns,run:Option<&Run>,overtime:bool) {
 #[derive(Default)]
 pub struct Fight {key:Option<(u64,u8,usize)>,applied:Vec<FieldInsHandle>,started:Option<Instant>,flasks:Option<u8>,limit:Option<u64>,missing:bool,drinks:erdtree_tower::party_law::DrinkDeltas}
 impl Fight {
+    #[cfg(test)]
+    pub(crate) fn seed_test_encounter(&mut self,key:(u64,u8,usize),handle:FieldInsHandle) {
+        assert!(self.key.is_none()&&self.applied.is_empty()&&self.started.is_none());
+        self.key=Some(key);self.applied.push(handle);self.started=Some(Instant::now());
+    }
     pub fn tick(&mut self,world:&mut WorldChrMan,key:(u64,u8,usize),law:Law,handles:&[FieldInsHandle],authority:bool,flasks:Option<u8>,team:Option<&[(u64,u64)]>) {
         if self.key!=Some(key) {
             *self=Self{key:Some(key),started:Some(Instant::now()),limit:law.time_limit(),..Default::default()};

@@ -979,7 +979,7 @@ namespace Tower.Launcher
             if (!string.IsNullOrEmpty(settings.ExpansionId)) {
                 try { return Expansion.NetworkVersion(paths.InstallDir,settings.ExpansionId); }
                 catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
-                    throw new InvalidOperationException("拓展包联机文件缺失或无法读取，请重新生成。",e);
+                    throw new InvalidOperationException("无法读取联机文件，请校验并修复文件。"+e.Message,e);
                 }
             }
             return BaseLobbyVersion();
@@ -1979,9 +1979,9 @@ namespace Tower.Launcher
                 PushExpansion();
                 try {
                     var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
-                    if(id.Split('-').Contains("erte"))
-                        await Task.Run(()=>Expansion.RepairTitleAnimation(paths.InstallDir,Expansion.Folder(paths.InstallDir,"erte")));
                     var useUserCombine = Expansion.UseUserCombine(paths.InstallDir);
+                    if(!useUserCombine && id.Split('-').Contains("erte"))
+                        await Task.Run(()=>Expansion.RepairTitleAnimation(paths.InstallDir,Expansion.Folder(paths.InstallDir,"erte")));
                     var script = Path.Combine(paths.InstallDir, "extensions", useUserCombine ? "Combine-User.ps1" : "Combine.ps1");
                     var combineArgs = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Pack {id}";
                     if (useUserCombine) {
@@ -2067,17 +2067,17 @@ namespace Tower.Launcher
             launching = true;
             var lifetime = new LaunchLifetime();
             launchProgress = new LaunchProgress(); PushLaunchProgress();
+            var logs = Path.Combine(paths.LaunchLogs, DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            var step = "preflight";
             try
             {
-            var script = Path.Combine(paths.InstallDir,"Start-Tower.ps1");
-            if (!File.Exists(script)) { Toast("缺少 Start-Tower.ps1：请在设置 → 更新里「校验并修复文件」", "error", 6000); return; }
-            var gameDir = GameDir() ?? FindGameDir() ?? ChooseGameDir(true);
-            if (gameDir == null) return;
-                if (expanded && pack.Split('-').Contains("erte") &&
-                    await Task.Run(()=>Expansion.RepairTitleAnimation(paths.InstallDir,launchDir)))
-                    Log.Write("Repaired legacy ERTE title animation in "+pack);
+                var script = Path.Combine(paths.InstallDir,"Start-Tower.ps1");
+                if (!File.Exists(script)) throw new FileNotFoundException("缺少 Start-Tower.ps1，请在设置 → 更新里「校验并修复文件」");
+                var gameDir = GameDir() ?? FindGameDir() ?? ChooseGameDir(true);
+                if (gameDir == null) return;
                 if (expanded && Expansion.NeedsQualityRowRepair(launchDir))
                 {
+                    step = "quality";
                     var rtDir = Path.Combine(paths.InstallDir, "extensions", "runtime");
                     var converter = Path.Combine(rtDir, "TowerConverter.exe");
                     var qualityDll = Path.Combine(rtDir, "Quality.dll");
@@ -2136,8 +2136,10 @@ namespace Tower.Launcher
                 }
                 ValidateNetwork(gameDir);
                 var network = settings.Network;
+                step = "inherit";
                 var legacy = await ChooseLegacyAsync(pack, network, reopen);
                 if (legacy == null || form.IsDisposed || GameRunning() || pack != settings.ExpansionId || network != settings.Network) return;
+                step = "options";
                 if (prepare != null && !prepare()) return;
                 CloseLobby();
                 if (!lobbyHost && File.Exists(LobbyFile)) File.Delete(LobbyFile);
@@ -2158,8 +2160,8 @@ namespace Tower.Launcher
                 var errorFile = paths.LaunchErrorFile;
                 if (File.Exists(errorFile)) File.Delete(errorFile);
                 var mode = settings.Mode;
-                var logs = Path.Combine(paths.LaunchLogs, DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
                 Directory.CreateDirectory(logs);
+                step = "prepare";
                 var loader = expanded ? HostSettings.Me3 : settings.Loader;
                 var arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(script)} -Mode {mode} -Network {settings.Network} -Loader {loader} -GameDir {Quote(gameDir)} -ErrorFile {Quote(errorFile)}";
                 if (expanded) arguments += $" -Expansion {pack}";
@@ -2167,17 +2169,34 @@ namespace Tower.Launcher
                 var initialArguments = arguments + " -PreviousProfile none";
                 Log.Write("开始游戏：" + initialArguments);
                 var output = new LaunchLogReader(Path.Combine(logs, "stdout.log"));
-                var nativeLog = new LaunchLogReader(Path.Combine(launchDir,
-                    mode == HostSettings.Seamless ? "seamless-entry/" + NetworkProfile.Runtime(settings.Network) + "/tower-preview.log" : "tower-preview.log"), true);
+                var runtime = mode == HostSettings.Seamless
+                    ? Path.Combine(launchDir, "seamless-entry", NetworkProfile.Runtime(network)) : launchDir;
+                var nativeLog = new LaunchLogReader(Path.Combine(runtime, "tower-preview.log"), true);
+                var skipVision = false;
+                if (ModLogs.OfferVisionRetry(runtime, Path.Combine(paths.InstallDir, "Tower-Loader.ps1"), plugins)) {
+                    skipVision = MessageBox.Show(form, LauncherLanguage.Pick(
+                        "上次启动时游戏发生异常，当时已加载 Souls Vision。要仅本次跳过它，排查插件冲突吗？\n\n选「否」将按原配置启动。插件设置不会改变。",
+                        "上次啟動時遊戲發生異常，當時已載入 Souls Vision。要僅這次略過它，排查外掛衝突嗎？\n\n選「否」將依原設定啟動。外掛設定不會改變。",
+                        "The game crashed during startup with Souls Vision loaded. Skip it for this launch to check for a conflict?\n\nChoose No to launch normally. Your plugin settings will stay unchanged."),
+                        LauncherLanguage.Pick("启动异常排查", "啟動異常排查", "Startup troubleshooting"),
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                    if (form.IsDisposed || GameRunning() || pack != settings.ExpansionId || network != settings.Network) return;
+                    Log.Write(skipVision ? "本次启动跳过 Souls Vision" : "保留 Souls Vision 启动");
+                }
                 var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
                 var (payload, target) = legacy.Value;
                 if (target != null) {
                     if (GameRunning() || pack != settings.ExpansionId || network != settings.Network) return;
+                    step = "inherit";
                     LegacyInheritance.Import(launchDir,network,target,payload);
                     payload = "";
                     Toast(LauncherLanguage.Pick("局外养成已写入角色 ", "局外養成已寫入角色 ", "Progress imported to slot ") + target.slot,"success");
                 }
-                var process = LoggedLaunch.Start(powershell, initialArguments, launchDir, logs, payload);
+                step = "powershell";
+                if (!File.Exists(powershell)) throw new FileNotFoundException("找不到 Windows PowerShell，请检查系统组件 powershell.exe。");
+                if (!Directory.Exists(launchDir)) throw new DirectoryNotFoundException("找不到启动目录，请校验并修复文件。");
+                var process = LoggedLaunch.Start(powershell, initialArguments, launchDir, logs, payload, skipVision);
+                step = "loader";
                 launchWorker = (process.Id, process.StartTime.ToUniversalTime());
                 var localAssets = expanded
                     ? pack == Expansion.Main && File.Exists(Path.Combine(paths.InstallDir, "asset-patches", "main", "index.json"))
@@ -2202,6 +2221,7 @@ namespace Tower.Launcher
                     }
                     if (observation == LaunchObservation.Exited || observation == LaunchObservation.Failed) {
                         var failed = observation == LaunchObservation.Failed;
+                        if (failed) ModLogs.RecordFailure(logs, "before-frame", $"elapsed_ticks={waited} loader={loader} pack={pack}");
                         launchProgress.End(failed ? "failed" : "cancelled", failed ? "游戏在画面就绪前退出" : "游戏已退出",
                             failed ? "请打开启动日志查看原因，可以重新启动" : "可以再次启动游戏");
                         Log.Write("游戏进程已退出，释放启动状态");
@@ -2216,6 +2236,7 @@ namespace Tower.Launcher
                     }
                     PushLaunchProgress();
                     if (!lifetime.GameSeen && waited >= launchWaitTicks - 1) {
+                        ModLogs.RecordFailure(logs, "timeout", $"elapsed_ticks={waited} loader={loader} pack={pack}");
                         Log.Write("等待游戏进程超时；后台日志：" + logs);
                         launchProgress.End("failed", "启动等待超时", "后台可能仍在准备资源，请打开日志查看详情"); PushLaunchProgress();
                         Toast(localAssets ? "本地资源准备或启动耗时过长，请查看后台日志" : "60 秒内未检测到游戏启动，请查看后台日志", "error", 0, "打开日志", "openLogs");
@@ -2226,6 +2247,7 @@ namespace Tower.Launcher
                 {
                     await process.Completion;
                     var reason = LaunchResult.Summary(errorFile, logs, process.ExitCode);
+                    ModLogs.RecordFailure(logs, "script", $"exit={process.ExitCode} loader={loader} pack={pack}\n{reason}");
                     Log.Write($"启动脚本退出码 {process.ExitCode}：{reason}");
                     launchProgress.End("failed", "启动失败", reason); PushLaunchProgress();
                     Toast("启动失败：" + reason, "error", 0, "打开日志", "openLogs");
@@ -2234,7 +2256,8 @@ namespace Tower.Launcher
             catch (Exception e) when (e is IOException || e is Win32Exception || e is UnauthorizedAccessException || e is InvalidOperationException)
             {
                 Log.Write("启动失败：" + e);
-                var reason = LaunchResult.WithHint(e.Message);
+                var reason = LaunchResult.Failure(e,step);
+                ModLogs.RecordFailure(logs, step, $"{e.GetType().Name} hr={e.HResult:X8} pack={pack}\n{reason}");
                 launchProgress.End("failed", "启动失败", reason); PushLaunchProgress();
                 Toast("启动失败：" + reason, "error", 0, "打开日志", "openLogs");
             }
@@ -2450,7 +2473,7 @@ namespace Tower.Launcher
         void OpenLogs()
         {
             Directory.CreateDirectory(paths.LaunchLogs);
-            var latestLog = Directory.GetDirectories(paths.LaunchLogs).OrderByDescending(Path.GetFileName).FirstOrDefault();
+            var latestLog = ModLogs.LatestOperation(paths.LaunchLogs);
             OpenFolder(latestLog ?? paths.DataDir);
         }
 

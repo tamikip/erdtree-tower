@@ -186,6 +186,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dane_keeps_name_and_all_three_affixes_in_the_boss_bar() {
+        let index = TARNISHED.iter().position(|t| t.npc == 524250190).unwrap();
+        let dane = enemy_at(index, 3, NodeKind::Boss);
+        let base = crate::enemies::bar_text(&dane).unwrap();
+        let affixes = [Affix::Envious, Affix::Golden, Affix::Thorned];
+        let label = crate::instance_description::boss_label(crate::boss_affixes::bar_name(&affixes, base)).unwrap();
+        let actual = String::from_utf16_lossy(&label[..label.len() - 1]);
+        let prefix = affixes.iter().map(|a| crate::i18n::t(a.name())).collect::<Vec<_>>().join("·");
+        assert_eq!(actual, format!("{prefix} {}", crate::i18n::t("“落叶”丹恩")));
+    }
+
+    #[test]
     fn tarnished_roster_has_unique_params_and_valid_scaling() {
         let valid_tiers = [9641020, 9641030, 9641070, 9641090, 9641100, 9641120, 9641140, 9641160];
         let mut npcs = std::collections::HashSet::new();

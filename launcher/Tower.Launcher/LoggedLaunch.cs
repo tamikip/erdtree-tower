@@ -23,7 +23,9 @@ namespace Tower.Launcher
             Completion = Capture(process, directory, stdout, stderr);
         }
 
-        public static LoggedLaunch Start(string executable, string arguments, string workingDirectory, string logDirectory, string legacy = "")
+        internal const string SkipVision = "ERDTREE_TOWER_SKIP_SOULS_VISION";
+
+        public static LoggedLaunch Start(string executable, string arguments, string workingDirectory, string logDirectory, string legacy = "", bool skipVision = false)
         {
             Directory.CreateDirectory(logDirectory);
             StreamWriter Writer(string name) => new StreamWriter(new FileStream(Path.Combine(logDirectory, name),
@@ -38,6 +40,8 @@ namespace Tower.Launcher
             try {
                 if (legacy.Length > 0) process.StartInfo.EnvironmentVariables[LegacyInheritance.Variable] = legacy;
                 else process.StartInfo.EnvironmentVariables.Remove(LegacyInheritance.Variable);
+                if (skipVision) process.StartInfo.EnvironmentVariables[SkipVision] = "1";
+                else process.StartInfo.EnvironmentVariables.Remove(SkipVision);
                 stderr = Writer("stderr.log");
                 if (!process.Start()) throw new InvalidOperationException("无法创建启动进程");
                 return new LoggedLaunch(process, logDirectory, stdout, stderr);

@@ -23,6 +23,9 @@ pub fn lookup(id:u32)->Option<&'static Item>{BY_ID.get(&id).map(|i|&CATALOG[*i])
 pub fn base(id:u32)->u32 {BY_ID.get(&id).map_or_else(||crate::talisman_passives::base(crate::spell_affixes::base(id)),|i|VARIANTS[*i].base)}
 pub fn tier(id:u32)->Option<u8>{BY_ID.get(&id).map(|i|VARIANTS[*i].tier)}
 pub fn profile(id:u32)->Option<u8>{BY_ID.get(&id).and_then(|i|VARIANTS[*i].profile)}
+fn groups_for(run:&Run,id:u32)->Option<&'static [[u32;4]]> {
+    if run.affix_rules>=2 {ADVANCED.get(&id).map(Vec::as_slice)}else{BY_BASE.get(&id).map(std::slice::from_ref)}
+}
 pub fn common_weapon(id:u32,entropy:u64)->Option<u32> {
     let groups=ADVANCED.get(&base(id))?;
     let choices:Vec<_>=groups.iter().map(|g|g[0]).filter(|id|*id!=0).collect();
@@ -63,8 +66,7 @@ pub fn roll_existing(run:&Run,id:u32,entropy:u64,repeat:bool,min:u8)->Option<u32
     if id>>28==2{return Some(crate::talismans::roll_min(run,id,entropy,repeat,min));}
     if !run.affix_equipment{return Some(id);}
     if run.spell_affixes&&crate::spell_affixes::supported(id){return crate::spell_affixes::roll(run,id,entropy,repeat,min);}
-    let groups=if run.affix_rules>=2 {ADVANCED.get(&id).map(Vec::as_slice)}else{BY_BASE.get(&id).map(std::slice::from_ref)};
-    let Some(groups)=groups else{return Some(id)};
+    let Some(groups)=groups_for(run,id) else{return Some(id)};
     let start=if run.affix_rules>=2{crate::mix(run.reward_seed()^entropy^u64::from(id)^0xa4c4_7e99) as usize%groups.len()}else{0};
     let floor=if run.affix_rules>=3 {min.min(3)}else{BASE_RARITY.get(&id).copied().unwrap_or(0).min(3)};
     let value=crate::mix(run.reward_seed()^entropy^u64::from(id)^0xaff1_600d)%100;
@@ -82,25 +84,28 @@ pub fn substitute_owned(run:&Run,id:u32,entropy:u64)->u32 {
     // 传说 / 史诗武器只在同一档里换：跳跳乐、泥头车宝箱等要求「必须是传说武器」，换成普通武器会整份奖励发不出来。
     // 同档都拿过了就保持原样（宁可重复，也不能不给）
     let family=crate::rewards::family(id);
+    let choose=|pool:&[u32]| {
+        if pool.is_empty(){return id;}
+        let roll=crate::mix(run.reward_seed()^entropy^u64::from(id)^0xd00b_1e5);
+        pool[if kind==ItemKind::Weapon {crate::weapon_training::weapon_index(pool,roll,run.preferences())}else{roll as usize%pool.len()}]
+    };
     let tier_pool:Option<&[u32]>=if crate::elite::LEGENDARY.contains(&family) {Some(crate::elite::LEGENDARY)}
         else if crate::elite::EPIC.contains(&family) {Some(&crate::elite::EPIC)} else {None};
     if let Some(list)=tier_pool {
         let pool:Vec<u32>=list.iter().copied()
             .filter(|c|crate::rewards::lookup(*c).is_some_and(|i|i.kind==kind)&&crate::dlc::item_allowed(*c)&&!crate::rewards::owned_family(run,*c))
             .collect();
-        if pool.is_empty() {return id;}
-        return pool[(crate::mix(run.reward_seed()^entropy^u64::from(id)^0xd00b_1e5) as usize)%pool.len()];
+        return choose(&pool);
     }
     let eligible=|i:&&Item|match kind {
-        ItemKind::Weapon=>i.random_eligible()&&i.kind.allowed(run.class)&&(BY_BASE.contains_key(&i.id)||ADVANCED.contains_key(&i.id)),
-        ItemKind::Armor=>crate::dlc::item_allowed(i.id)&&(BY_BASE.contains_key(&i.id)||ADVANCED.contains_key(&i.id)),
+        ItemKind::Weapon=>i.random_eligible()&&i.kind.allowed(run.class)&&groups_for(run,i.id).is_some(),
+        ItemKind::Armor=>crate::dlc::item_allowed(i.id)&&groups_for(run,i.id).is_some(),
         ItemKind::Talisman=>i.random_eligible(),
         _=>false,
     };
     let pool:Vec<u32>=crate::rewards::CATALOG.iter().filter(|i|i.kind==kind).filter(eligible)
         .filter(|i|!crate::rewards::owned_family(run,i.id)).map(|i|i.id).collect();
-    if pool.is_empty() {return id;}
-    pool[(crate::mix(run.reward_seed()^entropy^u64::from(id)^0xd00b_1e5) as usize)%pool.len()]
+    choose(&pool)
 }
 pub fn rewards(run:&Run,node:usize,mut offers:Vec<Reward>)->Vec<Reward> {
     if !run.affix_equipment{return offers;}
@@ -129,9 +134,14 @@ pub fn mystery_box(run:&Run,node:usize,premium:bool)->Option<u32> {
     let tier:u8=if premium {match value {0..=14=>1,15..=69=>2,_=>3}} else {match value {0..=64=>1,65..=94=>2,_=>3}};
     // 先定品质，再只从能以该品质出现的装备里抽，说明里写的概率就是实际概率
     let pool:Vec<_>=crate::rewards::CATALOG.iter().filter(|i|(i.kind==ItemKind::Weapon&&i.random_eligible()||i.kind==ItemKind::Armor&&crate::dlc::item_allowed(i.id))&&i.kind.allowed(run.class)
-        &&BY_BASE.contains_key(&i.id)&&!crate::rewards::owned_family(run,i.id)&&(run.affix_rules>=3||BASE_RARITY.get(&i.id).copied().unwrap_or(0)<=tier)).collect();
+        &&groups_for(run,i.id).is_some()&&!crate::rewards::owned_family(run,i.id)&&(run.affix_rules>=3||BASE_RARITY.get(&i.id).copied().unwrap_or(0)<=tier)).collect();
     if pool.is_empty() {return None;}
     let start=(roll%pool.len() as u64) as usize;
+    if pool[start].kind==ItemKind::Weapon&&!run.preferences().is_empty() {
+        let weapons:Vec<_>=pool.iter().filter(|i|i.kind==ItemKind::Weapon).map(|i|i.id).collect();
+        if let Some(id)=crate::weapon_training::preferred_weapon_index(&weapons,crate::mix(roll^0x70726566),run.preferences())
+            .and_then(|choice|variant(run,weapons[choice],(roll>>32) as usize,tier)).filter(|id|!run.claimed_items.contains(id)){return Some(id);}
+    }
     // 抽中的装备这局已经拿过时，顺延到下一件没拿过的
     (0..pool.len()).map(|n|pool[(start+n)%pool.len()].id).find_map(|base|variant(run,base,(roll>>32) as usize,tier).filter(|id|!run.claimed_items.contains(id)))
 }
@@ -140,9 +150,9 @@ pub fn furnace(run:&Run,node:usize,current:u32,uses:u8)->Option<u32> {
     let (old_base,tier)=(base(current),tier(current)?);
     let roll=crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^0xf0_12ace^u64::from(current)^u64::from(uses).wrapping_mul(0x9e37_79b9));
     let pool:Vec<_>=crate::rewards::CATALOG.iter().filter(|i|i.kind==ItemKind::Weapon&&i.random_eligible()&&i.kind.allowed(run.class)
-        &&i.id!=old_base&&BY_BASE.contains_key(&i.id)&&!crate::rewards::owned_family(run,i.id)).map(|i|i.id).collect();
+        &&i.id!=old_base&&groups_for(run,i.id).is_some()&&!crate::rewards::owned_family(run,i.id)).map(|i|i.id).collect();
     if pool.is_empty() {return None;}
-    let start=(roll%pool.len() as u64) as usize;
+    let start=crate::weapon_training::weapon_index(&pool,roll,run.preferences());
     let candidates=(0..pool.len()).filter_map(|n|variant(run,pool[(start+n)%pool.len()],(roll>>32) as usize,tier));
     // 这局还没拿过的优先
     let mut fallback=None;
@@ -150,7 +160,8 @@ pub fn furnace(run:&Run,node:usize,current:u32,uses:u8)->Option<u32> {
     fallback
 }
 fn variant(run:&Run,base:u32,profile:usize,tier:u8)->Option<u32> {
-    let id=if run.affix_rules>=2 {let groups=ADVANCED.get(&base)?;groups[profile%groups.len()][usize::from(tier)]}else{BY_BASE.get(&base)?[usize::from(tier)]};
+    let groups=groups_for(run,base)?;
+    let id=groups[profile%groups.len()][usize::from(tier)];
     (id!=0).then_some(id)
 }
 /// 重铸：换成同一件装备在同品质下的另一种词条组合；有 1/5 的概率品质 +1（这时任意组合都可以）。
@@ -165,7 +176,35 @@ pub fn reforge(run:&Run,node:usize,current:u32,guaranteed:bool)->Option<u32> {
         .chain(BY_BASE.get(&base).map(|g|g[usize::from(target)]).filter(|_|run.affix_rules<2))
         .filter(|id|*id!=0&&*id!=current).collect();
     options.dedup();
+    // Single-profile imports reroll the inventory instance in place.
+    if options.is_empty()&&!upgrade&&run.affix_rules>=2&&profile(current).is_some()
+        &&crate::weapon_rolls::slot_count(current).is_some() {return Some(current);}
     (!options.is_empty()).then(||options[((roll>>8)%options.len() as u64) as usize])
+}
+#[test]
+fn event_weapons_use_preferences_without_changing_armor_or_quality() {
+    let mut before=[0;3];let mut after=[0;3];
+    let mut run=Run::new(1,crate::Class::Samurai);
+    let twin=|id|usize::from(crate::weapon_training::kind(id)==10);
+    run.claimed_items.push(1000000);
+    for seed in 0..400 {
+        run.seed=seed;
+        run.weapon_preferences.clear();
+        let draws=|r:&Run|[mystery_box(r,5,seed%2==0).unwrap(),furnace(r,5,160030000,0).unwrap(),substitute_owned(r,1000000,9)];
+        let old=draws(&run);
+        run.weapon_preferences.push(crate::weapon_training::Preference{kind:10,level:5});
+        let new=draws(&run);
+        for i in 0..3 {
+            assert_eq!(tier(old[i]),tier(new[i]));
+            assert_eq!(old[i]>>28,new[i]>>28);
+            if old[i]>>28!=0 {assert_eq!(old[i],new[i]);continue;}
+            assert_ne!(base(new[i]),1000000);
+            before[i]+=twin(old[i]);after[i]+=twin(new[i]);
+        }
+        run.weapon_preferences[0].kind=crate::weapon_training::KIND_SORCERY;
+        assert_eq!(old,draws(&run));
+    }
+    for i in 0..3 {assert!(after[i]>before[i]*2,"{before:?} -> {after:?}");}
 }
 #[test]
     fn quality_rises_gently_from_the_first_layer_to_the_last() {

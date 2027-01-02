@@ -3,9 +3,25 @@ use eldenring::cs::{SummonBuddyManager,WorldChrMan};
 
 #[derive(Clone)]
 struct Member {key:u64,param:i32,alive:bool,killed:bool}
-pub(super) struct Use {goods:u32,before:Vec<u64>,params:Vec<i32>,killed:std::collections::HashSet<u64>,loss_recorded:bool,members:HashMap<u64,(bool,Instant)>}
+pub(super) struct Use {goods:u32,before:Vec<(u64,i32)>,params:Vec<i32>,killed:std::collections::HashSet<u64>,loss_recorded:bool,members:HashMap<u64,(bool,Instant)>,pub(super) additional:Option<Instant>}
+impl Use {
+    pub(super) fn slots(&self)->usize {self.params.len().max(1)}
+}
+fn params_for_effect<'a>(pairs:impl Iterator<Item=(&'a i32,&'a i32)>,goods:u32,effect:i32)->Vec<i32> {
+    let base=super::base_buddy_trigger(goods,effect);
+    let mut exact=Vec::new();
+    let mut shared=Vec::new();
+    for (&trigger,&param) in pairs {
+        if trigger==effect {exact.push(param);}
+        else if trigger==base {shared.push(param);}
+    }
+    let mut params=if exact.is_empty(){shared}else{exact};
+    params.sort_unstable();
+    params.dedup();
+    params
+}
 #[derive(Default)]
-struct Ledger {inventory:Vec<(u32,u32)>,observed_inventory:Option<Vec<(u32,u32)>>,pending_restores:Vec<(u32,u32)>,uses:Vec<Use>,closed:bool,owner_dead:bool}
+struct Ledger {inventory:Vec<(u32,u32)>,observed_inventory:Option<Vec<(u32,u32)>>,pending_restores:Vec<(u32,u32)>,rejected:Vec<(u32,Instant)>,next_check:Option<Instant>,uses:Vec<Use>,closed:bool,owner_dead:bool}
 #[derive(Debug)]
 pub(crate) struct Refund {pub goods:u32,pub quantity:u32,post_spend_max:u32,target:Option<u32>,confirmed:bool}
 fn count(inventory:&[(u32,u32)],goods:u32)->u32 {inventory.iter().filter(|(id,_)|*id==goods).fold(0,|sum,(_,n)|sum.saturating_add(*n))}
@@ -36,12 +52,21 @@ impl Refund {
 }
 impl Ledger {
     fn refresh_inventory(&mut self,current:&[(u32,u32)]) {
-        if self.closed{return;}
+        if self.closed||self.observed_inventory.as_deref()==Some(current){return;}
         let previous=self.observed_inventory.as_deref().unwrap_or(&self.inventory);
-        let goods:std::collections::BTreeSet<_>=current.iter().map(|(goods,_)|*goods).collect();
-        let additions:Vec<_>=goods.into_iter().map(|goods|(goods,count(current,goods).saturating_sub(count(previous,goods)))).filter(|(_,n)|*n>0).collect();
-        self.observed_inventory=Some(current.to_vec());
+        let mut additions=BTreeMap::<u32,u32>::new();
+        if previous!=current {
+            for &(id,n) in current {
+                let total=additions.entry(id).or_default();
+                *total=total.saturating_add(n);
+            }
+            for &(id,n) in previous {
+                if let Some(total)=additions.get_mut(&id){*total=total.saturating_sub(n);}
+            }
+        }
+        current.clone_into(self.observed_inventory.get_or_insert_with(Vec::new));
         for (goods,quantity) in additions {
+            if quantity==0 {continue;}
             let quantity=take_pending(&mut self.pending_restores,goods,quantity);
             if quantity==0 {continue;}
             let before=count(&self.inventory,goods);
@@ -56,7 +81,16 @@ impl Ledger {
     fn needs_rejected_refund(&mut self,goods:u32,current:&[(u32,u32)])->bool {
         if self.closed{return false;}
         self.refresh_inventory(current);
-        count(current,goods)<self.expected_remaining(goods)
+        !self.pending_restores.iter().any(|&(id,_)|id==goods)&&count(current,goods)<self.expected_remaining(goods)
+    }
+    fn reject(&mut self,goods:u32,now:Instant) {
+        if goods!=0&&!self.rejected.iter().any(|&(id,_)|id==goods) {self.rejected.push((goods,now));}
+    }
+    fn due(&mut self,now:Instant)->Vec<u32> {
+        if self.rejected.is_empty()||self.next_check.is_some_and(|at|at>now) {return Vec::new();}
+        self.next_check=Some(now+Duration::from_millis(150));
+        self.rejected.retain(|&(_,at)|now.saturating_duration_since(at)<Duration::from_secs(5));
+        self.rejected.iter().map(|&(id,_)|id).collect()
     }
     fn record_restore(&mut self,goods:u32,quantity:u32) {
         if self.closed||quantity==0{return;}
@@ -70,14 +104,19 @@ impl Ledger {
         if self.closed||self.owner_dead{return;}
         for usage in &mut self.uses {
             for (key,(alive,seen)) in &mut usage.members {
-                if let Some(member)=members.iter().find(|m|m.key==*key) {
-                    *alive=member.alive&&(usage.params.is_empty()||usage.params.contains(&member.param));*seen=now;
-                } else if !cleanup||now.duration_since(*seen)>Duration::from_secs(2) {*alive=false;}
+                if !cleanup||now.saturating_duration_since(*seen)>Duration::from_secs(2)||members.iter().any(|m|m.key==*key) {
+                    *alive=false;
+                }
             }
         }
         for member in members {
-            let owner=self.uses.iter().position(|u|u.members.contains_key(&member.key)).or_else(||
-                self.uses.iter().rposition(|u|!u.before.contains(&member.key)&&(u.params.is_empty()||u.params.contains(&member.param))));
+            let existing=|u:&Use|u.members.contains_key(&member.key);
+            let fresh=|u:&Use|!u.before.contains(&(member.key,member.param));
+            let exact=|u:&Use|u.params.contains(&member.param);
+            let owner=self.uses.iter().position(|u|existing(u)&&exact(u))
+                .or_else(||self.uses.iter().rposition(|u|fresh(u)&&exact(u)))
+                .or_else(||self.uses.iter().position(|u|existing(u)&&u.params.is_empty()))
+                .or_else(||self.uses.iter().rposition(|u|fresh(u)&&u.params.is_empty()));
             if let Some(i)=owner {
                 let usage=&mut self.uses[i];
                 if member.killed&&!cleanup {usage.killed.insert(member.key);}
@@ -86,13 +125,21 @@ impl Ledger {
             }
         }
     }
+    fn take_unspawned(&mut self,now:Instant)->Option<u32> {
+        if self.closed||self.owner_dead {return None;}
+        let current=self.observed_inventory.as_deref()?;
+        let index=self.uses.iter().position(|u|u.members.is_empty()
+            &&u.additional.is_some_and(|at|now.saturating_duration_since(at)>=Duration::from_secs(5))
+            &&count(current,u.goods)==0)?;
+        Some(self.uses.remove(index).goods)
+    }
     fn death(&mut self,members:&[Member],now:Instant) {
         if self.closed||self.owner_dead{return;}
         self.observe(members,true,now);self.owner_dead=true;
     }
-    fn recover(&mut self,allowed:bool)->Vec<Refund> {
-        if !allowed||!self.owner_dead||self.closed{return Vec::new();}
-        self.owner_dead=false;self.settle()
+    fn recover(&mut self,summoner:bool)->Vec<Refund> {
+        if !self.owner_dead||self.closed{return Vec::new();}
+        self.owner_dead=false;self.finish(summoner)
     }
     fn take_losses(&mut self)->Vec<u32> {
         let mut losses=Vec::new();
@@ -129,11 +176,19 @@ impl Ledger {
             }
         }
     }
-    fn settle(&mut self)->Vec<Refund> {
+    #[cfg(test)]
+    fn settle(&mut self)->Vec<Refund> {self.finish(true)}
+    fn finish(&mut self,keep_alive:bool)->Vec<Refund> {
         if self.closed{return Vec::new();}
         self.mark_vanished_as_lost();self.closed=true;
         let mut counts=BTreeMap::<u32,(u32,u32)>::new();
-        for usage in &self.uses {let entry=counts.entry(usage.goods).or_default();entry.0+=1;entry.1+=u32::from(usage.members.values().any(|(alive,_)|*alive));}
+        for usage in &self.uses {
+            let entry=counts.entry(usage.goods).or_default();
+            let missing=usage.additional.is_some()&&usage.members.is_empty()
+                &&self.observed_inventory.as_deref().is_some_and(|items|count(items,usage.goods)==0);
+            entry.0+=1;
+            entry.1+=u32::from(missing||keep_alive&&usage.members.values().any(|(alive,_)|*alive));
+        }
         counts.into_iter().filter_map(|(goods,(spent,surviving))| {
             let before=count(&self.inventory,goods);
             (surviving>0).then_some(Refund{goods,quantity:surviving,post_spend_max:before.saturating_sub(spent),target:None,confirmed:false})
@@ -141,7 +196,7 @@ impl Ledger {
     }
 }
 
-static LEDGER:Mutex<Ledger>=Mutex::new(Ledger{inventory:Vec::new(),observed_inventory:None,pending_restores:Vec::new(),uses:Vec::new(),closed:true,owner_dead:false});
+static LEDGER:Mutex<Ledger>=Mutex::new(Ledger{inventory:Vec::new(),observed_inventory:None,pending_restores:Vec::new(),rejected:Vec::new(),next_check:None,uses:Vec::new(),closed:true,owner_dead:false});
 fn local_members(manager:&SummonBuddyManager,owner:i32,owner_dead:bool)->Vec<Member> {
     manager.groups.iter().filter(|pair|pair.first==owner).flat_map(|pair|pair.second.iter()).filter(|group|!group.is_remote).filter_map(|group| {
         let chr=super::live_chr(group)?;let handle=chr.field_ins_handle;
@@ -154,9 +209,9 @@ pub(super) fn capture(manager:&SummonBuddyManager,goods:i32,effect:i32)->Option<
     let goods=(goods>0).then_some(goods as u32&0x0fffffff)?;
     let player=unsafe {eldenring::cs::PlayerIns::local_player()}.ok()?;
     let owner=unsafe {player.player_game_data.as_ref()}.character_event_id as i32;
-    let before=local_members(manager,owner,false).into_iter().map(|m|m.key).collect();
-    let params=manager.trigger_speffect_to_buddy_map.iter().filter_map(|(trigger,param)|(*trigger==effect).then_some(*param)).collect();
-    Some(Use{goods,before,params,killed:Default::default(),loss_recorded:false,members:HashMap::new()})
+    let before=local_members(manager,owner,false).into_iter().map(|m|(m.key,m.param)).collect();
+    let params=params_for_effect(manager.trigger_speffect_to_buddy_map.iter(),goods,effect);
+    Some(Use{goods,before,params,killed:Default::default(),loss_recorded:false,members:HashMap::new(),additional:None})
 }
 pub(super) fn accepted(usage:Use) {
     if let Ok(mut ledger)=LEDGER.lock(){let count=ledger.uses.len();let goods=usage.goods;let params=usage.params.clone();ledger.accept(usage);
@@ -167,7 +222,7 @@ pub(crate) fn begin(before:&[(u32,u32)]) {if let Ok(mut ledger)=LEDGER.lock(){*l
 pub(crate) fn take_losses()->Vec<u32>{LEDGER.lock().map(|mut l|l.take_losses()).unwrap_or_default()}
 pub(crate) fn living_groups()->Option<usize> {LEDGER.lock().ok().and_then(|ledger|ledger.living_groups())}
 pub(crate) fn tracking()->bool {LEDGER.lock().is_ok_and(|ledger|!ledger.closed)}
-pub(crate) fn close(){if let Ok(mut ledger)=LEDGER.lock(){ledger.closed=true;ledger.owner_dead=false;}}
+pub(crate) fn close(){if let Ok(mut ledger)=LEDGER.lock(){ledger.closed=true;ledger.owner_dead=false;ledger.rejected.clear();}}
 pub(crate) fn recover(summoner:bool)->Vec<Refund> {
     let Ok(mut ledger)=LEDGER.lock() else{return Vec::new();};
     let plan=ledger.recover(summoner);
@@ -175,12 +230,13 @@ pub(crate) fn recover(summoner:bool)->Vec<Refund> {
     plan
 }
 pub(crate) fn observe(world:&WorldChrMan) {
+    if !LEDGER.lock().is_ok_and(|ledger|!ledger.closed&&!ledger.owner_dead){return;}
     let Some(player)=world.main_player.as_ref() else{return;};
     let manager=&world.summon_buddy_manager;
     let owner=unsafe {player.player_game_data.as_ref()}.character_event_id as i32;
     let dead=player.chr_ins.modules.data.hp<=0||player.chr_ins.chr_flags1c5.death_flag();
     let members=local_members(manager,owner,dead);
-    let inventory=super::super::loadout::ash_snapshot(unsafe {player.player_game_data.as_ref()}).ok();
+    let inventory=if dead {None}else{super::super::loadout::ash_snapshot(unsafe {player.player_game_data.as_ref()}).ok()};
     if let Ok(mut ledger)=LEDGER.lock() {
         if dead {ledger.death(&members,Instant::now());return;}
         if ledger.owner_dead{return;}
@@ -188,27 +244,49 @@ pub(crate) fn observe(world:&WorldChrMan) {
         if !ledger.closed&&ledger.uses.is_empty()&&!members.is_empty()&&manager.active_summon_goods_id>0&&!manager.disappear_requested&&super::ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
             // 召唤请求没被追踪到时（没装上追踪，或开战前就召唤了：倒数、敌人还没出现时追踪还没开），按场上的召唤物补记这一次，
             // 否则胜利时召唤物还活着也不返还骨灰（玩家日志：每场都是开战前召唤，ASH_GROUP victory refunds=[]）
-            let params=manager.trigger_speffect_to_buddy_map.iter().filter_map(|(trigger,param)|(*trigger==manager.active_summon_speffect_id as i32).then_some(*param)).collect();
             let goods=manager.active_summon_goods_id as u32&0x0fffffff;
-            ledger.accept(Use{goods,before:Vec::new(),params,killed:Default::default(),loss_recorded:false,members:HashMap::new()});
+            let params=params_for_effect(manager.trigger_speffect_to_buddy_map.iter(),goods,manager.active_summon_speffect_id as i32);
+            ledger.accept(Use{goods,before:Vec::new(),params,killed:Default::default(),loss_recorded:false,members:HashMap::new(),additional:None});
             if !ledger.uses.is_empty() {super::super::log(format!("ASH_GROUP untracked summon recorded goods={goods} members={}",members.len()));}
         }
         ledger.observe(&members,manager.disappear_requested,Instant::now());
     }
 }
+pub(super) fn rejected(goods:i32) {
+    if goods>0&&let Ok(mut ledger)=LEDGER.lock(){ledger.reject(goods as u32&0x0fffffff,Instant::now());}
+}
+pub(crate) fn retry_rejected(data:&mut eldenring::cs::PlayerGameData,before:&[(u32,u32)],idle:bool) {
+    let due={
+        let Ok(mut ledger)=LEDGER.lock() else{return;};
+        let now=Instant::now();
+        if idle&&let Some(goods)=ledger.take_unspawned(now) {
+            ledger.reject(goods,now);
+            super::super::log(format!("ASH_GROUP accepted but never spawned goods={goods}"));
+        }
+        ledger.due(now)
+    };
+    for id in due {
+        match refund_rejected(data,before,id) {
+            Ok(0)=>{},
+            Ok(n)=>{
+                if let Ok(mut ledger)=LEDGER.lock(){ledger.rejected.retain(|&(goods,_)|goods!=id);}
+                super::super::log(format!("TOWER_TWIN rejected ash {id} returned: {n}"));
+            }
+            Err(error)=>super::super::log_repeating(format!("TOWER_TWIN ash {id} refund delayed: {error}")),
+        }
+    }
+}
 pub(crate) fn settle(world:&WorldChrMan,summoner:bool)->Vec<Refund> {
     observe(world);
     let Ok(mut ledger)=LEDGER.lock() else{return Vec::new();};
-    if !summoner {if !ledger.closed{ledger.mark_vanished_as_lost();}ledger.closed=true;return Vec::new();}
     if !ledger.closed {for (index,usage) in ledger.uses.iter().enumerate() {
         super::super::log(format!("ASH_GROUP victory use={} goods={} living={} tracked={}",index+1,usage.goods,usage.members.values().filter(|(alive,_)|*alive).count(),usage.members.len()));
     }}
-    let plan=ledger.settle();
+    let plan=ledger.finish(summoner);
     super::super::log(format!("ASH_GROUP victory refunds={:?}",plan.iter().map(|r|(r.goods,r.quantity)).collect::<Vec<_>>()));
     plan
 }
-pub(crate) fn practice_settle(world:&WorldChrMan)->Vec<Refund> {
-    observe(world);
+pub(crate) fn practice_settle()->Vec<Refund> {
     let plan=LEDGER.lock().map(|mut ledger|ledger.practice_settle()).unwrap_or_default();
     if !plan.is_empty() {super::super::log(format!("ASH_GROUP practice refunds={:?}",plan.iter().map(|r|(r.goods,r.quantity)).collect::<Vec<_>>()));}
     plan
@@ -229,11 +307,14 @@ pub(crate) fn pump(data:&mut eldenring::cs::PlayerGameData,plan:&mut [Refund])->
     }
     Ok(plan.iter().all(|r|r.confirmed))
 }
-pub(crate) fn refund_rejected(data:&mut eldenring::cs::PlayerGameData,fallback_before:&[(u32,u32)],goods:u32)->Result<usize,String> {
+fn refund_rejected(data:&mut eldenring::cs::PlayerGameData,fallback_before:&[(u32,u32)],goods:u32)->Result<usize,String> {
     let current=super::super::loadout::ash_snapshot(data)?;
     let decision={
         let Ok(mut ledger)=LEDGER.lock() else{return Ok(0);};
-        if ledger.closed {None} else {Some(ledger.needs_rejected_refund(goods,&current))}
+        if ledger.closed {
+            if ledger.uses.iter().any(|u|u.goods==goods)||ledger.pending_restores.iter().any(|&(id,_)|id==goods) {return Ok(0);}
+            None
+        } else {Some(ledger.needs_rejected_refund(goods,&current))}
     };
     let Some(needed)=decision else {return super::super::loadout::refund_spent_ashes(data,fallback_before,Some(goods));};
     if !needed {return Ok(0);}
@@ -276,10 +357,35 @@ mod tests {
         ledger.death(&[],now);
         ledger.observe(&[],false,now+Duration::from_secs(20));
         ledger.death(&[],now+Duration::from_secs(20));
-        assert!(ledger.recover(false).is_empty());
         let plan=ledger.recover(true);
         assert_eq!(plan.iter().map(|r|(r.goods,r.quantity)).collect::<Vec<_>>(),[(100,1)]);
         assert!(ledger.recover(true).is_empty());assert!(ledger.settle().is_empty());
+    }
+    #[test]
+    fn ordinary_revival_reopens_tracking_without_refunding_survivors() {
+        let mut ledger=two();let now=Instant::now();
+        ledger.observe(&[member(1,10,true),member(3,20,false)],false,now);
+        ledger.death(&[],now);
+        assert!(ledger.recover(false).is_empty());
+        assert!(ledger.closed&&!ledger.owner_dead);
+        assert_eq!(ledger.take_losses(),[0x40000000|200]);
+        assert!(ledger.recover(true).is_empty());
+    }
+    #[test]
+    fn unchanged_snapshots_preserve_real_purchases_and_repeated_deductions() {
+        let mut ledger=Ledger::default();
+        for _ in 0..3 {
+            for _ in 0..5 {ledger.refresh_inventory(&[(212000,1)]);}
+            assert_eq!(count(&ledger.inventory,212000),1);
+            for _ in 0..5 {ledger.refresh_inventory(&[]);}
+            assert!(ledger.needs_rejected_refund(212000,&[]));
+            ledger.record_restore(212000,1);
+        }
+        ledger.refresh_inventory(&[(212000,1),(213000,1)]);
+        ledger.refresh_inventory(&[(213000,1),(212000,1)]);
+        assert!(ledger.pending_restores.is_empty());
+        assert_eq!(count(&ledger.inventory,212000),1);
+        assert_eq!(count(&ledger.inventory,213000),1);
     }
     #[test]
     fn ash_killed_on_owner_death_frame_is_not_returned() {
@@ -338,7 +444,72 @@ mod tests {
         let refunds=ledger.settle();
         assert_eq!(refunds.iter().map(|r|(r.goods,r.quantity)).collect::<Vec<_>>(),[(270039,1)]);
     }
-    fn usage(goods:u32,before:&[u64],param:i32)->Use {Use{goods,before:before.to_vec(),params:vec![param],killed:Default::default(),loss_recorded:false,members:HashMap::new()}}
+    fn usage(goods:u32,before:&[u64],param:i32)->Use {Use{goods,before:before.iter().map(|&key|(key,param)).collect(),params:vec![param],killed:Default::default(),loss_recorded:false,members:HashMap::new(),additional:None}}
+    #[test]fn fortified_ashes_keep_native_variant_and_exact_matches_win(){
+        let pairs=[(226000,22600000),(226000,22600001),(226000,22600000),(233000,1),(233100,2),(233200,3),
+            (20218000,4),(611047000,5),(226004,6),(611079000,7)];
+        let roster=|goods,effect|params_for_effect(pairs.iter().map(|(k,v)|(k,v)),goods,effect);
+        assert_eq!(roster(226002,226002),[22600000,22600001]);
+        assert_eq!(roster(226004,226004),[6]);
+        assert_eq!(roster(233005,233105),[2]);
+        assert_eq!(roster(233010,233210),[3]);
+        assert_eq!(roster(2218006,20218006),[4]);
+        assert_eq!(roster(296007,611047000),[5]);
+        assert_eq!(roster(296039,611079000),[7]);
+        assert!(roster(226011,226011).is_empty());
+        assert!(roster(226002,226003).is_empty());
+        assert!(roster(226002,0).is_empty());
+    }
+    #[test]fn a_reused_handle_does_not_revive_a_different_group(){
+        let t=Instant::now();let mut l=two();
+        l.uses[1].before=vec![(1,10)];
+        l.observe(&[member(1,10,true)],false,t);
+        l.observe(&[member(1,20,true)],false,t);
+        assert_eq!(l.living_groups(),Some(1));
+        assert_eq!(l.settle().iter().map(|r|r.goods).collect::<Vec<_>>(),[200]);
+        assert_eq!(l.take_losses(),[0x40000000|100]);
+    }
+    #[test]fn a_delayed_member_belongs_to_its_own_formation_before_any_unknown_ash(){
+        let t=Instant::now();let mut l=two();
+        l.uses[1].params.clear();l.uses[1].additional=Some(t);l.refresh_inventory(&[]);
+        l.uses[0].params.push(11);
+        assert_eq!(l.uses[0].slots(),2);assert_eq!(l.uses[1].slots(),1);
+        l.observe(&[member(1,10,true),member(3,11,true)],false,t);
+        assert_eq!(l.uses[0].members.len(),2);
+        assert_eq!(l.take_unspawned(t+Duration::from_secs(6)),Some(200));
+    }
+    #[test]fn rejected_requests_are_independent_deduplicated_and_expire(){
+        let t=Instant::now();let mut l=Ledger::default();
+        l.reject(100,t);l.reject(100,t);l.reject(200,t+Duration::from_secs(1));
+        assert_eq!(l.due(t+Duration::from_secs(1)),[100,200]);
+        assert!(l.due(t+Duration::from_secs(1)).is_empty());
+        assert_eq!(l.due(t+Duration::from_secs(5)),[200]);
+        assert!(l.due(t+Duration::from_secs(6)).is_empty());
+    }
+    #[test]fn failed_extra_use_is_returned_even_without_survivor_passive(){
+        let t=Instant::now();let mut l=two();
+        l.uses[1].additional=Some(t);l.refresh_inventory(&[]);
+        l.observe(&[member(1,10,true)],false,t);
+        assert_eq!(l.finish(false).iter().map(|r|r.goods).collect::<Vec<_>>(),[200]);
+        assert!(l.finish(false).is_empty());
+    }
+    #[test]fn additional_request_must_have_spent_an_ash_and_never_spawned(){
+        let t=Instant::now();let later=t+Duration::from_secs(6);
+        let mut l=two();l.uses[1].additional=Some(t);
+        l.refresh_inventory(&[(200,1)]);
+        assert_eq!(l.take_unspawned(later),None);
+        l.refresh_inventory(&[]);
+        assert_eq!(l.take_unspawned(t),None);
+        assert_eq!(l.take_unspawned(later),Some(200));
+        assert!(l.needs_rejected_refund(200,&[]));
+        assert_eq!(l.take_unspawned(later),None);
+        assert!(l.settle().is_empty());
+        for spawned in [false,true] {
+            let mut l=two();l.uses[1].additional=Some(t);l.refresh_inventory(&[]);
+            if spawned {l.observe(&[member(3,20,false)],false,t);assert_eq!(l.take_unspawned(later),None);}
+            assert_eq!(l.settle().iter().map(|r|r.goods).collect::<Vec<_>>(),if spawned {vec![]}else{vec![200]});
+        }
+    }
     fn member(key:u64,param:i32,alive:bool)->Member {Member{key,param,alive,killed:!alive}}
     fn two()->Ledger {let mut l=Ledger{inventory:vec![(100,1),(200,1)],..Default::default()};l.accept(usage(100,&[],10));l.accept(usage(200,&[1,2],20));l}
     #[test]fn a_summon_made_before_tracking_started_is_still_refunded_once(){let mut l=Ledger{inventory:vec![(100,1)],..Default::default()};l.accept(usage(100,&[],10));l.observe(&[member(1,10,true)],false,Instant::now());assert!(l.uses.len()==1);l.accept(usage(100,&[],10));assert_eq!(l.uses.len(),1,"only one ash was held");let p=l.settle();assert_eq!(p.iter().map(|p|(p.goods,p.quantity)).collect::<Vec<_>>(),[(100,1)]);}
@@ -380,6 +551,7 @@ mod tests {
         // 2nd summon rejected AND deducted the remaining copy: must refund 1, and arrival must not inflate inventory.
         assert!(ledger.needs_rejected_refund(100,&[]));
         ledger.record_restore(100,1);
+        assert!(!ledger.needs_rejected_refund(100,&[]));
         ledger.refresh_inventory(&[(100,1)]);
         assert_eq!(count(&ledger.inventory,100),2);
         assert!(!ledger.needs_rejected_refund(100,&[(100,1)]));

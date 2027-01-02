@@ -36,6 +36,9 @@ pub struct Guards {
     combat:u32,scaled:bool,mimic_slot:Option<usize>,
 }
 impl Guards {
+    pub fn targets(&self)->impl Iterator<Item=(FieldInsHandle,usize)>+'_ {
+        self.bound.iter().copied().filter(|_|self.active)
+    }
     pub fn new(specs:Vec<Enemy>)->Result<Self,String> {
         Self::after(&[],specs)
     }

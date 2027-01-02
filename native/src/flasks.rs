@@ -8,11 +8,33 @@ struct PendingGrant {
     started: std::time::Instant,
 }
 
+struct MissingFlask {
+    color: usize,
+    since: std::time::Instant,
+    attempts: u8,
+}
+
+fn recovery_due(state: &mut Option<MissingFlask>, color: usize, now: std::time::Instant) -> bool {
+    if state.as_ref().is_none_or(|s| s.color != color) {
+        *state = Some(MissingFlask { color, since: now, attempts: 0 });
+        return false;
+    }
+    let missing = state.as_mut().unwrap();
+    let wait = if missing.attempts == 0 { std::time::Duration::from_secs(1) } else { ASYNC_GRANT_TIMEOUT };
+    if missing.attempts >= 3 || now.duration_since(missing.since) < wait {
+        return false;
+    }
+    missing.attempts += 1;
+    missing.since = now;
+    true
+}
+
 pub struct Flasks {
     pub remaining: [u8; 2],
     capacity: [u8; 2],
     synced: Option<([(ItemId, u32); 2], [u8; 2], std::time::Instant)>,
     pending: Option<PendingGrant>,
+    missing: Option<MissingFlask>,
 }
 
 pub(crate) fn capacity(_class:Class,bonus:u8,cut:[u8;2])->Result<[u8;2],String> {
@@ -62,6 +84,7 @@ impl Flasks {
             capacity,
             synced: None,
             pending: None,
+            missing: None,
         };
         ledger.write(data)?;
         Ok(ledger)
@@ -88,6 +111,7 @@ impl Flasks {
 
     pub fn observe(&mut self, data: &mut PlayerGameData, loading: bool) -> Result<(), String> {
         if loading || super::fool_memory::active() {
+            self.missing = None;
             return Ok(());
         }
         // 空瓶补成满瓶时 ItemGive 可能慢一两帧才入包：到账前不要按旧库存倒扣或删除刚发出的满瓶。
@@ -108,7 +132,28 @@ impl Flasks {
             super::log(format!("FLASK_ASYNC_GRANT timed out after {}s; re-observing inventory", ASYNC_GRANT_TIMEOUT.as_secs()));
             self.pending = None;
         }
-        let [red, blue] = current_flasks(data)?;
+        let [red, blue] = match flask_pair(data) {
+            [Some(red), Some(blue)] => {
+                self.missing = None;
+                [red, blue]
+            }
+            seen => {
+                let error = if seen[0].is_none() { RED_SYNC } else { BLUE_SYNC };
+                if super::possess::active() || seen == [None, None] {
+                    self.missing = None;
+                    return Err(error.into());
+                }
+                let color = usize::from(seen[1].is_none());
+                if recovery_due(&mut self.missing, color, std::time::Instant::now()) {
+                    let survivor = seen[1 - color].unwrap().0;
+                    let level = self.synced.map(|(pair, _, _)| pair[color].0);
+                    let (id, count) = missing_target(color, survivor, level, self.remaining[color]);
+                    super::items::give(&[((0x40000000 | id.param_id()) as i32, count as i32, -1)])?;
+                    super::log(format!("FLASK_RECOVERY requested id={} quantity={count}", id.param_id()));
+                }
+                return Err(error.into());
+            }
+        };
         self.remaining = observed_remaining(self.remaining, [red.1, blue.1], loading);
         if self.synced.is_some_and(|(seen,remaining,at)|seen==[red,blue]&&remaining==self.remaining&&at.elapsed()<std::time::Duration::from_secs(1)) {return Ok(());}
         self.write(data)?;
@@ -315,13 +360,25 @@ fn sync_slot_ids(slots:&[EquipDataItem],ids:&mut [eldenring::cs::OptionalItemId]
     }
 }
 
-fn current_flasks(data: &PlayerGameData) -> Result<[(ItemId, u32); 2], String> {
+const RED_SYNC: &str = "正在同步红圣杯瓶，暂不可选择节点。";
+const BLUE_SYNC: &str = "正在同步蓝圣杯瓶，暂不可选择节点。";
+
+fn flask_pair(data: &PlayerGameData) -> [Option<(ItemId, u32)>; 2] {
     let items = &data.equipment.equip_inventory_data.items_data;
-    let find = |start| resolve_flask(items.items().map(|e| (e.item_id, e.quantity)), start);
-    Ok([
-        find(1000).ok_or("正在同步红圣杯瓶，暂不可选择节点。")?,
-        find(1050).ok_or("正在同步蓝圣杯瓶，暂不可选择节点。")?,
-    ])
+    [1000, 1050].map(|start| resolve_flask(items.items().map(|e| (e.item_id, e.quantity)), start))
+}
+
+fn missing_target(color: usize, survivor: ItemId, previous: Option<ItemId>, remaining: u8) -> (ItemId, u32) {
+    let bases = [1000, 1050];
+    let level = (survivor.param_id() - bases[1 - color]) / 2;
+    let last = previous.map_or(0, |id| (id.param_id() - bases[color]) / 2);
+    let id = ItemId::new(ItemCategory::Goods, bases[color] + level.max(last) * 2).unwrap();
+    flask_target(id, u32::from(remaining))
+}
+
+fn current_flasks(data: &PlayerGameData) -> Result<[(ItemId, u32); 2], String> {
+    let [red, blue] = flask_pair(data);
+    Ok([red.ok_or(RED_SYNC)?, blue.ok_or(BLUE_SYNC)?])
 }
 
 #[derive(Clone,Copy)]
@@ -416,6 +473,36 @@ mod tests {
         assert_eq!(super::split_total(0,Some(2),[5,5]),[0,0]);
     }
     use super::*;
+    #[test]
+    fn flask_recovery_keeps_upgrades_and_never_grants_empty_bottles_as_full() {
+        for level in 0..=12 {
+            for color in 0..=1 {
+                let bases = [1000, 1050];
+                let survivor = goods(bases[1-color] + 2 * level + 1);
+                let missing = bases[color] + 2 * level;
+                assert_eq!(missing_target(color, survivor, None, 0), (goods(missing), 1));
+                assert_eq!(missing_target(color, survivor, None, 2), (goods(missing+1), 2));
+                assert_eq!(missing_target(color, survivor, Some(goods(bases[color]+24)), 1), (goods(bases[color]+25), 1));
+            }
+        }
+    }
+
+    #[test]
+    fn flask_recovery_waits_out_swaps_and_bounds_retries() {
+        let start = std::time::Instant::now();
+        let mut state = None;
+        let mut due = |color, ms| recovery_due(&mut state, color, start + std::time::Duration::from_millis(ms));
+        assert!(!due(1, 0));
+        assert!(!due(1, 999));
+        assert!(due(1, 1000));
+        assert!(!due(1, 5999));
+        assert!(due(1, 6000));
+        assert!(due(1, 11000));
+        assert!(!due(1, 26000));
+        assert!(!due(0, 27000));
+        assert!(due(0, 28000));
+    }
+
     #[test]
     fn restoration_upgrade_bounds_corrupted_twenty_charge_stacks() {
         assert_eq!(restoration_plan([(goods(1001),20),(goods(1051),20)],[5,7]).unwrap(),

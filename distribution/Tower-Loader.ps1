@@ -232,6 +232,7 @@ function Test-TowerLargeExpansion([string]$Root) {
     return ([IO.File]::Exists($file) -and [IO.File]::ReadAllText($file).Trim() -match '^(erte|convergence|erte-convergence)(-shs)?$')
 }
 function Test-TowerSkipPlugin([string]$Root,[string]$Path) {
+    if ($env:ERDTREE_TOWER_SKIP_SOULS_VISION -eq '1' -and $Path -match '(?:^|[\\/])souls_vision\.dll$') { return $true }
     return $Path -match '(?:^|[\\/])(?:KnowYourAffinity|er_fast_load)\.dll$'
 }
 function Set-TowerBuiltinNatives([string]$Text,[string]$Install) {
@@ -283,6 +284,44 @@ function Invoke-TowerLoader([string]$Root,[string]$Loader,[string]$GameExe,[stri
         return
     }
     if($LASTEXITCODE -ne 0){throw "$Loader loader exited with code $LASTEXITCODE"}
+}
+
+function Repair-TowerTitleAnimation([string]$Install, [string]$PackageDir, [string]$GameDir) {
+    $relative = 'scene-assets\chr\c0000_a00_hi.anibnd.dcx'
+    $target = Join-Path $PackageDir $relative
+    $bad = 'B10540EAB2C585F75C71C682A74B883B2EC514844733198E3312D6CDE1255609'
+    if (![IO.File]::Exists($target)) { return }
+    $original = (Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash
+    if ($original -ne $bad) { return $original }
+    foreach ($part in @($PackageDir, (Join-Path $PackageDir 'scene-assets'), (Split-Path -Parent $target), $target)) {
+        if ([IO.File]::GetAttributes($part) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked animation path' }
+    }
+    if (Get-Process eldenring -ErrorAction SilentlyContinue) { throw '请先退出游戏再修复旧版动画。' }
+
+    $source = Join-Path $Install $relative
+    $main = [IO.Path]::GetFullPath($PackageDir) -eq [IO.Path]::GetFullPath((Join-Path $Install 'expansions\erte-convergence'))
+    if (($main -or ![IO.File]::Exists($source)) -and [IO.File]::Exists((Join-Path $Install 'asset-patches\main\index.json'))) {
+        $mode = if ($main) { 'main-title' } else { 'base-title' }
+        $runtime = Join-Path $Install 'extensions\runtime'
+        & "$runtime\TowerConverter.exe" run MainAssets.dll $Install $GameDir $mode | Out-Host
+        if ($LASTEXITCODE) { throw '旧版动画还原失败，请校验主包资源。' }
+        if ($main) {
+            $restored = (Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash
+            if (!$restored -or $restored -eq $bad) { throw 'Invalid main animation' }
+            return $restored
+        }
+    }
+    $expected = (Get-FileHash -LiteralPath $source -ErrorAction Stop).Hash
+    if (!$expected -or $expected -eq $bad -or [IO.FileInfo]::new($source).Length -eq 0) { throw 'Invalid base animation' }
+    $temp = $target + '.' + [guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::Copy($source, $temp)
+        if ((Get-FileHash -LiteralPath $temp).Hash -ne $expected -or (Get-FileHash -LiteralPath $target).Hash -ne $bad) {
+            throw 'Animation changed during repair'
+        }
+        [IO.File]::Replace($temp, $target, [NullString]::Value)
+    } finally { [IO.File]::Delete($temp) }
+    return $expected
 }
 
 function Restore-TowerAssets([string]$PackageDir, [string]$GameDir) {

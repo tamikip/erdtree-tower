@@ -243,6 +243,7 @@ impl Dummy {
         chr.modules.action_flag.action_modifiers_flags.set_poise_forced_break(false);
         chr.modules.super_armor.sa_durability=chr.modules.super_armor.sa_durability_max;
         chr.modules.super_armor.poise_broken_state=false;
+        super::stance_floor::limit_corrosion(chr);
         let physics=&mut chr.modules.physics;
         let anchor_fallback=self.bound_at.is_some_and(|at|at.elapsed()>=Duration::from_millis(1500));
         if self.anchor.is_none()&&((physics.standing_on_solid_ground&&!physics.is_falling)||anchor_fallback) {

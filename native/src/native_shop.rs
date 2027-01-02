@@ -2,7 +2,7 @@ use eldenring::cs::{
     CSEventFlagMan, EquipParamGem, EquipParamWeapon, EquipParamGoods, EquipParamCustomWeapon, ItemCategory, PlayerGameData, ShopLineupParam,
     SoloParamRepository,
 };
-use erdtree_tower::{Blessing, BlessingKind, NodeKind, Run};
+use erdtree_tower::{Blessing, BlessingKind, NodeKind, Run, embers::Ember};
 use fromsoftware_shared::FromStatic;
 pub const GOODS: u32 = 9500000;
 pub const STOCK_COUNT: u32 = erdtree_tower::merchant::BASE_STOCK as u32;
@@ -393,6 +393,37 @@ fn preferred_weapons(mut pool:Vec<Stock>,count:usize,run:&Run,visit:usize)->Vec<
     }
     result
 }
+fn deadeye_weapons(pool:Vec<Stock>,count:usize,run:&Run,visit:usize,salt:u64)->Vec<Stock> {
+    if run.preferences().iter().any(|pref|pool.iter().any(|s|pref.weight(s.id as u32)>100)) {
+        preferred_weapons(pool,count,run,visit+salt as usize)
+    } else {
+        select(pool,count,run.seed^salt,visit)
+    }
+}
+#[test]
+fn deadeye_special_slots_respect_only_matching_weapon_preferences() {
+    use erdtree_tower::weapon_training::{kind,Preference};
+    let mut run=Run::new(0,erdtree_tower::Class::DeadEye);
+    for (ids,count,salt) in [([41000000,40000000,42000000,43000000,44000000],3,0xde_ad_e7e),
+        ([41000000,40000000,42000000,43000000,44000000],4,0xbe11^0xde_ad),
+        ([10000000,1000000,2000000,3000000,4000000],1,0xbe11)] {
+        let pool:Vec<_>=ids.map(|id|Stock{kind:0,id,price:100,quantity:1}).into();
+        let legacy=select(pool.clone(),count,run.seed^salt,2);
+        run.weapon_preference=None;
+        assert_eq!(deadeye_weapons(pool.clone(),count,&run,2,salt),legacy);
+        run.weapon_preference=Some(Preference{kind:9,level:5});
+        assert_eq!(deadeye_weapons(pool.clone(),count,&run,2,salt),legacy);
+        run.weapon_preference=Some(Preference{kind:kind(ids[0] as u32) as u8,level:5});
+        let mut favored=0;
+        for seed in 0..500 {
+            run.seed=seed;
+            let rows=deadeye_weapons(pool.clone(),count,&run,2,salt);
+            assert_eq!(rows.iter().map(|s|s.id).collect::<std::collections::HashSet<_>>().len(),count);
+            favored+=usize::from(rows[0].id==ids[0]);
+        }
+        assert!((370..=460).contains(&favored),"salt {salt} favored {favored}");
+    }
+}
 /// 没有 DLC 时不进货的物品（按商店类别换回带标记的物品编号再判断；战灰单独判断）
 fn offered(item:&Stock)->bool {
     let id=item.id as u32;
@@ -494,6 +525,18 @@ fn stock(run:&Run)->Vec<Stock> {stock_capped(run,erdtree_tower::rewards::spirit_
 /// spirit_cap：骨灰最高等级（进店时按当前骨灰等级：本局骨灰记录、背包里的骨灰与武器等价强化中最高的；更早的存档按旧规则 +1）
 #[cfg(test)]
 fn stock_capped(run:&Run,spirit_cap:u32)->Vec<Stock> {stock_for_capacity(run,spirit_cap,MAX_STOCK as usize)}
+fn jewels_available(run:&Run,visit:usize,bell:bool)->bool {
+    erdtree_tower::talisman_passives::allow_jewel(run,visit as u64^if bell{0x4a65_0002}else{0x4a65_0001})
+}
+#[test]
+fn visiting_the_same_shop_does_not_lock_jewels_across_runs() {
+    let mut run=Run::new(0,erdtree_tower::Class::Hero);
+    for bell in [false,true] {
+        let draws=|r:&mut Run|(0..2000).filter(|&s|{r.seed=s;jewels_available(r,0,bell)}).count();
+        let count=draws(&mut run);
+        assert!(count>0&&count<2000);assert_eq!(count,draws(&mut run));
+    }
+}
 fn stock_for_capacity(run:&Run,spirit_cap:u32,capacity:usize)->Vec<Stock> {
     use erdtree_tower::{Class,rewards::{CATALOG,ItemKind}};
     let visit=run.visited.iter().filter(|&&i|run.nodes[i].kind==NodeKind::Shop).count();
@@ -505,7 +548,7 @@ fn stock_for_capacity(run:&Run,spirit_cap:u32,capacity:usize)->Vec<Stock> {
         // 死瞳：五个武器栏位 = 近战 1 把 + 随机远程 3 把 + 一种异常状态箭
         let ranged=|s:&Stock|(40..=44).contains(&(erdtree_tower::affixes::base(s.id as u32)/1_000_000));
         result.extend(preferred_weapons(catalog.iter().filter(|s|s.kind==0&&!ranged(s)).cloned().collect(),1,run,visit));
-        result.extend(select(catalog.iter().filter(|s|s.kind==0&&ranged(s)).cloned().collect(),3,run.seed^0xde_ad_e7e,visit));
+        result.extend(deadeye_weapons(catalog.iter().filter(|s|s.kind==0&&ranged(s)).cloned().collect(),3,run,visit,0xde_ad_e7e));
         let status=&erdtree_tower::rewards::DEADEYE_STATUS_ARROWS;
         result.push(Stock{kind:0,id:status[hash(run.reward_seed()^visit as u64^0x5747) as usize%status.len()].0 as i32,price:80,quantity:-1});
     } else {
@@ -522,7 +565,7 @@ fn stock_for_capacity(run:&Run,spirit_cap:u32,capacity:usize)->Vec<Stock> {
     let knives=extras("knife").into_iter().filter(|s|!result.iter().any(|r|r.kind==s.kind&&r.id==s.id)).collect();
     result.extend(select(knives,1,run.seed^0x6b6e_6966,visit));
     result.extend(select(catalog.iter().filter(|s|s.kind==4).cloned().collect(),2,run.seed,visit));
-    let allow_jewel=erdtree_tower::talisman_passives::allow_jewel(run,run.seed^visit as u64^0x4a65_0001);
+    let allow_jewel=jewels_available(run,visit,false);
     let mut pool:Vec<_>=CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()&&(allow_jewel||!erdtree_tower::talisman_passives::is_jewel(s.id))).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:talisman_price(super::reward_ui::item_quality(s.id)),quantity:1}).collect();
     if pool.is_empty() {pool=CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:talisman_price(super::reward_ui::item_quality(s.id)),quantity:1}).collect();}
     result.extend(select(pool,2,run.seed,visit));
@@ -580,7 +623,7 @@ fn stock_for_capacity(run:&Run,spirit_cap:u32,capacity:usize)->Vec<Stock> {
             0=>catalog.iter().filter(|s|s.kind==0).cloned().collect(),
             1=>CATALOG.iter().filter(|s|s.kind==ItemKind::Armor&&erdtree_tower::dlc::item_allowed(s.id)).map(|s|Stock{kind:1,id:(s.id&0x0fffffff) as i32,price:1500,quantity:1}).collect(),
             _=>{
-                let allow_bell_jewel=erdtree_tower::talisman_passives::allow_jewel(run,run.seed^visit as u64^0x4a65_0002);
+                let allow_bell_jewel=jewels_available(run,visit,true);
                 let list:Vec<Stock>=CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()&&(allow_bell_jewel||!erdtree_tower::talisman_passives::is_jewel(s.id))).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:2000,quantity:1}).collect();
                 if list.is_empty() {CATALOG.iter().filter(|s|s.kind==ItemKind::Talisman&&s.random_eligible()).map(|s|Stock{kind:2,id:(s.id&0x0fffffff) as i32,price:2000,quantity:1}).collect()} else {list}
             },
@@ -589,8 +632,8 @@ fn stock_for_capacity(run:&Run,spirit_cap:u32,capacity:usize)->Vec<Stock> {
             if kind==0&&run.class==Class::DeadEye {
                 // 死瞳：武器铃珠每批 5 把里 4 把远程、1 把近战
                 let ranged=|s:&Stock|(40..=44).contains(&(erdtree_tower::affixes::base(s.id as u32)/1_000_000));
-                result.extend(select(pool.iter().filter(|s|ranged(s)).cloned().collect(),4,run.seed^0xbe11^0xde_ad,visit+batch));
-                result.extend(select(pool.iter().filter(|s|!ranged(s)).cloned().collect(),1,run.seed^0xbe11,visit+batch));
+                result.extend(deadeye_weapons(pool.iter().filter(|s|ranged(s)).cloned().collect(),4,run,visit+batch,0xbe11^0xde_ad));
+                result.extend(deadeye_weapons(pool.iter().filter(|s|!ranged(s)).cloned().collect(),1,run,visit+batch,0xbe11));
             }
             else if kind==0&&!run.preferences().is_empty() {result.extend(preferred_weapons(pool.clone(),5,run,visit+batch+100));}
             else {result.extend(select(pool.clone(),5,run.seed^0xbe11^(kind as u64),visit+batch));}
@@ -642,7 +685,7 @@ fn shadowblade_shop_excludes_bows_and_preserves_deadeye_stock(){
 }
 fn shop_ember(id:i32)->Option<erdtree_tower::embers::Ember>{
     let index=(id as u32).checked_sub(super::ember_notice::GOODS_BASE)?;
-    erdtree_tower::embers::Ember::ALL.into_iter().find(|e|e.index()==index as usize)
+    super::ember_notice::indexed_ember(index)
 }
 // Stock and saved shops use the display ID. Ordinary goods handles only
 // preserve 23 selector bits, so sell the matching low-ID inventory row.
@@ -794,8 +837,46 @@ fn shop_spells_receive_variants_and_keep_legacy_opt_out() {
 }
 #[test]
 #[ignore="Run alone with TOWER_TEST_PACK pointing to an installed expansion"]
+fn installed_expansion_weapon_preferences() {
+    use erdtree_tower::{affixes,weapon_training::{kind,Preference}};
+    let root=std::path::PathBuf::from(std::env::var_os("TOWER_TEST_PACK").unwrap());
+    erdtree_tower::assets::init(root.join("scene-assets"),root);
+    let mut run=Run::new(0,erdtree_tower::Class::Vagabond);
+    run.claimed_items.push(1000000);
+    let mut counts=[[(0,0);5];2];
+    for seed in 0..512 {
+        run.seed=seed;
+        let mut original=None;
+        for (index,tally) in counts.iter_mut().enumerate() {
+            run.weapon_preferences.clear();
+            if index>0 {run.weapon_preferences.push(Preference{kind:10,level:5});}
+            let mut add=|source:usize,id:u32|{
+                if id>>28==0 {
+                    tally[source].0+=usize::from(kind(id)==10);tally[source].1+=1;
+                }
+            };
+            for entry in stock(&run).iter().filter(|s|s.kind==0&&s.quantity==1) {
+                add(0,entry.id as u32);
+            }
+            let chest=super::loot::chest_choice_for_run(&run,8,|_|false).unwrap().id as u32;
+            let mystery=affixes::mystery_box(&run,3,seed%2==0).unwrap();
+            let furnace=affixes::furnace(&run,3,160030000,0).unwrap();
+            let shape=(chest>>28,mystery>>28,affixes::tier(mystery));
+            assert_eq!(shape,*original.get_or_insert(shape));
+            assert_eq!(affixes::tier(furnace),Some(3));
+            add(1,chest);add(2,mystery);add(3,furnace);add(4,affixes::substitute_owned(&run,1000000,9));
+        }
+    }
+    for (i,label) in ["shop","chest","mystery","furnace","substitution"].iter().enumerate() {
+        let [(a,n),(b,m)]=counts.map(|row|row[i]);
+        eprintln!("{label} twinblades {a}/{n} -> {b}/{m}");
+        assert!(b*n>2*a*m,"{label}: {counts:?}");
+    }
+}
+#[test]
+#[ignore="Run alone with TOWER_TEST_PACK pointing to an installed expansion"]
 fn installed_expansion_weapon_quality() {
-    use erdtree_tower::{affixes,rewards::IMPORTED,weapon_rolls,Reward};
+    use erdtree_tower::{affixes,rewards::{IMPORTED,ItemKind},weapon_rolls,Reward};
     let root=std::path::PathBuf::from(std::env::var_os("TOWER_TEST_PACK").unwrap());
     erdtree_tower::assets::init(root.join("scene-assets"),root);
     let ammo:std::collections::HashSet<u32>=erdtree_tower::assets::optional_scene_text("weapon-types.tsv")
@@ -829,6 +910,33 @@ fn installed_expansion_weapon_quality() {
     }
     assert!(checked>0);
     eprintln!("checked {checked} weapon families of {} entries",weapons.len());
+    let mut single=0;
+    for item in affixes::CATALOG.iter().filter(|i|i.kind==ItemKind::Weapon&&IMPORTED.contains(&affixes::base(i.id))) {
+        let target=affixes::reforge(&run,3,item.id,false).expect("imported weapon cannot reforge");
+        assert_eq!(affixes::base(target),affixes::base(item.id));
+        if target==item.id {
+            let (a,b)=weapon_rolls::reforge_identity(item.id+925,(1,2)).unwrap();
+            assert_ne!(weapon_rolls::instance(a,b,item.id+925),weapon_rolls::instance(1,2,item.id+925));
+            single+=1;
+        }
+        let upgrade=affixes::reforge(&run,3,item.id,true);
+        assert_eq!(upgrade.and_then(affixes::tier),affixes::tier(item.id).filter(|&t|t<3).map(|t|t+1));
+    }
+    let candidate=weapons.iter().copied().filter(|id|erdtree_tower::rewards::lookup(*id).is_some_and(|i|i.random_eligible()))
+        .max_by_key(|&id|erdtree_tower::weapon_training::kind(id)==10).unwrap();
+    let mut event=Run::new(73,erdtree_tower::Class::Samurai);
+    event.claimed_items=erdtree_tower::rewards::CATALOG.iter().filter(|i|matches!(i.kind,ItemKind::Weapon|ItemKind::Armor)&&i.id!=candidate).map(|i|i.id).collect();
+    for premium in [false,true] {
+        let id=affixes::mystery_box(&event,3,premium).unwrap();
+        assert_eq!(affixes::base(id),candidate);assert!(affixes::tier(id).unwrap()>=1);
+    }
+    let id=affixes::furnace(&event,3,160030000,1).unwrap();
+    assert_eq!(affixes::base(id),candidate);assert_eq!(affixes::tier(id),Some(3));
+    assert_eq!(affixes::substitute_owned(&event,1000000,9),candidate);
+    event.affix_rules=1;
+    assert_eq!(affixes::mystery_box(&event,3,true),None);
+    assert_eq!(affixes::furnace(&event,3,160030000,1),None);
+    eprintln!("event target {candidate}, {single} in-place reforges");
     let once=saved.clone();
     migrate_shop_weapons(&run,1,&mut saved);
     assert_eq!(saved,once);
@@ -856,11 +964,20 @@ fn saved_shop_spell_migration_preserves_sold_stock_and_does_not_reroll() {
     let once=rows.clone();migrate_shop_spells(&run,&mut rows);assert_eq!(rows,once);
     let mut legacy=run;legacy.spell_affixes=false;let mut rows=original.clone();migrate_shop_spells(&legacy,&mut rows);assert_eq!(rows,original);
 }
+fn saved_stock_rows(saved:&erdtree_tower::ShopStock)->Vec<Stock> {
+    saved.items.iter().map(|&[kind,id,price,quantity]|Stock{kind:kind as u8,id,price,quantity:quantity as i16}).collect()
+}
+
+pub fn saved_shop_offers(run:&Run,node:usize)->std::collections::HashMap<u32,(u32,u32)> {
+    run.shop_stock.as_ref().filter(|s|s.node==node)
+        .map(|s|shop_offers(run,node,&saved_stock_rows(s))).unwrap_or_default()
+}
+
 pub fn prepare(run: &Run, node: usize, refresh: bool, data:&mut PlayerGameData) -> Result<erdtree_tower::ShopStock, String> {
     let params = unsafe { SoloParamRepository::instance_mut() }.map_err(|_| "商店参数未加载")?;
     let capacity=shop_capacity(params)? as usize;
     let saved=run.shop_stock.as_ref().filter(|saved|!refresh&&saved.node==node&&(37..=MAX_STOCK as usize).contains(&saved.items.len()));
-    let mut stock=if let Some(saved)=saved {saved.items.iter().map(|[kind,id,price,quantity]|Stock{kind:*kind as u8,id:*id,price:*price,quantity:*quantity as i16}).collect()}else{
+    let mut stock=if let Some(saved)=saved {saved_stock_rows(saved)}else{
         let tools=super::loot::casting_tools(data);
         let mut live=run.clone();
         match live.spirit_peak {
@@ -1006,6 +1123,25 @@ pub fn shop_offers(run:&Run,node:usize,stock:&[Stock])->std::collections::HashMa
     }
     offers
 }
+#[test]
+fn reopened_shop_uses_local_rolls_and_preserves_original_slots() {
+    let mut guest=Run::new_personal(42,erdtree_tower::Class::Samurai,7);
+    let mut host=Run::new_personal(42,erdtree_tower::Class::Samurai,8);
+    let weapon=194070000;
+    guest.shop_stock=Some(erdtree_tower::ShopStock{node:8,items:vec![
+        [3,20,500,1],[0,weapon,500,0],[0,weapon+5,500,1],
+    ]});
+    host.shop_stock=guest.shop_stock.clone();
+    let offers=saved_shop_offers(&guest,8);
+    assert_eq!(offers.len(),1);
+    assert_eq!(offers[&(weapon as u32)],erdtree_tower::weapon_rolls::shop_identity(&guest,8,2,weapon as u32).unwrap());
+    assert_eq!(offers,saved_shop_offers(&guest,8));
+    assert_ne!(offers,saved_shop_offers(&host,8));
+    assert!(saved_shop_offers(&guest,9).is_empty());
+    guest.shop_stock=None;
+    assert!(saved_shop_offers(&guest,8).is_empty());
+}
+
 #[test]
 fn shop_offers_generate_stable_roll_identities_for_weapons_and_quality_talismans() {
     let mut found_weapon=false;
@@ -1241,49 +1377,106 @@ fn shop_catalyst_filter_preserves_stock_indices_and_allowed_spells() {
         let mut repeated=original;filter_spells(&mut repeated,tools,42);assert_eq!(filtered,repeated);
     }
 }
-/// 背包里留着的商店余烬收据（买完马上离开商店，没赶上店里每秒一次的兑换）：在任何房间都兑换成余烬
-pub fn redeem_held_receipts(run:&mut Run,data:&mut PlayerGameData)->Result<(),String>{
-    use fromsoftware_shared::NonEmptyIteratorMutExt;
-    for ember in erdtree_tower::embers::Ember::ALL {
-        let receipt=ember_receipt(super::ember_notice::GOODS_BASE+ember.index() as u32);
-        if super::loot::count(data,0x40000000|receipt)==0 {continue;}
-        if !run.embers.contains(&ember) {
-            let mut next=run.clone();next.embers.push(ember);
-            super::runtime::record_checked(&next)?;*run=next;
-            super::log(format!("SHOP_EMBER redeemed leftover receipt {ember:?}"));
-        }
-        for inventory in std::iter::once(&mut data.equipment.equip_inventory_data).chain(data.storage.as_mut().map(|s|&mut **s)){
-            let bag=&mut inventory.items_data;
-            let remove=|e:&mut eldenring::cs::EquipInventoryDataListEntry|{if e.item_id.category()==ItemCategory::Goods&&e.item_id.param_id()==receipt{e.quantity=0;}};
-            bag.normal_entries_mut().iter_mut().non_empty().for_each(remove);
-            bag.key_entries_mut().iter_mut().non_empty().for_each(remove);
-            bag.multiplay_key_entries_mut().iter_mut().non_empty().for_each(remove);
+fn receipt_for(item:eldenring::cs::ItemId,offer:Option<(u32,Ember)>)->Option<Ember>{
+    if item.category()!=ItemCategory::Goods {return None;}
+    let id=item.param_id();
+    if let Some((display,ember))=offer {
+        return (id==display||id==ember_receipt(display)).then_some(ember);
+    }
+    super::ember_notice::receipt_ember(id)
+}
+
+fn held_receipts(items:impl Iterator<Item=(eldenring::cs::ItemId,u32)>,offer:Option<(u32,Ember)>)->Vec<Ember>{
+    let mut pending=Vec::new();
+    for (item,quantity) in items {
+        if quantity>0&&let Some(ember)=receipt_for(item,offer)&&!pending.contains(&ember){
+            pending.push(ember);
         }
     }
+    pending.sort_unstable_by_key(|e|e.index());
+    pending
+}
+
+fn commit_receipts(run:&mut Run,pending:&[Ember],record:impl FnOnce(&Run)->Result<(),String>)->Result<(),String>{
+    let mut new=pending.iter().copied().filter(|e|!run.embers.contains(e)).peekable();
+    if new.peek().is_none(){return Ok(());}
+    let mut next=run.clone();
+    next.embers.extend(new);
+    record(&next)?;
+    *run=next;
     Ok(())
 }
-pub fn redeem_ember(run:&mut Run,node:usize,data:&mut PlayerGameData)->Result<(),String>{
-    use fromsoftware_shared::NonEmptyIteratorMutExt;
-    let Some((id,ember))=run.shop_stock.as_ref().filter(|s|s.node==node).and_then(|s|s.items.iter().find_map(|&[kind,id,_,qty]|{
-        if kind!=3{return None;}shop_ember(id).filter(|e|qty>0||run.embers.contains(e)).map(|e|(id as u32,e))
-    })) else{return Ok(())};
-    // Read the purchaser's inventory, since party members can observe each other's sold counters.
-    let receipt=ember_receipt(id);
-    if super::loot::count(data,0x40000000|receipt)==0 && super::loot::count(data,0x40000000|id)==0{return Ok(());}
-    if !run.embers.contains(&ember){
-        let mut next=run.clone();next.embers.push(ember);
-        super::runtime::record_checked(&next)?;*run=next;
-        super::log(format!("SHOP_EMBER purchased {ember:?} node={node}"));
+
+fn redeem_receipts(run:&mut Run,data:&mut PlayerGameData,offer:Option<(u32,Ember,usize)>)->Result<(),String>{
+    use fromsoftware_shared::{NonEmptyIteratorExt,NonEmptyIteratorMutExt};
+    let selected=offer.map(|(id,e,_)|(id,e));
+    let bags=std::iter::once(&data.equipment.equip_inventory_data).chain(data.storage.as_ref().map(|s|&**s));
+    let entries=bags.flat_map(|inventory|{
+        let bag=&inventory.items_data;
+        bag.normal_entries().iter().chain(bag.key_entries()).chain(bag.multiplay_key_entries()).non_empty()
+    });
+    let pending=held_receipts(entries.map(|e|(e.item_id,e.quantity)),selected);
+    if pending.is_empty(){return Ok(());}
+    // Keep every receipt on a failed checkpoint, including duplicate multiplayer copies.
+    let before=run.embers.len();
+    commit_receipts(run,&pending,super::runtime::record_checked)?;
+    for ember in &run.embers[before..] {
+        if let Some((_,_,node))=offer {super::log(format!("SHOP_EMBER purchased {ember:?} node={node}"));}
+        else {super::log(format!("SHOP_EMBER redeemed leftover receipt {ember:?}"));}
     }
     for inventory in std::iter::once(&mut data.equipment.equip_inventory_data).chain(data.storage.as_mut().map(|s|&mut **s)){
         let bag=&mut inventory.items_data;
-        let remove=|e:&mut eldenring::cs::EquipInventoryDataListEntry|{if e.item_id.category()==ItemCategory::Goods&&[receipt,id].contains(&e.item_id.param_id()){e.quantity=0;}};
+        let remove=|e:&mut eldenring::cs::EquipInventoryDataListEntry|{
+            if e.quantity>0&&receipt_for(e.item_id,selected).is_some_and(|ember|pending.contains(&ember)){e.quantity=0;}
+        };
         bag.normal_entries_mut().iter_mut().non_empty().for_each(remove);
         bag.key_entries_mut().iter_mut().non_empty().for_each(remove);
         bag.multiplay_key_entries_mut().iter_mut().non_empty().for_each(remove);
     }
     Ok(())
 }
+
+pub fn redeem_held_receipts(run:&mut Run,data:&mut PlayerGameData)->Result<(),String>{
+    redeem_receipts(run,data,None)
+}
+pub fn redeem_ember(run:&mut Run,node:usize,data:&mut PlayerGameData)->Result<(),String>{
+    let Some((id,ember))=run.shop_stock.as_ref().filter(|s|s.node==node).and_then(|s|s.items.iter().find_map(|&[kind,id,_,qty]|{
+        if kind!=3{return None;}shop_ember(id).filter(|e|qty>0||run.embers.contains(e)).map(|e|(id as u32,e))
+    })) else{return Ok(())};
+    // Party members may see each other's sold counters. Only consume the local purchaser's item.
+    redeem_receipts(run,data,Some((id,ember,node)))
+}
+
+#[test]
+fn receipts_scan_once_and_ignore_unrelated_or_retired_items(){
+    use eldenring::cs::ItemId;
+    let display=|e:Ember|super::ember_notice::GOODS_BASE+e.index() as u32;
+    let goods=|id|ItemId::new(ItemCategory::Goods,id).unwrap();
+    let receipt=|e|goods(ember_receipt(display(e)));
+    let same_weapon=ItemId::new(ItemCategory::Weapon,ember_receipt(display(Ember::Frenzy))).unwrap();
+    let entries=[(receipt(Ember::AshLegacy),1),(receipt(Ember::Execution),1),(receipt(Ember::Execution),1),
+        (receipt(Ember::Stride),1),(receipt(Ember::Frost),0),(same_weapon,1),(goods(display(Ember::Frenzy)),1)];
+    let mut reads=0;
+    let pending=held_receipts(entries.into_iter().inspect(|_|reads+=1),None);
+    assert_eq!(reads,entries.len());
+    assert_eq!(pending,[Ember::Execution,Ember::AshLegacy]);
+    assert_eq!(held_receipts(entries.into_iter(),Some((display(Ember::Frenzy),Ember::Frenzy))),[Ember::Frenzy]);
+    assert!(held_receipts(entries.into_iter(),Some((display(Ember::Frost),Ember::Frost))).is_empty());
+    assert_eq!(held_receipts(Ember::ALL.into_iter().map(|e|(receipt(e),1)),None),Ember::ALL);
+}
+
+#[test]
+fn failed_receipt_checkpoint_can_retry_without_duplicate_awards(){
+    let mut run=Run::new(1,erdtree_tower::Class::Samurai);
+    run.embers=vec![Ember::Frenzy];
+    let pending=[Ember::Execution,Ember::Frenzy,Ember::AshLegacy];
+    assert!(commit_receipts(&mut run,&pending,|_|Err("missing checkpoint".into())).is_err());
+    assert_eq!(run.embers,[Ember::Frenzy]);
+    commit_receipts(&mut run,&pending,|r|{assert_eq!(r.embers,[Ember::Frenzy,Ember::Execution,Ember::AshLegacy]);Ok(())}).unwrap();
+    commit_receipts(&mut run,&pending,|_|unreachable!()).unwrap();
+    assert_eq!(run.embers,[Ember::Frenzy,Ember::Execution,Ember::AshLegacy]);
+}
+
 pub fn pending(data: &PlayerGameData) -> Vec<usize> {
     data.equipment
         .equip_inventory_data

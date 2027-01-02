@@ -12,6 +12,9 @@ pub struct Hunt {
     owners:[u64;3],
 }
 impl Hunt {
+    pub fn targets(&self)->impl Iterator<Item=(FieldInsHandle,usize)>+'_ {
+        self.bugs.iter().copied().filter(|_|self.active()&&!self.finished)
+    }
     pub fn new(base:u32)->Result<Self,String> {
         controls(base)?;controls(base+2)?;
         if (base-48040000)%3!=0{return Err("粪金龟组编号无效".into());}

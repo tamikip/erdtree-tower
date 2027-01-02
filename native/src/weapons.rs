@@ -50,25 +50,34 @@ pub fn reforge_target(data: &PlayerGameData, run: &erdtree_tower::Run, node: usi
     let (target,level)=reforge_plan(run,node,old as u32,guaranteed)?;
     let params = unsafe { SoloParamRepository::instance() }.map_err(|_| "武器参数未就绪")?;
     let row = params.get::<EquipParamWeapon>(target).ok_or("重铸后的武器参数不存在")?;
-    let next = target + level.min(super::smith::level_max(params, row.reinforce_type_id()) as u32);
+    if level>super::smith::level_max(params,row.reinforce_type_id()) as u32 {
+        return Err("重铸后的强化上限较低，已保留原武器，未扣除卢恩".into());
+    }
+    let next = target + level;
     let reinforcement = i32::from(row.reinforce_type_id()) + (next % 100) as i32;
     if reinforcement < 0 || params.get::<ReinforceParamWeapon>(reinforcement as u32).is_none() {
         return Err("重铸后的强化参数不存在，未扣除卢恩".into());
     }
     Ok(next)
 }
+fn furnace_plan(run:&erdtree_tower::Run,node:usize,old:u32,uses:u8)->Result<(u32,u32),String> {
+    let variant=old/10000*10000;
+    if erdtree_tower::affixes::lookup(variant).is_none_or(|item|item.kind!=erdtree_tower::rewards::ItemKind::Weapon) {
+        return Err("右手武器没有词条，未扣除卢恩".into());
+    }
+    let target=erdtree_tower::affixes::furnace(run,node,variant,uses).ok_or("没有可以换的同品质武器，未扣除卢恩")?;
+    Ok((target,old%100))
+}
 /// 重练炉：右手的词条武器换成同品质的另一把武器（强化等级按新武器的上限保留）；uses 是这座炉子此前重练的次数
 pub fn furnace_target(data: &PlayerGameData, run: &erdtree_tower::Run, node: usize, uses: u8) -> Result<u32, String> {
     let slot = data.equipment.chr_asm.equipment.active_right_weapon_slot() as usize;
     let old = data.equipment.chr_asm.equipment_param_ids[slot];
     if old < 0 {return Err("请在右手装备词条武器".into());}
-    let (variant, level) = (old as u32 / 100 * 100, old as u32 % 100);
-    if erdtree_tower::affixes::tier(variant).is_none() {return Err("右手武器没有词条，未扣除卢恩".into());}
-    let target = erdtree_tower::affixes::furnace(run, node, variant, uses).ok_or("没有可以换的同品质武器，未扣除卢恩")?;
+    let (target,level)=furnace_plan(run,node,old as u32,uses)?;
     let params = unsafe { SoloParamRepository::instance() }.map_err(|_| "武器参数未就绪")?;
     let row = params.get::<EquipParamWeapon>(target).ok_or("重练后的武器参数不存在")?;
     // 与强化、奖励使用相同的普通/失色 3:1 换算。
-    let somber_old = params.get::<EquipParamWeapon>(variant).is_some_and(|p| p.origin_equip_wep16() < 0);
+    let somber_old = params.get::<EquipParamWeapon>(old as u32/100*100).ok_or("原武器参数不存在，未扣除卢恩")?.origin_equip_wep16()<0;
     let somber_new = row.origin_equip_wep16() < 0;
     let peak=erdtree_tower::contracts::reinforcement_peak(level as u8,if somber_old {10}else{25});
     let level=u32::from(erdtree_tower::contracts::reinforcement_level(peak,if somber_new {10}else{25}));
@@ -104,8 +113,47 @@ pub fn battlemage_target(data: &PlayerGameData, converted: &[(u32, u8)]) -> Resu
 pub fn reforge(data: &mut PlayerGameData, next: u32) -> Result<(), String> {
     let slot = data.equipment.chr_asm.equipment.active_right_weapon_slot() as usize;
     let old = data.equipment.chr_asm.equipment_param_ids[slot];
+    if u32::try_from(old)==Ok(next) {
+        let entry=data.equipment.equip_inventory_data.items_data.entry_at_slot(data.equipment.equipment_item_idx_list[slot])
+            .and_then(|e|e.as_option())
+            .filter(|e|e.quantity>0&&e.item_id.into_inner()==next&&e.gaitem_handle==data.equipment.chr_asm.gaitem_handles[slot])
+            .ok_or("右手武器实例未就绪，未扣除卢恩")?;
+        super::card_affixes::reforge_instance(data.character_id,next,entry.sort_id)?;
+        super::log(format!("Weapon reforged in place: {next}, slot={slot}"));
+        return Ok(());
+    }
     swap_right(data, slot, old, next, "reforged")
 }
+type WeaponCopy=(GaitemHandle,u32);
+#[derive(Clone,Copy,PartialEq,Eq)]
+struct SwapKey { character:u32, source:WeaponCopy, old:i32, next:u32, gem:i32 }
+struct PendingSwap { key:SwapKey, granted:Option<WeaponCopy>, since:std::time::Instant }
+static PENDING_SWAP:std::sync::Mutex<Option<PendingSwap>>=std::sync::Mutex::new(None);
+
+impl PendingSwap {
+    fn observe(key:SwapKey,before:&[GaitemHandle],after:impl Iterator<Item=WeaponCopy>)->Self {
+        // 只认本次发货立即产生的唯一实例，重试期间获得的同款不能替代它。
+        let mut added=after.filter(|(handle,_)|handle.is_indexed() && !before.contains(handle));
+        let granted=added.next().filter(|_|added.next().is_none());
+        Self{key,granted,since:std::time::Instant::now()}
+    }
+}
+
+fn copies(data:&PlayerGameData,id:ItemId)->impl Iterator<Item=(WeaponCopy,u32)> + '_ {
+    let items=&data.equipment.equip_inventory_data.items_data;
+    items.normal_entries().iter().enumerate().filter_map(move |(i,e)| {
+        let e=e.as_option()?;
+        (e.item_id==id && e.quantity>0).then_some(((e.gaitem_handle,e.sort_id),items.key_items_capacity+i as u32))
+    })
+}
+
+fn weapon_gem(manager:&CSGaitemImp,handle:GaitemHandle)->Option<(GaitemHandle,i32)> {
+    let weapon=manager.gaitem_ins_by_handle(&handle)?.as_subclass::<CSWepGaitemIns>()?;
+    let gem=weapon.gem_slot_table.gem_slots[0].gaitem_handle;
+    let id=if gem.is_indexed(){manager.gaitem_ins_by_handle(&gem)?.item_id.param_id()? as i32}else{-1};
+    Some((gem,id))
+}
+
 /// 把右手武器换成编号为 next 的副本（保留战灰），自动装备后移除原武器
 fn swap_right(data: &mut PlayerGameData, slot: usize, old: i32, next: u32, verb: &str) -> Result<(), String> {
     let function = super::items::checked_function(
@@ -117,35 +165,25 @@ fn swap_right(data: &mut PlayerGameData, slot: usize, old: i32, next: u32, verb:
     let remove_fn = super::items::checked_function(0x24d1e0, &[0x48, 0x89, 0x5c, 0x24, 0x20, 0x89, 0x54, 0x24, 0x10, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57])?;
     let manager = unsafe { CSGaitemImp::instance() }.map_err(|_| "武器实例未就绪")?;
     let handle = data.equipment.chr_asm.gaitem_handles[slot];
-    if handle.index() as usize >= manager.gaitems.len() {
+    if !handle.is_indexed() || handle.index() as usize >= manager.gaitems.len() {
         return Err("武器句柄无效".into());
     }
-    let weapon = manager
-        .gaitem_ins_by_handle(&handle)
-        .and_then(|w| w.as_subclass::<CSWepGaitemIns>())
-        .ok_or("请装备可强化武器")?;
-    let gem_handle = weapon.gem_slot_table.gem_slots[0].gaitem_handle;
-    let gem = if gem_handle.is_indexed() && (gem_handle.index() as usize) < manager.gaitems.len() {
-        manager
-            .gaitem_ins_by_handle(&gem_handle)
-            .and_then(|g| g.item_id.param_id())
-            .map_or(-1, |id| id as i32)
-    } else {
-        -1
-    };
+    let (gem_handle,gem)=weapon_gem(manager,handle).ok_or("武器或战灰实例尚未就绪，未扣款")?;
     let old_sort = data
         .equipment
         .equipment_item_idx_list
         .get(slot)
         .and_then(|&index| data.equipment.equip_inventory_data.items_data.entry_at_slot(index))
         .and_then(|entry| entry.as_option())
-        .filter(|entry| entry.quantity > 0 && old >= 0 && entry.item_id.param_id() / 10000 == old as u32 / 10000)
-        .map(|entry| entry.sort_id);
-    let inherited = old_sort
-        .filter(|_| old >= 0 && old as u32 / 10000 == next / 10000)
-        .map(|sort| super::card_affixes::identity(data.character_id, old as u32, sort));
+        .filter(|entry| entry.quantity > 0 && entry.gaitem_handle==handle && u32::try_from(old)==Ok(entry.item_id.into_inner()))
+        .map(|entry| entry.sort_id).ok_or("右手武器实例未就绪，未扣款")?;
+    let inherited = (old as u32 / 10000 == next / 10000)
+        .then(|| super::card_affixes::identity(data.character_id, old as u32, old_sort));
     let id = ItemId::new(ItemCategory::Weapon, next).map_err(|e| e.to_string())?;
-    if matching_copy(data, id, gem).is_none() {
+    let key=SwapKey{character:data.character_id,source:(handle,old_sort),old,next,gem};
+    let pending=||PENDING_SWAP.lock().unwrap_or_else(|e|e.into_inner());
+    let retry=pending().take().filter(|p|p.key==key&&p.since.elapsed().as_secs()<30);
+    let swap=if let Some(swap)=retry {swap} else {
         if data
             .equipment
             .equip_inventory_data
@@ -154,19 +192,20 @@ fn swap_right(data: &mut PlayerGameData, slot: usize, old: i32, next: u32, verb:
         {
             return Err("背包已满，未强化或扣款".into());
         }
+        let before:Vec<_>=copies(data,id).map(|((h,_),_)|h).collect();
         super::card_affixes::grant(data, next, inherited, |_| {
             super::items::give(&[(next as i32, 1, gem)])
         })?;
-    }
-    let index = matching_copy(data, id, gem).ok_or("强化副本尚未进入背包，请重试；未扣款")?;
-    let equipped_handle = data
-        .equipment
-        .equip_inventory_data
-        .items_data
-        .entry_at_slot(index)
-        .and_then(|entry| entry.as_option())
-        .ok_or("强化副本槽位未就绪")?
-        .gaitem_handle;
+        PendingSwap::observe(key,&before,copies(data,id).map(|(copy,_)|copy))
+    };
+    let active_manager=unsafe { CSGaitemImp::instance() }.ok();
+    let Some(((equipped_handle,_),index))=copies(data,id).find(|(copy,_)| {
+        Some(*copy)==swap.granted && !data.equipment.chr_asm.gaitem_handles.contains(&copy.0)
+            && active_manager.and_then(|m|weapon_gem(m,copy.0)).is_some_and(|(h,g)|g==gem && (!h.is_indexed() || h!=gem_handle))
+    }) else {
+        *pending()=Some(swap);
+        return Err("尚未确认唯一的新武器副本，原武器已保留，未扣款".into());
+    };
     let equip: unsafe extern "C" fn(
         *mut EquipGameData,
         i32,
@@ -190,6 +229,7 @@ fn swap_right(data: &mut PlayerGameData, slot: usize, old: i32, next: u32, verb:
     if data.equipment.chr_asm.equipment_param_ids[slot] != next as i32
         || data.equipment.chr_asm.gaitem_handles[slot] != equipped_handle
     {
+        *pending()=Some(swap);
         return Err("强化副本已保留在背包，自动装备未成功；未扣款，请重试".into());
     }
     super::log(format!(
@@ -197,8 +237,8 @@ fn swap_right(data: &mut PlayerGameData, slot: usize, old: i32, next: u32, verb:
     ));
     let keep_original = data.equipment.chr_asm.gaitem_handles.contains(&handle);
     remove_original(data, handle, gem_handle, remove_fn);
-    if !keep_original && let Some(sort) = old_sort {
-        super::card_affixes::forget(old as u32, sort);
+    if !keep_original {
+        super::card_affixes::forget(old as u32, old_sort);
     }
     Ok(())
 }
@@ -220,36 +260,6 @@ fn remove_original(data: &mut PlayerGameData, weapon: GaitemHandle, gem: GaitemH
     super::log(format!("Weapon upgrade removed original: entries={}", slots.len()));
 }
 
-fn matching_copy(data: &PlayerGameData, id: ItemId, gem: i32) -> Option<u32> {
-    let manager = unsafe { CSGaitemImp::instance() }.ok()?;
-    let items = &data.equipment.equip_inventory_data.items_data;
-    items
-        .normal_entries()
-        .iter()
-        .enumerate()
-        .find_map(|(index, entry)| {
-            let entry = entry.as_option()?;
-            if entry.item_id != id || entry.gaitem_handle.index() as usize >= manager.gaitems.len()
-            {
-                return None;
-            }
-            let weapon = manager
-                .gaitem_ins_by_handle(&entry.gaitem_handle)?
-                .as_subclass::<CSWepGaitemIns>()?;
-            let handle = weapon.gem_slot_table.gem_slots[0].gaitem_handle;
-            let actual = if handle.is_indexed() && (handle.index() as usize) < manager.gaitems.len()
-            {
-                manager
-                    .gaitem_ins_by_handle(&handle)
-                    .and_then(|g| g.item_id.param_id())
-                    .map_or(-1, |id| id as i32)
-            } else {
-                -1
-            };
-            (actual == gem).then_some(items.key_items_capacity + index as u32)
-        })
-}
-
 /// cap：原版满级（普通 25、失色 10，决定步长）；max：实际能到的最高等级
 fn next_id(id: u32, cap: u32, max: u32, upgradeable: bool) -> Result<u32, String> {
     if !upgradeable || id % 100 >= max {
@@ -262,6 +272,33 @@ fn next_id(id: u32, cap: u32, max: u32, upgradeable: bool) -> Result<u32, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn swapping_never_consumes_an_existing_twin_or_guesses_on_retry() {
+        let copy=|n:u32|(GaitemHandle::from_parts(0x800000|n,eldenring::cs::GaitemCategory::Weapon),n+100);
+        let key=SwapKey{character:1,source:copy(0),old:1000000,next:1000003,gem:-1};
+        let before=[copy(1).0,copy(2).0];
+        let observe=|after:Vec<_>|PendingSwap::observe(key,&before,after.into_iter()).granted;
+        assert_eq!(observe(vec![copy(2),(copy(1).0,999)]),None);
+        assert_eq!(observe(vec![copy(1),copy(3),copy(4)]),None);
+        let granted=observe(vec![copy(1),copy(3)]);
+        assert_eq!(granted,Some(copy(3)));
+        assert!(![copy(4),(copy(3).0,999)].iter().any(|c|Some(*c)==granted));
+    }
+    #[test]
+    fn furnace_keeps_tier_and_level_without_transferring_the_old_affinity() {
+        use erdtree_tower::affixes::{base,tier};
+        let run=erdtree_tower::Run::new(73,erdtree_tower::Class::Samurai);
+        for variant in [100000000,160030000] {
+            let (target,_)=furnace_plan(&run,5,variant,0).unwrap();
+            assert_ne!(base(target),base(variant));
+            assert_eq!(tier(target),tier(variant));
+            assert_eq!(target%10000,0);
+            for affinity in [0,1,12,19] {for level in [0,10,25,99] {
+                assert_eq!(furnace_plan(&run,5,variant+affinity*100+level,0).unwrap(),(target,level));
+            }}
+        }
+        assert!(furnace_plan(&run,5,1000925,0).is_err());
+    }
     #[test]
     fn reforge_recognizes_infused_affixes_and_preserves_affinity_and_level() {
         let run=erdtree_tower::Run::new(42,erdtree_tower::Class::Samurai);

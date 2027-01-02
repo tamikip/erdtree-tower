@@ -29,6 +29,7 @@ fn ours(name:i32)->bool {
         ||erdtree_tower::boss_affixes::bar_name_range().contains(&name)
         ||erdtree_tower::boss_affixes::is_pool_bar_name(name)
         ||crate::tarnished_foes::is_bar(name)
+        ||crate::boss_affixes::extra_bar_label(name).is_some()
         ||crate::enemies::erte_text(name)
         ||crate::boss_phases::is_bar_name(name)
         ||name==crate::boss_affixes::BAR_TAG_TEST_NAME
@@ -153,6 +154,44 @@ mod tests {
         }
         assert!(!super::ours(crate::enemies::ERTE_NAME_FIRST+7501));
     }
+    fn assert_extra_label(base: i32, expected: &str) {
+        use crate::{boss_affixes, instance_description};
+        use erdtree_tower::boss_affixes::Affix;
+        let affixes = [Affix::Envious, Affix::Golden, Affix::Thorned];
+        let id = boss_affixes::bar_name(&affixes, base);
+        assert_ne!(id, base);
+        assert_eq!(id, boss_affixes::elite_bar_name(&affixes, base));
+        assert_eq!(boss_affixes::bar_name(&[], base), base);
+        assert!(super::ours(id));
+        let text = instance_description::boss_label(id).unwrap();
+        let prefix = affixes.iter().map(|a| crate::i18n::t(a.name())).collect::<Vec<_>>().join("·");
+        assert_eq!(String::from_utf16_lossy(text), format!("{prefix} {expected}\0"));
+        assert_eq!(instance_description::boss_label(id).unwrap().as_ptr(), text.as_ptr());
+    }
+
+    #[test]
+    fn extra_boss_and_phase_labels_reach_native_bars() {
+        use crate::{enemies, boss_phases};
+        for e in enemies::ERTE.iter() {
+            assert_extra_label(enemies::bar_text(e).unwrap(), e.name);
+        }
+        for id in [boss_phases::BAR_MALENIA_P2, boss_phases::BAR_GODFREY_P1] {
+            assert_extra_label(id, boss_phases::phase_label(id).unwrap());
+        }
+    }
+
+    #[test]
+    #[ignore = "Run alone with TOWER_TEST_PACK pointing at a converted pack"]
+    fn installed_roster_preserves_affixed_names() {
+        use crate::enemies;
+        let root = std::path::PathBuf::from(std::env::var_os("TOWER_TEST_PACK").unwrap());
+        erdtree_tower::assets::init(root.join("scene-assets"), root);
+        assert!(!enemies::ROSTER.is_empty());
+        for actor in enemies::ROSTER.iter() {
+            assert_extra_label(enemies::bar_text(&actor.spec).unwrap(), actor.spec.name);
+        }
+    }
+
     #[test]
     fn affixed_pool_elites_are_accepted_as_tower_bars() {
         use eldenring::cs::{BossHealthDisplayEntry,FieldInsHandle,FieldInsSelector,BlockId};

@@ -37,15 +37,26 @@ fn summon_slot_budget(capacity:usize,party:bool)->usize {
     if party {capacity.saturating_sub(4).min(PARTY_SUMMON_SOFT_CAP)}
     else {capacity.saturating_sub(2).min(SOLO_SUMMON_SOFT_CAP)}
 }
-fn summon_capacity_ok(used:usize,capacity:usize,party:bool)->bool {
-    capacity==0||used<summon_slot_budget(capacity,party)
+pub(crate) fn base_buddy_trigger(goods:u32,effect:i32)->i32 {
+    // Vanilla +1..10 use a shared BuddyParam. Keep special formations like 233105 -> 233100.
+    let level=(goods%1000) as i32;
+    if (1..=10).contains(&level)&&effect>level&&effect%100==level&&erdtree_tower::spirit_affixes::spirit_base_id(goods).is_some() {
+        effect-level
+    } else {effect}
 }
-fn pool_usage(manager:&eldenring::cs::SummonBuddyManager)->(usize,usize) {
+fn summon_capacity_ok(used:usize,capacity:usize,grouped:usize,party:bool,needed:usize)->bool {
+    // The character pool also includes non-buddy entries. Retiring buddies still occupy slots.
+    let reserve=if party {4}else{2};
+    let needed=needed.max(1);
+    (capacity==0||used.saturating_add(needed)<=capacity.saturating_sub(reserve))
+        &&if party {used.saturating_add(needed)<=PARTY_SUMMON_SOFT_CAP}else{grouped.saturating_add(needed)<=SOLO_SUMMON_SOFT_CAP}
+}
+fn pool_usage(manager:&eldenring::cs::SummonBuddyManager)->(usize,usize,usize) {
     let chr_set=unsafe {manager.chr_set.as_ref()};
     let capacity=chr_set.capacity as usize;
     let occupied=chr_set.characters().count();
     let grouped=manager.groups.iter().flat_map(|pair|pair.second.iter()).count();
-    (occupied.max(grouped),capacity)
+    (occupied.max(grouped),capacity,grouped)
 }
 pub fn has_local_groups(world:&WorldChrMan)->bool {
     let Some(owner)=world.main_player.as_ref().map(|p|unsafe {p.player_game_data.as_ref()}.character_event_id as i32) else{return false;};
@@ -98,7 +109,7 @@ pub fn log_remaining(world:&WorldChrMan,reason:&str) {
         })
     }).collect();
     if !entries.is_empty() {
-        let (used,capacity)=pool_usage(&world.summon_buddy_manager);
+        let (used,capacity,_)=pool_usage(&world.summon_buddy_manager);
         super::log(format!("ASH_SAFETY {reason}: pool={used}/{capacity} active_goods={} pending={} entries=[{}]",
             world.summon_buddy_manager.active_summon_goods_id,world.summon_buddy_manager.request_summon_speffect_id,entries.join("; ")));
     }
@@ -237,8 +248,6 @@ fn resummon_ready(manager:&eldenring::cs::SummonBuddyManager)->bool {
         manager.request_summon_speffect_id,manager.item_use_cooldown_timer,manager.buddy_stone_entity_id==arena.stone,local_buddies(manager,owner))
         &&super::native_talk::flag(SUMMONED_FLAG)==Ok(false)
 }
-static TWIN_REFUND:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(0);
-pub fn take_twin_refund()->Option<u32> {let id=TWIN_REFUND.swap(0,Ordering::AcqRel);(id>0).then_some(id as u32&0x0fffffff)}
 pub fn set_twin(on:bool){let on=on&&REPLACE_READY.load(Ordering::Acquire);if TWIN.swap(on,Ordering::AcqRel)!=on {super::log(format!("TOWER_TWIN enabled={on}"));if !on{reset_twin();}}}
 fn refresh_allowed(active:bool,bound:usize,manager:usize,block:i32,alive:bool,used:bool)->bool {
     active&&bound!=0&&bound==manager&&eligible(block,alive,used)
@@ -325,8 +334,26 @@ unsafe extern "C" fn request(manager:*mut u8,effect:i32)->bool {
     let state=unsafe {query(manager,-1)};
     let field=|offset|unsafe {manager.add(offset).cast::<i32>().read()};
     super::log(format!("Spirit use request: effect={effect} state={state} stone={} active_stone={} goods={} active_goods={} twin_armed={}",field(0x38),field(0x3c),field(0xe0),field(0xe4),TWIN_ARMED.load(Ordering::Acquire)));
-    let twin=TWIN.load(Ordering::Acquire)&&TWIN_ARMED.load(Ordering::Acquire)&&BOUND.load(Ordering::Acquire)==manager as usize;let goods=field(0xe0);
-    let resummon=resummon_ready(unsafe {&*manager.cast::<eldenring::cs::SummonBuddyManager>()});
+    let bound=BOUND.load(Ordering::Acquire)==manager as usize;
+    let unlimited=bound&&TWIN.load(Ordering::Acquire);
+    let twin=unlimited&&TWIN_ARMED.load(Ordering::Acquire);
+    let goods=field(0xe0);
+    let buddy=unsafe {&*manager.cast::<eldenring::cs::SummonBuddyManager>()};
+    let resummon=resummon_ready(buddy);
+    let usage=bound.then(||refund::capture(buddy,goods,effect)).flatten();
+    if unlimited&&!resummon {
+        let (used,capacity,grouped)=pool_usage(buddy);
+        let needed=usage.as_ref().map_or(1,refund::Use::slots);
+        if !summon_capacity_ok(used,capacity,grouped,PARTY.load(Ordering::Acquire),needed) {
+            TWIN_ARMED.store(false,Ordering::Release);
+            refund::rejected(goods);
+            if let Ok(mut notice)=CAP_NOTICE.lock() {
+                *notice=Some(format!("这组骨灰需要 {needed} 个空位。请等空位足够再召唤。"));
+            }
+            super::log(format!("TOWER_TWIN blocked before native request goods={goods} needed={needed} grouped={grouped} pool={used}/{capacity}"));
+            return false;
+        }
+    }
     // A native state-2 rejection requests disappearance; only clear it after all local summons are dead.
     if resummon {
         let buddy=unsafe {&mut *manager.cast::<eldenring::cs::SummonBuddyManager>()};
@@ -336,18 +363,20 @@ unsafe extern "C" fn request(manager:*mut u8,effect:i32)->bool {
         let buddy=unsafe {&mut *manager.cast::<eldenring::cs::SummonBuddyManager>()};
         if !buddy.disappear_requested&&buddy.request_summon_speffect_id<0 {buddy.player_has_alive_summon=false;}
     }
-    let usage=(BOUND.load(Ordering::Acquire)==manager as usize).then(||refund::capture(unsafe {&*manager.cast::<eldenring::cs::SummonBuddyManager>()},goods,effect)).flatten();
     if let Ok(mut gate)=REPLACEMENT.lock(){*gate=None;}
     let accepted=unsafe {original(manager,effect)};
     if resummon&&accepted {RESUMMON_ARMED.store(false,Ordering::Release);super::log(format!("TOWER_RESUMMON accepted goods={goods} effect={effect}"));}
-    if accepted&&let Some(usage)=usage {refund::accepted(usage);}
+    if accepted&&let Some(mut usage)=usage {
+        if twin||resummon {usage.additional=Some(std::time::Instant::now());}
+        refund::accepted(usage);
+    }
     TWIN_ARMED.store(false,Ordering::Release);
     if twin&&accepted {
         if let Ok(mut gate)=REPLACEMENT.lock(){*gate=Some((manager as usize,effect));}
         super::log(format!("TOWER_TWIN accepted goods={goods} effect={effect}; existing groups protected"));
     }
     super::log(format!("Spirit use result: accepted={accepted} pending={} active={} stone={}",field(0x20),field(0x24),field(0x3c)));
-    if (twin||resummon)&&!accepted&&goods>0 {TWIN_REFUND.store(goods,Ordering::Release);super::log(format!("TOWER_SUMMON request rejected; ash {goods} will be returned"));}
+    if (twin||resummon)&&!accepted&&goods>0 {refund::rejected(goods);super::log(format!("TOWER_SUMMON request rejected; ash {goods} will be returned"));}
     accepted
 }
 pub unsafe fn install()->Result<(),String> {
@@ -445,12 +474,12 @@ impl Spirits {
         }
         let twin=TWIN.load(Ordering::Acquire);
         let party=PARTY.load(Ordering::Acquire);
-        let (used_slots,capacity)=pool_usage(manager);
-        let within_cap=summon_capacity_ok(used_slots,capacity,party);
+        let (used_slots,capacity,grouped)=pool_usage(manager);
+        let within_cap=summon_capacity_ok(used_slots,capacity,grouped,party,1);
         if twin&&!within_cap {
             if !CAP_NOTICED.swap(true,Ordering::AcqRel) {
                 let budget=summon_slot_budget(capacity,party);
-                super::log(format!("TOWER_TWIN paused at summon safety cap: used={used_slots} budget={budget} capacity={capacity} party={party}"));
+                super::log(format!("TOWER_TWIN paused at summon safety cap: used={used_slots} grouped={grouped} budget={budget} capacity={capacity} party={party}"));
                 if let Ok(mut notice)=CAP_NOTICE.lock() {
                     *notice=Some(if party {format!("全队召唤物已达上限（{budget}只）。请等空位足够再召唤，以免损失骨灰。")}
                         else {format!("召唤物已达上限（{budget}只）。请等空位足够再召唤，以免损失骨灰。")});
@@ -556,6 +585,20 @@ fn tune_spirit_aggression(row:&mut eldenring::param::NPC_THINK_PARAM_ST)->bool {
     if row.think_attr_do_admirer()!=0 {row.set_think_attr_do_admirer(0);changed=true;}
     changed
 }
+// Enemy c4560 deals only 30% physical damage to other enemies. Summons already use 296000.
+fn clear_crow_penalty(row:&mut eldenring::param::NPC_PARAM_ST)->bool {
+    if row.team_type()!=47 || row.behavior_variation_id()!=45600 || row.sp_effect_id4()!=296010
+        || row.sp_effect_id18()!=15442 || row.sp_effect_id27()!=296000 {return false;}
+    row.set_sp_effect_id18(-1);
+    true
+}
+fn clear_enemy_cycles(row:&mut eldenring::param::NPC_PARAM_ST)->bool {
+    if row.team_type()!=47 || row.sp_effect_id4()!=296010 {return false;}
+    let mut changed=false;
+    if row.game_clear_sp_effect_id()>0 {row.set_game_clear_sp_effect_id(0);changed=true;}
+    if row.dlc_game_clear_sp_effect_id()>0 {row.set_dlc_game_clear_sp_effect_id(-1);changed=true;}
+    changed
+}
 pub fn repair_custom_spirit_ai() {
     use eldenring::cs::{BuddyParam,NpcParam,NpcThinkParam,SoloParamRepository};
     static DONE:AtomicBool=AtomicBool::new(false);
@@ -570,14 +613,20 @@ pub fn repair_custom_spirit_ai() {
     }
     // 其余自制骨灰：按来源怪物恢复动作组偏移
     let mut restored=Vec::new();
-    let (mut impact_rows,mut effects)=(0,0);
+    let (mut impact_rows,mut effects,mut cycles)=(0,0,0);
     for (custom,source) in custom_spirit_sources() {
-        let Some(src)=params.get::<NpcParam>(source).map(|r|[r.sp_effect_id0(),r.sp_effect_id1(),r.sp_effect_id2()]) else{continue};
+        let src=params.get::<NpcParam>(source).map(|r|[r.sp_effect_id0(),r.sp_effect_id1(),r.sp_effect_id2()]);
         let Some(row)=params.get_mut::<NpcParam>(custom) else{continue};
+        if clear_enemy_cycles(row) {cycles+=1;}
+        if source==945600000 && clear_crow_penalty(row) {
+            super::log(format!("Spirit crow: removed enemy damage penalty from NPC {custom}"));
+        }
+        let Some(src)=src else{continue};
         if restore_anim_set(row,src[0]) {restored.push((custom,src[0]));}
         let added=restore_impact(row,src);
         if added>0 {impact_rows+=1;effects+=added;}
     }
+    if cycles>0 {super::log(format!("Custom spirits: removed enemy NG+ scaling from {cycles} NPCs"));}
     if impact_rows>0 {super::log(format!("Custom spirit impact reactions restored: NPCs={impact_rows} effects={effects}"));}
     if !restored.is_empty() {super::log(format!("Custom spirit animation sets restored: {restored:?}"));}
     // 提升所有骨灰（原版 + 自制）攻击欲望：清零 TeamAttackEffectivity（避免多只骨灰在 team 47 里互相谦让轮流出手）
@@ -628,6 +677,45 @@ mod tests {
         assert_eq!(super::restore_impact(&mut wolf,[5400,5300,11800]),0);
         assert_eq!(super::impact_effect(11800),Some(5360));
         assert_eq!(super::impact_effect(7030),None);
+    }
+    #[test]
+    fn crow_loses_only_enemy_physical_penalty() {
+        let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+        row.set_behavior_variation_id(45600);
+        row.set_sp_effect_id18(15442);
+        row.set_sp_effect_id21(102308);
+        assert!(!super::clear_crow_penalty(&mut row));
+        row.set_team_type(47);
+        row.set_sp_effect_id4(296010);
+        assert!(!super::clear_crow_penalty(&mut row));
+        row.set_sp_effect_id27(296000);
+        row.set_sp_effect_id18(10570);
+        assert!(!super::clear_crow_penalty(&mut row));
+        row.set_sp_effect_id18(15442);
+        assert!(super::clear_crow_penalty(&mut row));
+        assert_eq!((row.sp_effect_id18(),row.sp_effect_id21(),row.sp_effect_id27()),(-1,102308,296000));
+        assert!(!super::clear_crow_penalty(&mut row));
+    }
+    #[test]
+    fn custom_spirits_do_not_inherit_enemy_ng_scaling() {
+        let sources=super::custom_spirit_sources();
+        assert!(sources.contains(&(145608030,945600000)));
+        assert!(sources.contains(&(158108108,58100980)));
+        let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+        row.set_team_type(7);
+        row.set_game_clear_sp_effect_id(20007400);
+        row.set_dlc_game_clear_sp_effect_id(20008400);
+        assert!(!super::clear_enemy_cycles(&mut row));
+        row.set_team_type(47);
+        assert!(!super::clear_enemy_cycles(&mut row));
+        row.set_sp_effect_id4(296010);
+        row.set_sp_effect_id18(10570);
+        assert!(super::clear_enemy_cycles(&mut row));
+        assert_eq!((row.game_clear_sp_effect_id(),row.dlc_game_clear_sp_effect_id(),row.sp_effect_id18()),(0,-1,10570));
+        assert!(!super::clear_enemy_cycles(&mut row));
+        row.set_game_clear_sp_effect_id(-1);
+        assert!(!super::clear_enemy_cycles(&mut row));
+        assert_eq!(row.game_clear_sp_effect_id(),-1);
     }
     #[test]
     fn custom_spirits_get_their_source_animation_set_back() {
@@ -758,14 +846,26 @@ mod tests {
     fn summon_pool_soft_cap_is_stricter_in_party_and_reserves_engine_headroom() {
         use super::{summon_capacity_ok,summon_slot_budget};
         assert_eq!(summon_slot_budget(32,true),8);
-        assert_eq!(summon_slot_budget(32,false),24);
+        assert_eq!(summon_slot_budget(32,false),10);
         assert_eq!(summon_slot_budget(10,true),6);
         assert_eq!(summon_slot_budget(10,false),8);
-        assert!(summon_capacity_ok(7,32,true));
-        assert!(!summon_capacity_ok(8,32,true));
-        assert!(summon_capacity_ok(23,32,false));
-        assert!(!summon_capacity_ok(24,32,false));
-        assert!(summon_capacity_ok(0,0,true));
+        assert!(summon_capacity_ok(7,32,7,true,1));
+        assert!(!summon_capacity_ok(8,32,7,true,1));
+        assert!(summon_capacity_ok(10,1000,9,false,1));
+        assert!(!summon_capacity_ok(11,1000,10,false,1));
+        assert!(!summon_capacity_ok(8,10,7,false,1));
+        assert!(summon_capacity_ok(0,0,0,true,1));
+    }
+    #[test]
+    fn check_the_whole_formation_before_consuming_an_ash() {
+        use super::summon_capacity_ok;
+        assert!(summon_capacity_ok(8,1000,7,false,3));
+        assert!(!summon_capacity_ok(8,1000,7,false,4));
+        assert!(summon_capacity_ok(5,32,4,true,3));
+        assert!(!summon_capacity_ok(5,32,4,true,4));
+        assert!(!summon_capacity_ok(6,10,5,false,3));
+        assert!(summon_capacity_ok(0,0,0,false,5));
+        assert!(!summon_capacity_ok(0,0,0,false,usize::MAX));
     }
     #[test]
     fn summoners_can_call_again_only_after_their_spirits_are_gone() {

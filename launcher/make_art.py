@@ -18,7 +18,7 @@ OUT = ROOT / 'launcher/ui/assets/img'
 TITLE_FONT = ROOT / 'scene-assets/fonts/TowerTitleSerif-Bold.otf'
 BODY_FONT = ROOT / 'scene-assets/fonts/TowerSerif-Regular.otf'
 
-# (name, role, signature mechanic, accent) in atlas order, row-major 3x2; 死瞳 has its own file, deadeye.png
+# (name, role, signature mechanic, accent) in atlas order, then standalone portraits.
 ROLES = [
     ('守誓骑士', '坦克 · 举盾防守', '誓守', (196, 160, 96)),
     ('狂战士', '重武器 · 硬抗', '狂血', (200, 84, 64)),
@@ -27,6 +27,7 @@ ROLES = [
     ('祷誓者', '祷告 · 治疗 · 辅助', '圣誓', (226, 196, 120)),
     ('召唤师', '骨灰为核心', '群灵', (140, 196, 170)),
     ('死瞳', '弓箭 · 标记引爆', '死瞳', (196, 52, 60)),
+    ('愚者', '变身 · 窃影幻化', '千面窃影', (174, 138, 224)),
 ]
 GOLD_TOP, GOLD_BOTTOM = (250, 232, 178), (190, 138, 52)
 
@@ -84,8 +85,8 @@ def gilded(canvas, mask, height_box, shadow=6, glow=None, outline=1):
 def banner(atlas, index, lettering=True):
     name, role, mechanic, accent = ROLES[index]
     W, H = 768, 356
-    if index == 6:
-        tile = Image.open(ROOT / 'scene-assets/class-art/deadeye.png').convert('RGB')
+    if index >= 6:
+        tile = Image.open(ROOT / 'scene-assets/class-art' / ('deadeye.png', 'fool.png')[index-6]).convert('RGB')
     else:
         tile = atlas.crop(((index % 3) * 512, (index // 3) * 512, (index % 3) * 512 + 512, (index // 3) * 512 + 512))
     # Backdrop: the same tile blown up, blurred and darkened, so the figure's own background continues to the left edge

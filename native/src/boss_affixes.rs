@@ -2,6 +2,8 @@ use std::time::{Duration,Instant};
 use eldenring::cs::{ChrInsExt,FieldInsHandle,SoloParamRepository,SpEffectParam,WorldChrMan};
 use fromsoftware_shared::FromStatic;
 use erdtree_tower::boss_affixes::Affix;
+mod labels;
+pub(crate) use labels::label as extra_bar_label;
 pub const FIRST:i32=9620000;
 /// 腐败的：Boss 每次打中玩家给玩家挂一次：原版“NPC：猩红腐败”（21001，每次积累 20，积满后照常发作、持续扣血）的复制，
 /// 只打开了“作用于自身”。21001 本身不能作用于自身，直接挂给玩家会被游戏忽略（腐败条不涨）；更早自建的 FIRST+41 只有积累值、积满不发作
@@ -81,7 +83,7 @@ pub fn set_bar_tag_test(on:bool) {BAR_TAG_TEST.store(on,std::sync::atomic::Order
 pub fn bar_name(affixes:&[Affix],name:i32)->i32 {
     if let Some(id)=super::tarnished_foes::affixed(name,affixes) {return id;}
     if bar_tag_test() {return BAR_TAG_TEST_NAME;}
-    if super::boss_phases::is_bar_name(name) || super::enemies::erte_text(name) {return name;}
+    if let Some(id)=labels::affixed(name,affixes) {return id;}
     if affixes.is_empty() {return name;}
     let version=bar_names_version();
     if affixes.contains(&Affix::Adaptive)&&version<5 {return name;}
@@ -95,6 +97,7 @@ pub fn bar_name(affixes:&[Affix],name:i32)->i32 {
 }
 pub fn elite_bar_name(affixes:&[Affix],name:i32)->i32 {
     if let Some(id)=super::tarnished_foes::affixed(name,affixes) {return id;}
+    if let Some(id)=labels::affixed(name,affixes) {return id;}
     let version=bar_names_version();
     if affixes.is_empty()||version<4 {return name;}
     if affixes.contains(&Affix::Adaptive)&&version<5 {return name;}

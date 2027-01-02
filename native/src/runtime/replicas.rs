@@ -81,6 +81,10 @@ impl View {
 #[derive(Default)]
 pub(super) struct Cache(Option<View>);
 impl Cache {
+    pub fn combat_targets(&self)->impl Iterator<Item=FieldInsHandle>+'_ {
+        self.0.iter().filter(|v|v.frame==Some((tick_id(),true))).flat_map(|v|
+            v.slots.iter().filter_map(|s|s.living).chain(v.phases.iter().flatten().copied()))
+    }
     pub fn get(&mut self,link:&Link,run:&Run,id:usize,world:&WorldChrMan)->Result<&View,String>{
         let key=Key::new(link,run,id);
         let rebuild=self.0.as_ref().is_none_or(|v|v.key!=key);

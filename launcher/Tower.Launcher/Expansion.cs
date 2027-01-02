@@ -127,10 +127,7 @@ namespace Tower.Launcher
                 files.AddRange(new[] { "runtime/7z.exe", "runtime/7z.dll" });
                 if (id == "erte") files.AddRange(new[] { "runtime/Combine.dll", "runtime/Roster.dll" });
             }
-            return files.Where(name => {
-                var file = new FileInfo(Path.Combine(root, "extensions", name));
-                return !file.Exists || file.Length == 0;
-            }).ToArray();
+            return files.Where(name => !HasData(Path.Combine(root, "extensions", name))).ToArray();
         }
 
         internal static bool CanDownloadErte(string root) =>
@@ -161,6 +158,9 @@ namespace Tower.Launcher
             || (File.Exists(Path.Combine(root, "extensions", "Combine.ps1"))
                 && File.Exists(Path.Combine(root, "expansions", "build-paths.json")));
 
+        static readonly string[] RequiredShuraDlls = { "dll/SHSHurtbox.dll", "dll/SHSTime.dll" };
+        static readonly Regex ShuraExtraDllPath = new Regex(@"(?im)^[ \t]*path\s*=\s*(['""])(dll[/\\]SHS(?:ProximityProbe|WeaponSwap)\.dll)\1[ \t]*(?:#[^\r\n]*)?\r?$", RegexOptions.Compiled);
+
         internal static IEnumerable<string> NetworkFiles(string id)
         {
             yield return "scene-assets/regulation.bin";
@@ -184,7 +184,7 @@ namespace Tower.Launcher
             yield return "scene-assets/chr/c0000.behbnd.dcx";
             if (id.Split('-').Contains("shs"))
             {
-                var dlls = new List<string> { "dll/SHSHurtbox.dll", "dll/SHSTime.dll" };
+                var dlls = new List<string>(RequiredShuraDlls);
                 foreach (var opt in new[] { "dll/SHSProximityProbe.dll", "dll/SHSWeaponSwap.dll" })
                 {
                     if (File.Exists(Path.Combine(dir, opt))) dlls.Add(opt);
@@ -210,8 +210,10 @@ namespace Tower.Launcher
                 stampBuilder.Append(rel).Append('|').Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append(';');
             }
             var me3Info = new FileInfo(Path.Combine(dir, "preview.me3"));
-            if (me3Info.Exists)
-                stampBuilder.Append("preview.me3|").Append(me3Info.Length).Append('|').Append(me3Info.LastWriteTimeUtc.Ticks);
+            var dll = ProfileDll(File.ReadAllText(me3Info.FullName))
+                ?? throw new IOException("preview.me3 必须且只能指定一个爬塔核心 DLL");
+            var build = NativeDllPattern.Match(dll).Groups[1].Value;
+            stampBuilder.Append("preview.me3|").Append(build);
             var stamp = stampBuilder.ToString();
             var cacheKey = dir + "|" + id;
             lock (VersionCacheLock)
@@ -228,11 +230,6 @@ namespace Tower.Launcher
                 hashes.Append(Hex(sha.ComputeHash(stream)));
             }
             var code = string.Concat(id.Split('-').Select(s=>s.Substring(0,1))).ToUpperInvariant();
-            var build = "146";
-            try {
-                var m = NativeDllPattern.Match(File.ReadAllText(Path.Combine(dir, "preview.me3")));
-                if (m.Success) build = m.Groups[1].Value;
-            } catch (IOException) { }
             var computed = build + "-" + code + "-" + Hex(sha.ComputeHash(Encoding.ASCII.GetBytes(hashes.ToString()))).Substring(0,16);
             lock (VersionCacheLock)
             {
@@ -270,7 +267,14 @@ namespace Tower.Launcher
             IsValidId(id) && id.Contains("-") && id.Split('-').All(part => Ready(root, part))
             && CanCombineTools(root);
 
-        private static readonly Regex NativeDllPattern = new Regex(@"erdtree_tower_preview_v(\d+)\.dll", RegexOptions.Compiled);
+        private static readonly Regex NativeDllPattern = new Regex(@"^erdtree_tower_preview_v([0-9]+)\.dll$", RegexOptions.Compiled);
+
+        static readonly Regex ProfileDllPattern = new Regex(@"(?m)^[ \t]*path\s*=\s*(['""])(erdtree_tower_preview_v[0-9]+\.dll)\1[ \t]*(?:#[^\r\n]*)?\r?$", RegexOptions.Compiled);
+        static string? ProfileDll(string profile)
+        {
+            var names = ProfileDllPattern.Matches(profile);
+            return names.Count == 1 ? names[0].Groups[2].Value : null;
+        }
 
         internal static readonly string[] Files = {
             "pack.id", "preview.me3", "Launch-Preview.ps1", "Tower-Loader.ps1",
@@ -283,6 +287,8 @@ namespace Tower.Launcher
         internal static readonly string[] CoreRuntimeFiles = {
             "tower_transmog.dll", "Tower.IconCodec.dll", "Launch-Preview.ps1", "Tower-Loader.ps1"
         };
+
+        static bool HasData(string path) => new FileInfo(path) is { Exists: true, Length: > 0 };
 
         /// <summary>
         /// 基础版核心 DLL（erdtree_tower_preview_v*.dll）更新后，自动同步到已安装的拓展包目录并更新其 preview.me3，
@@ -312,6 +318,11 @@ namespace Tower.Launcher
 
                     try
                     {
+                        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0 ||
+                            File.ReadAllText(packIdPath).Trim() != id) continue;
+                        var profile = File.ReadAllText(profilePath);
+                        var currentDll = ProfileDll(profile);
+                        if (currentDll == null) continue;
                         bool changed = false;
                         var dstDllPath = Path.Combine(dir, baseDll);
                         if (!FilesEqual(baseDllPath, dstDllPath))
@@ -320,15 +331,12 @@ namespace Tower.Launcher
                             changed = true;
                         }
 
-                        var profile = File.ReadAllText(profilePath);
-                        if (NativeDllPattern.IsMatch(profile))
+                        if (currentDll != baseDll)
                         {
-                            var updatedProfile = NativeDllPattern.Replace(profile, baseDll);
-                            if (!string.Equals(updatedProfile, profile, StringComparison.Ordinal))
-                            {
-                                File.WriteAllText(profilePath, updatedProfile, new UTF8Encoding(false));
-                                changed = true;
-                            }
+                            var name = ProfileDllPattern.Match(profile).Groups[2];
+                            var updatedProfile = profile.Remove(name.Index, name.Length).Insert(name.Index, baseDll);
+                            File.WriteAllText(profilePath, updatedProfile, new UTF8Encoding(false));
+                            changed = true;
                         }
 
                         foreach (var oldDll in Directory.GetFiles(dir, "erdtree_tower_preview_v*.dll"))
@@ -342,7 +350,7 @@ namespace Tower.Launcher
                         foreach (var extra in CoreRuntimeFiles)
                         {
                             var src = Path.Combine(root, extra);
-                            if (!File.Exists(src)) continue;
+                            if (!HasData(src)) continue;
                             var dst = Path.Combine(dir, extra);
                             if (!FilesEqual(src, dst))
                             {
@@ -379,12 +387,13 @@ namespace Tower.Launcher
 
             var baseManifestPath = Path.Combine(baseAssets, "arenas-resources.txt");
             var expManifestPath = Path.Combine(expAssets, "arenas-resources.txt");
-            var sourceManifest = File.Exists(baseManifestPath) ? baseManifestPath : expManifestPath;
-            if (!File.Exists(sourceManifest)) return false;
+            var useBase = HasData(baseManifestPath);
+            if (!useBase && !HasData(expManifestPath)) return false;
+            var sourceManifest = useBase ? baseManifestPath : expManifestPath;
 
             bool changed = false;
             // 纯剑心包（shs）不含拓展怪池地图改动，直接从基础包同步最新竞技场地图与事件，避免旧版转换后升级基础包产生 32 场地版本不一致
-            if (string.Equals(id, "shs", StringComparison.OrdinalIgnoreCase) && File.Exists(baseManifestPath))
+            if (string.Equals(id, "shs", StringComparison.OrdinalIgnoreCase) && useBase)
             {
                 foreach (var raw in File.ReadAllLines(baseManifestPath, Encoding.UTF8))
                 {
@@ -393,7 +402,7 @@ namespace Tower.Launcher
                     var rel = parts[0].Replace('/', Path.DirectorySeparatorChar);
                     var srcFile = Path.Combine(baseAssets, rel);
                     var dstFile = Path.Combine(expAssets, rel);
-                    if (File.Exists(srcFile) && !FilesEqual(srcFile, dstFile))
+                    if (HasData(srcFile) && !FilesEqual(srcFile, dstFile))
                     {
                         var parent = Path.GetDirectoryName(dstFile);
                         if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
@@ -440,18 +449,21 @@ namespace Tower.Launcher
             {
                 try
                 {
-                    var m = NativeDllPattern.Match(File.ReadAllText(me3));
-                    if (m.Success && File.Exists(Path.Combine(root, m.Value))) return m.Value;
+                    var dll = ProfileDll(File.ReadAllText(me3));
+                    return dll != null && HasData(Path.Combine(root, dll)) ? dll : null;
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                catch (IOException) { return null; }
+                catch (UnauthorizedAccessException) { return null; }
             }
             try
             {
                 return Directory.GetFiles(root, "erdtree_tower_preview_v*.dll")
+                    .Where(HasData)
                     .Select(Path.GetFileName)
-                    .Where(n => n != null && NativeDllPattern.IsMatch(n))
-                    .OrderByDescending(n => int.Parse(NativeDllPattern.Match(n!).Groups[1].Value))
+                    .Select(n => (Name:n, Match:NativeDllPattern.Match(n!)))
+                    .Where(p => p.Match.Success && int.TryParse(p.Match.Groups[1].Value, out _))
+                    .OrderByDescending(p => int.Parse(p.Match.Groups[1].Value))
+                    .Select(p => p.Name)
                     .FirstOrDefault();
             }
             catch (IOException) { return null; }
@@ -553,11 +565,21 @@ namespace Tower.Launcher
             if (!IsValidId(id)) return false;
             try {
                 var dir = Folder(root, id);
-                if (Files.Any(f => !File.Exists(Path.Combine(dir,f))) ||
-                    File.ReadAllText(Path.Combine(dir,"pack.id")).Trim() != id) return false;
+                foreach (var name in Files)
+                {
+                    var path = Path.Combine(dir, name);
+                    var allowEmpty = name == "changes.tsv" && !Ids.Contains(id);
+                    if (allowEmpty ? !File.Exists(path) : !HasData(path)) return false;
+                }
+                if (File.ReadAllText(Path.Combine(dir,"pack.id")).Trim() != id) return false;
                 var profile = File.ReadAllText(Path.Combine(dir,"preview.me3"));
-                var dllMatch = NativeDllPattern.Match(profile);
-                if (!dllMatch.Success || !File.Exists(Path.Combine(dir, dllMatch.Value))) return false;
+                var dll = ProfileDll(profile);
+                if (dll == null || !HasData(Path.Combine(dir, dll))) return false;
+                if (id.Split('-').Contains("shs"))
+                {
+                    var extras = ShuraExtraDllPath.Matches(profile).Cast<Match>().Select(m => m.Groups[2].Value);
+                    if (RequiredShuraDlls.Concat(extras).Any(path => !HasData(Path.Combine(dir, path)))) return false;
+                }
                 return Regex.Matches(profile, @"(?m)^\s*savefile\s*=").Count == 1
                     && Regex.IsMatch(profile, "(?m)^\\s*savefile\\s*=\\s*\"" + Regex.Escape(Save(id)) + "\"\\s*$")
                     && Regex.IsMatch(profile, @"(?m)^\s*start_online\s*=\s*false\s*$");

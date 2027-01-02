@@ -9,6 +9,11 @@ spec.loader.exec_module(resources)
 
 
 class ResourceFilter(unittest.TestCase):
+    def test_base_conversions_need_the_runtime_affix_table(self):
+        self.assertTrue(resources.include_scene_asset('affix-v2-audit.tsv'))
+        self.assertFalse(resources.include_scene_asset('other-audit.tsv'))
+        self.assertFalse(resources.include_scene_asset(r'debug\affix-v2-audit.tsv'))
+
     def test_only_selected_dance_tracks_ship(self):
         for name in ('dance/song1.wav', 'dance/song2.wav'):
             self.assertTrue(resources.include_scene_asset(name))

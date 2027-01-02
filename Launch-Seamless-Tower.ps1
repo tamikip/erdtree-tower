@@ -130,6 +130,7 @@ function Get-TowerPluginSections([string]$PackageRoot) {
 # End extra plugins
 function Sync-TowerFileIfChanged([string]$Source,[string]$Destination) {
     $srcInfo = [IO.FileInfo]::new($Source)
+    if (!$srcInfo.Exists) { throw "Missing dependency: $Source" }
     if ([IO.File]::Exists($Destination)) {
         $dstInfo = [IO.FileInfo]::new($Destination)
         if ($dstInfo.Length -eq $srcInfo.Length -and $dstInfo.LastWriteTimeUtc -eq $srcInfo.LastWriteTimeUtc) { return }
@@ -172,9 +173,9 @@ if($Expansion){
     $sha=[Security.Cryptography.SHA256]::Create()
     try {$signature=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($hashes -join '')))).Replace('-','').Substring(0,16)}
     finally {$sha.Dispose()}
-    $build='146'
-    $me3Match=[regex]::Match([IO.File]::ReadAllText((Join-Path $package 'preview.me3')),'erdtree_tower_preview_v(\d+)\.dll')
-    if($me3Match.Success){$build=$me3Match.Groups[1].Value}
+    $me3Names=[regex]::Matches([IO.File]::ReadAllText((Join-Path $package 'preview.me3')),'(?m)^[ \t]*path\s*=\s*([''"])(erdtree_tower_preview_v([0-9]+)\.dll)\1[ \t]*(?:#[^\r\n]*)?\r?$')
+    if($me3Names.Count -ne 1){throw 'Expected one active tower DLL in preview.me3. Verify and repair the launcher installation.'}
+    $build=$me3Names[0].Groups[3].Value
     $expected=$build+'-'+$codes[$Expansion].ToUpperInvariant()+'-'+$signature
     if($ExpansionVersion -and $ExpansionVersion -cne $expected){throw 'Expansion files changed. Refresh the lobby and retry.'}
     $ExpansionVersion=$expected

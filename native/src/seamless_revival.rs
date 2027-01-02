@@ -100,6 +100,16 @@ pub fn verified_module()->Option<(&'static str,std::path::PathBuf)> {
     Some((BUILDS.get(PROFILE.load(Ordering::Acquire))?.version,super::diagnostics::module_path(base)?))
 }
 pub fn finished(player:usize)->bool {player!=0&&FINISHED.load(Ordering::Acquire)==player}
+fn blocks_hub(pending:Option<&Pending>,player:usize,owner:u32,block:i32)->bool {
+    pending.is_some_and(|p|p.sent&&p.player==player&&p.owner==owner&&p.origin.block==block)
+}
+pub fn waiting_for_exit(player:usize,owner:u32,block:i32)->bool {
+    match PENDING.try_lock() {
+        Ok(q)=>blocks_hub(q.as_ref(),player,owner,block),
+        Err(std::sync::TryLockError::WouldBlock)=>true,
+        Err(_)=>false,
+    }
+}
 pub fn bridge_exit_fp(player:usize)->Option<i32>{
     let q=PENDING.try_lock().ok()?;
     let p=q.as_ref()?;
@@ -150,7 +160,9 @@ fn placement(initial:bool,goal:Option<Position>,current:Position,grounded:bool,f
     // Near the destination, let physics settle instead of resetting its position every tick.
     if safe_landing(goal,current,grounded,falling){Placement::Ready}else{Placement::Wait}
 }
-pub fn tick(world:&mut WorldChrMan,game:&GameMan) {
+pub fn tick(world:&mut WorldChrMan,game:&GameMan) {tick_revival(world,game,false);}
+pub fn tick_for_hub(world:&mut WorldChrMan,game:&GameMan) {tick_revival(world,game,true);}
+fn tick_revival(world:&mut WorldChrMan,game:&GameMan,returning:bool) {
     let Ok(mut queue)=PENDING.try_lock() else{return;};
     let Some(pending)=queue.as_mut() else{return;};
     if pending.started.elapsed()>Duration::from_secs(30) {
@@ -159,7 +171,7 @@ pub fn tick(world:&mut WorldChrMan,game:&GameMan) {
     }
     if game.warp_requested{*queue=None;return;}
     let world_address=world as *const _ as usize;
-    let Some(player)=world.main_player.as_mut() else{return;};
+    let Some(player)=world.main_player.as_mut() else{pending.stable=0;pending.exited=false;return;};
     if owned_address(player)!=pending.player||unsafe {player.player_game_data.as_ref()}.character_id!=pending.owner
         ||i32::from(player.current_block_id)!=pending.origin.block {
         super::log(format!("PARTY_REVIVE cancelled: expected_player={:#x} actual_player={:#x} expected_owner={} actual_owner={} expected_block={:#x} actual_block={:#x}",
@@ -169,6 +181,7 @@ pub fn tick(world:&mut WorldChrMan,game:&GameMan) {
     let build=&BUILDS[PROFILE.load(Ordering::Acquire)];
     pending.exited=false;
     let Some(spectator)=locate(&Local,BASE.load(Ordering::Acquire),world_address,build) else{
+        pending.stable=0;
         if !pending.reported_lookup {
             pending.reported_lookup=true;
             super::log(format!("PARTY_REVIVE waiting for validated object: version={} root={:?} world={world_address:#x}",build.version,Local.pointer(BASE.load(Ordering::Acquire)+build.root)));
@@ -177,6 +190,7 @@ pub fn tick(world:&mut WorldChrMan,game:&GameMan) {
     };
     let alive=player.chr_ins.modules.data.hp>0&&!player.chr_ins.chr_flags1c5.death_flag();
     if !pending.sent {
+        if returning&&alive {*queue=None;return;}
         if alive||spectator.target==usize::MAX{return;}
         let base=BASE.load(Ordering::Acquire);
         if Local.pointer(base+build.root)!=Some(spectator.root){return;}
@@ -206,7 +220,10 @@ pub fn tick(world:&mut WorldChrMan,game:&GameMan) {
     }
     let (block,physics)=positions(player);
     let (origin,current)=pending.block_goal.map_or((pending.origin,physics),|goal|(goal,block));
-    if placement!=Placement::Ready||!recovered(origin,current,alive,pending.sent,spectator.target,spectator.key){pending.stable=0;return;}
+    // A defeat warp needs a confirmed spectator exit, not the exact spot where the player died.
+    let ready=if returning&&pending.block_goal.is_none() {pending.exited}
+        else {recovered(origin,current,alive,pending.sent,spectator.target,spectator.key)};
+    if placement!=Placement::Ready||!ready{pending.stable=0;return;}
     player.chr_ins.modules.data.hp=1;
     player.chr_ins.modules.data.fp=pending.fp.min(player.chr_ins.modules.data.max_fp);
     pending.stable+=1;
@@ -374,6 +391,20 @@ mod tests {
             m.put_pointer(0x180000000+new.root,0x30000+new.object_delta);
             assert!(locate(&m,0x180000000,0x50000,new).is_none());
         }}
+    }
+    #[test]fn settlement_waits_for_the_local_submitted_request_until_both_exit_frames_complete() {
+        let block=0x0d000000;
+        let mut p=Pending{player:17,owner:22,origin:Position{block,xyz:[0.;3]},block_goal:None,relocate:false,
+            fp:60,started:Instant::now(),sent:false,stable:0,reported_lookup:false,exited:false};
+        assert!(!blocks_hub(Some(&p),17,22,block));
+        p.sent=true;
+        assert!(blocks_hub(Some(&p),17,22,block));
+        p.exited=true;p.stable=1;
+        assert!(blocks_hub(Some(&p),17,22,block));
+        assert!(!blocks_hub(Some(&p),18,22,block));
+        assert!(!blocks_hub(Some(&p),17,23,block));
+        assert!(!blocks_hub(Some(&p),17,22,0x0b0a0000));
+        assert!(!blocks_hub(None,17,22,block));
     }
     #[test]fn positive_hp_alone_does_not_confirm_spectator_exit() {
         let p=Position{block:45,xyz:[1.0,2.0,3.0]};

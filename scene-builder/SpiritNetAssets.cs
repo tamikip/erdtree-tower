@@ -7,12 +7,13 @@ using SoulsFormats;
 static class SpiritNetAssets {
     static readonly string[] Fields={
         "multiPlayCorrectionParamId","isCalculatePvPDamage","isHostSyncChr","npcType","networkWarpDist",
-        "isSoulGetByBoss","disableRespawn","sleepCollectorItemLotId_map","nameId"
+        "isSoulGetByBoss","disableRespawn","sleepCollectorItemLotId_map","nameId","GameClearSpEffectID","dlcGameClearSpEffectID"
     };
     static readonly string[] ThinkFields={
         "backToHomeStuckAct","enableNaviFlg_Ladder","BackHome_LookTargetTime","BackHome_LookTargetDist","nonBattleActLife"
     };
-    static bool EnemyOnly(int id)=>id is >=5260 and <=5263||TowerScalingAssets.AreaScaling(id);
+    // 15442 is the crow's enemy-vs-enemy physical damage penalty.
+    static bool EnemyOnly(int id)=>id is 15442 or >=5260 and <=5263||TowerScalingAssets.AreaScaling(id);
     static int I(PARAM.Row row,string field)=>Convert.ToInt32(row[field].Value);
     public static void Patch(string input,string output,bool verify=false) {
         var reg=SoulsFormats.Cryptography.RegulationDecryptor.DecryptERRegulation(Path.Combine(input,"regulation.bin"));

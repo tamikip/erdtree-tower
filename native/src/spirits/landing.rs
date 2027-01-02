@@ -11,14 +11,31 @@ fn initial_height(s:&Sample)->Option<f32> {
         ||!s.y.is_finite()||!s.player_y.is_finite()||(s.y-s.player_y).abs()>0.75 {return None;}
     Some(s.y+s.radius+0.25)
 }
+const RADAHN_ASH:i32=147308079;
+const METEOR_LAND:i32=3037;
 #[derive(Default)]
-struct Guard {scope:Option<(usize,i32)>,seen:HashSet<u64>}
+struct Guard {scope:Option<(usize,i32)>,seen:HashSet<u64>,meteors:HashMap<u64,Instant>}
 impl Guard {
     fn begin(&mut self,scope:(usize,i32),present:&HashSet<u64>) {
-        if self.scope!=Some(scope){self.seen.clear();self.scope=Some(scope);}
+        if self.scope!=Some(scope){self.seen.clear();self.meteors.clear();self.scope=Some(scope);}
         self.seen.retain(|id|present.contains(id));
+        self.meteors.retain(|id,_|present.contains(id));
     }
     fn observe(&mut self,key:u64,s:&Sample)->Option<f32> {if self.seen.insert(key){initial_height(s)}else{None}}
+    // The map's meteor event targets a fixed boss entity, never a captured buddy.
+    fn meteor(&mut self,key:u64,s:&Sample,signal:Option<(bool,i32)>,now:Instant)->bool {
+        let Some((takeoff,request))=signal.filter(|_|s.alive&&!s.remote&&!s.dismissing&&s.animation!=Some(METEOR_LAND)) else{
+            self.meteors.remove(&key);return false;
+        };
+        if takeoff {self.meteors.entry(key).or_insert(now);}
+        let Some(start)=self.meteors.get(&key) else{return false;};
+        let elapsed=now.saturating_duration_since(*start);
+        if elapsed>Duration::from_secs(8)||request==METEOR_LAND {
+            self.meteors.remove(&key);return false;
+        }
+        if elapsed<Duration::from_secs(5)||request>0||takeoff{return false;}
+        self.meteors.remove(&key);true
+    }
 }
 static GUARD:LazyLock<Mutex<Guard>>=LazyLock::new(||Mutex::new(Guard::default()));
 static PENDING:LazyLock<Mutex<HashMap<u64,(Instant,[f32;3])>>>=LazyLock::new(||Mutex::new(HashMap::new()));
@@ -44,7 +61,10 @@ pub(crate) fn move_native(physics:&mut eldenring::cs::CSChrPhysicsModule,target:
 }
 
 pub(crate) fn tick(world:&mut WorldChrMan,warping:bool) {
-    if warping{if let Ok(mut pending)=PENDING.try_lock(){pending.clear();}return;}
+    if warping||world.main_player.is_none(){
+        if let Ok(mut guard)=GUARD.try_lock(){guard.meteors.clear();}
+        if let Ok(mut pending)=PENDING.try_lock(){pending.clear();}return;
+    }
     let Some(player)=world.main_player.as_ref() else{return};
     let owner=unsafe {player.player_game_data.as_ref()}.character_event_id as i32;
     let p=&player.chr_ins.modules.physics;
@@ -57,19 +77,30 @@ pub(crate) fn tick(world:&mut WorldChrMan,warping:bool) {
         let chr=super::live_chr(group)?;let physics=&chr.modules.physics;
         let handle=chr.field_ins_handle;let key=(u64::from(handle.block_id.0 as u32)<<32)|u64::from(handle.selector.0);
         let time=&chr.modules.time_act;
+        let meteor=(chr.npc_id==4730&&chr.npc_param_id==RADAHN_ASH&&!group.is_remote
+            &&!group.disappear_requested&&!manager.disappear_requested&&chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag())
+            .then(||(chr.special_effect.entries().any(|e|e.param_id==13906),chr.modules.event.request_animation_id));
         Some((key,handle,[physics.position.0,physics.position.1,physics.position.2],Sample{radius:physics.hit_radius.max(physics.chr_hit_radius),y:physics.position.1,player_y,
             alive:chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag(),remote:group.is_remote,
             dismissing:group.disappear_requested||manager.disappear_requested,player_grounded,
             grounded:physics.standing_on_solid_ground||physics.is_touching_ground,
-            proxy_pending:physics.chr_proxy_pos_update_requested,animation:time.anim_queue.get(time.read_idx as usize).map(|a|a.anim_id)}))
+            proxy_pending:physics.chr_proxy_pos_update_requested,animation:time.anim_queue.get(time.read_idx as usize).map(|a|a.anim_id)},meteor))
     }).collect();
     let Ok(mut guard)=GUARD.try_lock() else{return};
     let Ok(mut pending)=PENDING.try_lock() else{return};
     if guard.scope!=Some(scope){pending.clear();}
-    let present=samples.iter().map(|(key,_,_,_)|*key).collect();
+    let present=samples.iter().map(|(key,_,_,_,_)|*key).collect();
     guard.begin(scope,&present);
     pending.retain(|key,(at,_)|present.contains(key)&&at.elapsed()<=Duration::from_secs(2));
-    for (key,handle,position,sample) in samples {
+    let now=Instant::now();
+    for (key,handle,position,sample,meteor) in samples {
+        if (meteor.is_some()||!guard.meteors.is_empty())&&guard.meteor(key,&sample,meteor,now)
+            &&let Some(chr)=world.chr_ins_by_handle_mut(&handle)
+            &&chr.npc_id==4730&&chr.npc_param_id==RADAHN_ASH&&chr.modules.data.hp>0&&!chr.chr_flags1c5.death_flag()
+            &&chr.modules.event.request_animation_id<=0 {
+            chr.modules.event.request_animation_id=METEOR_LAND;
+            crate::log(format!("ASH_RADAHN handle={handle} marker=13906 request={METEOR_LAND} animation={:?}",sample.animation));
+        }
         if guard.observe(key,&sample).is_some(){pending.insert(key,(Instant::now(),position));continue;}
         let Some((at,start))=pending.get(&key) else{continue;};
         if !sample.alive||sample.dismissing{pending.remove(&key);continue;}
@@ -87,6 +118,34 @@ pub(crate) fn tick(world:&mut WorldChrMan,warping:bool) {
 mod tests {
     use super::*;
     fn sample()->Sample {Sample{radius:12.0,y:1.631,player_y:1.635,alive:true,remote:false,dismissing:false,player_grounded:true,grounded:false,proxy_pending:true,animation:Some(-1)}}
+    #[test]
+    fn meteor_follows_the_short_marker_once_and_waits_for_a_free_request() {
+        let mut guard=Guard::default();let start=Instant::now();
+        let idle=Some((false,-1));let s=sample();
+        assert!(!guard.meteor(1,&s,Some((true,-1)),start));
+        assert!(!guard.meteor(1,&s,Some((true,-1)),start+Duration::from_millis(650)));
+        assert!(!guard.meteor(1,&s,idle,start+Duration::from_millis(4999)));
+        assert!(!guard.meteor(2,&s,idle,start+Duration::from_secs(5)));
+        assert!(!guard.meteor(1,&s,Some((false,6003)),start+Duration::from_secs(5)));
+        assert!(guard.meteor(1,&s,idle,start+Duration::from_millis(5100)));
+        assert!(!guard.meteor(1,&s,idle,start+Duration::from_secs(6)));
+    }
+    #[test]
+    fn meteor_cancels_on_dismiss_death_owner_change_or_existing_landing() {
+        let start=Instant::now();
+        for cancel in 0..9 {
+            let mut guard=Guard::default();guard.begin((1,2),&HashSet::from([1]));
+            assert!(!guard.meteor(1,&sample(),Some((true,-1)),start));
+            let mut s=sample();let mut signal=Some((false,-1));
+            match cancel {
+                0=>s.dismissing=true,1=>s.alive=false,2=>s.remote=true,3=>s.animation=Some(METEOR_LAND),
+                4=>guard.begin((1,3),&HashSet::from([1])),5=>guard.begin((1,2),&HashSet::new()),
+                6=>signal=Some((false,METEOR_LAND)),7=>signal=None,_=>{}
+            }
+            assert!(!guard.meteor(1,&s,signal,start+Duration::from_secs(if cancel==8{9}else{5})));
+            assert!(guard.meteors.is_empty());
+        }
+    }
     #[test]
     fn recovery_waits_for_initialization_and_rejects_late_or_normal_falls() {
         let start=[5.584,1.631,22.124];let fallen=[5.584,-10.670,22.124];

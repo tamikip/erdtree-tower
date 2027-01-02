@@ -1,4 +1,4 @@
-use std::{collections::HashMap,sync::LazyLock};
+use std::{collections::HashMap,path::{Path,PathBuf},sync::LazyLock,time::{Duration,Instant}};
 use erdtree_tower::{Reward,Run,Phase};
 use hudhook::{RenderContext,imgui::{Ui,Io,Key,Condition,StyleColor,StyleVar,ImColor32,TextureId}};
 use crate::runtime::{self,Action,View};
@@ -502,12 +502,24 @@ fn available_emblems(mut size:impl FnMut(u32)->Option<u64>)->std::collections::H
     ids.retain(|&id|size(id)==Some(160*160*4));
     ids
 }
+fn shared_icon_root(root:&Path)->Option<PathBuf> {
+    let expansions=root.parent()?.parent()?.parent()?;
+    if expansions.file_name()? != "expansions" {return None;}
+    Some(expansions.parent()?.join("scene-assets/reward-icons"))
+}
+fn icon_data<T>(root:&Path,id:u32,mut read:impl FnMut(&Path)->Option<T>)->Option<T> {
+    let file=format!("{id}.rgba");
+    read(&root.join(&file)).or_else(|| {
+        // Only the tower's own cards have stable IDs across profiles.
+        if !(EMBER_EMBLEMS..EXTRA_ICONS+5).contains(&id) {return None;}
+        read(&shared_icon_root(root)?.join(file))
+    })
+}
 static EMBLEMS:LazyLock<std::collections::HashSet<u32>>=LazyLock::new(|| {
     let root=crate::LOG_PATH.with_file_name("scene-assets").join("reward-icons");
     available_emblems(|id| {
-        let path=root.join(format!("{id}.rgba"));
-        let size=std::fs::metadata(&path).ok().filter(|m|m.is_file()).map(|m|m.len());
-        if size!=Some(160*160*4) {crate::log(format!("Ember icon fallback: {} bytes={size:?}",path.display()));}
+        let size=icon_data(&root,id,|p|std::fs::metadata(p).ok().filter(|m|m.is_file()&&m.len()==160*160*4).map(|m|m.len()));
+        if size.is_none() {crate::log(format!("Ember icon fallback: {id}"));}
         size
     })
 });
@@ -726,23 +738,43 @@ impl Selection {
     }
 }
 #[derive(Default)]
-pub struct Panel {selection:Selection,textures:HashMap<u32,Option<TextureId>>,wanted:Vec<u32>,card:Option<TextureId>,rarity_cards:Option<TextureId>,rare_blue:Option<TextureId>}
+pub struct Panel {
+    selection:Selection,textures:HashMap<u32,TextureId>,wanted:Vec<u32>,
+    retry:HashMap<u32,(Instant,u8)>,
+    card:Option<TextureId>,rarity_cards:Option<TextureId>,rare_blue:Option<TextureId>
+}
 impl Panel {
     pub fn icon(&mut self,icon:u32)->Option<TextureId> {
         // 插件图片（plugin_art::BASE 起）由 plugin_art 上传，不走 reward-icons 文件
         if icon>=crate::plugin_art::BASE {return crate::plugin_art::icon(icon);}
-        let texture=self.textures.get(&icon).copied();if texture.is_none()&&!self.wanted.contains(&icon){self.wanted.push(icon);}texture.flatten()
+        if let Some(texture)=self.textures.get(&icon) {return Some(*texture);}
+        if self.retry.get(&icon).is_some_and(|(at,uploads)| *uploads>=4 || Instant::now()<*at) {return None;}
+        if !self.wanted.contains(&icon){self.wanted.push(icon);}
+        None
     }
     pub fn load_icons(&mut self,renderer:&mut dyn RenderContext) {
+        if self.wanted.is_empty(){return;}
         let root=crate::LOG_PATH.with_file_name("scene-assets").join("reward-icons");
+        self.upload_icons(&root,Instant::now(),|data,side|renderer.load_texture(data,side,side));
+    }
+    fn upload_icons<E:std::fmt::Debug>(&mut self,root:&Path,now:Instant,mut upload:impl FnMut(&[u8],u32)->Result<TextureId,E>) {
         for icon in self.wanted.drain(..self.wanted.len().min(6)).collect::<Vec<_>>() {
-            let texture=match std::fs::read(root.join(format!("{icon}.rgba"))) {
-                Ok(data) if data.len()==160*160*4=>renderer.load_texture(&data,160,160).map_err(|e|crate::log(format!("Reward texture upload failed: {icon} {e:?}"))).ok(),
-                // HansFix：惜别泪滴的符文贴图是 256×256
-                Ok(data) if data.len()==256*256*4=>renderer.load_texture(&data,256,256).map_err(|e|crate::log(format!("Reward texture upload failed: {icon} {e:?}"))).ok(),
-                _=>{crate::log(format!("Reward icon missing: {icon}"));None},
+            let data=icon_data(root,icon,|p|std::fs::read(p).ok().filter(|b|b.len()==160*160*4 || b.len()==256*256*4));
+            let Some(data)=data else {
+                if !self.retry.contains_key(&icon) {crate::log(format!("Reward icon missing: {icon}"));}
+                self.retry.entry(icon).or_insert((now,0)).0=now+Duration::from_secs(30);
+                continue;
             };
-            self.textures.insert(icon,texture);
+            match upload(&data,if data.len()==160*160*4 {160}else{256}) {
+                Ok(texture)=>{self.retry.remove(&icon);self.textures.insert(icon,texture);}
+                Err(e)=>{
+                    // A failed DX12 upload can still allocate a descriptor. Cap retries per renderer.
+                    let (at,uploads)=self.retry.entry(icon).or_insert((now,0));
+                    *at=now+Duration::from_secs(2 << *uploads);
+                    *uploads+=1;
+                    crate::log(format!("Reward texture upload failed: {icon} attempt={uploads} {e:?}"));
+                }
+            }
         }
     }
     /// 誓约页：与三选一同一套做法——不铺背景图，透出游戏场景、压暗角；卡片依次升起淡入，确认时选中的卡上浮带金光、其余下沉，播完再提交
@@ -889,7 +921,7 @@ impl Panel {
         });
     }
     pub fn initialize(&mut self,renderer:&mut dyn RenderContext) {
-        self.textures.clear();self.wanted.clear();self.rare_blue=None;self.rarity_cards=None;self.card=None;
+        self.textures.clear();self.retry.clear();self.wanted.clear();self.rare_blue=None;self.rarity_cards=None;self.card=None;
         let path=crate::LOG_PATH.with_file_name("scene-assets").join("reward-art/rare-blue.rgba");
         match std::fs::read(path) {
             Ok(bytes) if bytes.len()==887*1774*4=>self.rare_blue=renderer.load_texture(&bytes,887,1774).ok(),
@@ -1290,7 +1322,7 @@ pub fn test_frames(context:&mut hudhook::imgui::Context) {
     for (width,height) in [(1280,720),(1920,1080),(3440,1440)] {
         context.io_mut().display_size=[width as f32,height as f32];
     }
-    for detail in DETAILS.values(){panel.textures.insert(detail.icon,Some(TextureId::new(detail.icon as usize+1)));}
+    for detail in DETAILS.values(){panel.textures.insert(detail.icon,TextureId::new(detail.icon as usize+1));}
     if let Some(path)=&output {
         let mut talismans=run.clone();
         talismans.phase=Phase::Reward{id:0,offers:[("生命护符",2),("汲灵护符",3),("雷龙爆发护符",3)].into_iter().map(|(name,tier)|Reward::Item(erdtree_tower::talismans::CATALOG.iter().find(|i|i.name.ends_with(name)&&erdtree_tower::talismans::tier(i.id)==Some(tier)).unwrap().id)).collect()};
@@ -1481,6 +1513,40 @@ pub fn test_pad_frames(context:&mut hudhook::imgui::Context) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn shared_cards_fall_back_without_aliasing_profile_equipment() {
+        use super::{Path,icon_data};
+        let profile=Path::new("base/expansions/erte-convergence/scene-assets/reward-icons");
+        let root=Path::new("base/scene-assets/reward-icons");
+        let lookup=|p:&Path|p.parent().filter(|d|*d==root).map(|_|true);
+        assert_eq!(icon_data(profile,990086,lookup),Some(true));
+        assert_eq!(icon_data(profile,990086,|_|Some(false)),Some(false));
+        for id in [5040,989999,990105,2000000] {assert_eq!(icon_data(profile,id,lookup),None);}
+        assert_eq!(super::shared_icon_root(root),None);
+    }
+
+    #[test]
+    fn texture_retry_waits_and_recovers_without_resubmitting_uploaded_icons() {
+        use super::{Panel,Path,TextureId,Instant};
+        let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../scene-assets/reward-icons");
+        let mut panel=Panel::default();
+        let icon=990086;
+        panel.icon(icon);panel.icon(icon);
+        assert_eq!(panel.wanted,[icon]);
+        panel.upload_icons(&root,Instant::now(),|_,_|Err("temporary"));
+        panel.icon(icon);
+        assert!(panel.wanted.is_empty());
+        panel.retry.get_mut(&icon).unwrap().0=Instant::now();
+        panel.icon(icon);
+        panel.upload_icons(&root,Instant::now(),|bytes,side|{
+            assert_eq!((bytes.len(),side),(160*160*4,160));
+            Ok::<_,()>(TextureId::new(72))
+        });
+        assert!(panel.retry.is_empty());
+        assert_eq!(panel.icon(icon),Some(TextureId::new(72)));
+        assert!(panel.wanted.is_empty());
+    }
+
+    #[test]
     fn legacy_erte_descriptions_only_replace_matching_weapons_and_skills() {
         let axe = "熔岩火浆\n战技：熔岩火浆 侍奉火山官邸的骑士们使用的战技。";
         let spear = "恶意气息\n专用战技：恶意气息 高举展翼大角，招来恶意气息的战技。";
@@ -1597,7 +1663,7 @@ mod tests {
                 run.phase=Phase::Reward{id:0,offers:vec![Reward::Ember(Ember::Harvest),Reward::Ember(Ember::Bloodlord),Reward::Ember(Ember::FrostShackle)]};
                 let mut view=runtime::view().unwrap();view.ready=true;view.busy=false;
                 let mut panel=Panel::default();panel.card=Some(TextureId::new(200003));panel.rarity_cards=Some(TextureId::new(200004));panel.rare_blue=Some(TextureId::new(200005));
-                for ember in [Ember::Harvest,Ember::Bloodlord,Ember::FrostShackle] {if let Some(icon)=ember_icon(ember){panel.textures.insert(icon,Some(TextureId::new(icon as usize+1)));}}
+                for ember in [Ember::Harvest,Ember::Bloodlord,Ember::FrostShackle] {if let Some(icon)=ember_icon(ember){panel.textures.insert(icon,TextureId::new(icon as usize+1));}}
                 for _ in 0..120 {panel.draw(ctx.frame(),&run,&view);ctx.render();}
                 panel.draw(ctx.frame(),&run,&view);write_frame(&path.join(format!("cards-{}.draw",language.id())),ctx.render(),1920,1080);
                 panel.selection.details=true;

@@ -44,6 +44,12 @@ class BossBarGlow(unittest.TestCase):
         variants, names = affix_order()
         self.assertEqual([name for name, _, _ in bar.AFFIXES], [names[v] for v in variants])
 
+    def test_shipped_hud_includes_every_affix(self):
+        data = (root / 'scene-assets/menu/01_000_fe.gfx').read_bytes()
+        self.assertIn(b'towerAffixNames', data)
+        for name, _, _ in bar.AFFIXES:
+            self.assertIn(name.encode('utf-8'), data, name)
+
     def test_affix_colours_match_the_overlay(self):
         variants, _ = affix_order()
         style = (root / 'native/src/fancy_text.rs').read_text(encoding='utf-8')

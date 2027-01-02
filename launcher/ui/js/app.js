@@ -1055,11 +1055,14 @@
     if (typeof draft === 'string') packDraft = draft;
     var lang = document.documentElement.lang || 'zh-CN';
     var en = lang === 'en-US', zhCN = lang === 'zh-CN', busy = !!packs.combining;
-    var packOrder = getPackOrder();
+    var packOrder = getPackOrder(), readyPacks = packs.ready || [];
+    function optionReady(key) {
+      return readyPacks.indexOf(key) >= 0 || readyPacks.indexOf(mainPack + '-' + key) >= 0;
+    }
     var selected = (busy ? packs.combining : typeof packDraft === 'string' ? packDraft : packs.active).split('-');
     var id = selected.indexOf('shs') >= 0 ? mainPack + '-shs' : mainPack;
-    var cached = (packs.ready || []).indexOf(id) >= 0;
-    var canBuild = id === mainPack || (packs.ready || []).indexOf('shs') >= 0;
+    var cached = readyPacks.indexOf(id) >= 0;
+    var canBuild = id === mainPack || readyPacks.indexOf('shs') >= 0;
     var disabled = busy || (cached && id === packs.active) || (!cached && !canBuild);
     var steps = en ? {download:'Downloading pack', extract:'Extracting archive', restore_base:'Restoring base assets', copy:'Preparing files', params:'Importing parameters', icons:'Building icon atlases', motions:'Merging animations & effects', pools:'Building enemies & shops', compile:'Compiling', verify:'Verifying files'} :
       {download:'下载拓展包', extract:'解压精简包', restore_base:'还原基础资源', copy:'准备文件', params:'导入装备与法术参数', icons:'生成图标图集', motions:'合并动作与特效', pools:'生成敌人与商店池', compile:'准备爬塔模块', verify:'核验奖励与存档配置'};
@@ -1069,25 +1072,23 @@
       cached ? (id === mainPack ? (en ? 'Uses the main save.' : '使用主包存档。') : (en ? 'Shura uses a separate save.' : '剑心修罗使用独立存档。')) :
       canBuild ? (en ? 'Existing files will be reused. Only missing content will be downloaded.' : '优先复用已安装资源，仅下载缺少的组件。') :
       (en ? 'Import Shura first.' : '请先导入剑心修罗。');
-    var sig = (packs.convertible || []).join('.') + ':' + lang + ':' + (packs.canConvertTools ? 'c1:' : 'c0:') + (packs.downloadable || []).join('.') + ':' + packOrder.map(function (k) {
-      return k + ':' + (((packs.ready || []).indexOf(k) >= 0) ? '1' : '0');
-    }).join(',');
+    var sig = (packs.convertible || []).join('.') + ':' + lang + ':' + (packs.canConvertTools ? 'c1:' : 'c0:') + (packs.downloadable || []).join('.') + ':' + readyPacks.join('.');
     var list = container.querySelector('#packList');
     if (!list || list.dataset.sig !== sig) {
       var expanded = list && list.querySelector('.pack-tools[open]');
       var management = '';
       var cards = packOrder.map(function (key) {
-        var ready = (packs.ready || []).indexOf(key) >= 0;
+        var ready = optionReady(key), sourceReady = readyPacks.indexOf(key) >= 0;
         var label = packSingleName(key,en);
         var allowDirectDownload = isDownloadableSingle(key) && (key !== 'convergence' || zhCN);
         var actionBtns = [];
         if (allowDirectDownload) {
           actionBtns.push('<button type="button" class="' + (ready ? 'btn-ghost ' : '') + 'pack-import" data-pack-download="' + key + '"' + (busy ? ' disabled' : '') + '>' +
-            (ready ? (en ? 'Re-download' : '重新下载') : (en ? 'One-click Download' : '一键下载')) + '</button>');
+            (sourceReady ? (en ? 'Re-download' : '重新下载') : (en ? 'One-click Download' : '一键下载')) + '</button>');
         }
         if (isConvertibleSingle(key)) {
           actionBtns.push('<button type="button" class="' + (ready ? 'btn-ghost ' : '') + 'pack-import" data-pack-import="' + key + '"' + (busy ? ' disabled' : '') + '>' +
-            (ready ? (en ? 'Re-import' : '重新导入') : (en ? 'Import Mod' : '导入原 Mod')) + '</button>');
+            (sourceReady ? (en ? 'Re-import' : '重新导入') : (en ? 'Import Mod' : '导入原 Mod')) + '</button>');
         }
         if (ready) management += actionBtns.join('');
         var actionBtn = ready ? '' : actionBtns.join('');
@@ -1127,7 +1128,7 @@
     list.querySelectorAll('[data-pack]').forEach(function (card) {
       var key = card.dataset.pack;
       var checked = selected.indexOf(key) >= 0;
-      var isOff = busy || (!checked && (packs.ready || []).indexOf(key) < 0);
+      var isOff = busy || (!checked && !optionReady(key));
       card.setAttribute('aria-pressed', String(checked));
       card.setAttribute('aria-label', packSingleName(key, en));
       card.dataset.disabled = String(isOff);

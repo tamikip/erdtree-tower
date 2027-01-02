@@ -2,7 +2,7 @@
 //! 目前只有测试工具：把一行原版没用到的测试战灰（PROBE）临时改成任意固有战技，
 //! 复制右手武器并装上它，然后用 PgUp / PgDn 逐个切换战技，Home / Insert / End 记下“能用 / 部分能用 / 不能用”。
 //! 只在调试模式（tower-debug.enable）下生效；结果追加写到日志旁边的 ash-probe-results.tsv。
-use eldenring::cs::{AtkParam_Pc,BehaviorParam_PC,ChrAsmHand,ChrInsExt,EquipParamGem,EquipParamWeapon,PlayerIns,SoloParamRepository,SwordArtsParam};
+use eldenring::cs::{AtkParam_Pc,BehaviorParam_PC,ChrAsmArmStyle,ChrAsmHand,ChrInsExt,EquipParamGem,EquipParamWeapon,PlayerIns,SoloParamRepository,SwordArtsParam};
 use eldenring::param::{ATK_PARAM_ST,EQUIP_PARAM_WEAPON_ST};
 use fromsoftware_shared::FromStatic;
 use std::sync::{LazyLock,Mutex,atomic::{AtomicBool,AtomicUsize,Ordering}};
@@ -218,7 +218,12 @@ const ARROW_VARIATION:i32=5000;
 const MAG:u8=1;const FIRE:u8=2;const THUN:u8=4;const DARK:u8=8;
 
 /// 动作组 -> (战技, 原武器行为变体)
-static OWNER_MAP:std::sync::OnceLock<std::collections::HashMap<i32,(i32,i32)>>=std::sync::OnceLock::new();
+#[derive(Default)]
+struct Owners {
+    direct:std::collections::HashMap<i32,(i32,i32)>,
+    shared:std::collections::HashMap<i32,Vec<(i32,Option<i32>)>>,
+}
+static OWNER_MAP:std::sync::OnceLock<Owners>=std::sync::OnceLock::new();
 static BORROW_STATUS:Mutex<String>=Mutex::new(String::new());
 pub fn borrow_status()->String {BORROW_STATUS.lock().map(|s|s.clone()).unwrap_or_default()}
 
@@ -234,18 +239,15 @@ static FIXES:LazyLock<std::collections::HashMap<i32,Fix>>=LazyLock::new(||includ
 }).collect());
 fn art_of(id:i32)->Option<&'static Art> {ARTS.iter().find(|a|a.id==id)}
 
-/// 同一个动作序号下的战技：全部是清单里的固有战技才取（取最小号，如欧赫剑舞 1012/1055）；
-/// 和普通战灰共用动作的（踢击、贯穿）不碰。
+// An animation shared by multiple arts cannot identify the donor weapon.
 fn pick_art(arts:&[i32],ours:&std::collections::HashSet<i32>)->Option<i32> {
-    if arts.is_empty()||!arts.iter().all(|a|ours.contains(a)) {return None;}
-    arts.iter().copied().min()
+    match arts { [art] if ours.contains(art)=>Some(*art), _=>None }
 }
-fn owner_map(params:&SoloParamRepository)->std::collections::HashMap<i32,(i32,i32)> {
+fn owner_map(params:&SoloParamRepository)->Owners {
     let ours:std::collections::HashSet<i32>=ARTS.iter().map(|a|a.id).collect();
     let mut by_index:std::collections::HashMap<u16,Vec<i32>>=std::collections::HashMap::new();
     for (id,row) in params.rows::<SwordArtsParam>() {
-        // 序号在行内 0x18（Paramdex 标成 shieldIconType+pad）
-        let index=unsafe {std::ptr::read_unaligned(std::ptr::from_ref(row).cast::<u8>().add(0x18).cast::<u16>())};
+        let index=row.sword_arts_type_new();
         by_index.entry(index).or_default().push(id as i32);
     }
     let mut owner:std::collections::HashMap<i32,(u32,i32)>=std::collections::HashMap::new();
@@ -256,21 +258,26 @@ fn owner_map(params:&SoloParamRepository)->std::collections::HashMap<i32,(i32,i3
         let e=owner.entry(art).or_insert((id,w.behavior_variation_id()));
         if id<e.0 {*e=(id,w.behavior_variation_id());}
     }
-    let mut map=std::collections::HashMap::new();
+    let mut map=Owners::default();
     for (index,arts) in &by_index {
-        if let Some(art)=pick_art(arts,&ours) && let Some((_,variation))=owner.get(&art) {map.insert(600+i32::from(*index),(art,*variation));}
+        let set=600+i32::from(*index);
+        if let Some(art)=pick_art(arts,&ours) && let Some((_,variation))=owner.get(&art) {
+            map.direct.insert(set,(art,*variation));
+        } else if arts.iter().any(|a|owner.contains_key(a)) {
+            map.shared.insert(set,arts.iter().map(|&a|(a,owner.get(&a).map(|&(_,v)|v))).collect());
+        }
     }
-    super::log(format!("ASH borrow map: {} skill animation sets, {} arts with param fixes",map.len(),FIXES.len()));
+    super::log(format!("ASH borrow map: {} skill animation sets, {} shared, {} arts with param fixes",map.direct.len(),map.shared.len(),FIXES.len()));
     map
 }
 /// 规则 H 实际查到的行
 fn resolve_id(params:&SoloParamRepository,variation:i32,judge:i32)->Option<i32> {
     behavior_ids(variation,judge).into_iter().find(|id|*id>=0&&params.get::<BehaviorParam_PC>(*id as u32).is_some())
 }
-/// 这个判定号要不要借原武器的行：当前武器查不到（原武器查得到），或查到的是当前武器自己的专属行（撞号）
-fn needs_owner_row(params:&SoloParamRepository,current:i32,owner:i32,judge:i32)->bool {
-    let (c,o)=(resolve_id(params,current,judge),resolve_id(params,owner,judge));
-    c!=o&&c.is_none_or(|id|(id/1000)%100_000!=0)
+// Only an explicitly mounted skill may replace a valid universal fallback.
+fn needs_owner_row(current:Option<i32>,original:Option<i32>,mounted:bool)->bool {
+    original.is_some() && current!=original &&
+        (mounted || current.is_none_or(|id|(id/1000)%100_000!=0))
 }
 /// 装备栏里的武器号可能带强化等级（末两位），参数行按去掉等级的号找
 fn weapon_row(params:&SoloParamRepository,id:i32)->Option<u32> {
@@ -328,8 +335,10 @@ fn element_mask(w:&EQUIP_PARAM_WEAPON_ST)->u8 {
         |(if w.attack_base_thunder()>0 {THUN} else {0})|(if w.attack_base_dark()>0 {DARK} else {0})
 }
 
+mod forms;
+mod routes;
 #[derive(Default)]
-struct Patches {weapons:std::collections::HashMap<u32,(i32,u16)>,atks:std::collections::HashMap<u32,AtkValues>,flag_added:bool,signature:String}
+struct Patches {weapons:std::collections::HashMap<u32,(i32,u16)>,atks:std::collections::HashMap<u32,AtkValues>,flag_added:bool,route:routes::State,forms:forms::State,signature:String}
 static PATCHES:LazyLock<Mutex<Patches>>=LazyLock::new(Default::default);
 #[derive(Default,Clone,Copy)]
 struct AtkWant {phys:Option<u16>,unpair:bool,add:[u16;5]}
@@ -409,19 +418,56 @@ mod star_memory {
     }
 }
 /// 双手当前武器装着的战灰是不是这个战技
-fn equipped_art(player:&PlayerIns,params:&SoloParamRepository,art:i32)->bool {
+fn mounted_art(player:&PlayerIns,params:&SoloParamRepository,hand:ChrAsmHand)->Option<i32> {
     use eldenring::cs::{CSGaitemImp,CSWepGaitemIns};
     use fromsoftware_shared::Superclass;
-    let data=unsafe {player.player_game_data.as_ref()};
-    let Ok(manager)=(unsafe {CSGaitemImp::instance()}) else{return false};
-    [ChrAsmHand::Right,ChrAsmHand::Left].into_iter().any(|hand|{
-        let slot=data.equipment.chr_asm.equipment.active_weapon_slot(hand) as usize;
-        let Some(handle)=data.equipment.chr_asm.gaitem_handles.get(slot) else{return false};
-        let Some(weapon)=manager.gaitem_ins_by_handle(handle).and_then(|w|w.as_subclass::<CSWepGaitemIns>()) else{return false};
-        let gem=weapon.gem_slot_table.gem_slots[0].gaitem_handle;
-        gem.is_indexed()&&manager.gaitem_ins_by_handle(&gem).and_then(|g|g.item_id.param_id())
-            .and_then(|id|params.get::<EquipParamGem>(id)).is_some_and(|g|g.sword_arts_param_id()==art)
-    })
+    let asm=&player.chr_asm;
+    let slot=asm.equipment.active_weapon_slot(hand) as usize;
+    let handle=asm.gaitem_handles.get(slot)?;
+    if !handle.is_indexed() || unsafe {player.player_game_data.as_ref()}.equipment.chr_asm.gaitem_handles.get(slot)!=Some(handle) {return None;}
+    let manager=unsafe {CSGaitemImp::instance()}.ok()?;
+    let weapon=manager.gaitem_ins_by_handle(handle)?.as_subclass::<CSWepGaitemIns>()?;
+    let gem=weapon.gem_slot_table.gem_slots[0].gaitem_handle;
+    let id=manager.gaitem_ins_by_handle(&gem)?.item_id.param_id()?;
+    Some(params.get::<EquipParamGem>(id)?.sword_arts_param_id())
+}
+
+#[derive(Default,Clone,Copy)]
+struct HandArt { row:Option<u32>, gem:Option<i32>, innate:Option<i32> }
+impl HandArt {
+    fn active(self)->Option<i32> {self.gem.or(self.innate)}
+}
+
+// Match GetSwordArtInfo for the shield and bow sets used by the somber ashes.
+fn skill_hand(style:ChrAsmArmStyle,set:i32,read:impl Fn(ChrAsmHand)->HandArt,art_set:impl Fn(i32)->Option<i32>)->HandArt {
+    use ChrAsmArmStyle::*;
+    use ChrAsmHand::*;
+    match style {
+        EmptyHanded=>HandArt::default(),
+        LeftBothHands=>read(Left),
+        RightBothHands=>read(Right),
+        OneHanded=>{
+            if matches!(set,769|796|797|811|922|924|937|948|952|954|959|971) {
+                let left=read(Left);
+                if left.active().and_then(art_set)==Some(set) {return left;}
+            }
+            read(Right)
+        }
+    }
+}
+
+impl Owners {
+    fn resolve(&self,set:i32,hand:HandArt)->Option<(i32,i32,u32)> {
+        let art=hand.active()?;
+        let variation=if let Some(&(id,v))=self.direct.get(&set) {
+            if id!=art {return None;}
+            v
+        } else {
+            let gem=hand.gem?;
+            self.shared.get(&set)?.iter().find(|c|c.0==gem)?.1?
+        };
+        Some((art,variation,hand.row?))
+    }
 }
 /// 改挂点；地址失效（动作文件重新加载过）就清掉，下次重扫
 fn star_set(value:i32)->bool {
@@ -479,11 +525,11 @@ pub fn borrow_tick(player:&mut PlayerIns) {
     let Ok(params)=(unsafe {SoloParamRepository::instance_mut()}) else{return};
     let map=OWNER_MAP.get_or_init(||owner_map(params));
     let t=&player.chr_ins.modules.time_act;
-    let anim=t.anim_queue.get(t.read_idx as usize).map_or(-1,|a|a.anim_id);
+    let (anim,elapsed)=t.anim_queue.get(t.read_idx as usize).map_or((-1,0.),|a|(a.anim_id,a.play_time));
     let set=if anim>=0 {anim/1_000_000} else {-1};
     static LAST_SET:std::sync::atomic::AtomicI32=std::sync::atomic::AtomicI32::new(-1);
     if LAST_SET.swap(set,Ordering::Relaxed)!=set&&active()&&(600..1000).contains(&set) {
-        super::log(format!("ASH anim set={set} anim={anim} known={:?}",map.get(&set)));
+        super::log(format!("ASH anim set={set} anim={anim} known={:?} shared={}",map.direct.get(&set),map.shared.contains_key(&set)));
     }
     // 测试时记录卡顿：两次调用间隔超过 50ms 就记一笔（看卡顿是不是跟着某个修正走）
     static LAST_TICK:Mutex<Option<std::time::Instant>>=Mutex::new(None);
@@ -496,14 +542,23 @@ pub fn borrow_tick(player:&mut PlayerIns) {
         *last=Some(now);
     }
     let Ok(mut st)=PATCHES.lock() else{return};
+    st.forms.tick(player,params,anim,elapsed);
     let orig=|params:&SoloParamRepository,st:&Patches,row:u32|->Option<(i32,u16)> {
         st.weapons.get(&row).copied().or_else(||params.get::<EquipParamWeapon>(row).map(|w|(w.behavior_variation_id(),w.sp_atkcategory())))
     };
     let asm=&player.chr_asm;
     let hand_row=|hand:ChrAsmHand|{let slot=asm.equipment.active_weapon_slot(hand) as usize;asm.equipment_param_ids.get(slot).copied().and_then(|id|weapon_row(params,id))};
-    let right=hand_row(ChrAsmHand::Right);
-    let mut hands:Vec<u32>=right.into_iter().collect();
-    if let Some(left)=hand_row(ChrAsmHand::Left) && !hands.contains(&left) {hands.push(left);}
+    let right=if asm.equipment.arm_style==ChrAsmArmStyle::LeftBothHands {None} else {hand_row(ChrAsmHand::Right)};
+    let chosen=if map.shared.contains_key(&set) || routes::uses_set(set) || map.direct.contains_key(&set) {
+        skill_hand(asm.equipment.arm_style,set,|hand| {
+            let row=if hand==ChrAsmHand::Right {right} else {hand_row(hand)};
+            let Some(id)=row else {return HandArt::default()};
+            HandArt{row,gem:mounted_art(player,params,hand),
+                innate:params.get::<EquipParamWeapon>(id).map(|w|w.sword_arts_param_id())}
+        },|id|params.get::<SwordArtsParam>(id as u32).map(|art|600+i32::from(art.sword_arts_type_new())))
+    } else {HandArt::default()};
+    st.route.tick(player,params,set,chosen.active());
+    let asm=&player.chr_asm;
     let mut want_w:std::collections::HashMap<u32,(i32,u16)>=std::collections::HashMap::new();
     let mut want_a:std::collections::HashMap<u32,AtkWant>=std::collections::HashMap::new();
     let mut want_flag=false;
@@ -515,24 +570,19 @@ pub fn borrow_tick(player:&mut PlayerIns) {
         want_w.insert(r,(MOON_VARIATION,MOON_SPATK));
         notes.push(format!("月光剑附魔：{r} 借用暗月大剑重击"));
     }
-    if let Some(&(art,owner_var))=map.get(&set) {
-        let right_orig=right.and_then(|r|orig(params,&st,r));
-        let foreign=right_orig.is_some_and(|(v,_)|v!=owner_var);
-        // 1. 行为变体：有判定号在当前武器上查不到、或者查到的是当前武器自己的专属行（和原武器的不是同一行）才借；
-        //    查到的是通用行（变体 0）就不借（DLC 通用战技、穆尔的突击）
-        if borrow_enabled()&&foreign&&let Some((rv,_))=right_orig
-            &&art_of(art).is_some_and(|a|a.judges.iter().any(|j|needs_owner_row(params,rv,owner_var,*j))) {
-            for r in &hands {
-                if let Some((v,sp))=orig(params,&st,*r) && v!=owner_var {
-                    let sp=want_w.get(r).map_or(sp,|w|w.1);
-                    want_w.insert(*r,(owner_var,sp));
-                }
-            }
+    if let Some((art,owner_var,row))=map.resolve(set,chosen) {
+        let original=orig(params,&st,row);
+        let foreign=original.is_some_and(|(v,_)|v!=owner_var);
+        if borrow_enabled()&&foreign&&let Some((rv,sp))=original
+            &&art_of(art).is_some_and(|a|a.judges.iter().any(|j|needs_owner_row(
+                resolve_id(params,rv,*j),resolve_id(params,owner_var,*j),chosen.gem==Some(art)))) {
+            let sp=want_w.get(&row).map_or(sp,|w|w.1);
+            want_w.insert(row,(owner_var,sp));
             notes.push(format!("借用原武器行为变体 {owner_var}"));
         }
         if let Some(fix)=FIXES.get(&art) {
-            // 2. 属性补正（看当前右手武器自己的属性攻击力）
-            if foreign&&ELEM_ON.load(Ordering::Relaxed) && let Some(w)=right.and_then(|r|params.get::<EquipParamWeapon>(r)) {
+            // 2. 属性补正
+            if foreign&&ELEM_ON.load(Ordering::Relaxed) && let Some(w)=params.get::<EquipParamWeapon>(row) {
                 let have=element_mask(w);
                 let mut n=0;
                 for (atk,mask) in &fix.elem {
@@ -575,7 +625,7 @@ pub fn borrow_tick(player:&mut PlayerIns) {
             }
         }
         // 7. 翁吉的连星
-        if art==STAR_ART&&STAR_ON.load(Ordering::Relaxed)&&right.and_then(|r|params.get::<EquipParamWeapon>(r)).is_some_and(|w|w.equip_model_id()!=STAR_MODEL) {
+        if art==STAR_ART&&STAR_ON.load(Ordering::Relaxed)&&params.get::<EquipParamWeapon>(row).is_some_and(|w|w.equip_model_id()!=STAR_MODEL) {
             want_star=true;notes.push("星光特效改挂武器 300 号点".into());
         }
         if !notes.is_empty() {notes.insert(0,format!("战技 {art}"));}
@@ -583,7 +633,8 @@ pub fn borrow_tick(player:&mut PlayerIns) {
     // 正式战灰：手上武器装着翁吉的连星（905040）就提前在后台扫描，第一次放就有星光（每秒查一次）
     static STAR_CHECK:AtomicUsize=AtomicUsize::new(0);
     if STAR_ON.load(Ordering::Relaxed)&&STAR_CHECK.fetch_add(1,Ordering::Relaxed)%60==0
-        &&!matches!(STAR_SITES.lock().as_deref(),Ok(StarSites::Ready(_))|Ok(StarSites::Scanning))&&equipped_art(player,params,STAR_ART) {
+        &&!matches!(STAR_SITES.lock().as_deref(),Ok(StarSites::Ready(_))|Ok(StarSites::Scanning))
+        &&[ChrAsmHand::Right,ChrAsmHand::Left].into_iter().any(|h|mounted_art(player,params,h)==Some(STAR_ART)) {
         super::log("ASH star: Onze's Line of Stars equipped, scanning ahead");
         star_prepare();
     }
@@ -834,11 +885,58 @@ mod tests {
     #[test]
     fn borrow_only_for_sets_owned_by_listed_arts() {
         let ours:std::collections::HashSet<i32>=ARTS.iter().map(|a|a.id).collect();
-        assert_eq!(pick_art(&[1055,1012],&ours),Some(1012));
+        assert_eq!(pick_art(&[1055,1012],&ours),None);
         assert_eq!(pick_art(&[1039],&ours),Some(1039));
         assert_eq!(pick_art(&[503,4990],&ours),None,"kick shares its animation with a common ash");
         assert_eq!(pick_art(&[101,5590],&ours),None);
         assert_eq!(pick_art(&[],&ours),None);
+    }
+    #[test]
+    fn shared_animation_requires_the_mounted_skill_and_its_hand() {
+        use ChrAsmArmStyle::*;
+        let mut map=Owners::default();
+        map.shared.insert(814,vec![(239,None),(1014,Some(314))]);
+        map.shared.insert(812,vec![(1012,Some(315)),(1055,Some(215))]);
+        let flame=HandArt{row:Some(118_020_000),gem:Some(1014),innate:Some(239)};
+        let dragon=HandArt{row:Some(1_230_000),gem:None,innate:Some(239)};
+        let native=HandArt{row:Some(3_140_000),gem:None,innate:Some(1014)};
+        let read=|style,r,l|skill_hand(style,814,|h|if h==ChrAsmHand::Right {r} else {l},|_|Some(814));
+        let target=Some((1014,314,118_020_000));
+        assert_eq!(map.resolve(814,read(OneHanded,flame,dragon)),target);
+        assert_eq!(map.resolve(814,read(OneHanded,dragon,flame)),None);
+        assert_eq!(map.resolve(814,read(OneHanded,native,flame)),None);
+        assert_eq!(read(OneHanded,native,dragon).active(),Some(1014));
+        assert_eq!(map.resolve(814,read(LeftBothHands,dragon,flame)),target);
+        assert_eq!(map.resolve(814,read(RightBothHands,dragon,flame)),None);
+        assert_eq!(map.resolve(814,read(EmptyHanded,flame,flame)),None);
+        assert_eq!(map.resolve(814,HandArt{gem:Some(239),..native}),None);
+        assert_eq!(map.resolve(812,HandArt{gem:Some(1055),..flame}),Some((1055,215,118_020_000)));
+    }
+    #[test]
+    fn shield_and_bow_prioritize_the_matching_left_hand_only() {
+        use ChrAsmArmStyle::*;
+        let mut map=Owners::default();
+        for (set,art) in [(952,5440),(948,5370),(769,1169),(971,5600)] {
+            map.direct.insert(set,(art,222));
+            let right=HandArt{row:Some(10),gem:Some(art),innate:None};
+            let left=HandArt{row:Some(20),gem:Some(art),innate:None};
+            let choose=|style,l|skill_hand(style,set,|h|if h==ChrAsmHand::Right {right} else {l},|id|(id==art).then_some(set));
+            assert_eq!(map.resolve(set,choose(OneHanded,left)),Some((art,222,20)));
+            assert_eq!(map.resolve(set,choose(RightBothHands,left)),Some((art,222,10)));
+            assert_eq!(map.resolve(set,choose(OneHanded,HandArt{gem:Some(239),..left})),Some((art,222,10)));
+            assert_eq!(map.resolve(set,choose(LeftBothHands,HandArt{gem:Some(239),..left})),None);
+        }
+    }
+    #[test]
+    fn universal_projectile_is_replaced_only_for_a_mounted_skill() {
+        let common=Some(300000900);
+        let flame=Some(300314900);
+        assert!(needs_owner_row(common,flame,true));
+        assert!(!needs_owner_row(common,flame,false));
+        assert!(needs_owner_row(None,flame,false));
+        assert!(needs_owner_row(Some(300211900),flame,false));
+        assert!(!needs_owner_row(flame,flame,true));
+        assert!(!needs_owner_row(flame,None,true));
     }
     #[test]
     fn fix_table_parses() {

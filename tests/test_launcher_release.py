@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'distribution'))
 from release_pack import build
-from package_launcher import build_update, stage_coop_defaults
+from package_launcher import EXPANSION_SCRIPTS, build_update, stage_coop_defaults
 
 
 class LauncherReleaseTests(unittest.TestCase):
@@ -37,6 +37,30 @@ class LauncherReleaseTests(unittest.TestCase):
             self.assertTrue(any(f['path'] == 'Tower-Loader.ps1' for f in result['files']))
             self.assertTrue(any(f['path'] == 'loader/yafsml/YAFSML.exe' for f in result['files']))
             self.assertTrue(any(f['path'] == 'loader/affinity/KnowYourAffinity.dll' for f in result['files']))
+
+    def test_launcher_includes_compact_reader_and_converter_but_keeps_older_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, fresh = root / 'old', root / 'new'
+            rt = 'extensions/runtime'
+            for folder in (old, fresh):
+                (folder / rt).mkdir(parents=True)
+                (folder / 'ErdtreeTowerLauncher.exe').write_bytes(folder.name.encode())
+                (folder / rt / 'TowerConverter.dll').write_bytes(folder.name.encode())
+            (old / rt / 'Import.dll').write_bytes(b'keep')
+            (old / 'asset-patches/main').mkdir(parents=True)
+            (old / 'asset-patches/main/index.json').write_bytes(b'index')
+            (fresh / rt / 'MainAssets.dll').write_bytes(b'reader')
+            for name in EXPANSION_SCRIPTS:
+                (fresh / 'extensions' / name).write_bytes(b'script')
+            build(old, 156, root / 'v156', display_version='3.0.0')
+            result = build_update(fresh, root / 'v156/tower-release.json', 157, '1.9.17', root / 'out')
+            files = {f['path']: f['sha256'].lower() for f in result['files']}
+            for name, data in [('TowerConverter', b'new'), ('MainAssets', b'reader'), ('Import', b'keep')]:
+                self.assertEqual(files[f'{rt}/{name}.dll'], sha256(data).hexdigest())
+            for name in EXPANSION_SCRIPTS:
+                self.assertEqual(files['extensions/' + name], sha256(b'script').hexdigest())
+            self.assertEqual(len(result['files']), len(files))
 
     def test_client_only_preserves_loader_scripts_and_rejects_non_client_changes(self):
         with tempfile.TemporaryDirectory() as tmp:

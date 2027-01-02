@@ -20,6 +20,36 @@ pub fn fix_legacy_rows(repo:&mut eldenring::cs::SoloParamRepository) {
     }
 }
 
+const CORROSION:i32=1743101;
+static CORROSION_ENABLED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+
+pub fn configure_corrosion(repo:&mut eldenring::cs::SoloParamRepository,convergence:bool) {
+    let enabled=convergence && repo.get_mut::<eldenring::cs::SpEffectParam>(CORROSION as u32).is_some_and(replace_corrosion_rates);
+    CORROSION_ENABLED.store(enabled,std::sync::atomic::Ordering::Relaxed);
+}
+
+fn replace_corrosion_rates(row:&mut eldenring::param::SP_EFFECT_PARAM_ST)->bool {
+    if row.effect_endurance()!=60.0 || row.max_stamina_rate()!=0.7 || row.sa_receive_damage_rate()!=1.3 {return false;}
+    row.set_max_stamina_rate(1.0);
+    row.set_sa_receive_damage_rate(1.0);
+    true
+}
+
+fn corrosion_cap(now:f32,max:f32,broken:bool)->Option<f32> {
+    let cap=max*0.7;
+    (!broken && max.is_finite() && cap>BREAK && now>cap && now<=max).then_some(cap)
+}
+
+// Clamp only recovered stance. Leave the engine's maximum and break/reset logic intact.
+pub fn limit_corrosion(chr:&mut eldenring::cs::ChrIns) {
+    if !CORROSION_ENABLED.load(std::sync::atomic::Ordering::Relaxed) || chr.modules.data.hp<=0 {return;}
+    let armor=&mut chr.modules.super_armor;
+    if let Some(cap)=corrosion_cap(armor.sa_durability,armor.sa_durability_max,armor.poise_broken_state)
+        && chr.special_effect.entries().any(|e|e.param_id==CORROSION) {
+        armor.sa_durability=cap;
+    }
+}
+
 pub fn on_hit(attacker:FieldInsHandle,target:FieldInsHandle,stance_now:f32) {
     if !PLAYERS.try_lock().is_ok_and(|p|p.contains(&attacker)&&!p.contains(&target)) {return;}
     if let Ok(mut hits)=HITS.try_lock()&&hits.len()<64 {
@@ -78,7 +108,10 @@ pub fn tick(world:&mut WorldChrMan,foes:&[FieldInsHandle]) {
     }
     last.clear();
     for handle in foes {
-        if let Some(chr)=world.chr_ins_by_handle(handle) {last.insert(*handle,chr.modules.super_armor.sa_durability);}
+        if let Some(chr)=world.chr_ins_by_handle_mut(handle) {
+            limit_corrosion(chr);
+            last.insert(*handle,chr.modules.super_armor.sa_durability);
+        }
     }
 }
 
@@ -88,6 +121,27 @@ mod tests {
     fn apply(samples:&[Sample],now:f32)->(f32,f32) {
         let hits:Vec<_>=samples.iter().map(|&s|((),s)).collect();
         settle(Some(120.0),&hits,now,120.0,false,0.0).unwrap()
+    }
+
+    #[test]
+    fn corrosion_replaces_only_the_known_stamina_and_stance_modifiers() {
+        let mut row:eldenring::param::SP_EFFECT_PARAM_ST=unsafe{std::mem::zeroed()};
+        row.set_max_stamina_rate(0.7);
+        row.set_sa_receive_damage_rate(1.3);
+        assert!(!replace_corrosion_rates(&mut row));
+        assert_eq!((row.max_stamina_rate(),row.sa_receive_damage_rate()),(0.7,1.3));
+        row.set_effect_endurance(60.0);
+        assert!(replace_corrosion_rates(&mut row));
+        assert_eq!((row.max_stamina_rate(),row.sa_receive_damage_rate(),row.effect_endurance()),(1.0,1.0,60.0));
+    }
+
+    #[test]
+    fn corrosion_limits_recovery_without_refilling_or_reducing_twice() {
+        assert_eq!(corrosion_cap(120.0,120.0,false),Some(84.0));
+        assert_eq!(corrosion_cap(85.0,120.0,false),Some(84.0));
+        for n in [84.0,70.0,0.0,121.0,f32::NAN] {assert_eq!(corrosion_cap(n,120.0,false),None);}
+        assert_eq!(corrosion_cap(120.0,120.0,true),None);
+        assert_eq!(corrosion_cap(120.0,f32::INFINITY,false),None);
     }
 
     #[test]

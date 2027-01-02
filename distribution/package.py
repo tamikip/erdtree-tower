@@ -25,7 +25,7 @@ import os
 import xml.etree.ElementTree as ET
 from atlas_parts import restore as restore_atlases
 from native_build import build_native
-from extension_build import build_converters
+from extension_build import build_converters, converter_env
 from release_pack import build as build_release, digest
 import main_profile
 from resource_filter import include_scene_asset
@@ -35,6 +35,7 @@ from session_gate_build import build_gate, manifest as gate_manifest
 LATEST_MANIFEST = 'https://github.com/tamikip/erdtree-tower/releases/latest/download/tower-release.json'
 parser = argparse.ArgumentParser(description='Build the release folder, ZIP and launcher update pack')
 parser.add_argument('--previous', help='previous tower-release.json (path or https URL); default: the latest GitHub release')
+parser.add_argument('--previous-index', type=Path, help='previous asset-patches/main/index.json to align unchanged assets in slim updates')
 parser.add_argument('--first-release', action='store_true', help='no earlier launcher release exists: every file goes into this pack')
 parser.add_argument('--notes', type=Path, help='release notes shown by the launcher')
 parser.add_argument('--display-version', required=True, help='package version shown to players, e.g. 1.0.0; internal build number stays independent')
@@ -46,6 +47,8 @@ parser.add_argument('--local-test', action='store_true', help='build a private t
 parser.add_argument('--signing-thumbprint', help='trusted code-signing certificate in the Windows personal store; absent means unsigned')
 parser.add_argument('--signing-store', choices=['CurrentUser', 'LocalMachine'], default='CurrentUser')
 parser.add_argument('--slim-game', type=Path, help='build a slim package using this verified local Game directory; first launch reconstructs large assets')
+parser.add_argument('--erte-source', type=Path, help='ERTE SOTE root for restoring missing materials in an older main profile')
+parser.add_argument('--convergence-source', type=Path, help='Convergence root for restoring missing materials in an older main profile')
 parser.add_argument('--main-profile', type=Path, default=os.environ.get('TOWER_MAIN_PROFILE'), required='TOWER_MAIN_PROFILE' not in os.environ,
                     help='completed erte-convergence directory from Combine-User.ps1')
 parser.add_argument('--output-root', type=Path, help='independent package output directory')
@@ -83,6 +86,44 @@ stage = dist / f'ErdtreeTower-v{version}'
 if stage.exists() or (dist / f'release-v{version}').exists() or (dist / f'ErdtreeTower-v{version}.zip').exists():
     raise SystemExit('Staging directory already exists; preserve it or choose a new release directory.')
 dist.mkdir(parents=True, exist_ok=True)
+
+
+def previous_manifest():
+    if args.first_release:
+        return None
+    source = args.previous or LATEST_MANIFEST
+    if not source.startswith('https://'):
+        return Path(source)
+    target = dist / f'previous-for-v{version}-tower-release.json'
+    try:
+        with urllib.request.urlopen(source, timeout=60) as response:
+            target.write_bytes(response.read())
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise SystemExit('The latest GitHub release has no tower-release.json: pass --first-release for the first launcher '
+                             'release, or --previous <file>. Stage kept at ' + str(stage))
+        raise
+    return target
+
+
+previous = previous_manifest()
+if args.previous_index and (not args.slim_game or not previous):
+    parser.error('--previous-index requires a slim build with a previous release')
+if previous:
+    old = json.loads(previous.read_bytes())
+    if int(old['version']) >= int(version):
+        raise SystemExit('Release version must increase')
+    if args.previous_index:
+        main_profile.previous_frames(previous, args.previous_index)
+    elif args.slim_game:
+        for folder in (previous.parent.parent / f"ErdtreeTower-v{int(old['version'])}", args.main_profile.resolve().parent.parent):
+            candidate = folder / 'asset-patches/main/index.json'
+            if candidate.is_file() and any(f['path'] == 'asset-patches/main/index.json' and
+                                          f['sha256'] == digest(candidate) for f in old['files']):
+                args.previous_index = candidate
+                break
+    if args.slim_game and not args.previous_index:
+        print('No matching previous main index. Pass --previous-index for smaller updates.')
 restore_atlases(project)
 has_sf_src = (project.parent.parent / 'work' / 'SoulsFormats' / 'SoulsFormats' / 'SoulsFormats.csproj').is_file()
 prebuilt_sb = project / 'scene-builder' / 'bin' / 'Release' / 'net10.0' / 'SceneBuilder.dll'
@@ -118,7 +159,7 @@ def copy_tree(src, relative):
         if item.is_file():
             if item.suffix.lower() in ('.pdb', '.log', '.bak'):
                 continue
-            if relative == 'scene-assets' and (item.name == 'generation.txt' or item.name.endswith('-build.json') or item.name.endswith('-audit.tsv') or item.suffix.lower() == '.png'):
+            if relative == 'scene-assets' and (item.name == 'generation.txt' or item.name.endswith('-build.json') or item.suffix.lower() == '.png'):
                 continue
             if relative == 'scene-assets' and not include_scene_asset(item.relative_to(src)):
                 continue
@@ -137,6 +178,7 @@ copy_file(project / 'STEAMOS.md', 'STEAMOS.md')
 (stage / 'launch-steamos.sh').write_bytes((project / 'launch-steamos.sh').read_bytes().replace(b'\r\n', b'\n'))
 for name in ['scene-assets', 'licenses']:
     copy_tree(project / name, name)
+main_profile.verify_affix_specs(stage / 'scene-assets')
 copy_tree(source / 'loader/bin', 'loader/bin')
 copy_tree(project / 'loader/yafsml', 'loader/yafsml')
 copy_tree(project / 'loader/affinity', 'loader/affinity')
@@ -214,8 +256,25 @@ if args.slim_game:
     from slim_assets import prepare
     prepare(project, stage, args.slim_game)
 main_profile.stage_main(args.main_profile, stage, native[0])
+runtime = (stage / 'extensions/runtime').resolve()
+env = converter_env(args.main_profile, args.slim_game)
+main_assets = (stage / 'expansions' / main_profile.MAIN / 'scene-assets').resolve()
+converter = [runtime / 'TowerConverter.exe', 'run', 'Combine.dll']
+subprocess.run(converter + ['classic-combat', (stage / 'scene-assets').resolve(), main_assets],
+               cwd=runtime, env=env, check=True)
+donor = [args.erte_source.resolve()] if args.erte_source else []
+subprocess.run(converter + ['erte-enemies-release', main_assets] + donor,
+               cwd=runtime, env=env, check=True)
+if args.convergence_source:
+    donor.append(args.convergence_source.resolve())
+subprocess.run(converter + ['profile-repair', main_assets, main_profile.MAIN, runtime.parent / 'defs'] + donor,
+               cwd=runtime, env=env, check=True)
+subprocess.run(converter + ['profile-check', main_assets, main_profile.MAIN, runtime.parent / 'defs'],
+               cwd=runtime, env=env, check=True)
+subprocess.run([runtime / 'TowerConverter.exe', 'run', 'Quality.dll', main_assets.parent, runtime.parent / 'defs'],
+               cwd=runtime, env=env, check=True)
 if args.slim_game:
-    main_profile.compact(project, stage, args.slim_game)
+    main_profile.compact(project, stage, args.slim_game, previous, args.previous_index)
 if args.signing_thumbprint:
     subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(project / 'distribution/Sign-Tower.ps1'),
                     '-PackageRoot', str(stage), '-CertificateThumbprint', args.signing_thumbprint, '-Store', args.signing_store], check=True)
@@ -235,27 +294,9 @@ manifest = ''.join(f'{digest(p)}  {p.relative_to(stage).as_posix()}\n' for p in 
 (stage / 'SHA256SUMS.txt').write_text(manifest, encoding='utf-8')
 
 
-def previous_manifest():
-    if args.first_release:
-        return None
-    source = args.previous or LATEST_MANIFEST
-    if not source.startswith('https://'):
-        return Path(source)
-    target = dist / f'previous-for-v{version}-tower-release.json'
-    try:
-        with urllib.request.urlopen(source, timeout=60) as response:
-            target.write_bytes(response.read())
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            raise SystemExit('The latest GitHub release has no tower-release.json: pass --first-release for the first launcher '
-                             'release, or --previous <file>. Stage kept at ' + str(stage))
-        raise
-    return target
-
-
 release_dir = dist / f'release-v{version}'
 launcher_version = ET.parse(project / 'launcher/Tower.Launcher/Tower.Launcher.csproj').findtext('.//Version')
-release = build_release(stage, version, release_dir, previous_manifest(), args.notes.read_text(encoding='utf-8') if args.notes else '', args.display_version, launcher_version, 'beta' if args.beta else '')
+release = build_release(stage, version, release_dir, previous, args.notes.read_text(encoding='utf-8') if args.notes else '', args.display_version, launcher_version, 'beta' if args.beta else '')
 # Mirror upload folder: the same paths as GitHub's release download URLs
 mirror_dir = dist / f'mirror-v{version}' / 'releases'
 # 测试版只写 download/beta/ 指针，正式版写 latest/download/

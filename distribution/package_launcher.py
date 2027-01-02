@@ -13,6 +13,9 @@ from release_pack import build, collect
 
 
 COOP_DEFAULTS = ('seamless-preset.ini', 'SeamlessCoop/default.ini')
+EXPANSION_SCRIPTS = ('Import-MainSave.ps1', 'Select-User.ps1', 'Install-ErteSlim.ps1', 'Install-ConvSlim.ps1', 'InstallGoals.ps1',
+                     'goals-erte.dcx', 'goals-combined.dcx', 'Convert-User.ps1', 'Combine-User.ps1', 'Dedupe-ExpansionAssets.ps1')
+EXPANSION_PATHS = frozenset('extensions/' + name.lower() for name in EXPANSION_SCRIPTS)
 
 
 def stage_coop_defaults(project, stage):
@@ -28,16 +31,14 @@ def is_client(path):
 
 def is_launcher(path):
     name = path.lower()
-    return name in ('erdtreetowerlauncher.exe', 'erdtreetowerlauncher.exe.config',
+    return name in EXPANSION_PATHS or name in ('erdtreetowerlauncher.exe', 'erdtreetowerlauncher.exe.config',
                     'start-tower.ps1', 'launch-logged.ps1', 'tower-loader.ps1',
                     'diagnose-startup.ps1', '启动崩溃诊断.cmd',
                     'launch-preview.ps1', 'launch-seamless-tower.ps1', 'start-tower.cmd',
                     'start-solo.cmd', 'start-seamless.cmd',
-                    'extensions/install-erteslim.ps1', 'extensions/install-convslim.ps1',
-                    'extensions/installgoals.ps1', 'extensions/convert-user.ps1', 'extensions/combine-user.ps1',
-                    'extensions/goals-erte.dcx', 'extensions/goals-combined.dcx',
                     'extensions/runtime/quality.dll', 'extensions/runtime/pools.dll',
                     'extensions/runtime/import.dll', 'extensions/runtime/combine.dll',
+                    'extensions/runtime/towerconverter.dll', 'extensions/runtime/mainassets.dll',
                     'extensions/runtime/roster.dll') or name.startswith(('launcher/', 'loader/yafsml/', 'loader/affinity/'))
 
 
@@ -58,7 +59,10 @@ def build_update(stage, previous, version, launcher_version, output, notes='', *
     if not any(f['path'] == 'ErdtreeTowerLauncher.exe' for f in fresh):
         raise ValueError('Missing launcher executable')
     replaced = {f['path'].lower() for f in fresh if f['path'] in COOP_DEFAULTS}
-    retained = [f for f in old['files'] if not owned(f['path']) and f['path'] != 'SHA256SUMS.txt'
+    new_names = {f['path'].lower() for f in fresh}
+    retained = [f for f in old['files'] if (not owned(f['path']) or
+                (f['path'].lower().startswith('extensions/runtime/') and f['path'].lower() not in new_names))
+                and f['path'] != 'SHA256SUMS.txt'
                 and f['path'].lower() not in replaced]
     names = [f['path'].lower() for f in old['files']]
     if len(names) != len(set(names)) or any(f['sha256'] not in old['blobs'] for f in old['files']):
@@ -122,13 +126,13 @@ def main():
                 '@echo off\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" '
                 '-NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Tower.ps1" %*\n', encoding='ascii')
             (stage / 'extensions' / 'runtime').mkdir(parents=True, exist_ok=True)
-            for name in ('Import-MainSave.ps1', 'Select-User.ps1', 'Install-ErteSlim.ps1', 'Install-ConvSlim.ps1', 'InstallGoals.ps1',
-                         'goals-erte.dcx', 'goals-combined.dcx', 'Convert-User.ps1', 'Combine-User.ps1', 'Dedupe-ExpansionAssets.ps1'):
+            for name in EXPANSION_SCRIPTS:
                 shutil.copy2(project / 'extensions' / name, stage / 'extensions' / name)
             ext_rt = project / 'extensions' / 'runtime'
             if not ext_rt.is_dir():
                 ext_rt = project.parent / 'extensions' / 'runtime'
-            build_converters(project, ext_rt, stage / 'extensions/runtime')
+            has_main = any(f['path'].lower() == 'asset-patches/main/index.json' for f in old['files'])
+            build_converters(project, ext_rt, stage / 'extensions/runtime', main_reader=has_main)
             shutil.copytree(project / 'loader/yafsml', stage / 'loader/yafsml')
             shutil.copytree(project / 'loader/affinity', stage / 'loader/affinity', ignore=shutil.ignore_patterns('*.log'))
         release = build_update(stage, args.previous, args.build_number, version, args.output,

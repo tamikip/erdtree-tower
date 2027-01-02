@@ -1938,6 +1938,11 @@ pub fn cycle_form(delta: isize) {
     }
 }
 
+fn vessel_input_ready() -> bool {
+    active() && unsafe { eldenring::cs::GameMan::instance() }
+        .is_ok_and(|g| g.save_slot >= 0 && !g.warp_requested)
+}
+
 /// 在 `AI_SimulationStep`（早于 `ChrIns_PreBehavior` 与 `CameraStep`）提前核验切图与附身容器有效性：
 /// 一旦请求传送或容器在切图卸载帧失效，立即解绑 `debug_manipulator`，杜绝引擎行为/相机步悬垂访问。
 pub fn ai_override(_: &FD4TaskData) {
@@ -1973,7 +1978,7 @@ pub fn ai_override(_: &FD4TaskData) {
 /// 在 `c9997.hks` 执行前注入 `npc_action_id`（6000..=6003 原生闪步 / -1 禁 AI 自动出招）与 `tae_cancels`，
 /// 同时保留原生 `debug_manipulator` 写入的走路/转向/冲刺输入不被清除。
 pub fn pre_behavior_safe(_: &FD4TaskData) {
-    if !active() {
+    if !vessel_input_ready() {
         return;
     }
     let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else {
@@ -2324,7 +2329,7 @@ fn menu_blocking_combat_input() -> bool {
 /// 在 `CSTaskGroupIndex::ChrIns_PreBehavior` 中运行：
 /// 捕获键鼠/手柄输入，并拦截玩家本体的挥砍/翻滚/移动（保留原生镜头、锁定与喝药/道具）。
 pub fn pre_behavior(_: &FD4TaskData) {
-    if !active() {
+    if !vessel_input_ready() {
         return;
     }
     let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else {
@@ -2615,11 +2620,37 @@ struct SavedPlayer {
     no_gravity: bool,
 }
 
+fn form_motion(model: i32, anim: i32) -> i32 {
+    // c3950 的熔岩鞭由 5401 切换到 a001，不能把 1043000 当成 3000。
+    if model == 3950 && (1_000_000..2_000_000).contains(&anim) {
+        anim - 1_000_000
+    } else {
+        anim
+    }
+}
+
+fn serpent_attack_fallback(model: i32, actual: i32, elapsed: Duration, attempted: bool) -> bool {
+    model == 3950 && actual == 1_043_000 && !attempted
+        && (150..350).contains(&elapsed.as_millis())
+}
+
+// TAE slots keep the last ten updates, including attacks from previous inputs.
+type SerpentQueue = [(i32, u32); 10];
+
+fn serpent_queue(chr: &ChrIns) -> SerpentQueue {
+    chr.modules.time_act.anim_queue.each_ref().map(|a| (a.anim_id, a.play_time.to_bits()))
+}
+
+fn serpent_started(want: i32, before: &SerpentQueue, current: &SerpentQueue) -> bool {
+    current.iter().zip(before).any(|(now, old)| now != old && form_motion(3950, now.0) == want)
+}
+
 struct AttackState {
     spec: &'static MoveSpec,
     started: Instant,
     sim_time: f32,
     confirmed: bool,
+    serpent_before: Option<SerpentQueue>,
 }
 
 struct DodgeState {
@@ -3781,6 +3812,20 @@ impl Controller {
             GRACE_INVINCIBLE_ACTIVE.store(false, Ordering::Release);
         }
 
+        // 切图时只撤回本次变身，不遍历正在卸载或重建的角色表。
+        if travelling || player_dead {
+            self.sweep = Default::default();
+            self.prev_n_down = false;
+            self.prev_prev_form_down = false;
+            self.prev_next_form_down = false;
+            self.queued_switch = None;
+            if self.active.is_some() || self.pending.is_some() || !self.parked.is_empty() {
+                self.clear_internal(world, false, false, false);
+            }
+            TOGGLE_REQUESTED.store(false, Ordering::Relaxed);
+            SWITCH_FORM_REQUESTED.store(usize::MAX, Ordering::Relaxed);
+            return;
+        }
         if self.sweep.due(world,now,self.pending.is_some()) {
             #[cfg(feature="live-test")]
             super::perf::VESSEL_SCANS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
@@ -3801,19 +3846,6 @@ impl Controller {
             }
         }
 
-        // 1. 切图加载 / 死亡时自动退出并彻底清理同房缓存
-        if travelling || player_dead {
-            self.prev_n_down = false;
-            self.prev_prev_form_down = false;
-            self.prev_next_form_down = false;
-            self.queued_switch = None;
-            if self.active.is_some() || self.pending.is_some() || !self.parked.is_empty() {
-                self.clear_internal(world, false, false, false);
-            }
-            TOGGLE_REQUESTED.store(false, Ordering::Relaxed);
-            SWITCH_FORM_REQUESTED.store(usize::MAX, Ordering::Relaxed);
-            return;
-        }
         // 离开缓存所在区块时自动清理旧房缓存
         if !self.parked.is_empty()
             && let Some(cur_block) = world
@@ -4607,7 +4639,8 @@ impl Controller {
 
             let ta = &vessel.modules.time_act;
             let cur_anim = ta.anim_queue.get(ta.read_idx as usize);
-            let actual_anim = cur_anim.map_or(-1, |a| a.anim_id);
+            let raw_anim = cur_anim.map_or(-1, |a| a.anim_id);
+            let actual_anim = form_motion(form.model, raw_anim);
             let actual_time = cur_anim.map_or(0.0, |a| a.play_time);
 
             let can_dodge = act_state.dodge_cooldown_until.is_none_or(|cd| now >= cd);
@@ -4691,6 +4724,7 @@ impl Controller {
                 k.modules.behavior.animation_speed = spec.startup_speed;
                 k.debug_flags.set_disabled_movement(true);
                 k.modules.event.idle_anim_id = form.anim_idle;
+                let serpent_before = (form.model == 3950).then(|| serpent_queue(k));
                 k.modules.event.request_animation_id = spec.id;
                 POSE_ANIM_SEQ.fetch_add(1, Ordering::AcqRel);
                 state.phase = CombatPhase::Attack(AttackState {
@@ -4698,9 +4732,11 @@ impl Controller {
                     started: now,
                     sim_time: 0.0,
                     confirmed: false,
+                    serpent_before,
                 });
             };
 
+            let mut native_attack = -1;
             let mut next_transition: Option<Result<(Action, &'static MoveSpec), bool>> = None;
             let mut allow_sprint = true;
             let mut steer_yaw: Option<f32> = None;
@@ -4828,6 +4864,17 @@ impl Controller {
                             atk.sim_time += dt * dynamic_anim_speed(atk.spec, atk.sim_time);
                         }
                     } else {
+                        if !atk.confirmed && serpent_attack_fallback(
+                            form.model, raw_anim, now.saturating_duration_since(atk.started), atk.serpent_before.is_none(),
+                        ) && let Some(before) = atk.serpent_before.take() {
+                            if !serpent_started(atk.spec.id, &before, &serpent_queue(vessel)) {
+                                native_attack = atk.spec.id;
+                                crate::log(format!(
+                                    "POSSESS_ATTACK form={} want={} actual={} native_retry=1",
+                                    form.id, native_attack, raw_anim,
+                                ));
+                            }
+                        }
                         atk.sim_time += dt * dynamic_anim_speed(atk.spec, atk.sim_time);
                     }
 
@@ -4889,6 +4936,7 @@ impl Controller {
 
                     if atk.confirmed
                         && actual_anim != atk.spec.id
+                        && !(form.model == 3950 && raw_anim == 1_043_000)
                         && atk.started.elapsed() > Duration::from_millis(220)
                     {
                         next_transition = Some(Err(false));
@@ -5168,7 +5216,7 @@ impl Controller {
                     let can_move_cancel = atk.sim_time >= atk.spec.move_cancel_at;
                     next_drive.suppress_move = !can_move_cancel;
                     next_drive.allow_sprint = false;
-                    next_drive.npc_action_id = -1;
+                    next_drive.npc_action_id = if native_attack == atk.spec.id { native_attack } else { -1 };
                     next_drive.cancel_step = false;
                     next_drive.cancel_move = can_move_cancel;
                     next_drive.disabled_movement = !can_move_cancel;
@@ -5520,6 +5568,38 @@ pub fn draw_hud(ui: &Ui, allowed: bool, _ready: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serpent_retry_ignores_stale_whips_but_never_resends_a_new_one() {
+        let mut old = [(-1, 0); 10];
+        old[9] = (1_003_002, 0.7f32.to_bits());
+        let mut new = old;
+        new[0] = (1_043_000, 0.2f32.to_bits());
+        new[1] = (1_003_007, 0);
+        assert!(!serpent_started(3002, &old, &new));
+        new[9].1 = 0.1f32.to_bits();
+        assert!(serpent_started(3002, &old, &new));
+        new[9] = old[9];
+        new[2] = (3002, 0);
+        assert!(serpent_started(3002, &old, &new));
+    }
+
+    #[test]
+    fn serpent_whip_matches_hot_attacks_without_treating_the_overlay_as_a_hit() {
+        for id in [3002, 3003, 3005, 3008, 3010, 3011, 3018, 3022, 3023, 3024] {
+            assert_eq!(form_motion(3950, 1_000_000 + id), id);
+        }
+        assert_eq!(form_motion(3950, 3007), 3007);
+        assert_eq!(form_motion(3950, 1_043_000), 43000);
+        assert_eq!(form_motion(3950, -1), -1);
+        assert_eq!(form_motion(2500, 1_003_002), 1_003_002);
+        let t = Duration::from_millis(167);
+        assert!(serpent_attack_fallback(3950, 1_043_000, t, false));
+        assert!(!serpent_attack_fallback(3950, 1_043_000, t, true));
+        assert!(!serpent_attack_fallback(3950, 1_003_002, t, false));
+        assert!(!serpent_attack_fallback(3950, 1_043_000, Duration::ZERO, false));
+        assert!(!serpent_attack_fallback(3950, 1_043_000, Duration::from_secs(1), false));
+    }
 
     #[test]
     fn all_forms_follow_unified_light_heavy_four_skills_and_resource_costs() {

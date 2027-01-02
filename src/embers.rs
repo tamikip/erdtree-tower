@@ -42,7 +42,7 @@ pub const THORNS_PERCENT:u32=40;
 // 召唤流余烬（只在身上带着骨灰时出现）
 pub const SPIRIT_SHARE_PERCENT:u32=50;
 pub const PARTY_SUMMON_SOFT_CAP:usize=8;
-pub const SOLO_SUMMON_SOFT_CAP:usize=24;
+pub const SOLO_SUMMON_SOFT_CAP:usize=10;
 pub const SPIRIT_REVIVE_SECONDS:u64=5;
 pub const SPIRIT_FEAST_HEAL_PERCENT:u32=20;
 pub const SPIRIT_FEAST_FP_PERCENT:u32=20;
@@ -844,7 +844,7 @@ mod tests {
         assert!(!pool(&[],true,true,Some(crate::Class::Samurai),false).contains(&Ember::SpiritTwin));
         let mut run=crate::Run::new(1,crate::Class::Confessor);run.embers.push(Ember::SpiritTwin);
         assert!(crate::Run::decode(&run.encode().unwrap()).unwrap().embers.contains(&Ember::SpiritTwin));
-        assert_eq!(Ember::SpiritTwin.effect(),"可同时召唤多组骨灰，受游戏本体限制\n单人最多24只，联机全队最多8只\n群体骨灰请预留整组空位\n空位不足时可能消耗骨灰却召唤失败");
+        assert_eq!(Ember::SpiritTwin.effect(),"可同时召唤多组骨灰，受游戏本体限制\n单人最多10只，联机全队最多8只\n群体骨灰请预留整组空位\n空位不足时可能消耗骨灰却召唤失败");
     }
     use super::*;
     #[test]

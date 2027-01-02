@@ -54,7 +54,8 @@ if (Get-Process eldenring -ErrorAction SilentlyContinue) {
     throw '请先完全退出《艾尔登法环》后再进行拓展包转换。'
 }
 
-if (Test-Path -LiteralPath (Join-Path $Tower 'asset-patches\manifest.json')) {
+if ([IO.File]::Exists((Join-Path $Tower 'asset-patches\manifest.json')) -or
+    [IO.File]::Exists((Join-Path $Tower 'asset-patches\main\index.json'))) {
     . "$Tower\Tower-Loader.ps1"
     Restore-TowerAssets $Tower $Game
 }
@@ -248,20 +249,7 @@ try {
         }
 
         Write-Output 'PACK_STEP verify'
-        $legacyDllAlias = Join-Path $stage 'erdtree_tower_preview_v146.dll'
-        $addedLegacyAlias = $false
-        if ($BaseDllName -ne 'erdtree_tower_preview_v146.dll' -and !(Test-Path -LiteralPath $legacyDllAlias -PathType Leaf)) {
-            Copy-Item -LiteralPath (Join-Path $stage $BaseDllName) -Destination $legacyDllAlias -Force
-            $addedLegacyAlias = $true
-        }
-        try {
-            Invoke-Converter @('verify-pools', 'convergence', $stage, (Join-Path $PSScriptRoot 'pools')) '法魂池子校验失败'
-        }
-        finally {
-            if ($addedLegacyAlias -and (Test-Path -LiteralPath $legacyDllAlias -PathType Leaf)) {
-                Remove-Item -LiteralPath $legacyDllAlias -Force -ErrorAction SilentlyContinue
-            }
-        }
+        Invoke-Converter @('verify-pools', 'convergence', $stage, (Join-Path $PSScriptRoot 'pools')) '法魂池子校验失败'
         $global:LASTEXITCODE = 0
         $checkResult = & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly
         if (!$checkResult -or !$checkResult.PackageDirectory) { throw '启动前自检未通过' }
@@ -376,6 +364,9 @@ try {
     else { [IO.File]::Move($patched, $target) }
     [IO.Directory]::Delete($deathOut)
 
+    if ($Pack -ne 'shs') {
+        Invoke-Converter @('run', 'Combine.dll', 'profile-repair', $stageAssets, $Pack, $Defs, $Source, "$ExpRoot/erte-convergence/scene-assets") '防具被动或材质校验失败'
+    }
     [ArenaManifestSyncConvert]::Refresh($baseAssets, $stageAssets)
     $dedupeScript = Join-Path $PSScriptRoot 'Dedupe-ExpansionAssets.ps1'
     if (Test-Path -LiteralPath $dedupeScript -PathType Leaf) {

@@ -64,7 +64,7 @@ fn rotate(path:&Path,limit:u64)->std::io::Result<()> {
     std::fs::rename(path,backup(path,1))
 }
 fn batchable(message:&str)->bool {
-    message.len()<=4096 && ["PACING_TRACE ","STANCE_TRACE ","DEADEYE_SPEFFECT ","DEADEYE_ANIM ","DEADEYE_HIT ","DEADEYE_BULLET ","DEADEYE L2 swallowed "].iter().any(|p|message.starts_with(p))
+    message.len()<=4096 && ["PACING_TRACE ","STANCE_TRACE ","WRAITH_HIT ","DEADEYE_SPEFFECT ","DEADEYE_ANIM ","DEADEYE_HIT ","DEADEYE_BULLET ","DEADEYE L2 swallowed "].iter().any(|p|message.starts_with(p))
 }
 impl Writer {
     fn flush(&mut self) {

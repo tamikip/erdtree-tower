@@ -47,8 +47,25 @@ try {Copy-TowerSoloData $PSScriptRoot (Join-Path $PSScriptRoot 'runtime') 'ertow
             root = Path(folder)
             shutil.copy2(script, root / script.name)
             (root / 'eldenring.exe').write_bytes(b'fixture, never executed')
-            entry = '''param($GameDir,$Loader,$Network,[switch]$CheckOnly)
+            (root / 'extensions').mkdir()
+            combine = r'''param($Pack,$Tower,$Game)
+if ($Pack -ne 'erte-convergence') { throw 'Unexpected main pack' }
+$lock = Join-Path $Tower '.tower-launch.lock'
+try {
+    $probe = [IO.File]::Open($lock,'OpenOrCreate','ReadWrite','None')
+    $probe.Dispose()
+    throw 'Combining without the launch lock'
+} catch [IO.IOException] {
+    if (($_.Exception.HResult -band 0xffff) -notin @(32,33)) { throw }
+}
+$dir = [IO.Directory]::CreateDirectory((Join-Path $Tower "expansions\$Pack"))
+[IO.File]::WriteAllText((Join-Path $dir.FullName 'pack.id'), $Pack)
+'''
+            (root / 'extensions/Combine-User.ps1').write_text(combine, encoding='utf-8-sig')
+            (root / 'Tower-Loader.ps1').write_text("function Repair-TowerTitleAnimation { 'current' }")
+            entry = '''param($GameDir,$Loader,$Network,$Expansion,$ExpansionVersion,[switch]$CheckOnly)
 if($CheckOnly){return}
+if($Expansion -ne 'erte-convergence'){throw 'Missing main pack'}
 [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'entered.txt'),"entry`n")
 $deadline=[DateTime]::UtcNow.AddSeconds(10)
 while(!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'release'))){
@@ -58,7 +75,12 @@ while(!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'release'))){
 '''
             (root / 'Launch-Seamless-Tower.ps1').write_text(entry, encoding='utf-8-sig')
             command = [str(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-                       '-File', str(root / script.name), '-GameDir', str(root), '-Network', 'Steam']
+                       '-File', str(root / script.name), '-GameDir', str(root), '-Network', 'Steam',
+                       '-PreviousProfile', 'none']
+            checked = subprocess.run(command + ['-CheckOnly'], capture_output=True, timeout=7)
+            self.assertNotEqual(checked.returncode, 0)
+            self.assertIn(b'Main content missing', checked.stderr)
+            self.assertFalse((root / 'expansions').exists())
             first = subprocess.Popen(command + ['-ErrorFile', str(root / 'first-error.txt')], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 deadline = time.monotonic() + 7

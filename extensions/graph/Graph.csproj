@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../combine/ActionSlots.cs" Link="ActionSlots.cs"/>
+    <Reference Include="$(SFROOT)/SoulsFormats.dll"/>
+    <Reference Include="$(SFROOT)/BouncyCastle.Cryptography.dll"/>
+    <Reference Include="$(SFROOT)/ZstdNet.dll"/>
+    <Reference Include="$(TowerHavok)/Havok*.dll"/>
+    <Content Include="$(TowerHavok)/Res/HavokTypeRegistry20180100.xml" Link="Res/HavokTypeRegistry20180100.xml" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

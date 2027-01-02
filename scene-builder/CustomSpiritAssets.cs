@@ -124,6 +124,7 @@ static class CustomSpiritAssets {
             var npc=new PARAM.Row(Row("NpcParam",s.Npc)){ID=npcId,Name="Tower custom spirit "+s.Name};
             int sourceSp0=I(npc,"spEffectID0");
             bool hadTrollKnightMarker=Enumerable.Range(0,32).Any(slot=>I(npc,$"spEffectID{slot}")==10144);
+            Set(npc,"GameClearSpEffectID",I(ally,"GameClearSpEffectID"));Set(npc,"dlcGameClearSpEffectID",I(ally,"dlcGameClearSpEffectID"));
             Set(npc,"teamType",I(ally,"teamType"));Set(npc,"hp",s.Hp);Set(npc,"getSoul",0);
             Set(npc,"itemLotId_enemy",-1);Set(npc,"itemLotId_map",-1);
             // Use the native spirit's allegiance/scaling effects; retain model-specific move effects and non-default animIdOffset (5401/5402/5404).

@@ -77,15 +77,41 @@ fn parse(text: &str) -> Result<HashMap<Key, Identity>, String> {
     Ok(seeds)
 }
 
-fn persist(owner: Owner, id: u32, sort: u32, (a, b): Identity) {
+fn persist(owner: Owner, id: u32, sort: u32, (a, b): Identity) -> std::io::Result<()> {
     let path = super::hub::path(owner, "affix-rolls");
-    let result = OpenOptions::new()
+    OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-        .and_then(|mut file| writeln!(file, "{id} {sort} {a} {b}").and_then(|_| file.sync_data()));
-    if let Err(e) = result {
-        super::log(format!("CARD_AFFIX persistence failed item={id} sort={sort}: {e}"));
+        .and_then(|mut file| writeln!(file, "{id} {sort} {a} {b}").and_then(|_| file.sync_data()))
+}
+
+fn reroll(state:&mut Bindings,character:u32,item:u32,sort:u32,save:impl FnOnce(Owner,u32,u32,Identity)->std::io::Result<()>)->Result<(),String> {
+    let owner=state.owner.filter(|o|o.0==character).ok_or("角色词条存档尚未绑定")?;
+    let id=variant(item);
+    let key=(id,sort);
+    let old=state.seeds.get(&key).copied().unwrap_or((character,sort));
+    let next=erdtree_tower::weapon_rolls::reforge_identity(item,old).ok_or("这把武器没有其他词条组合，未扣除卢恩")?;
+    save(owner,id,sort,next).map_err(|e|format!("词条存档不可写，未扣除卢恩：{e}"))?;
+    state.seeds.insert(key,next);
+    if let Some(seen)=state.seen.as_mut(){seen.insert(key,next);}
+    state.recent_grants.insert(id,(next,std::time::Instant::now()));
+    Ok(())
+}
+
+pub fn reforge_instance(character:u32,item:u32,sort:u32)->Result<(),String> {
+    let mut state=BINDINGS.lock().map_err(|_|"词条存档锁不可用")?;
+    reroll(&mut state,character,item,sort,persist)
+}
+
+impl Bindings {
+    fn start_session(&mut self, owner: Owner, seeds: HashMap<Key, Identity>) {
+        *self = Self {
+            owner: Some(owner),
+            seeds,
+            party: Party { next: self.party.next, ..Default::default() },
+            ..Default::default()
+        };
     }
 }
 
@@ -100,15 +126,7 @@ pub fn select(owner: Owner) -> Result<(), String> {
         Err(e) if e.kind() == ErrorKind::NotFound => HashMap::new(),
         Err(e) => return Err(format!("读取词条存档失败：{e}")),
     };
-    *state = Bindings {
-        owner: Some(owner),
-        seeds,
-        seen: None,
-        dropped: HashMap::new(),
-        shop_offers: HashMap::new(),
-        recent_grants: HashMap::new(),
-        party: Party::default(),
-    };
+    state.start_session(owner, seeds);
     Ok(())
 }
 
@@ -120,12 +138,7 @@ pub fn reset(owner: Owner) -> Result<(), String> {
     }
     let mut state = BINDINGS.lock().map_err(|_| "词条存档锁不可用")?;
     if state.owner == Some(owner) {
-        state.seeds.clear();
-        state.seen = None;
-        state.dropped.clear();
-        state.shop_offers.clear();
-        state.party.outbox.clear();
-        state.party.claimed.clear();
+        state.start_session(owner, HashMap::new());
     }
     Ok(())
 }
@@ -435,7 +448,9 @@ pub fn observe(data: &PlayerGameData, shop_open: bool, sell_open: bool) {
         if let Ok(mut state) = BINDINGS.lock() {
             state.recent_grants.insert(v, (id, std::time::Instant::now()));
         }
-        persist(owner, v, sort, id);
+        if let Err(e)=persist(owner,v,sort,id) {
+            super::log(format!("CARD_AFFIX persistence failed item={v} sort={sort}: {e}"));
+        }
         super::log(format!(
             "CARD_AFFIX bound({reason}) item={v} sort={sort} identity=({}, {})",
             id.0, id.1
@@ -446,6 +461,32 @@ pub fn observe(data: &PlayerGameData, shop_open: bool, sell_open: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_place_reforge_updates_one_instance_and_requires_a_successful_write() {
+        let mut state=Bindings{owner:Some((7,0)),seen:Some(HashMap::new()),..Default::default()};
+        let item=160031225;
+        let key=(variant(item),42);
+        let other=(variant(item),43);
+        state.seeds.insert(other,(5,6));
+        let mut log=String::new();
+        for _ in 0..8 {
+            let before=state.seeds.get(&key).copied().unwrap_or((7,42));
+            reroll(&mut state,7,item,42,|owner,id,sort,(a,b)|{
+                assert_eq!(owner,(7,0));log.push_str(&format!("{id} {sort} {a} {b}\n"));Ok(())
+            }).unwrap();
+            let after=state.seeds[&key];
+            let roll=|pair:Identity|erdtree_tower::weapon_rolls::instance(pair.0,pair.1,item).unwrap();
+            assert_ne!(roll(before),roll(after));
+            assert_eq!(parse(&log).unwrap()[&key],after);
+            assert_eq!(state.seen.as_ref().unwrap()[&key],after);
+            assert_eq!(state.seeds[&other],(5,6));
+        }
+        let before=state.seeds.clone();
+        assert!(reroll(&mut state,7,item,42,|_,_,_,_|Err(ErrorKind::PermissionDenied.into())).is_err());
+        assert!(reroll(&mut state,8,item,42,|_,_,_,_|panic!()).is_err());
+        assert_eq!(state.seeds,before);
+    }
 
     #[test]
     fn stored_card_identity_survives_reload_and_reinforcement() {
@@ -519,6 +560,22 @@ mod tests {
         // Selling the weapon removes it without leaving a ghost in dropped.
         reconcile(0, &HashSet::new(), false, true, &mut seeds, &mut seen, &mut dropped, &shop, &mut Party::default());
         assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn new_session_forgets_previews_and_party_drops_but_not_the_sequence() {
+        let mut state = Bindings::default();
+        let drop = DroppedItem { sequence: 17, item: 194070000, identity: (3, 5) };
+        state.shop_offers.insert(drop.item, drop.identity);
+        state.recent_grants.insert(drop.item, (drop.identity, std::time::Instant::now()));
+        state.party.next = 23;
+        state.party.pool.push((1, drop));
+        state.party.outbox.push_back(drop);
+        state.party.claimed.insert((1, drop.sequence));
+        state.start_session((1, 0), HashMap::new());
+        assert_eq!(state.party.next, 23);
+        assert!(state.recent_grants.is_empty() && state.shop_offers.is_empty());
+        assert!(state.party.pool.is_empty() && state.party.claimed.is_empty() && state.party.outbox.is_empty());
     }
 
     #[test]

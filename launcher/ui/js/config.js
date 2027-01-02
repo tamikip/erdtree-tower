@@ -59,11 +59,11 @@ window.HOYO_CONFIG = {
       /* 点击轮播图弹出职业介绍（detail 与 native/src/class_ui.rs 的 ROLES 一致，tests/test_launcher_classes.py 检查） */
       carousel: [
         { img: 'assets/img/tower-banner-1.webp',
-          detail: { name: '守誓骑士', role: '坦克 · 举盾防守', mechanic: ['誓守', '举盾时受到的伤害降低 25%，格挡消耗的精力降低 30%。'], kit: '长剑、斧枪、鸢形盾', bias: '直剑、大剑、斧枪、中盾与大盾', accent: 'rgb(196, 160, 96)' } },
+          detail: { name: '守誓骑士', role: '坦克 · 举盾防守', mechanic: ['誓守', '举盾减伤 25%，格挡耗精降低 30%。不动如山：防反时霸体、减伤 50%。守护者：提高仇恨，8 米内队友和召唤物减伤 15%。'], kit: '长剑、斧枪、鸢形盾', bias: '直剑、大剑、斧枪、中盾与大盾', accent: 'rgb(196, 160, 96)' } },
         { img: 'assets/img/tower-banner-2.webp',
           detail: { name: '狂战士', role: '重武器 · 硬抗', mechanic: ['狂血', '受击削韧量 -30%。生命低于 50% 时，受到的伤害降低 15%。'], kit: '巨斧、战斧、大皮盾', bias: '斧、大斧、槌、大槌、特大武器', accent: 'rgb(200, 84, 64)' } },
         { img: 'assets/img/tower-banner-3.webp',
-          detail: { name: '影刃', role: '敏捷 · 致命一击', mechanic: ['影步', '精力恢复加快。致命一击后，伤害提高 20%。弓的射速翻倍，射击不再消耗箭。'], kit: '慈悲短剑、长弓、红棘木盾', bias: '刀、匕首、曲剑、弓', accent: 'rgb(150, 172, 190)' } },
+          detail: { name: '影刃', role: '敏捷 · 致命一击', mechanic: ['影步', '精力恢复加快，处决后增伤 20%。弓射速翻倍且不耗箭。影袭：翻滚或后撤步后 2 秒内首次近战命中增伤 30%、削韧提高 80%。背刺：从背后攻击增伤 20%。'], kit: '打刀、慈悲短剑、长弓、红棘木盾', bias: '刀、匕首、曲剑、弓', accent: 'rgb(150, 172, 190)' } },
         { img: 'assets/img/tower-banner-4.webp',
           detail: { name: '星辉术士', role: '远程法术', mechanic: ['星涌', '每秒回复最大专注的 1%。魔法命中可叠层增伤。交替使用不同魔法叠满时，该次施法每次命中都会引发爆炸。'], kit: '辉石杖、短剑、辉石魔砾、辉石彗星', bias: '法杖与魔法', accent: 'rgb(110, 140, 220)' } },
         { img: 'assets/img/tower-banner-5.webp',
@@ -71,7 +71,9 @@ window.HOYO_CONFIG = {
         { img: 'assets/img/tower-banner-6.webp',
           detail: { name: '召唤师', role: '召唤物为核心', mechanic: ['群灵', '召唤物阵亡后可再次召唤其余召唤物。胜利时，每组只要还有成员存活，返还该组骨灰。'], kit: '短剑、熨斗形盾、圣印记、离群野狼与骸骨民兵的骨灰', bias: '骨灰、轻武器', accent: 'rgb(140, 196, 170)' } },
         { img: 'assets/img/tower-banner-7.webp',
-          detail: { name: '死瞳', role: '弓箭 · 标记引爆', mechanic: ['死瞳', '射箭更快，射击不消耗弹药。手里有瞳时拉满弓蓄力：2 秒强化这一箭，3 秒再强化（射出消耗 1 枚瞳）。大弓也能使用连续射击与宿灵射击。'], kit: '黑弓、死瞳匕首、小圆盾、箭与毒蛇箭、亡骨面具与黑夜骑兵铠甲', bias: '弓、长弓、大弓、匕首', accent: 'rgb(196, 52, 60)' } },
+          detail: { name: '死瞳', role: '弓箭 · 标记引爆', mechanic: ['死瞳', '射箭更快，射击不消耗弹药。手里有瞳时拉满弓蓄力：2 秒强化这一箭，3 秒再强化（射出消耗 1 枚瞳）。大弓也能使用连续射击与宿灵射击。'], kit: '黑弓、死瞳匕首、小圆盾、箭/毒蛇箭与弩箭、亡骨面具与黑夜骑兵铠甲', bias: '弓、长弓、大弓、匕首', accent: 'rgb(196, 52, 60)' } },
+        { img: 'assets/img/tower-banner-8.webp',
+          detail: { name: '愚者', role: '变身 · 窃影幻化', mechanic: ['千面窃影', '击败敌人收录影牌（V 切牌、B 唤出替身并潜行减伤 30%）。战斗奖励获强敌变身卡，按 N 变身、[ / ] 切换形态并触发流派羁绊。'], kit: '打刀、熨斗形盾、黑刀全套', bias: '匕首、法杖、曲剑、刀、怪物变身卡', accent: 'rgb(174, 138, 224)' } },
       ],
       /* 公告：宿主检查更新后换成最新版本的更新说明 */
       news: {

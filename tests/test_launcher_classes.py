@@ -13,8 +13,11 @@ class LauncherClasses(unittest.TestCase):
         roles = re.findall(r'Role\{name:"([^"]+)",role:"([^"]+)",mechanic:\("([^"]+)","([^"]+)"\),kit:"([^"]+)",bias:"([^"]+)",accent:\((\d+),(\d+),(\d+)\)\}', rust)
         config = (ROOT / 'launcher/ui/js/config.js').read_text(encoding='utf-8')
         details = re.findall(r"detail: \{ name: '([^']+)', role: '([^']+)', mechanic: \['([^']+)', '([^']+)'\], kit: '([^']+)', bias: '([^']+)', accent: 'rgb\((\d+), (\d+), (\d+)\)' \}", config)
-        self.assertEqual(len(roles), 7)
+        self.assertEqual(len(roles), 8)
         self.assertEqual(details, roles)
+        for n in range(1, len(roles) + 1):
+            self.assertIn(f"img: 'assets/img/tower-banner-{n}.webp'", config)
+            self.assertTrue((ROOT / f'launcher/ui/assets/img/tower-banner-{n}-art.webp').is_file())
 
 
 class LauncherAssets(unittest.TestCase):

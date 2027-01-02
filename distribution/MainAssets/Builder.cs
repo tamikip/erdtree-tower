@@ -7,6 +7,27 @@ string root = args[0], game = args[1], output = args[2];
 LoadCodec(root, game);
 Directory.CreateDirectory(output);
 var catalog = new Catalog();
+// Resume the previous frame boundaries as soon as an unchanged asset is reached.
+var starts = new Dictionary<string, HashSet<int>>();
+if (args.Length == 4)
+{
+    var previous = JsonSerializer.Deserialize<Catalog>(File.ReadAllBytes(args[3]));
+    if (previous?.Version != 1) throw new InvalidDataException("Unsupported previous asset index");
+    var seen = new HashSet<int>();
+    foreach (var asset in previous.Files)
+    {
+        int pos = 0;
+        foreach (var block in asset.Blocks)
+        {
+            if (block.Source >= 0 && block.Offset == 0 && seen.Add(block.Source))
+            {
+                if (!starts.TryGetValue(asset.Original,out var offsets)) starts[asset.Original] = offsets = [];
+                offsets.Add(pos);
+            }
+            pos = checked(pos + block.Length);
+        }
+    }
+}
 var known = new Dictionary<string, Block>();
 var sources = new List<Source>();
 var used = new Dictionary<int, int>();
@@ -58,6 +79,7 @@ foreach (var group in paths.GroupBy(p => FileHash(Path.Combine(root,p))))
     string kind = path.Split('.')[^2];
     if (kind != last) { Flush(); Console.WriteLine($"{kind}: {path}, {catalog.Frames.Count} frames"); last = kind; }
     var blocks = new List<Block>();
+    starts.TryGetValue(group.Key,out var boundaries);
     if (path.EndsWith(".tpfbdt"))
     {
         string quality = path.Split('/')[^2];
@@ -79,7 +101,11 @@ foreach (var group in paths.GroupBy(p => FileHash(Path.Combine(root,p))))
             if (pos + size <= shared) data.ReadExactly(source,0,size);
             if (pos + size <= shared && part.AsSpan(0,size).SequenceEqual(source.AsSpan(0,size)))
                 Append(blocks,new(-catalog.Sources.Count,pos,size));
-            else Append(blocks,Literal(part,0,size));
+            else
+            {
+                if (boundaries?.Contains(pos) == true) Flush();
+                Append(blocks,Literal(part,0,size));
+            }
             pos += size;
         }
         catalog.Files.Add(new(group.ToArray(),"raw",checked((int)target.Length),group.Key,group.Key,blocks.ToArray()));
@@ -90,7 +116,11 @@ foreach (var group in paths.GroupBy(p => FileHash(Path.Combine(root,p))))
     var bytes = DCX.Decompress(packed);
     foreach (var (offset,size,key) in Chunks(bytes))
     {
-        if (!known.TryGetValue(key,out var block)) known[key] = block = Literal(bytes,offset,size);
+        if (!known.TryGetValue(key,out var block))
+        {
+            if (boundaries?.Contains(offset) == true) Flush();
+            known[key] = block = Literal(bytes,offset,size);
+        }
         if (block.Source < 0)
         {
             if (!used.TryGetValue(block.Source,out int index))

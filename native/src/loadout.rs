@@ -41,8 +41,9 @@ pub fn ash_snapshot(data:&PlayerGameData)->Result<Vec<(u32,u32)>,String> {
     let mut ashes=Vec::new();
     for entry in data.equipment.equip_inventory_data.items_data.normal_entries() {
         let Some(e)=entry.as_option() else{continue};
-        let kind=if e.item_id.category()==ItemCategory::Goods {params.get::<eldenring::cs::EquipParamGoods>(e.item_id.param_id()).map(|p|p.goods_type())}else{None};
-        if matches!(kind,Some(7|8))&&e.quantity>0 {ashes.push((e.item_id.param_id(),e.quantity));}
+        if e.quantity==0||e.item_id.category()!=ItemCategory::Goods {continue;}
+        let id=e.item_id.param_id();
+        if params.get::<eldenring::cs::EquipParamGoods>(id).is_some_and(|p|matches!(p.goods_type(),7|8)){ashes.push((id,e.quantity));}
     }
     Ok(ashes)
 }

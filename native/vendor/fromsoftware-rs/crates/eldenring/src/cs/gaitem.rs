@@ -32,12 +32,7 @@ impl CSGaitemImp {
             return None;
         }
 
-        let index = handle.index() as usize;
-        if index > self.gaitems.len() {
-            return None;
-        }
-
-        Some(self.gaitems[index].as_ref()?.as_ref())
+        Some(self.gaitems.get(handle.index() as usize)?.as_ref()?.as_ref())
     }
 
     pub fn gaitem_ins_by_handle_mut(&mut self, handle: &GaitemHandle) -> Option<&mut CSGaitemIns> {
@@ -46,12 +41,7 @@ impl CSGaitemImp {
             return None;
         }
 
-        let index = handle.index() as usize;
-        if index > self.gaitems.len() {
-            return None;
-        }
-
-        Some(self.gaitems[index].as_mut()?.as_mut())
+        Some(self.gaitems.get_mut(handle.index() as usize)?.as_mut()?.as_mut())
     }
 }
 

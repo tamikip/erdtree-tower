@@ -12,7 +12,7 @@ use eldenring::cs::{
     BuddyParam, ChrIns, ChrInsExt, EquipParamGoods, FieldInsHandle, SoloParamRepository,
     WorldChrMan,
 };
-use erdtree_tower::rewards::{CATALOG, ItemKind};
+use erdtree_tower::rewards::{CATALOG, ItemKind, SPIRIT_MAX};
 use erdtree_tower::spirit_affixes::{self, SpiritAffix, SpiritRoll};
 use fromsoftware_shared::FromStatic;
 
@@ -32,20 +32,22 @@ pub fn active_seed() -> Option<u64> {
     (s != 0).then_some(s)
 }
 
-fn buddy_to_spirit_map() -> &'static HashMap<i32, u32> {
-    BUDDY_TO_SPIRIT.get_or_init(|| {
-        let Ok(repo) = (unsafe { SoloParamRepository::instance() }) else {
-            return HashMap::new();
-        };
+fn buddy_to_spirit_map() -> Option<&'static HashMap<i32, u32>> {
+    if let Some(map) = BUDDY_TO_SPIRIT.get() {
+        return Some(map);
+    }
+    let repo = unsafe { SoloParamRepository::instance() }.ok()?;
+    Some(BUDDY_TO_SPIRIT.get_or_init(|| {
         let mut trigger_to_base: HashMap<i32, u32> = HashMap::new();
         for item in CATALOG.iter().filter(|i| i.kind == ItemKind::Spirit) {
             let pid = item.id & 0x0fffffff;
-            // 同时录入 +0..=+25 强化等级的骨灰触发特效，避免强化骨灰未命中映射而回退到最后召唤的 active_goods
-            for level in 0..=25u32 {
+            for level in 0..=u32::from(SPIRIT_MAX) {
                 if let Some(goods) = repo.get::<EquipParamGoods>(pid + level) {
                     let trigger = goods.ref_id_default();
                     if trigger > 0 {
-                        trigger_to_base.entry(trigger).or_insert(item.id);
+                        trigger_to_base.insert(trigger, item.id);
+                        let shared = super::spirits::base_buddy_trigger(pid + level, trigger);
+                        trigger_to_base.entry(shared).or_insert(item.id);
                     }
                 }
             }
@@ -57,11 +59,11 @@ fn buddy_to_spirit_map() -> &'static HashMap<i32, u32> {
             }
         }
         out
-    })
+    }))
 }
 
 fn resolve_spirit_base(buddy_param_id: i32, active_goods_id: i32) -> Option<u32> {
-    if let Some(&base) = buddy_to_spirit_map().get(&buddy_param_id) {
+    if let Some(&base) = buddy_to_spirit_map().and_then(|map| map.get(&buddy_param_id)) {
         return Some(base);
     }
     u32::try_from(active_goods_id).ok().and_then(spirit_affixes::spirit_base_id)

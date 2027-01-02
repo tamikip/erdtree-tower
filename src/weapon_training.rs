@@ -138,6 +138,14 @@ pub fn pick_many(ids:&[u32],roll:u64,preferences:&[Preference],_class:Option<Cla
     for (i,&id) in ids.iter().enumerate() {let w=weight(id);if ticket<w{return i;}ticket-=w;}
     unreachable!()
 }
+pub(crate) fn preferred_weapon_index(ids:&[u32],roll:u64,prefs:&[Preference])->Option<usize> {
+    prefs.iter().any(|p|p.valid()&&is_weapon_kind(p.kind)&&ids.iter().any(|&id|kind(id)==u32::from(p.kind)))
+        .then(||pick_many(ids,roll,prefs,None))
+}
+/// Preserve the original seeded draw when no preferred weapon is available.
+pub fn weapon_index(ids:&[u32],roll:u64,prefs:&[Preference])->usize {
+    preferred_weapon_index(ids,roll,prefs).unwrap_or_else(||roll as usize%ids.len())
+}
 pub fn reward(run:&crate::Run,ids:&[u32],roll:u64)->u32 {
     let original=ids[roll as usize%ids.len()];
     if run.preferences().is_empty() {return original;}

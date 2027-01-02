@@ -33,6 +33,13 @@ fn word(address: usize) -> Option<u32> {
     Some(u32::from_le_bytes(read(address)?))
 }
 
+// len counts occupied slots. Removals can leave holes before the selected entry.
+fn inventory_bounds(bag: usize) -> Option<(u32, u32)> {
+    let len = word(bag + offset_of!(InventoryItemsData, normal_items_len))?;
+    let capacity = word(bag + offset_of!(InventoryItemsData, normal_items_capacity))?;
+    (len > 0 && len <= capacity && capacity <= 16384).then_some((len, capacity))
+}
+
 fn selection(base: usize, query: u32) -> Option<(u32, u32, u32)> {
     // Verified retail 2.7.2 equipment list and inventory dialog, including two equal param IDs.
     let menu = ptr(base + 0x3d72840)?;
@@ -70,16 +77,15 @@ fn selection(base: usize, query: u32) -> Option<(u32, u32, u32)> {
         + offset_of!(EquipGameData, equip_inventory_data)
         + offset_of!(EquipInventoryData, items_data);
     let normal = slot.checked_sub(word(bag + offset_of!(InventoryItemsData, key_items_capacity))?)?;
-    if normal >= word(bag + offset_of!(InventoryItemsData, normal_items_len))? {
+    if normal >= inventory_bounds(bag)?.1 {
         return None;
     }
     let entry = ptr(bag + offset_of!(InventoryItemsData, normal_items_head))? + normal as usize * size_of::<EquipInventoryDataListEntry>();
-    let id = word(entry + offset_of!(EquipInventoryDataListEntry, item_id))?;
-    if !matches_selection(id, category, param) || word(entry + offset_of!(EquipInventoryDataListEntry, quantity))? == 0 {
+    let (id, sort) = row_entry(&read::<{ size_of::<EquipInventoryDataListEntry>() }>(entry)?)?;
+    if !matches_selection(id, category, param) {
         return None;
     }
     let character = word(player + offset_of!(PlayerGameData, character_id))?;
-    let sort = word(entry + offset_of!(EquipInventoryDataListEntry, sort_id))?;
     let (character, sort) = super::card_affixes::identity(character, id, sort);
     Some((character, id, sort))
 }
@@ -111,6 +117,9 @@ fn row_entry(row: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     let item = field(offset_of!(EquipInventoryDataListEntry, item_id));
+    if !matches!(item >> 28, 0 | 2) {
+        return None;
+    }
     let sort = field(offset_of!(EquipInventoryDataListEntry, sort_id));
     Some((item, sort))
 }
@@ -201,6 +210,7 @@ struct CachedInventorySnapshot {
     player: usize,
     head: usize,
     len: u32,
+    capacity: u32,
     key_cap: u32,
     character: u32,
     equipped_slots: [u32; 22],
@@ -211,21 +221,24 @@ static INVENTORY_CACHE: std::sync::Mutex<Option<CachedInventorySnapshot>> = std:
 
 fn inventory_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> {
     let game = ptr(base + 0x3d64fb8)?;
+    inventory_lookup(game, query, super::native_talk::sell_menu_open())
+}
+
+fn inventory_lookup(game: usize, query: u32, selling: bool) -> Option<(u32, u32, u32)> {
     let player = ptr(game + 8)?;
     let equip = player + offset_of!(PlayerGameData, equipment);
     let bag = equip
         + offset_of!(EquipGameData, equip_inventory_data)
         + offset_of!(EquipInventoryData, items_data);
     let key_cap = word(bag + offset_of!(InventoryItemsData, key_items_capacity))?;
-    let len = word(bag + offset_of!(InventoryItemsData, normal_items_len))?;
-    let capacity = word(bag + offset_of!(InventoryItemsData, normal_items_capacity))?;
-    if len == 0 || len > capacity || len > 16384 {
-        return None;
-    }
-    let idx_bytes = read::<88>(equip + offset_of!(EquipGameData, equipment_item_idx_list))?;
-    let equipped_slots: [u32; 22] = std::array::from_fn(|i| {
-        u32::from_le_bytes(idx_bytes[i * 4..(i + 1) * 4].try_into().unwrap())
-    });
+    let (len, capacity) = inventory_bounds(bag)?;
+    let equipped_slots = if selling {
+        // A sale may target an unequipped copy with a different roll.
+        [u32::MAX; 22]
+    } else {
+        let idx_bytes = read::<88>(equip + offset_of!(EquipGameData, equipment_item_idx_list))?;
+        std::array::from_fn(|i| u32::from_le_bytes(idx_bytes[i * 4..(i + 1) * 4].try_into().unwrap()))
+    };
     let head = ptr(bag + offset_of!(InventoryItemsData, normal_items_head))?;
     let character = word(player + offset_of!(PlayerGameData, character_id))?;
     let now = std::time::Instant::now();
@@ -235,23 +248,28 @@ fn inventory_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> {
                 && c.player == player
                 && c.head == head
                 && c.len == len
+                && c.capacity == capacity
                 && c.key_cap == key_cap
                 && c.character == character
                 && c.equipped_slots == equipped_slots
         });
         if !fresh {
-            let mut rows = vec![0u8; len as usize * size_of::<EquipInventoryDataListEntry>()];
+            let stride = size_of::<EquipInventoryDataListEntry>();
+            let mut rows = vec![0u8; capacity as usize * stride];
             let mut got = 0;
             if unsafe { ReadProcessMemory(GetCurrentProcess(), head as *const c_void, rows.as_mut_ptr().cast(), rows.len(), &mut got) } == 0
                 || got != rows.len()
             {
                 return None;
             }
+            let end = rows.chunks_exact(stride).rposition(|r| row_entry(r).is_some());
+            rows.truncate(end.map_or(0, |i| (i + 1) * stride));
             *guard = Some(CachedInventorySnapshot {
                 at: now,
                 player,
                 head,
                 len,
+                capacity,
                 key_cap,
                 character,
                 equipped_slots,
@@ -263,7 +281,7 @@ fn inventory_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> {
         drop(guard);
         if ptr(game + 8)? != player
             || ptr(bag + offset_of!(InventoryItemsData, normal_items_head))? != head
-            || word(bag + offset_of!(InventoryItemsData, normal_items_len))? != len
+            || inventory_bounds(bag)? != (len, capacity)
         {
             return None;
         }
@@ -272,9 +290,16 @@ fn inventory_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> {
     None
 }
 
-fn detail_fallback(base: usize, id: u32, is_note: bool) -> Option<(u32, u32, u32)> {
-    if super::native_talk::shop_menu_open() && let Some(offer) = shop_fallback(id) {
+fn detail_identity(base: usize, id: u32, is_note: bool) -> Option<(u32, u32, u32)> {
+    let selling = super::native_talk::sell_menu_open();
+    if !selling && super::native_talk::shop_menu_open() && let Some(offer) = shop_fallback(id) {
         return Some(offer);
+    }
+    if let Some(selected) = selection(base, id) {
+        return Some(selected);
+    }
+    if selling {
+        return inventory_fallback(base, id);
     }
     // A recent pickup must not break ties between different copies in an open inventory.
     if pause_equipment_menu_open(base) || super::native_talk::owned_menu_open() {
@@ -319,11 +344,7 @@ fn equipped_weapon_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> 
         + offset_of!(EquipGameData, equip_inventory_data)
         + offset_of!(EquipInventoryData, items_data);
     let key_cap = word(bag + offset_of!(InventoryItemsData, key_items_capacity))?;
-    let len = word(bag + offset_of!(InventoryItemsData, normal_items_len))?;
-    let capacity = word(bag + offset_of!(InventoryItemsData, normal_items_capacity))?;
-    if len == 0 || len > capacity || len > 16384 {
-        return None;
-    }
+    let (_, capacity) = inventory_bounds(bag)?;
     let head = ptr(bag + offset_of!(InventoryItemsData, normal_items_head))?;
     let idx_bytes = read::<24>(equip + offset_of!(EquipGameData, equipment_item_idx_list))?;
     let character = word(player + offset_of!(PlayerGameData, character_id))?;
@@ -333,14 +354,13 @@ fn equipped_weapon_fallback(base: usize, query: u32) -> Option<(u32, u32, u32)> 
     for slot in 0..6usize {
         let raw_slot = u32::from_le_bytes(idx_bytes[slot * 4..(slot + 1) * 4].try_into().unwrap());
         let Some(normal) = raw_slot.checked_sub(key_cap) else { continue };
-        if normal >= len {
+        if normal >= capacity {
             continue;
         }
         let entry_addr = head + normal as usize * stride;
-        let Some(id) = word(entry_addr + offset_of!(EquipInventoryDataListEntry, item_id)) else { continue };
-        let Some(qty) = word(entry_addr + offset_of!(EquipInventoryDataListEntry, quantity)) else { continue };
-        let Some(sort) = word(entry_addr + offset_of!(EquipInventoryDataListEntry, sort_id)) else { continue };
-        if qty == 0 || (id >> 28) != 0 {
+        let Some(row) = read::<{ size_of::<EquipInventoryDataListEntry>() }>(entry_addr) else { continue };
+        let Some((id, sort)) = row_entry(&row) else { continue };
+        if (id >> 28) != 0 {
             continue;
         }
         if id == query {
@@ -782,6 +802,10 @@ fn weapon_effect_fallback(table: usize, query: i32, original: Lookup) -> Option<
     )
 }
 
+pub(crate) fn boss_label(query: i32) -> Option<&'static [u16]> {
+    super::tarnished_foes::bar_label(query).or_else(|| super::boss_affixes::extra_bar_label(query))
+}
+
 unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if let Some(label) = super::training::text(query) {
         return label;
@@ -804,7 +828,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if let Some(text) = super::plugin_host::fmg_text(query) {
         return text;
     }
-    if let Some(text) = super::tarnished_foes::bar_label(query).map(|s| s.as_ptr()).or_else(|| super::boss_phases::fmg_text(query)) {
+    if let Some(text) = boss_label(query).map(|s| s.as_ptr()).or_else(|| super::boss_phases::fmg_text(query)) {
         return text;
     }
     if let Some(text) = super::ending_relics::item_text_hook(table, query, &|t, q| unsafe { original(t, q) }) {
@@ -832,7 +856,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
         return raw;
     }
     // 余烬物品的名字与说明按当前余烬数据重写（文本包里是生成时的旧数值）
-    if let Some(text) = super::ember_notice::item_text_hook(query, raw) {
+    if let Some(text) = super::ember_notice::item_text_hook(query, raw, |q| unsafe { original(table, q) }) {
         return text;
     }
     #[cfg(feature="live-test")]
@@ -883,8 +907,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
         let roll = if name {
             None
         } else {
-            selection(base, id)
-                .or_else(|| detail_fallback(base, id, true))
+            detail_identity(base, id, true)
                 .filter(|&(_, item, _)| item == (0x20000000 | id))
         };
         let (character, item, sort) = roll.unwrap_or((0, 0x20000000 | id, 0));
@@ -946,7 +969,7 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
     if !is_note && !is_name {
         return raw;
     }
-    let selected = selection(base, id).or_else(|| detail_fallback(base, id, is_note));
+    let selected = detail_identity(base, id, is_note);
     let Some((character, item, sort)) = selected else {
         return if is_weapon { without_scaling(raw) } else { raw };
     };
@@ -1039,6 +1062,95 @@ mod tests {
             row[off..off + 4].copy_from_slice(&value.to_le_bytes());
         }
         row
+    }
+
+    #[test]
+    fn sale_resolves_sparse_inventory_without_substituting_an_equipped_copy() {
+        let mut rows = make_row(u32::MAX, 1, 0).repeat(8);
+        let stride = size_of::<EquipInventoryDataListEntry>();
+        rows[6*stride..7*stride].copy_from_slice(&make_row(201760109, 1, 123));
+        let mut player = vec![0u8; size_of::<PlayerGameData>()];
+        let equip = offset_of!(PlayerGameData, equipment);
+        let bag = equip + offset_of!(EquipGameData, equip_inventory_data) + offset_of!(EquipInventoryData, items_data);
+        let head = bag + offset_of!(InventoryItemsData, normal_items_head);
+        let len = bag + offset_of!(InventoryItemsData, normal_items_len);
+        let cap = bag + offset_of!(InventoryItemsData, normal_items_capacity);
+        let slot = equip + offset_of!(EquipGameData, equipment_item_idx_list);
+        player[head..head+8].copy_from_slice(&(rows.as_ptr() as usize).to_le_bytes());
+        player[len..len+4].copy_from_slice(&1u32.to_le_bytes());
+        player[cap..cap+4].copy_from_slice(&8u32.to_le_bytes());
+        player[slot..slot+4].copy_from_slice(&6u32.to_le_bytes());
+        let game = [0usize, player.as_ptr() as usize];
+        let addr = game.as_ptr() as usize;
+        assert_eq!(inventory_lookup(addr, 201760000, true), Some((0, 201760109, 123)));
+        rows[7*stride..].copy_from_slice(&make_row(201760109, 1, 456));
+        player[len..len+4].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(inventory_lookup(addr, 201760000, false), Some((0, 201760109, 123)));
+        assert_eq!(inventory_lookup(addr, 201760000, true), None);
+        player[cap..cap+4].copy_from_slice(&16385u32.to_le_bytes());
+        assert_eq!(inventory_lookup(addr, 201760000, true), None);
+    }
+
+    #[test]
+    #[ignore = "Run alone with TOWER_TEST_PACK pointing at an installed ERTE pack"]
+    fn dragonblood_affixes_from_installed_pack() {
+        let root = std::path::PathBuf::from(std::env::var_os("TOWER_TEST_PACK").unwrap());
+        let assets = root.join("scene-assets");
+        let audit = std::fs::read_to_string(assets.join("affix-v2-audit.tsv")).unwrap();
+        erdtree_tower::assets::init(assets, root);
+        let mut seen = [false; 4];
+        for row in audit.lines().map(|line| line.split('\t').collect::<Vec<_>>()) {
+            if row.get(1) != Some(&"3280000") || row[2] != "weapon" { continue; }
+            let id = row[0].parse::<u32>().unwrap();
+            if id < 200000000 { continue; }
+            let tier = row[3].parse::<usize>().unwrap();
+            let label = ["普通", "稀有", "史诗", "传说"][tier];
+            let n = [1, 1, 2, 3][tier];
+            let name = format!(r##"<font color="#D4D9DE">{label}·龙血大剑</font>"##);
+            let note = format!("<font color=\"#D4D9DE\">补正组合：原版\n随机附加词条 ×{n}</font>\n原文");
+            for sort in 1..=64 {
+                let (prefix, desc) = weapon_prefix_info(0, id, sort, 0).unwrap();
+                let lines = roll_lines(0, id, sort, 0).unwrap();
+                assert_eq!(lines.len(), n);
+                assert_eq!(replace_note(&name, 0, id, sort).unwrap(), name.replace("龙血大剑", &format!("{prefix}·龙血大剑")));
+                let text = replace_note(&note, 0, id, sort).unwrap();
+                assert!(text.contains(&desc) && text.contains(&lines.join("\n")) && text.ends_with("</font>\n原文"));
+                assert!(!text.contains("随机附加词条") && !text.contains("补正组合"));
+            }
+            seen[tier] = true;
+        }
+        assert_eq!(seen, [true; 4]);
+    }
+
+    #[test]
+    #[ignore = "Run alone with TOWER_TEST_PACK pointing at an installed pack"]
+    fn installed_shop_weapon_notes() {
+        let root = std::path::PathBuf::from(std::env::var_os("TOWER_TEST_PACK").unwrap());
+        let assets = root.join("scene-assets");
+        let audit = std::fs::read_to_string(assets.join("affix-v2-audit.tsv")).unwrap();
+        erdtree_tower::assets::init(assets, root);
+        let run = erdtree_tower::Run::new_personal(31, erdtree_tower::Class::Samurai, 32);
+        let mut tiers = [0; 4];
+        for row in audit.lines().skip(1).map(|s| s.split('\t').collect::<Vec<_>>()) {
+            if row.get(2) != Some(&"weapon") { continue; }
+            let id = row[0].parse::<u32>().unwrap();
+            let tier = row[3].parse::<usize>().unwrap();
+            let n = row[8].split(',').filter(|v| !v.is_empty()).count();
+            let keys = erdtree_tower::weapon_rolls::shop_identity(&run, 8, 1, id + 2).unwrap();
+            super::super::card_affixes::set_shop_offers([(id, keys)].into());
+            let (a, offered, b) = shop_fallback(id + 2).unwrap();
+            assert_eq!((a, offered, b), (keys.0, id + 2, keys.1));
+            let note = format!("补正组合：原版\n随机附加词条 ×{n}\n原文");
+            let rendered = replace_note(&note, a, offered, b).unwrap();
+            let lines = roll_lines(a, id, b, 0).unwrap();
+            assert_eq!(lines.len(), n, "{id}");
+            assert!(rendered.contains(&lines.join("\n")) && rendered.ends_with("\n原文"), "{id}");
+            assert!(!rendered.contains("随机附加词条") && !rendered.contains("补正组合"), "{id}");
+            tiers[tier] += 1;
+        }
+        super::super::card_affixes::clear_shop_offers();
+        assert!(tiers[0] > 0 && tiers == [tiers[0]; 4]);
+        eprintln!("Verified shop descriptions per tier: {tiers:?}");
     }
 
     #[test]

@@ -32,6 +32,14 @@ if($LASTEXITCODE){throw 'Cast motion check failed'}
 robocopy $motions "$stage/scene-assets" /E /IS /IT /MOV /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
 if($LASTEXITCODE -ge 8){throw 'Copying the reward catalog failed'}
 & "$PSScriptRoot/InstallGoals.ps1" -Stage $stage -Pack $Pack -InputsRoot $InputsRoot
+if($Pack -like 'erte-convergence*' -and (Test-Path -LiteralPath "$stage/scene-assets/roster.tsv")){
+ dotnet "$PSScriptRoot/combine/bin/Release/net10.0/Combine.dll" erte-enemies "$stage/scene-assets"
+ if($LASTEXITCODE){throw 'ERTE enemy conversion failed'}
+}
+if($Pack -ne 'shs'){
+ dotnet "$PSScriptRoot/combine/bin/Release/net10.0/Combine.dll" profile-repair "$stage/scene-assets" $Pack $Defs "$InputsRoot/erte-convergence/scene-assets" "$InputsRoot/convergence/scene-assets" "$InputsRoot/erte/scene-assets" $Source
+ if($LASTEXITCODE){throw 'Profile material and armor verification failed'}
+}
 & "$PSScriptRoot/BuildNative.ps1" $stage $Main $Pack
 Copy-Item -LiteralPath "$target/release/erdtree_tower_preview.dll" -Destination "$stage/erdtree_tower_preview_v146.dll"
 if(Test-Path "$PSScriptRoot/local-v146/$Pack/sha256.json"){

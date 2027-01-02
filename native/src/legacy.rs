@@ -15,6 +15,10 @@ pub fn set_owner(owner:(u32,i32)) {
 pub fn owner()->Option<(u32,i32)> {OWNER.lock().ok().and_then(|o|*o)}
 fn path(owner:(u32,i32))->std::path::PathBuf {super::hub::path(owner,"legacy")}
 pub fn load(owner:(u32,i32))->Legacy {std::fs::read_to_string(path(owner)).map(|t|Legacy::decode(&t)).unwrap_or_default()}
+pub fn apply_preferences(owner:(u32,i32),run:&mut erdtree_tower::Run) {
+    run.weapon_preferences=load(owner).training.preferences_for(run.class);
+    super::log(format!("TOWER_PREFERENCES class={:?} active={:?}",run.class,run.preferences()));
+}
 pub fn save(owner:(u32,i32),legacy:&Legacy)->Result<(),String> {
     let path=path(owner);let tmp=path.with_extension("legacy.tmp");
     let mut file=std::fs::File::create(&tmp).map_err(|e|format!("职业传承写入失败：{e}"))?;

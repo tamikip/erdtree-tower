@@ -40,6 +40,10 @@ if (Get-Process eldenring -ErrorAction SilentlyContinue) {
 }
 
 # 如果基础包是 local-v1 精简模式且尚未完成首次本地资源还原（或增量更新后缺少新增图标），自动执行还原
+if ([IO.File]::Exists((Join-Path $Tower 'asset-patches\main\index.json'))) {
+    . "$Tower\Tower-Loader.ps1"
+    Restore-TowerAssets $Tower $Game
+}
 $needRestore = $false
 foreach ($checkRel in @(
     'menu\hi\01_common.tpf.dcx',
@@ -303,6 +307,8 @@ try {
     else { [IO.File]::Move($patched, $target) }
     [IO.Directory]::Delete($deathOut)
 
+    & $Converter run 'Combine.dll' profile-repair $stageAssets 'convergence' $defsDir "$Tower/expansions/erte-convergence/scene-assets" $SourceDir
+    if ($LASTEXITCODE) { throw 'Profile material and armor verification failed' }
     [WinLinkConv]::RefreshArenaManifest($BaseAssets, $stageAssets)
     Write-Host '[5/5] 正在执行启动前自检...' -ForegroundColor Cyan
     $global:LASTEXITCODE = 0

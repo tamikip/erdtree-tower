@@ -38,6 +38,119 @@ public sealed class ExpansionCleanupTests : IDisposable
 
     ExpansionCleanup Sources() => ExpansionCleanup.Scan(Root, true, true);
 
+    [Theory]
+    [InlineData("SHSHurtbox")]
+    [InlineData("SHSTime")]
+    [InlineData("SHSProximityProbe")]
+    [InlineData("SHSWeaponSwap")]
+    public void MainAndShuraWorkWithoutSinglePacksButNeedTheirOwnDlls(string name)
+    {
+        Pack(Expansion.Main);
+        var dir = Pack(Expansion.Shura);
+        var profile = dir + "/preview.me3";
+        File.AppendAllText(profile, "\n# path = 'dll/SHSWeaponSwap.dll'\n");
+        var both = new[] { Expansion.Main, Expansion.Shura };
+        Assert.Equal(both, Expansion.DiscoverReady(Root));
+        foreach (var extra in new[] { "SHSProximityProbe", "SHSWeaponSwap" })
+        {
+            Write($"{dir}/dll/{extra}.dll");
+            File.AppendAllText(profile, $"path = 'dll/{extra}.dll'\n");
+        }
+        Assert.Equal(both, Expansion.DiscoverReady(Root));
+        var file = $"{dir}/dll/{name}.dll";
+        File.Delete(file);
+        Assert.Equal(new[] { Expansion.Main }, Expansion.DiscoverReady(Root));
+        Write(file, "");
+        Assert.False(Expansion.Ready(Root, Expansion.Shura));
+        Write(file);
+        Assert.Equal(both, Expansion.DiscoverReady(Root));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EmptyCoreNeverReplacesWorkingProfiles(bool configured)
+    {
+        var dirs = new[] { Pack(Expansion.Main), Pack(Expansion.Shura) };
+        Write("erdtree_tower_preview_v156.dll", "");
+        if (configured)
+        {
+            Write("preview.me3", "path = 'erdtree_tower_preview_v156.dll'");
+            Write("erdtree_tower_preview_v155.dll");
+        }
+        Assert.Equal(0, Expansion.SyncCoreRuntime(Root));
+        Assert.Null(Expansion.ResolveBasePreviewDll(Root));
+        foreach (var dir in dirs)
+        {
+            Assert.Equal("fixture", File.ReadAllText(dir + "/erdtree_tower_preview_v154.dll"));
+            Assert.Contains("erdtree_tower_preview_v154.dll", File.ReadAllText(dir + "/preview.me3"));
+        }
+        Assert.Equal(new[] { Expansion.Main, Expansion.Shura }, Expansion.DiscoverReady(Root));
+    }
+
+    [Theory]
+    [InlineData(Expansion.Main, "erdtree_tower_preview_v154.dll")]
+    [InlineData(Expansion.Shura, "loader/bin/me3.exe")]
+    [InlineData(Expansion.Main, "Launch-Preview.ps1")]
+    [InlineData(Expansion.Shura, "Tower-Loader.ps1")]
+    [InlineData(Expansion.Shura, "scene-assets/regulation.bin")]
+    [InlineData(Expansion.Main, "scene-assets/reward-catalog.txt")]
+    [InlineData(Expansion.Shura, "scene-assets/reward-details.tsv")]
+    [InlineData(Expansion.Main, "changes.tsv")]
+    public void EmptyRequiredFileBlocksOnlyAffectedProfileAndSourceCleanup(string id, string file)
+    {
+        Pack(Expansion.Main);
+        Pack(Expansion.Shura);
+        Pack("erte");
+        Assert.True(Sources().Count > 0);
+        Write(Path.Combine(Expansion.Folder(Root, id), file), "");
+        Assert.False(Expansion.Ready(Root, id));
+        Assert.True(Expansion.Ready(Root, id == Expansion.Main ? Expansion.Shura : Expansion.Main));
+        Assert.Equal(0, Sources().Count);
+    }
+
+    [Fact]
+    public void EmptyRuntimeScriptDoesNotOverwriteWorkingCopy()
+    {
+        var dir = Pack(Expansion.Main);
+        Write("erdtree_tower_preview_v154.dll");
+        Write("Launch-Preview.ps1", "");
+        Assert.Equal(0, Expansion.SyncCoreRuntime(Root));
+        Assert.Equal("fixture", File.ReadAllText(dir + "/Launch-Preview.ps1"));
+    }
+
+    [Fact]
+    public void CustomPackWithoutNewRewardsCanHaveEmptyChanges()
+    {
+        var dir = Pack("custom");
+        Write(dir + "/changes.tsv", "");
+        Assert.True(Expansion.Ready(Root, "custom"));
+    }
+
+    [Theory]
+    [InlineData(Expansion.Main)]
+    [InlineData(Expansion.Shura)]
+    public void EmptyArenaIndexDoesNotEraseInstalledIndex(string id)
+    {
+        var dir = Pack(id);
+        const string entry = "map/arena.dcx|12|0000000000000001\n";
+        var index = Write(dir + "/scene-assets/arenas-resources.txt", entry);
+        Write("scene-assets/arenas-resources.txt", "");
+        Assert.False(Expansion.RefreshArenaManifest(Root, dir, id));
+        Assert.Equal(entry, File.ReadAllText(index));
+    }
+
+    [Fact]
+    public void EmptyArenaSourceDoesNotOverwriteInstalledMap()
+    {
+        var dir = Pack("shs");
+        var map = Write(dir + "/scene-assets/map/arena.dcx");
+        Write("scene-assets/arenas-resources.txt", "map/arena.dcx|12|0000000000000001\n");
+        Write("scene-assets/map/arena.dcx", "");
+        Expansion.RefreshArenaManifest(Root, dir, "shs");
+        Assert.Equal("fixture", File.ReadAllText(map));
+    }
+
     [Fact]
     public void RemovesOnlyConfirmedSourceAssetsAndCountsLastLinks()
     {

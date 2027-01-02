@@ -1209,7 +1209,7 @@ pub fn node_roster(run:&erdtree_tower::Run,id:usize)->Vec<Enemy> {
             return vec![BOSSES.iter().find(|(_,e)|e.model==model && e.npc==npc).unwrap().1];
         }
         if let Some(entry)=ROSTER.iter().find(|x|x.spec.model==model && x.pack=="erte") {
-            return vec![entry.spec];
+            return if super::live_test::ds3_encounter() { expand(vec![entry.spec]) } else { vec![entry.spec] };
         }
     }
     if run.debug&&node.kind==NodeKind::Boss&&let Some(test)=run.boss_test.filter(|t|t.act==run.act) {
@@ -1274,7 +1274,7 @@ impl SpawnRetry {
 fn spawn_retry_changes_only_the_failed_slot_and_preserves_the_original_draw() {
     let run=erdtree_tower::Run::new(91,erdtree_tower::Class::Samurai);
     let id=run.nodes.iter().position(|n|n.kind==NodeKind::Monster).unwrap();
-    let group=node_roster(&run,id);
+    let group=expand(node_roster(&run,id));
     let mut retry=SpawnRetry::default();
     assert_eq!(retry.roster(&run,id,false),group);
     assert!(retry.replace(&run,id,&group,1,|_|false).is_none());
@@ -1300,12 +1300,14 @@ fn spawn_retry_preserves_field_tiers_for_reported_models() {
     let id=run.nodes.iter().position(|n|n.kind==NodeKind::Monster).unwrap();
     for model in [5110,5241,5271] {
         let old=field_pool().find(|e|e.model==model).unwrap();
-        let group=vec![old];
+        let first=field_pool().find(|e|e.act==old.act&&e.kind==NodeKind::Monster&&!e.dlc).unwrap();
+        let group=expand(vec![first,old]);
         let mut retry=SpawnRetry{key:Some((run.seed,run.act,id)),group:group.clone(),..Default::default()};
         run.training=true;
-        assert!(retry.replace(&run,id,&group,0,|_|true).is_none());
+        assert!(retry.replace(&run,id,&group,1,|_|true).is_none());
         run.training=false;
-        let next=retry.replace(&run,id,&group,0,|_|true).unwrap();
+        let next=retry.replace(&run,id,&group,1,|_|true).unwrap();
+        assert_eq!(expand(retry.roster(&run,id,false)),vec![first,next]);
         assert_eq!((next.act,next.kind),(old.act,old.kind));
         assert_eq!(ordinary_strong(&next),model==5271);
         assert!(!next.dlc && roster_extra(&next).is_none() && next.model!=model);

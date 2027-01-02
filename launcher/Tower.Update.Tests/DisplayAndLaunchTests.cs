@@ -7,6 +7,17 @@ namespace Tower.Update.Tests;
 public sealed class DisplayAndLaunchTests
 {
     [Fact]
+    public void Missing_launch_file_identifies_stage_and_omits_personal_folder()
+    {
+        var error=new FileNotFoundException("Missing", @"C:\Users\PrivateUser\tools\Quality.dll");
+        var reason=LaunchResult.Failure(error,"quality");
+        Assert.Contains("Quality.dll",reason);
+        Assert.DoesNotContain("PrivateUser",reason);
+        Assert.Contains("PowerShell",LaunchResult.Failure(new System.ComponentModel.Win32Exception(2),"powershell"));
+        Assert.Equal("unrelated",LaunchResult.Failure(new IOException("unrelated"),"prepare"));
+    }
+
+    [Fact]
     public void Player_labels_hide_internal_builds()
     {
         Assert.Equal("1.6.1", Versions.PlayerLabel("1.6.1"));

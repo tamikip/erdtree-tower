@@ -10,7 +10,7 @@ if ($exeVersion -notmatch '^2\.7\.2\.[01]$') { throw "验证包只支持 1.17.2 
 function Get-NativeDllName([string]$Root) {
     $profilePath = Join-Path $Root 'preview.me3'
     if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) { return $null }
-    $names = @([regex]::Matches([System.IO.File]::ReadAllText($profilePath), "path\s*=\s*['""](erdtree_tower_preview_v\d+\.dll)['""]") | ForEach-Object { $_.Groups[1].Value })
+    $names = @([regex]::Matches([System.IO.File]::ReadAllText($profilePath), '(?m)^[ \t]*path\s*=\s*([''"])(erdtree_tower_preview_v([0-9]+)\.dll)\1[ \t]*(?:#[^\r\n]*)?\r?$') | ForEach-Object { $_.Groups[2].Value })
     if ($names.Count -ne 1) { return $null }
     return $names[0]
 }

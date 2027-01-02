@@ -22,13 +22,15 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use eldenring::cs::{
-    BehaviorParam_PC, Bullet, CSBulletManager, ChrAsmArmStyle, ChrAsmHand, ChrIns, ChrInsExt,
+    AtkParam_Pc, BehaviorParam_PC, Bullet, CSBulletManager, ChrAsmArmStyle, ChrAsmHand, ChrIns, ChrInsExt,
     EquipParamAccessory, EquipParamGoods, EquipParamProtector, EquipParamWeapon, FieldInsHandle,
     ItemCategory, Magic, NpcParam, NpcThinkParam, PlayerGameData, PlayerIns, ResistCorrectParam,
     SoloParam, SoloParamRepository, SpEffectParam, WorldChrMan, WorldChrManDbg,
     WorldChrManDbgFlags,
 };
 use eldenring::fd4::FD4TaskData;
+mod jewels;
+pub(crate) mod soul_tether;
 use eldenring::param::{MAGIC_PARAM_ST, RESIST_CORRECT_PARAM_ST, SP_EFFECT_PARAM_ST};
 use erdtree_tower::armor_prefix::ArmorPrefix;
 use erdtree_tower::embers::{self, Ember};
@@ -697,13 +699,39 @@ fn set_growth_row(r: &mut RESIST_CORRECT_PARAM_ST, v: &[f32; 10]) {
     r.set_add_rate5(v[9]);
 }
 
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+struct PlagueRemoval {
+    handle: FieldInsHandle,
+    address: usize,
+    npc: i32,
+    entity: u32,
+    effect: i32,
+}
+
+impl PlagueRemoval {
+    fn matches(self, chr: &ChrIns) -> bool {
+        std::ptr::from_ref(chr) as usize == self.address
+            && chr.field_ins_handle == self.handle && chr.npc_param_id == self.npc
+            && chr.event_entity_id == self.entity && plague_actor_ready(chr)
+    }
+}
+
+fn plague_actor_ready(chr: &ChrIns) -> bool {
+    !chr.debug_flags.character_disabled()
+        && unsafe { chr.chr_set_entry.as_ref() }.chr_load_status == eldenring::cs::ChrLoadStatus::Active
+        && !chr.chr_flags1c5.death_flag() && chr.modules.data.hp > 0
+}
+
+fn plague_scan_ready(travelling: bool, slot: i32, warp: bool, block: i32) -> bool {
+    !travelling && slot >= 0 && !warp && block != -1
+}
+
 #[derive(Default)]
 struct PlagueState {
     active: bool,
     growth: HashMap<u32, [f32; 10]>,
     npc_resists: HashMap<u32, [u16; 6]>,
-    stripped: Vec<(FieldInsHandle, usize, i32)>,
-    stripped_keys: HashSet<(u64, usize, i32)>,
+    stripped: HashSet<PlagueRemoval>,
     next_scan: Option<Instant>,
 }
 
@@ -763,7 +791,23 @@ impl PlagueState {
         false
     }
 
-    fn sync(&mut self, world: &mut WorldChrMan, want: bool, now: Instant, immune_dummy: Option<FieldInsHandle>) {
+    fn remember(&mut self, removal: PlagueRemoval) -> bool {
+        if self.stripped.len() >= 4096 {
+            return self.stripped.contains(&removal);
+        }
+        self.stripped.insert(removal);
+        true
+    }
+
+    fn sync(&mut self, world: &mut WorldChrMan, want: bool, now: Instant, travelling: bool,
+        targets: impl FnOnce(&WorldChrMan) -> HashSet<FieldInsHandle>) {
+        if !want && !self.active && self.stripped.is_empty() { return; }
+        let ready = |world: &WorldChrMan| unsafe { eldenring::cs::GameMan::instance() }.is_ok_and(|game| {
+            world.main_player.as_ref().is_some_and(|p| {
+                plague_scan_ready(travelling, game.save_slot, game.warp_requested, i32::from(p.current_block_id))
+                    && !p.chr_ins.chr_flags1c5.death_flag() && p.chr_ins.modules.data.hp > 0
+            })
+        });
         if want {
             let need_scan = !self.next_scan.is_some_and(|t| now < t);
             if !self.active || (need_scan && self.params_stale()) {
@@ -780,23 +824,22 @@ impl PlagueState {
                     ));
                 }
             }
-            if !need_scan {
-                return;
-            }
+            if !need_scan { return; }
             self.next_scan = Some(now + Duration::from_millis(500));
+            if !self.active || !ready(world) { return; }
+            self.stripped.retain(|entry| world.chr_ins_by_handle(&entry.handle).is_some_and(|c| entry.matches(c)));
             let immunity_ids = unsafe { SoloParamRepository::instance() }
                 .ok()
                 .map(immunity_speffect_ids);
             let local = world.main_player.as_ref().map(|p| p.chr_ins.field_ins_handle);
             let mut stripped_now = 0usize;
-            for chr in world.chr_sets.iter_mut().flatten().flat_map(|s| s.characters()) {
-                if Some(chr.field_ins_handle) == local
-                    || Some(chr.field_ins_handle) == immune_dummy
+            let handles = targets(world);
+            for &handle in &handles {
+                let Some(chr) = world.chr_ins_by_handle_mut(&handle) else { continue };
+                if Some(handle) == local
                     || is_friendly_team(chr.team_type)
                     || chr.npc_id == 1000
-                    || chr.modules.data.hp <= 0
-                    || chr.chr_flags1c5.death_flag()
-                    || chr.debug_flags.character_disabled()
+                    || !plague_actor_ready(chr)
                 {
                     continue;
                 }
@@ -811,18 +854,16 @@ impl PlagueState {
                         )
                     })
                     .collect();
-                let addr = chr as *mut ChrIns as usize;
-                let hbits = handle_bits(chr.field_ins_handle);
                 for sp in present {
-                    chr.remove_speffect(sp);
-                    if self.stripped.len() < 4096 && self.stripped_keys.insert((hbits, addr, sp)) {
-                        self.stripped.push((chr.field_ins_handle, addr, sp));
+                    if self.remember(PlagueRemoval { handle, address: std::ptr::from_ref(chr) as usize,
+                        npc: chr.npc_param_id, entity: chr.event_entity_id, effect: sp }) {
+                        chr.remove_speffect(sp);
+                        stripped_now += 1;
                     }
-                    stripped_now += 1;
                 }
             }
             if stripped_now > 0 {
-                super::log(format!("DARK_MOD plague stripped {stripped_now} active immunity SpEffects"));
+                super::log(format!("DARK_MOD plague stripped {stripped_now} active immunity SpEffects targets={} tracked={}",handles.len(),self.stripped.len()));
             }
         } else if self.active {
             if let Ok(repo) = unsafe { SoloParamRepository::instance_mut() } {
@@ -845,17 +886,19 @@ impl PlagueState {
                 self.growth.clear();
                 self.npc_resists.clear();
             }
-            for (handle, addr, sp) in self.stripped.drain(..) {
-                if let Some(chr) = world.chr_ins_by_handle_mut(&handle)
-                    && chr as *mut ChrIns as usize == addr
-                    && chr.modules.data.hp > 0
+            self.active = false;
+            self.next_scan = None;
+            super::log("DARK_MOD plague disabled: restored resistance parameters");
+        }
+        if !want && !self.stripped.is_empty() && ready(world) {
+            for entry in self.stripped.drain() {
+                if let Some(chr) = world.chr_ins_by_handle_mut(&entry.handle)
+                    && entry.matches(chr)
+                    && !chr.special_effect.entries().any(|e| e.param_id == entry.effect)
                 {
-                    chr.apply_speffect(sp, false);
+                    chr.apply_speffect(entry.effect, false);
                 }
             }
-            self.stripped_keys.clear();
-            self.active = false;
-            super::log("DARK_MOD plague disabled: restored status immunities and resistance growth");
         }
     }
 }
@@ -1268,17 +1311,7 @@ fn sync_convergence_permabuffs(world: &mut WorldChrMan) {
         for e in player.chr_ins.special_effect.entries() {
             active.push(e.param_id);
         }
-        for &(buff_sp, trigger_sp, greater_sp) in CONVERGENCE_PERMABUFFS {
-            if active.contains(&trigger_sp) {
-                if active.contains(&buff_sp) {
-                    actions.push((trigger_sp, buff_sp, false));
-                } else if greater_sp == 0 || !active.contains(&greater_sp) {
-                    actions.push((trigger_sp, buff_sp, true));
-                } else {
-                    actions.push((trigger_sp, 0, false));
-                }
-            }
-        }
+        jewels::sync(player_raw, &active, &mut actions);
         has_reckless = active.contains(&RECKLESS_EQUIP_SP);
         has_reckless_def = active.contains(&RECKLESS_DEF_SP);
         has_reckless_atk = active.contains(&RECKLESS_ATK_SP);
@@ -1605,6 +1638,10 @@ fn repair_broken_magic_slots(
                 slots[2] = slots[6];
             }
         }
+        // 卢恩魔砾的 a479 读取第一槽，法魂单包与组合包都只填了第二槽。
+        6610 if in_convergence && *ref_type == 79 && slots[0].1 <= 0 && slots[1].0 == 1 && slots[1].1 > 0 => {
+            slots[0] = slots[1];
+        }
         // 法魂拓展包将 a401.tae（refType=1）改作 4940「Telekinetic Assault（铃珠御剑 + 自身出血 1494000）」，
         // 原版 4000 辉石魔砾 / 4001 大块辉石魔砾 / 4400 辉石冰块及其词条变体需切到法魂原配的 a479（refType=79）。
         4000 | 4001 | 4400 if in_convergence => {
@@ -1676,6 +1713,24 @@ fn align_remapped_magic_refs(ref_type: u8, slots: &mut [(u8, i32); 10]) -> bool 
     *slots != orig
 }
 
+fn exclude_caster_from_death_lightning(row: &mut eldenring::param::ATK_PARAM_ST) -> bool {
+    if !row.oppose_target() || row.friendly_target() || !row.self_target() || row.atk_thun() == 0 {
+        return false;
+    }
+    row.set_self_target(false);
+    true
+}
+
+// Only the expiry burst hits the caster. Leave the HP cost and curse ticks on 1505000/1 intact.
+fn repair_death_lightning(repo: &mut SoloParamRepository) -> bool {
+    repo.get::<Magic>(5041).is_some_and(|r| (r.ref_category1(), r.ref_id1()) == (2, 1_505_000))
+        && repo.get::<SpEffectParam>(1_505_000).is_some_and(|r| r.replace_sp_effect_id() == 1_505_003)
+        && repo.get::<SpEffectParam>(1_505_003).is_some_and(|r| r.behavior_id() == 3300)
+        && repo.get::<BehaviorParam_PC>(3300).is_some_and(|r| (r.ref_type(), r.ref_id()) == (1, 10_504_100))
+        && repo.get::<Bullet>(10_504_100).is_some_and(|r| r.atk_id_bullet() == 50_500)
+        && repo.get_mut::<AtkParam_Pc>(50_500).is_some_and(exclude_caster_from_death_lightning)
+}
+
 /// 启动后一次性将所有 affix-v2 词条武器的属性补正还原为对应原版武器比例（保留品质档位补正加成与随机元素伤害），
 /// 同时修正拓展包武器异常偏高的致命一击倍率（ERTE 武器原表 throwAtkRate 普遍在 100..143，叠加原版基础 100 后显示 200..243）
 pub fn ensure_vanilla_weapon_scaling() {
@@ -1697,6 +1752,8 @@ pub fn ensure_vanilla_weapon_scaling() {
         && repo.solo_param_holders[SpEffectParam::INDEX as usize].get_res_cap(0).is_some()
         && repo.solo_param_holders[Magic::INDEX as usize].get_res_cap(0).is_some()
         && repo.solo_param_holders[Bullet::INDEX as usize].get_res_cap(0).is_some()
+        && repo.solo_param_holders[BehaviorParam_PC::INDEX as usize].get_res_cap(0).is_some()
+        && repo.solo_param_holders[AtkParam_Pc::INDEX as usize].get_res_cap(0).is_some()
     {
         // 1. 褪色者精英/Boss（血指老翁、巴格莱姆、维克、孤牢骑士、红熊）原版 NpcThinkParam 使用地图专属入侵逻辑 31000，
         //    在爬塔竞技场不会激活 AI，统一切换为通用战斗逻辑 10000。
@@ -1726,7 +1783,11 @@ pub fn ensure_vanilla_weapon_scaling() {
         let in_expansion = repo.get::<Magic>(6713).is_some_and(|r| r.ref_type() != 165);
         // 检测是否包含法魂拓展包（4940 Telekinetic Assault 占用 refType=1 / a401.tae）
         let in_convergence = repo.get::<Magic>(4940).is_some_and(|r| r.ref_type() == 1);
+        if in_convergence {
+            jewels::configure(repo);
+        }
         IN_CONVERGENCE.store(in_convergence, Ordering::Relaxed);
+        super::stance_floor::configure_corrosion(repo,in_convergence);
         // 法魂拓展包未打包 SB_Status_01 / SB_Status_02（iconId 20500..20518、>=20526 缺失会变空白或绿块，iconId=0 也会变绿块），
         // 启动时将缺失图标安全映射为原版 SB_Status_00 中语义对应的有效图标，免重传 191MB 贴图包。
         if in_convergence {
@@ -1791,11 +1852,15 @@ pub fn ensure_vanilla_weapon_scaling() {
         //    亚历山大的意志子爆炸缺攻击行，以及拓展包下 5 个漏重排法术与 13 个蓄力/左手挥空法术。
         let mut magic_fixed = 0usize;
         let mut bloom_roots = std::collections::BTreeSet::new();
+        let mut rain_roots = std::collections::BTreeSet::new();
         let mut shooter_sp_patches: Vec<(u32, i32)> = Vec::new();
         for (id, row) in repo.rows_mut::<Magic>() {
             let base_id = erdtree_tower::spell_affixes::base(0x4000_0000 | id) & 0x0fff_ffff;
             let mut rt = row.ref_type();
             let mut slots = read_magic_refs(row);
+            if in_convergence && base_id == 7340 && rt == 19 && slots[0].0 == 1 && slots[0].1 > 0 {
+                rain_roots.insert(slots[0].1 as u32);
+            }
             if base_id == 7535 {
                 for &(kind, bid) in &slots[..2] {
                     if kind == 1 && bid > 0 { bloom_roots.insert(bid as u32); }
@@ -1822,6 +1887,17 @@ pub fn ensure_vanilla_weapon_scaling() {
             }
         }
         let mut bullet_fixed = 0usize;
+        // 混沌之雨只校正横向扇面，保留仰角与后续落弹。
+        for bid in rain_roots {
+            let Some(row) = repo.get_mut::<Bullet>(bid) else { continue };
+            if row.sfx_id_bullet() == 527032 && row.num_shoot() == 50
+                && row.shoot_angle() == 20 && row.shoot_angle_interval() == 10 {
+                row.set_shoot_angle(0);
+                row.set_shoot_angle_interval(0);
+                row.set_shoot_angle_y_max_random(15.0);
+                bullet_fixed += 1;
+            }
+        }
         // 无拘绽放保留左右交错，取消竖向偏转，汇合后不再继承飞行速度。
         for mut bid in bloom_roots {
             for stage in 0..5 {
@@ -1861,9 +1937,10 @@ pub fn ensure_vanilla_weapon_scaling() {
                 bullet_fixed += 1;
             }
         }
+        let death_lightning = repair_death_lightning(repo);
         RUNTIME_PARAM_FIXES_PATCHED.store(true, Ordering::Relaxed);
         crate::log(format!(
-            "RUNTIME_PARAM_FIXES applied: tarnished_think={think_fixed}, affix_motions={affix_motion_fixed}, magic_repairs={magic_fixed}, bullet_repairs={bullet_fixed}, expansion={in_expansion}, convergence={in_convergence}"
+            "RUNTIME_PARAM_FIXES applied: tarnished_think={think_fixed}, affix_motions={affix_motion_fixed}, magic_repairs={magic_fixed}, bullet_repairs={bullet_fixed}, death_lightning={death_lightning}, expansion={in_expansion}, convergence={in_convergence}"
         ));
     }
     if !crit_done {
@@ -2102,15 +2179,17 @@ pub fn sync_player(
     held_embers: &[Ember],
     in_active_run: bool,
     modifiers: &mut erdtree_tower::inscription::Modifiers,
-    immune_dummy: Option<FieldInsHandle>,
     party_plague: bool,
+    travelling: bool,
+    targets: impl FnOnce(&WorldChrMan) -> HashSet<FieldInsHandle>,
 ) {
     let now = Instant::now();
     sync_convergence_permabuffs(world);
+    soul_tether::sync(world, now);
     with_engine(|eng| {
         let has = |e: Ember| in_active_run && held_embers.contains(&e);
         eng.unseen.sync(has(Ember::Unseen), now);
-        eng.plague.sync(world, has(Ember::Plague) || (in_active_run && party_plague), now, immune_dummy);
+        eng.plague.sync(world, has(Ember::Plague) || (in_active_run && party_plague), now, travelling, targets);
 
         let Some(player) = world.main_player.as_ref() else {
             reset_shield_parry();
@@ -2442,6 +2521,68 @@ pub fn observe_combat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plague_never_visits_unloaded_actors_or_loading_slots() {
+        assert!(plague_scan_ready(false, 0, false, 0x0d000000));
+        assert!(plague_scan_ready(false, 1, false, 0x2d000000));
+        assert!(!plague_scan_ready(true, 0, false, 0x0d000000));
+        assert!(!plague_scan_ready(false, -1, false, 0x0d000000));
+        assert!(!plague_scan_ready(false, 0, true, 0x0d000000));
+        assert!(!plague_scan_ready(false, 0, false, -1));
+    }
+
+    #[test]
+    fn plague_only_removes_recoverable_effects_even_at_capacity() {
+        use eldenring::cs::{BlockId, FieldInsSelector};
+        let mut state = PlagueState::default();
+        let mut entry = PlagueRemoval {
+            handle: FieldInsHandle {selector: FieldInsSelector(0x17200000), block_id: BlockId::from(1)},
+            address: 12, npc: 34, entity: 56, effect: 0,
+        };
+        for i in 0..4096 {
+            entry.effect = i;
+            assert!(state.remember(entry));
+        }
+        assert!(state.remember(entry));
+        assert!(!state.remember(PlagueRemoval {entity: 57, ..entry}));
+        assert!(!state.remember(PlagueRemoval {npc: 35, ..entry}));
+        assert!(!state.remember(PlagueRemoval {address: 13, ..entry}));
+        assert!(!state.remember(PlagueRemoval {effect: 4096, ..entry}));
+        assert_eq!(state.stripped.len(), 4096);
+    }
+
+    #[test]
+    fn death_lightning_expiry_excludes_only_its_caster() {
+        let mut row: eldenring::param::ATK_PARAM_ST = unsafe { std::mem::zeroed() };
+        row.set_oppose_target(true);
+        row.set_self_target(true);
+        assert!(!exclude_caster_from_death_lightning(&mut row));
+        row.set_atk_thun(564);
+        row.set_friendly_target(true);
+        assert!(!exclude_caster_from_death_lightning(&mut row));
+        row.set_friendly_target(false);
+        assert!(exclude_caster_from_death_lightning(&mut row));
+        assert!(row.oppose_target() && !row.friendly_target() && !row.self_target());
+        assert_eq!(row.atk_thun(), 564);
+        assert!(!exclude_caster_from_death_lightning(&mut row));
+    }
+
+    #[test]
+    fn rune_shard_fills_only_missing_convergence_slot() {
+        for id in [10661050, 80015484] {
+            let mut slots = [(0, -1); 10];
+            slots[1] = (1, id);
+            let repair = |mut rt, slots:&mut [(u8,i32);10], conv| repair_broken_magic_slots(6610,&mut rt,slots,true,conv).0;
+            assert!(!repair(79, &mut slots, false));
+            assert!(!repair(19, &mut slots, true));
+            assert!(repair(79, &mut slots, true));
+            assert_eq!(slots[0], (1, id));
+            slots[1] = (1, id + 1);
+            assert!(!repair(79, &mut slots, true));
+            assert_eq!(slots[0], (1, id));
+        }
+    }
 
     #[test]
     fn cruxlight_uses_variant_regen() {

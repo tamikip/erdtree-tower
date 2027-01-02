@@ -686,7 +686,7 @@ struct Runtime {
     attendant:Option<super::rooms::Room>,
     hub: Option<super::hub::Hub>,
     last_save: Option<Instant>,
-    last_saved: Option<Run>,
+    last_saved: Option<(Run,std::path::PathBuf,u64)>,
     view: View,
     command: Option<Action>,
     identity: Option<(u32, i32)>,
@@ -717,8 +717,6 @@ struct Runtime {
     fool: super::fool::Manager,
     fool_puppets: super::fool_puppet::Manager,
     possess: super::possess::Controller,
-    /// 双生的灵唤铃：待补回的骨灰与开始补的时间
-    twin_refund: Option<(u32,Instant)>,
     growth: super::scaling::Growth,
     law_fight: super::law::Fight,
     weapon_traits: super::weapon_traits::State,
@@ -781,6 +779,13 @@ struct Runtime {
     chariot_chase:super::chariot::Chase,
 }
 
+impl Runtime {
+    fn service_loading(&self)->bool {
+        self.room.as_ref().is_some_and(|room|room.view.loading)
+            ||self.hub.as_ref().map_or_else(||self.view.run.is_none(),super::hub::Hub::loading)
+    }
+}
+
 fn fresh_runtime()->Runtime {
     super::suspension::notice("");super::suspension::REQUEST.store(false,std::sync::atomic::Ordering::Relaxed);
     super::seamless_revival::cancel();
@@ -834,7 +839,6 @@ fn fresh_runtime()->Runtime {
         fool: Default::default(),
         fool_puppets: Default::default(),
         possess: Default::default(),
-        twin_refund: None,
         growth: Default::default(),
         law_fight: Default::default(),
         weapon_traits: Default::default(),
@@ -1019,57 +1023,24 @@ fn start_allowed(run: &Run, id: usize, busy: bool) -> Result<(), String> {
 }
 
 static SESSION_PATH: LazyLock<Mutex<Option<std::path::PathBuf>>> = LazyLock::new(||Mutex::new(None));
-static ASYNC_WRITER: LazyLock<std::sync::mpsc::SyncSender<(std::path::PathBuf,std::path::PathBuf,Vec<u8>)>> = LazyLock::new(|| {
-    let (tx,rx)=std::sync::mpsc::sync_channel::<(std::path::PathBuf,std::path::PathBuf,Vec<u8>)>(16);
-    let _=std::thread::Builder::new().name("tower-disk-flush".into()).spawn(move || {
-        while let Ok((path,tmp,bytes))=rx.recv() {
-            let _=write_synced(&path,&tmp,&bytes);
-        }
-    });
-    tx
-});
+pub(crate) mod session_write;
 fn record(run: &Run) {
     if let Err(error)=record_checked(run){super::log(format!("Session recording failed: {error}"));}
 }
-fn record_periodic(run: &Run, fp: Option<i32>) {
-    if run.training {return;}
-    if let Ok(data)=run.encode() {
-        let path=SESSION_PATH.lock().ok().and_then(|p|p.clone()).unwrap_or_else(||super::LOG_PATH.with_file_name("tower-session.json"));
-        let tmp=path.with_extension("tmp");
-        if let Some(fp)=fp {record_fp(fp);}
-        if ASYNC_WRITER.try_send((path.clone(),tmp.clone(),data.clone().into_bytes())).is_err() {
-            let _=write_synced(&path,&tmp,data.as_bytes());
-        }
-    }
-}
-fn write_synced(path:&std::path::Path,tmp:&std::path::Path,bytes:&[u8])->std::io::Result<()> {
-    use std::io::Write;
-    let mut file=std::fs::File::create(tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(tmp,path)
+fn session_path()->std::path::PathBuf {
+    SESSION_PATH.lock().ok().and_then(|p|p.clone()).unwrap_or_else(||super::LOG_PATH.with_file_name("tower-session.json"))
 }
 fn record_fp(fp:i32) {
-    static LAST:Mutex<Option<(std::path::PathBuf,i32)>>=Mutex::new(None);
-    let Some(path)=SESSION_PATH.lock().ok().and_then(|p|p.clone()).map(|p|p.with_extension("fp")) else{return;};
-    let Ok(mut last)=LAST.lock() else{return;};
-    if last.as_ref().is_some_and(|(p,v)|*p==path&&*v==fp){return;}
-    let tmp=path.with_extension("fp-tmp");
-    let bytes=fp.to_string().into_bytes();
-    if ASYNC_WRITER.try_send((path.clone(),tmp.clone(),bytes.clone())).is_ok()
-        || write_synced(&path,&tmp,&bytes).is_ok()
-    {
-        *last=Some((path,fp));
+    if let Some(path)=SESSION_PATH.lock().ok().and_then(|p|p.clone()){
+        session_write::fp(path.with_extension("fp"),fp);
     }
 }
 pub(super) fn record_checked(run: &Run)->Result<(),String> {
     if run.training {return Ok(());}
     run.encode().and_then(|data| {
-        let path = SESSION_PATH.lock().ok().and_then(|p|p.clone()).unwrap_or_else(||super::LOG_PATH.with_file_name("tower-session.json"));
-        let temporary=path.with_extension("tmp");
+        let path=session_path();
         if let Ok(player)=unsafe {eldenring::cs::PlayerIns::local_player()} {record_fp(player.chr_ins.modules.data.fp);}
-        write_synced(&path,&temporary,data.as_bytes()).map_err(|error|error.to_string())
+        session_write::checked(path,data.into_bytes())
     })
 }
 
@@ -1866,6 +1837,17 @@ fn retry_departure(since:&mut Option<Instant>,now:Instant,ready:bool)->bool {
     now.saturating_duration_since(*since.get_or_insert(now))>=Duration::from_millis(500)
 }
 
+// 重进同一节点时，地图敌人可能复用上一场的句柄。只在整场结束时清理，不能在换阶段时清理。
+fn reset_fight_state(state:&mut Runtime) {
+    state.growth=Default::default();state.law_fight=Default::default();state.ember_fight=Default::default();
+    state.boss_fight=Default::default();state.dual_fight=Default::default();state.boss_guard=Default::default();
+    state.view.boss_affixes=None;state.view.boss_affix_list.clear();state.view.boss_alert=None;
+    state.view.law_clock=None;state.view.enemy_hp=None;
+}
+fn clear_fight(state:&mut Runtime,world:&mut WorldChrMan) {
+    state.boss_summons.clear(world);state.fool.clear(world);state.bout.end(world);
+    reset_fight_state(state);
+}
 fn begin_death_retry(state:&mut Runtime,world:&mut WorldChrMan,next:Run) {
     if let Some((old_lingering,_))=state.lingering.take() {
         retire_group(&old_lingering,world);
@@ -1886,11 +1868,8 @@ fn begin_death_retry(state:&mut Runtime,world:&mut WorldChrMan,next:Run) {
     state.travel=None;state.reward_wait=None;state.reward_portal=Default::default();state.summit=Default::default();state.summit_talk.close();
     state.flasks=None;state.event_start=None;state.survival_engaged=None;state.descent=None;state.stormveil=None;state.chariot_clock=None;
     super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);clear_arena_bet(state,Some(world));
-    state.growth=Default::default();state.dual_fight=Default::default();
-    state.boss_summons.clear(world);state.fool.clear(world);
-    state.boss_fight=Default::default();state.law_fight=Default::default();state.ember_fight=Default::default();state.bout.end(world);
-    state.view.boss_affixes=None;state.view.boss_affix_list.clear();state.view.boss_alert=None;state.view.law_clock=None;
-    state.command=None;state.view.room=None;state.view.enemy_hp=None;
+    clear_fight(state,world);
+    state.command=None;state.view.room=None;
     state.view.ready=false;state.view.busy=true;state.view.travelling=true;
     state.death_retry=true;state.retry_ready_since=None;
     state.retry_rescue=Default::default();
@@ -2173,6 +2152,8 @@ fn return_suspended_to_hub(state:&mut Runtime,world:&mut WorldChrMan,game:&mut G
     stop_map_combat(state,world);
     if let Some(room)=state.room.take(){room.retire(world);}
     // stop_map_combat 已经通知场景和敌人退场。
+    clear_fight(state,world);
+    state.combat_scene=None;
     state.party_scene=None;
     state.pending=None;
     state.hub.as_mut().unwrap().pause(saved);
@@ -2181,7 +2162,7 @@ fn return_suspended_to_hub(state:&mut Runtime,world:&mut WorldChrMan,game:&mut G
     state.rest_end=Default::default();state.host_death=Default::default();state.party_death=Default::default();
     state.event_start=None;state.survival_engaged=None;state.descent=None;state.stormveil=None;state.chariot_clock=None;let _=clear_chariot();
     super::custom_event_ui::close();super::custom_event_ui::set_survival_hud(None);clear_arena_bet(state,None);
-    super::seamless_revival::cancel();super::spirits::refund::close();state.ash_tracking=false;state.ash_guard=None;state.ash_refund_stalled=None;state.ash_refunds.clear();state.ash_revival_refund=false;state.twin_refund=None;
+    super::seamless_revival::cancel();super::spirits::refund::close();state.ash_tracking=false;state.ash_guard=None;state.ash_refund_stalled=None;state.ash_refunds.clear();state.ash_revival_refund=false;
     super::spirits::set_active(false);
     state.suspension.returning=true;state.suspension.committed=Some(Instant::now());state.suspension.requested=false;
     game.save_requested=true;
@@ -2391,6 +2372,17 @@ fn emergency_end(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->R
 }
 static TICK_ID:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
 pub(super) fn tick_id()->u64 {TICK_ID.load(std::sync::atomic::Ordering::Relaxed)}
+fn finish_effect_frame(world:&mut WorldChrMan,clear:bool) {
+    super::frost_shackle::finish_frame(world,clear);
+    super::spirit_affixes::finish_frame(world,clear);
+    super::dark_mechanics::finish_frame(world,clear);
+}
+fn tick_possession(state:&mut Runtime,world:&mut WorldChrMan,combat:bool,travelling:bool)->bool {
+    let act=state.view.run.as_ref().map_or(1,|r|r.act);
+    let dead=world.main_player.as_ref().is_none_or(|p|p.chr_ins.modules.data.hp<=0||p.chr_ins.chr_flags1c5.death_flag());
+    state.possess.tick(world,act,combat,travelling,dead);
+    dead
+}
 pub fn tick() {
     TICK_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
     static INPUT_MODE:std::sync::Once=std::sync::Once::new();
@@ -2411,7 +2403,15 @@ pub fn tick() {
     super::perf::add("主循环",t_main.elapsed());
     let t_post=Instant::now();
     if let Ok(mut state)=STATE.try_lock() {
-        if let Ok(world)=unsafe {WorldChrMan::instance_mut()}{
+        let world=unsafe {WorldChrMan::instance_mut()};
+        // tick_locked can start a room warp. Still finish frame cleanup and release possession.
+        if state.service_loading() {
+            if let Ok(world)=world {
+                sync_action_guard(&mut state,world);
+                finish_effect_frame(world,true);
+                tick_possession(&mut state,world,false,true);
+            }
+        } else if let Ok(world)=world {
             if let Some(player)=world.main_player.as_mut() {
                 state.weapon_traits.sync(player,super::weapon_glow::clock());
             } else {
@@ -2432,9 +2432,9 @@ pub fn tick() {
             }
             super::armor_mechanics::ensure_speffect_fixes();
             super::armor_mechanics::sync(world,in_active_run,&mut modifiers);
-            let immune_dummy=state.dummy.as_ref().and_then(|d|d.fixed_target(world));
             let party_plague=state.party.as_ref().is_some_and(|p|p.host()&&p.gate.has_ember(erdtree_tower::embers::Ember::Plague));
-            super::dark_mechanics::sync_player(world,active_embers,in_active_run,&mut modifiers,immune_dummy,party_plague);
+            let travelling=state.view.travelling||state.travel.is_some();
+            super::dark_mechanics::sync_player(world,active_embers,in_active_run,&mut modifiers,party_plague,travelling,|world|plague_targets(state,world));
             super::ending_relics::apply_modifiers(active_relics,in_active_run,&mut modifiers);
             super::ending_relics::sync_damage_state(world,active_relics,in_active_run);
             if let Some(player)=world.main_player.as_mut(){
@@ -2462,9 +2462,7 @@ pub fn tick() {
             super::random_ashes::disable_rain_gem();
             super::starsurge::debug_tick(world);
             let clear_fx=state.view.travelling||state.view.run.is_none();
-            super::frost_shackle::finish_frame(world,clear_fx);
-            super::spirit_affixes::finish_frame(world,clear_fx);
-            super::dark_mechanics::finish_frame(world,clear_fx);
+            finish_effect_frame(world,clear_fx);
             let phase_combat=state.view.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Combat{..}));
             let active_combat=state.reward_wait.is_none()
                 &&(state.pending.as_ref().is_some_and(|p|!p.completed)
@@ -2481,13 +2479,11 @@ pub fn tick() {
                     super::spawn_guard::enemy_spawner_active(p.foes.iter().map(|f|(f.requested.is_some(),f.fight.handle().is_some())))
                 });
                 super::spawn_guard::set_enemy_spawning(enemy_spawning);
-                let act=state.view.run.as_ref().map_or(1,|r|r.act);
                 let warping=unsafe{GameMan::instance()}.is_ok_and(|g|g.warp_requested)
                     ||world.main_player.as_ref().is_none_or(|p|i32::from(p.current_block_id)==-1);
                 let non_combat_screen=state.reward_wait.is_some()
                     ||state.view.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Reward{..}|Phase::Map));
-                let player_dead=world.main_player.as_ref().is_none_or(|p|p.chr_ins.modules.data.hp<=0||p.chr_ins.chr_flags1c5.death_flag());
-                state.possess.tick(world,act,active_combat,warping||non_combat_screen,player_dead);
+                let player_dead=tick_possession(state,world,active_combat,warping||non_combat_screen);
                 {
                     let runtime=&mut *state;
                     runtime.fool.poll_hotkeys(world,runtime.view.run.as_mut(),active_combat);
@@ -2644,7 +2640,9 @@ fn tick_locked() {
             state.upgrade_checked=Some(owner);
         }
     }
-    {
+    // Service rooms have a separate arrival handshake. The warp flag can clear well before it.
+    let room_loading=state.service_loading();
+    if !room_loading {
         let runtime=&mut *state;
         let run=runtime.view.run.as_ref().filter(|_|game.save_slot>=0 && !game.warp_requested && !runtime.hub.as_ref().is_some_and(|h|h.active)
             && world.main_player.as_ref().is_some_and(|p|runtime.identity==Some((unsafe {p.player_game_data.as_ref()}.character_id,game.save_slot))));
@@ -2718,7 +2716,7 @@ fn tick_locked() {
     PLAYER_READY.store(world.main_player.is_some()&&game.save_slot>=0,std::sync::atomic::Ordering::Relaxed);
     // HansFix：调试台发物品不必等开战（营地、准备区、测伤人偶房也能领）。
     // 旅程中进房、开战前的准备区里 view.travelling 也为真（直到开战才清），所以这里只看角色是否已站在场景里、没有在传送
-    let placed=!game.warp_requested&&game.save_slot>=0&&state.room.as_ref().is_none_or(|r|!r.view.loading)&&world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)>=0);
+    let placed=!game.warp_requested&&game.save_slot>=0&&!room_loading&&world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)>=0);
     if placed&&let Some(player)=world.main_player.as_mut() {super::deadeye_lab::tick(player);}
     super::charms::grant(placed&&state.view.run.is_some()&&!state.view.travelling);
     super::charms::melee::tick(world,placed&&state.view.run.is_some());
@@ -2730,13 +2728,13 @@ fn tick_locked() {
             super::log(format!("DEBUG_MENU {message}"));report(&mut state,message);
         }
     }
-    if let Some(player)=world.main_player.as_ref().filter(|_|game.save_slot>=0) {
+    if let Some(player)=world.main_player.as_ref().filter(|_|game.save_slot>=0&&!game.warp_requested&&!room_loading) {
         super::smith::trace(unsafe{player.player_game_data.as_ref()},||format!("tick save={} block={:?} warp={} party={} room={:?} run={:?}",
             game.save_slot,player.current_block_id,game.warp_requested,state.party.is_some(),state.room.as_ref().map(|r|(r.kind,r.node,r.view.loading)),state.view.run.as_ref().map(|r|(r.seed,r.act,&r.phase))),false);
     }
-    clear_ailments_under_overlay(&mut state,world,game);
-    if placed&&!state.view.travelling {super::debug_menu::tick_enemies(world);}
-    super::spirits::landing::tick(world,game.warp_requested);
+    if !room_loading {clear_ailments_under_overlay(&mut state,world,game);}
+    if placed&&!state.view.travelling&&!room_loading {super::debug_menu::tick_enemies(world);}
+    super::spirits::landing::tick(world,game.warp_requested||room_loading);
     super::spawn_guard::tick(world,game);
     if state.view.resource_alert.is_none()&&let Some(bad)=resource_check().filter(|bad|!bad.is_empty()) {
         state.view.resource_alert=Some((1,bad.clone()));
@@ -2749,7 +2747,7 @@ fn tick_locked() {
     super::spirits::repair_custom_spirit_ai();
     super::spirits::mimic::install();
     state.dragonlord_guard.tick(world);
-    if let Some(player)=world.main_player.as_mut().filter(|_|!game.warp_requested) {super::keep_runes::tick(&mut player.chr_ins);}
+    if placed&&let Some(player)=world.main_player.as_mut() {super::keep_runes::tick(&mut player.chr_ins);}
     if practice::shortcuts(&mut state,world,game) {return;}
     if RECOVER.swap(false,std::sync::atomic::Ordering::Relaxed) {
         let message=match recover_entry(&mut state,world,game) {Ok(())=>"正在重新载入当前入场点，路线与奖励保持不变。".to_string(),Err(error)=>error};
@@ -2851,13 +2849,14 @@ fn tick_locked() {
         }
     }
     let now=Instant::now();
-    if super::seamless_revival::available()&&state.hub.as_ref().is_some_and(|h|h.settling())&&!game.warp_requested {
+    if super::seamless_revival::available()&&state.hub.as_ref().is_some_and(|h|h.settling())&&!game.warp_requested
+        &&game.save_slot>=0&&world.main_player.as_ref().is_some_and(|p|i32::from(p.current_block_id)>=0) {
         if let Some(p)=world.main_player.as_ref().filter(|p|p.chr_ins.modules.data.hp<=0||p.chr_ins.chr_flags1c5.death_flag()) {
             let pos=&p.chr_ins.modules.physics.position;
             let origin=super::party_death::Position{block:i32::from(p.current_block_id),xyz:[pos.0,pos.1,pos.2]};
             if let Err(error)=super::seamless_revival::request(p,origin){super::log(error);}
         }
-        super::seamless_revival::tick(world,game);
+        super::seamless_revival::tick_for_hub(world,game);
     }
     if state.diagnostic_probe.is_none_or(|t|now.duration_since(t)>=Duration::from_millis(250)) {
         state.diagnostic_probe=Some(now);
@@ -2872,7 +2871,7 @@ fn tick_locked() {
             else if state.party.as_ref().is_some_and(|p|p.arrived&&!p.fighting)&&state.view.travelling {"waiting_peers"}
             else if practice::active(&state)&&practice::waiting(&state) {"room_ready"}
             else if state.view.travelling {"waiting_center"}else if state.pending.is_some(){"waiting_enemies"}
-            else if state.room.as_ref().is_some_and(|r|r.view.loading){"room_loading"}else{"room_ready"};
+            else if state.service_loading(){"room_loading"}else{"room_ready"};
         static MAP:Sample=Sample::new();
         static GEAR:Sample=Sample::new();
         static PARTY:Sample=Sample::new();
@@ -3138,12 +3137,13 @@ fn tick_locked() {
     let local_combat=music_active||summon_available;
     let solo_music=state.pending.as_ref().is_some_and(|p|!p.completed&&p.foes.iter().any(|f|f.fight.handle().is_some()));
     let party_music=state.party.as_ref().is_some_and(|p|p.event.combat_active()||(p.fighting&&p.bound&&!p.victory&&!p.defeated));
+    let music_loading=state.view.travelling||state.service_loading();
     music.active=super::bgm::playing(world.main_player.as_ref().is_some_and(|p|p.chr_ins.modules.data.hp>0&&!p.chr_ins.chr_flags1c5.death_flag()),
-        game.warp_requested,state.view.travelling,solo_music&&music_active,party_music&&local_combat);
+        game.warp_requested,music_loading,solo_music&&music_active,party_music&&local_combat);
     let music_run=state.party_scene.as_ref().filter(|_|state.party.as_ref().is_some_and(|p|p.event.combat_active())).map(|s|&s.run).or(state.view.run.as_ref());
     let music_wave=state.party.as_ref().and_then(|p|p.event.job.filter(|_|p.event.combat_active())).map_or_else(||music_run.and_then(|r|r.regional_event.guard_slot).unwrap_or(0),|j|j.wave);
     if let Some(player)=world.main_player.as_ref() {
-        music.track=super::bgm::selection(music_run,i32::from(player.current_block_id),player.chr_ins.modules.data.hp>0&&!player.chr_ins.chr_flags1c5.death_flag(),game.warp_requested,state.view.travelling,music.active,music_wave);
+        music.track=super::bgm::selection(music_run,i32::from(player.current_block_id),player.chr_ins.modules.data.hp>0&&!player.chr_ins.chr_flags1c5.death_flag(),game.warp_requested,music_loading,music.active,music_wave);
         // 癫火舞会放舞曲时暂停背景音乐
         if super::dance_ui::dancing() {music.track=None;}
     }
@@ -3189,7 +3189,7 @@ fn tick_locked() {
                 }
             }
             for ((_,_,_,bar),handle) in replicas::PHASES.into_iter().zip(view.phases){
-                if let Some(h)=handle {bars.push((0,bar,h));}
+                if let Some(h)=handle {bars.push((0,super::boss_affixes::bar_name(&bar_affixes,bar),h));}
             }
         }
         bars
@@ -3211,7 +3211,7 @@ fn tick_locked() {
         super::smith::set_run_peak(recorded);
         static CHECKED:std::sync::Mutex<Option<Instant>>=std::sync::Mutex::new(None);
         let due=CHECKED.lock().is_ok_and(|mut at|{let due=at.is_none_or(|t|t.elapsed()>=Duration::from_secs(1));if due{*at=Some(Instant::now());}due});
-        let steady=state.pending.is_none()&&!state.view.travelling&&state.view.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Map|Phase::Node{..}));
+        let steady=state.pending.is_none()&&!state.view.travelling&&!game.warp_requested&&!state.service_loading()&&state.view.run.as_ref().is_some_and(|r|matches!(r.phase,Phase::Map|Phase::Node{..}));
         if due&&steady&&let Some(player)=world.main_player.as_ref()&&let Ok(params)=unsafe {SoloParamRepository::instance()} {
             let live=super::smith::effective_peak(unsafe {player.player_game_data.as_ref()},params).clamp(0,i32::from(erdtree_tower::contracts::MAX_PEAK)) as u8;
             let spirit=erdtree_tower::rewards::spirit_level_from_peak(live);
@@ -3224,7 +3224,7 @@ fn tick_locked() {
             }
         }
     }
-    if !game.warp_requested {member_combat(&mut state,world);}
+    if !game.warp_requested&&!state.service_loading() {member_combat(&mut state,world);}
     // [fix] Diagnostic switch: ERDTREE_TOWER_NO_ATTENDANT=1 skips the arena-side NPC entirely, to test
     // whether it is what triggers the arena-arrival crash. The fog gate and fight do not need it.
     let attendant_allowed=!attendant_disabled()&&state.room.is_none()&&!game.warp_requested
@@ -3240,17 +3240,17 @@ fn tick_locked() {
         if state.attendant.is_none() {
             match super::rooms::Room::attendant(i32::from(world.main_player.as_ref().unwrap().current_block_id)) {Ok(room)=>state.attendant=Some(room),Err(e)=>super::log(e)}
         }
-        if let Some(room)=state.attendant.as_mut() {if let Err(e)=room.poll(world,game){super::log_repeating(format!("Arena attendant: {e}"));}}
+        if let Some(room)=state.attendant.as_mut() {if let Err(e)=room.poll(world,game,None){super::log_repeating(format!("Arena attendant: {e}"));}}
     } else if let Some(room)=state.attendant.take() {room.retire(world);}
     // The host broadcasts equipped titles for the friendly HUD role line.
     if let Some(link)=state.party.as_mut() {link.title=super::name_tags::worn();}
     super::name_tags::publish(state.party.as_ref().map_or(&[][..],|l|&l.titles));
     // 篝火营地的两名测伤假人只在本机生成，离开营地时撤下。
     // 营地的服务 NPC 用的是地图实体，不占用调试生成接口
-    let camp=!game.warp_requested&&state.room.as_ref().is_some_and(|r|r.kind==erdtree_tower::NodeKind::Camp&&!r.view.loading);
+    let room_loading=state.service_loading();
+    let camp=!game.warp_requested&&!room_loading&&state.room.as_ref().is_some_and(|r|r.kind==erdtree_tower::NodeKind::Camp);
     let outside_combat=!game.warp_requested&&!state.view.travelling&&!member_fighting(&state)
-        &&state.room.as_ref().is_none_or(|r|!r.view.loading)
-        &&state.hub.as_ref().is_none_or(|h|!h.active)
+        &&!room_loading&&state.hub.as_ref().is_none_or(|h|!h.active)
         &&state.view.run.as_ref().is_some_and(|r|!matches!(r.phase,Phase::Combat{..}|Phase::Dead|Phase::Won));
     let practice=outside_combat&&state.pending.is_none();
     if practice {
@@ -3300,27 +3300,29 @@ fn tick_locked() {
         state.view.dummy=Some(dummy.view(clock));
     } else if let Some(mut dummy)=state.dummy.take() {dummy.retire(world);state.view.dummy=None;}
     if practice {state.ember_practice.observe_practice_refill(world);}
-    let contract_run=state.view.run.as_ref().filter(|_|state.hub.as_ref().is_some_and(|h|!h.active));
-    let spirit_alive=super::embers::living_spirit(world);
-    let spirit_link=super::embers::linkable_spirit(world);
-    let ember_state=if practice {&state.ember_practice}else{&state.ember_fight};
-    // HansFix 固有战技测试：把选中的战技写进测试战灰行（ashes.rs）
-    if let Some(player)=world.main_player.as_mut() {super::ashes::borrow_tick(player);super::ashes::tick(player);}
-    if let Some(player)=world.main_player.as_mut(){let greatshield_guard=super::embers::bulwark_guard(player);let light=super::contracts::light_load(unsafe {player.player_game_data.as_ref()});super::contracts::sync(&mut player.chr_ins,contract_run,light);super::elite::sync(&mut player.chr_ins,contract_run);super::passives::sync(&mut player.chr_ins,contract_run);super::law::sync(&mut player.chr_ins,contract_run,state.law_fight.overtime());super::embers::sync(&mut player.chr_ins,contract_run,ember_state,spirit_alive,spirit_link,greatshield_guard);let data=player.player_game_data.as_ptr();if !game.warp_requested&&i32::from(player.current_block_id)!=-1&&state.hub.as_ref().is_none_or(|h|!h.active){super::card_affixes::observe(unsafe {&*data},super::native_talk::shop_menu_open(),super::native_talk::sell_menu_open());}super::starsurge::sync(&mut player.chr_ins,contract_run);super::weapon_glow::sync(&mut player.chr_ins,unsafe {&*data},super::weapon_glow::clock());super::affix_stack::sync(&mut player.chr_ins,unsafe {&*data});}
-    if let Some(player)=world.main_player.as_mut(){super::legacy_effects::strip(&mut player.chr_ins);}
-    if !game.warp_requested&&!state.view.travelling {
-        if let Some(player)=world.main_player.as_mut(){super::star_stream::tick(&mut player.chr_ins,contract_run);}
-    // 商店余烬收据兜底兑换：每秒一次，任何房间（买完立刻离店时店里的兑换来不及执行）
-    if !game.warp_requested&&state.hub.as_ref().is_none_or(|h|!h.active) {
-        static LAST:std::sync::Mutex<Option<Instant>>=std::sync::Mutex::new(None);
-        let due=LAST.lock().is_ok_and(|mut last|{let due=last.is_none_or(|t|t.elapsed()>=Duration::from_secs(1));if due{*last=Some(Instant::now());}due});
-        if due&&let (Some(run),Some(player))=(state.view.run.as_mut(),world.main_player.as_mut())&&!matches!(run.phase,Phase::Dead|Phase::Won) {
-            if let Err(error)=super::native_shop::redeem_held_receipts(run,unsafe{player.player_game_data.as_mut()}){super::log_repeating(format!("Shop ember receipt redeem failed: {error}"));}
+    if !room_loading {
+        let contract_run=state.view.run.as_ref().filter(|_|state.hub.as_ref().is_some_and(|h|!h.active));
+        let spirit_alive=super::embers::living_spirit(world);
+        let spirit_link=super::embers::linkable_spirit(world);
+        let ember_state=if practice {&state.ember_practice}else{&state.ember_fight};
+        // HansFix 固有战技测试：把选中的战技写进测试战灰行（ashes.rs）
+        if let Some(player)=world.main_player.as_mut() {super::ashes::borrow_tick(player);super::ashes::tick(player);}
+        if let Some(player)=world.main_player.as_mut(){let greatshield_guard=super::embers::bulwark_guard(player);let light=super::contracts::light_load(unsafe {player.player_game_data.as_ref()});super::contracts::sync(&mut player.chr_ins,contract_run,light);super::elite::sync(&mut player.chr_ins,contract_run);super::passives::sync(&mut player.chr_ins,contract_run);super::law::sync(&mut player.chr_ins,contract_run,state.law_fight.overtime());super::embers::sync(&mut player.chr_ins,contract_run,ember_state,spirit_alive,spirit_link,greatshield_guard);let data=player.player_game_data.as_ptr();if !game.warp_requested&&i32::from(player.current_block_id)!=-1&&state.hub.as_ref().is_none_or(|h|!h.active){super::card_affixes::observe(unsafe {&*data},super::native_talk::shop_menu_open(),super::native_talk::sell_menu_open());}super::starsurge::sync(&mut player.chr_ins,contract_run);super::weapon_glow::sync(&mut player.chr_ins,unsafe {&*data},super::weapon_glow::clock());super::affix_stack::sync(&mut player.chr_ins,unsafe {&*data});}
+        if let Some(player)=world.main_player.as_mut(){super::legacy_effects::strip(&mut player.chr_ins);}
+        if !game.warp_requested&&!state.view.travelling {
+            if let Some(player)=world.main_player.as_mut(){super::star_stream::tick(&mut player.chr_ins,contract_run);}
+            // 商店余烬收据兜底兑换：每秒一次，任何房间（买完立刻离店时店里的兑换来不及执行）
+            if state.hub.as_ref().is_none_or(|h|!h.active) {
+                static LAST:std::sync::Mutex<Option<Instant>>=std::sync::Mutex::new(None);
+                let due=LAST.lock().is_ok_and(|mut last|{let due=last.is_none_or(|t|t.elapsed()>=Duration::from_secs(1));if due{*last=Some(Instant::now());}due});
+                if due&&let (Some(run),Some(player))=(state.view.run.as_mut(),world.main_player.as_mut())&&!matches!(run.phase,Phase::Dead|Phase::Won) {
+                    if let Err(error)=super::native_shop::redeem_held_receipts(run,unsafe{player.player_game_data.as_mut()}){super::log_repeating(format!("Shop ember receipt redeem failed: {error}"));}
+                }
+            }
         }
     }
-    }
     sync_action_guard(&mut state,world);
-    if let Some(player)=world.main_player.as_mut() {
+    if !room_loading&&let Some(player)=world.main_player.as_mut() {
         let data=unsafe {player.player_game_data.as_mut()};
         data.unlocked_talisman_slots=4;
         super::loadout::repair_item_icons(data);
@@ -3361,24 +3363,26 @@ fn tick_locked() {
         return;
     };
     let player_data = unsafe { &mut *player.player_game_data.as_ptr() };
-    state.view.runes = player_data.rune_count;
-    if let Err(error)=super::spell_affixes::sync(player_data){super::log_repeating(format!("Spell affix sync: {error}"));}
-    if state.build_checked.is_none_or(|t|t.elapsed()>=Duration::from_secs(1)) {
-        state.build_checked=Some(Instant::now());state.view.build=equipped_build(player_data);
-        state.view.stats=super::stats::collect(&player.chr_ins);
-    }
-    if let Some(run)=state.view.run.as_mut(){run.gold=player_data.rune_count;}
-    let deepen_due=state.deepen_retry.is_none_or(|t|t.elapsed()>=Duration::from_secs(2));
-    if deepen_due&&state.view.run.as_ref().is_some_and(|r|r.contract.as_ref().is_some_and(|c|c.deepened&&!c.gear_done)) {state.deepen_retry=Some(Instant::now());}
-    if let Some(run)=state.view.run.as_mut() {
-        if !run.training&&run.contract.is_none()&&run.phase==Phase::Map {run.enable_contracts();record(run);}
-        if let Some(contract)=run.contract.as_mut(){super::contracts::observe_peak(player_data,contract);}
-        if deepen_due&&run.contract.as_ref().is_some_and(|c|c.deepened&&!c.gear_done) {
-            match super::contracts::deliver_deepen(player_data,run) {Ok(true)=>record(run),Ok(false)=>{},Err(error)=>super::log_repeating(format!("Oath deepen gift: {error}"))}
-        }
-    }
     let identity = (player_data.character_id, game.save_slot);
-    super::transmog::sync(identity);
+    state.view.runes = player_data.rune_count;
+    if !room_loading {
+        if let Err(error)=super::spell_affixes::sync(player_data){super::log_repeating(format!("Spell affix sync: {error}"));}
+        if state.build_checked.is_none_or(|t|t.elapsed()>=Duration::from_secs(1)) {
+            state.build_checked=Some(Instant::now());state.view.build=equipped_build(player_data);
+            state.view.stats=super::stats::collect(&player.chr_ins);
+        }
+        if let Some(run)=state.view.run.as_mut(){run.gold=player_data.rune_count;}
+        let deepen_due=state.deepen_retry.is_none_or(|t|t.elapsed()>=Duration::from_secs(2));
+        if deepen_due&&state.view.run.as_ref().is_some_and(|r|r.contract.as_ref().is_some_and(|c|c.deepened&&!c.gear_done)) {state.deepen_retry=Some(Instant::now());}
+        if let Some(run)=state.view.run.as_mut() {
+            if !run.training&&run.contract.is_none()&&run.phase==Phase::Map {run.enable_contracts();record(run);}
+            if let Some(contract)=run.contract.as_mut(){super::contracts::observe_peak(player_data,contract);}
+            if deepen_due&&run.contract.as_ref().is_some_and(|c|c.deepened&&!c.gear_done) {
+                match super::contracts::deliver_deepen(player_data,run) {Ok(true)=>record(run),Ok(false)=>{},Err(error)=>super::log_repeating(format!("Oath deepen gift: {error}"))}
+            }
+        }
+        super::transmog::sync(identity);
+    }
     if game.event_world_type != EventWorldType::Local && state.party.is_none() && !super::seamless::active() {return;}
     // 联机客机没有本地的战斗记录（敌人由房主生成）：同步上敌人、还没收到胜利的这段时间也算在战斗中，
     // 否则客机拍不到开战时的骨灰快照，召唤师「群灵」胜利时补不回骨灰
@@ -3423,7 +3427,7 @@ fn tick_locked() {
     // 营地、商店等没有战斗的房间里召出骨灰（打木桩试伤害）：没有胜利结算，召唤物全部离场后把用掉的骨灰原数退还
     if !ash_fighting&&service_preparing&&ash_owner_alive&&state.ash_tracking&&state.ash_guard.is_none()
         &&!super::spirits::has_local_groups(world) {
-        let plan=super::spirits::refund::practice_settle(world);
+        let plan=super::spirits::refund::practice_settle();
         if !plan.is_empty(){state.ash_refunds=plan;state.ash_guard=Some(Instant::now());}
     }
     if ash_journey {
@@ -3437,17 +3441,13 @@ fn tick_locked() {
         }
     }
     // 双生的灵唤铃 / 召唤师再召唤：召唤被原版拒绝时，补回白扣的骨灰（扣除可能稍晚于请求，5 秒内重试）
-    if let Some(id)=super::spirits::take_twin_refund() {state.twin_refund=Some((id,Instant::now()));}
-    if let Some((id,since))=state.twin_refund {
-        match super::spirits::refund::refund_rejected(player_data,&state.ash_before,id) {
-            Ok(0) if since.elapsed()<Duration::from_secs(5)=>{},
-            Ok(count)=>{super::log(format!("TOWER_TWIN rejected ash {id} returned: {count}"));state.twin_refund=None;},
-            Err(error)=>{super::log(format!("TOWER_TWIN ash refund failed: {error}"));state.twin_refund=None;},
-        }
+    if !room_loading&&ash_owner_alive&&!game.warp_requested {
+        let idle=ash_context&&world.summon_buddy_manager.request_summon_speffect_id<0;
+        super::spirits::refund::retry_rejected(player_data,&state.ash_before,idle);
     }
     // 已冻结的返还不因快速进入下一场而丢失或阻塞下一场追踪；清空已用骨灰仍在战斗与召唤物存活期间暂缓。
-    let refund_ready=frozen_ash_refund_ready(ash_owner_alive,game.warp_requested,state.ash_guard.is_some());
-    let clear_ready=ash_owner_alive&&!game.warp_requested&&state.ash_guard.is_none()
+    let refund_ready=frozen_ash_refund_ready(ash_owner_alive,game.warp_requested||room_loading,state.ash_guard.is_some());
+    let clear_ready=ash_owner_alive&&!game.warp_requested&&!room_loading&&state.ash_guard.is_none()
         &&ash_refund_ready(ash_fighting.then_some(false),world.summon_buddy_manager.player_has_alive_summon,&mut state.ash_guard);
     if (refund_ready||clear_ready) && state.ashes_checked.is_none_or(|t|t.elapsed()>=Duration::from_millis(500)) {
         state.ashes_checked=Some(Instant::now());
@@ -3474,8 +3474,10 @@ fn tick_locked() {
         super::legacy::set_owner(identity);
         super::name_tags::load(identity);
     }
-    super::legacy::poll_equip_great_rune(player_data);
-    super::legacy::trace_great_rune(player_data,player.chr_ins.modules.data.hp);
+    if !room_loading {
+        super::legacy::poll_equip_great_rune(player_data);
+        super::legacy::trace_great_rune(player_data,player.chr_ins.modules.data.hp);
+    }
     if state.hub.is_none() {
         if state.hub_failed.is_some_and(|(owner,at)|owner==identity&&at.elapsed()<Duration::from_secs(5)){return;}
         match super::hub::Hub::new(identity,player_data.archetype) {
@@ -3624,7 +3626,7 @@ fn tick_locked() {
     let hp = data.hp;
     let max_hp = data.max_hp;
     let class = super::class_from_archetype(player_data.archetype);
-    if !game.warp_requested&&(state.view.run.is_some()||state.hub.as_ref().is_some_and(|h|h.active)) {
+    if !game.warp_requested&&!state.service_loading()&&(state.view.run.is_some()||state.hub.as_ref().is_some_and(|h|h.active)) {
         let counts=state.view.run.as_ref().filter(|r|!matches!(r.phase,Phase::Dead|Phase::Won)).map_or([0;3],|r|r.bells.counts);
         let _=super::merchant::sync(player_data,counts);
     }
@@ -3716,7 +3718,7 @@ fn tick_locked() {
         if state.view.run.is_none(){
             let entropy=match super::party::random_entropy(){Ok(value)=>value,Err(error)=>{report(&mut state,error);return;}};
             state.view.run=class.map(|class|Run::new_personal(seed,class,entropy));
-            if let Some(run)=state.view.run.as_mut(){run.weapon_preferences=super::legacy::load(identity).training.preferences_for(run.class);}
+            if let Some(run)=state.view.run.as_mut(){super::legacy::apply_preferences(identity,run);}
         }
         if let Some(run)=&state.view.run{record(run);}
         if let Some(run)=state.view.run.clone() {
@@ -3748,8 +3750,7 @@ fn tick_locked() {
     let player = world.main_player.as_ref().unwrap();
     let player_data = unsafe { &mut *player.player_game_data.as_ptr() };
 
-    let loading=flask_loading(state.travel.as_ref().map(|(travel,..)|travel),game.warp_requested,
-        state.room.as_ref().is_some_and(|room|room.view.loading));
+    let loading=flask_loading(state.travel.as_ref().map(|(travel,..)|travel),game.warp_requested,state.service_loading());
     let larval_can_deliver = !loading && !game.warp_requested && !player_dead && block >= 0 && state.view.ready;
     let larval_interval = if state.larval_warned.is_some() { Duration::from_secs(5) } else { Duration::from_secs(2) };
     let larval_due=larval_can_deliver && state.larval_retry.is_none_or(|t|t.elapsed()>=larval_interval);
@@ -3816,9 +3817,9 @@ fn tick_locked() {
         let (count,blue)=(flasks.total(),flasks.remaining[1]);
         if let Some(run) = &mut state.view.run {
             run.flasks = count.min(run.flask_limit);run.flask_blue = Some(blue.min(run.flasks));
-            run.physick_empty=super::physick::empty(player_data);
+            if !loading {run.physick_empty=super::physick::empty(player_data);}
             static LAST_BAG_SCAN:std::sync::Mutex<Option<Instant>>=std::sync::Mutex::new(None);
-            let scan_due=!matches!(run.phase,Phase::Reward{..}) && LAST_BAG_SCAN.lock().ok().is_none_or(|mut t| {
+            let scan_due=!loading&&!matches!(run.phase,Phase::Reward{..}) && LAST_BAG_SCAN.lock().ok().is_none_or(|mut t| {
                 if t.is_none_or(|at|at.elapsed()>=Duration::from_millis(500)) {*t=Some(Instant::now());true} else {false}
             });
             if scan_due {
@@ -4312,11 +4313,22 @@ fn tick_locked() {
         state.last_blessing_sync = Some(Instant::now());
     }
 
-    if state.last_save.is_none_or(|t|t.elapsed()>Duration::from_secs(2)) {
-        if let Some(run)=&state.view.run{
-            let cur_fp=world.main_player.as_ref().map(|p|p.chr_ins.modules.data.fp);
-            if state.last_saved.as_ref()!=Some(run){record_periodic(run,cur_fp);state.last_saved=Some(run.clone());}
-            else if let Some(fp)=cur_fp {record_fp(fp);}
+    if !loading&&!player_dead&&state.last_save.is_none_or(|t|t.elapsed()>Duration::from_secs(2)) {
+        if let Some(run)=state.view.run.as_ref().filter(|r|!r.training){
+            let path=session_path();
+            let epoch=session_write::cache_epoch();
+            if let Some(player)=world.main_player.as_ref() {
+                session_write::fp(path.with_extension("fp"),player.chr_ins.modules.data.fp);
+            }
+            if !state.last_saved.as_ref().is_some_and(|(saved,p,e)|*e==epoch&&*p==path&&saved==run) {
+                match run.encode() {
+                    Ok(data)=>{
+                        session_write::periodic(path.clone(),data.into_bytes());
+                        state.last_saved=Some((run.clone(),path,epoch));
+                    }
+                    Err(error)=>super::log(format!("Session encoding failed: {error}")),
+                }
+            }
         }
         state.last_save=Some(Instant::now());
     }
@@ -4484,7 +4496,7 @@ fn tick_locked() {
             if runtime.party.is_none() && (super::live_test::night(run) || super::live_test::battle_camp(run))
                 && let Some(player)=world.main_player.as_ref()
             {
-                if super::live_test::model()==7520 || super::live_test::battle_camp(run) {
+                if super::live_test::model()==7520 || super::live_test::ds3_encounter() || super::live_test::battle_camp(run) {
                     super::live_test::triad(&player.chr_ins,world.chr_cam.map(|c|unsafe {c.as_ref()}.pers_cam.matrix),handles.iter().filter_map(|h|world.chr_ins_by_handle(h)));
                 } else if let Some(handle)=pending.foes.iter().find(|f|f.spec.model==super::live_test::model()).and_then(|f|f.fight.handle())
                     && let Some(boss)=world.chr_ins_by_handle(&handle) {
@@ -4681,10 +4693,10 @@ fn tick_locked() {
                 report(&mut state,"敌人生成超时，未推进路线。请重启游戏后查看日志。");
             } else if let Some(pre)=state.pending.as_mut().and_then(|p|p.pre_run.take()) {
                 let changed=prepare_spawn_retry(&mut state,&pre,fought);
-                state.view.run=Some(pre);
-                state.spawn_used=false;
-                state.view.enemy_hp=None;
-                report(&mut state,if changed {"敌人生成超时，已返回路线图。重试本关时将替换未能生成的敌人。"}
+                let retry=pre.retry_node.is_some();
+                record(rollback_failed_encounter(&mut state,pre));
+                report(&mut state,if retry {"敌人生成超时，将继续重试原房间，不额外消耗徘徊赐福。"}
+                    else if changed {"敌人生成超时，已返回路线图。重试本关时将替换未能生成的敌人。"}
                     else {"敌人生成超时，已自动退回路线图（未推进路线），可直接重新选择节点进入。"});
             } else {
                 report(&mut state,"敌人生成超时，未推进路线。请重启游戏后查看日志。");
@@ -4698,9 +4710,10 @@ fn tick_locked() {
                 link.stop("房主战斗场景或敌人卸载，同步已停止".into());
                 report(&mut state,"场景或敌人已卸载，停止验证且不发奖励。请重启游戏。");
             } else if let Some(pre)=state.pending.as_mut().and_then(|p|p.pre_run.take()) {
-                state.view.run=Some(pre);
-                state.spawn_used=false;
-                report(&mut state,"场景或敌人异常卸载，已自动退回路线图（未推进路线），可直接重新选择节点进入。");
+                let retry=pre.retry_node.is_some();
+                record(rollback_failed_encounter(&mut state,pre));
+                report(&mut state,if retry {"场景或敌人异常卸载，将继续重试原房间，不额外消耗徘徊赐福。"}
+                    else {"场景或敌人异常卸载，已自动退回路线图（未推进路线），可直接重新选择节点进入。"});
             } else {
                 report(&mut state,"场景或敌人已卸载，停止验证且不发奖励。请重启游戏。");
             }
@@ -5053,6 +5066,30 @@ fn grant_feast(flasks:Option<&mut super::flasks::Flasks>,world:&mut WorldChrMan)
     }
 }
 /// 房主与单人的余烬结算一帧；联机时房主还执行成员发来的敌人侧效果
+// Only bound combatants belong to this encounter. Maps also contain dormant copies of the entire roster.
+fn plague_targets(state:&Runtime,world:&WorldChrMan)->std::collections::HashSet<FieldInsHandle> {
+    let mut targets=std::collections::HashSet::new();
+    let pending=state.pending.iter().filter(|p|!p.completed).flat_map(|p|&p.foes)
+        .filter_map(|f|Some((f.fight.handle()?,f.entity_address?)));
+    let guards=state.party_scene.iter().filter_map(|s|s.guards.as_ref())
+        .chain(state.room.iter().filter_map(|r|r.hunter.as_ref())).flat_map(|g|g.targets());
+    let bugs=state.party_scene.iter().filter_map(|s|s.hunt.as_ref()).flat_map(|h|h.targets())
+        .chain(state.room.iter().flat_map(|r|r.scarabs.targets()));
+    for (handle,address) in pending.chain(guards).chain(bugs).chain(state.boss_summons.targets()) {
+        if world.chr_ins_by_handle(&handle).is_some_and(|c|std::ptr::from_ref(c) as usize==address) {
+            targets.insert(handle);
+        }
+    }
+    if state.party.as_ref().is_some_and(|p|!p.host()&&p.bound&&p.fighting&&!p.victory&&!p.defeated) {
+        targets.extend(state.replicas.combat_targets());
+    }
+    if let Some(dummies)=&state.dummy {
+        targets.extend(dummies.targets(world).into_iter().filter_map(|(h,_,slot)|(slot==0).then_some(h)));
+        if let Some(fixed)=dummies.fixed_target(world) {targets.remove(&fixed);}
+    }
+    targets
+}
+
 fn pending_foes(pending:&Pending)->Vec<(FieldInsHandle,u8,u8)> {
     pending.foes.iter().enumerate().filter_map(|(slot,f)|Some((f.fight.handle()?,super::enemies::bar_rank(&f.spec),slot as u8))).collect()
 }
@@ -5608,7 +5645,9 @@ fn transact(state: &mut Runtime, world: &mut WorldChrMan, action: Action, journa
             super::log(format!("POSSESS_REWARD claimed id={form_id} ({form}) equipped={equipped} active_loadout={active_slots:?}"));
         }
     }
-    saved.map_err(|error|format!("奖励已发放，但存档写入失败（{error}），稍后自动重试保存"))
+    saved.map_err(|error|if journaled {
+        format!("奖励已发放，但存档写入失败（{error}）。已保留领取记录并停止重发，避免重复领奖。")
+    }else{format!("奖励已发放，但存档写入失败（{error}），稍后自动重试保存")})
 }
 
 fn contract_action(state:&mut Runtime,world:&mut WorldChrMan,action:Action)->Result<(),String> {
@@ -5800,7 +5839,7 @@ fn tick_room(state: &mut Runtime, world: &mut WorldChrMan, game: &mut GameMan, d
                 super::log(format!("Camp allowance already granted for node={}; skipping duplicate grant (held={held})",room.node));
             }
         }
-        if storm_order.is_none()&&trial_order.is_none(){room.poll(world, game)?;}
+        if storm_order.is_none()&&trial_order.is_none(){room.poll(world, game, state.view.run.as_ref())?;}
         if room.kind==erdtree_tower::NodeKind::Camp&&room.allowance_issued
             &&let Some(run)=state.view.run.as_mut()&&run.camp_stone_available(room.node) {
             run.mark_camp_stone_granted(room.node);record(run);
@@ -7496,6 +7535,16 @@ fn resource_result(
 fn cancel_precombat(view:&mut View) {
     if let Some(run)=view.run.as_mut() && run.preparing_combat.take().is_some(){record(run);}
 }
+fn rollback_failed_encounter(state:&mut Runtime,mut pre:Run)->&Run {
+    // 战前快照仍带有出发标记。只撤回本次出发，保留死亡重试绑定的房间。
+    pre.preparing_combat=None;
+    state.pending=None;
+    state.spawn_used=false;
+    state.resume_combat=None;
+    state.combat_scene=None;
+    reset_fight_state(state);
+    state.view.run.insert(pre)
+}
 fn request_spawn(state: &mut Runtime, world: &mut WorldChrMan, id: usize, spirits:super::spirits::Spirits) -> Result<(), String> {
     let run = state.view.run.as_ref().ok_or("角色未就绪")?;
     start_allowed(run, id, state.spawn_used)?;
@@ -8120,14 +8169,30 @@ fn verify_hidden_road_resources()->Result<(),String> {
     static CACHED:std::sync::OnceLock<Result<(),String>>=std::sync::OnceLock::new();
     CACHED.get_or_init(||verify_hidden_road_at(&crate::LOG_PATH.with_file_name("scene-assets"))).clone()
 }
+fn hidden_road_resource_matches(expected:&str,actual:&str)->bool {
+    expected==actual || include_str!("../../extensions/combine/HiddenRoadEvents.tsv").lines().any(|line|{
+        line.split_once('\t').is_some_and(|(_,variant)|variant==actual && variant.split('|').next()==expected.split('|').next())
+    })
+}
 fn verify_hidden_road_at(root:&std::path::Path)->Result<(),String> {
     for line in include_str!("../../scene-assets/hidden-road-resources.txt").lines() {
         let p:Vec<_>=line.split('|').collect();
         let bytes=std::fs::read(root.join(p[0])).map_err(|_|"隐形道路场景资源缺失，请安装完整挑战补丁")?;
         let hash=bytes.iter().fold(0xcbf29ce484222325u64,|h,b|(h^u64::from(*b)).wrapping_mul(0x100000001b3));
-        if bytes.len().to_string()!=p[1]||format!("{hash:016x}")!=p[2]{return Err("隐形道路场景与 DLL 不匹配，请一起更新补丁".into());}
+        if !hidden_road_resource_matches(line,&format!("{}|{}|{hash:016x}",p[0],bytes.len())){return Err("隐形道路场景与 DLL 不匹配，请一起更新补丁".into());}
     }
     Ok(())
+}
+#[test]
+fn hidden_road_accepts_only_verified_spell_event_variants() {
+    let stock=include_str!("../../scene-assets/hidden-road-resources.txt");
+    let event=stock.lines().find(|line|line.starts_with("event/")).unwrap();
+    let map=stock.lines().find(|line|line.starts_with("map/")).unwrap();
+    for variant in ["event/m60_52_57_00.emevd.dcx|720|7eed5732e0f15cb4","event/m60_52_57_00.emevd.dcx|736|c931829a7a6ca15d"] {
+        assert!(hidden_road_resource_matches(event,variant));
+        assert!(!hidden_road_resource_matches(map,variant));
+        assert!(!hidden_road_resource_matches(event,&format!("{variant}0")));
+    }
 }
 #[test]
 fn hidden_road_routes_require_matching_scene_and_grounded_finish() {
@@ -8683,6 +8748,54 @@ fn request_travel_with(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn camp_arrival_blocks_music_and_inventory_until_ready_on_every_visit() {
+        use super::super::{bgm,rooms};
+        use erdtree_tower::NodeKind;
+        let mut state=fresh_runtime();
+        let mut run=Run::new(42,erdtree_tower::Class::Vagabond);
+        let id=run.nodes.iter().position(|node|node.kind==NodeKind::Camp).unwrap();
+        run.phase=Phase::Node{id};
+        state.view.run=Some(run);
+        state.view.travelling=false;
+        let (block,entry,_)=rooms::destination(NodeKind::Camp).unwrap();
+        let track=|s:&Runtime|bgm::selection(s.view.run.as_ref(),block,true,false,s.view.travelling||s.service_loading(),false,0);
+        assert!(!state.service_loading());
+        for _ in 0..2 {
+            state.room=Some(rooms::Room::arriving(id,NodeKind::Camp,100,50,block,entry,false));
+            assert!(state.service_loading());
+            assert!(track(&state).is_none());
+            assert!(flask_loading(None,false,state.service_loading()));
+            assert!(!frozen_ash_refund_ready(true,state.service_loading(),true));
+            state.room.as_mut().unwrap().view.loading=false;
+            assert!(track(&state).is_some());
+            assert!(!flask_loading(None,false,state.service_loading()));
+            assert!(frozen_ash_refund_ready(true,state.service_loading(),true));
+            state.view.room=Some(state.room.take().unwrap().view);
+        }
+    }
+    #[test]
+    fn same_node_reentry_forgets_enemy_effects_even_without_a_law_clock() {
+        use eldenring::cs::{BlockId,FieldInsHandle,FieldInsSelector};
+        let mut state=fresh_runtime();
+        let mut run=Run::new(42,erdtree_tower::Class::Samurai);
+        run.act=29;run.boss_affixes=true;
+        let node=run.nodes.iter().position(|n|n.kind==erdtree_tower::NodeKind::Boss).unwrap();
+        let key=(run.seed,run.act,node);
+        let handle=FieldInsHandle{selector:FieldInsSelector(0x17200000),block_id:BlockId::from(-1)};
+        state.view.run=Some(run);
+        for _ in 0..2 {
+            let run=state.view.run.as_ref().unwrap();
+            assert_eq!(key,(run.seed,run.act,node));
+            assert!(state.view.enemy_hp.is_none()&&state.view.law_clock.is_none());
+            state.growth.seed_test_encounter(key,handle);
+            state.law_fight.seed_test_encounter(key,handle);
+            assert!(state.boss_fight.begin(run,node,false));
+            assert!(!state.boss_fight.begin(run,node,false));
+            state.view.enemy_hp=Some((18645,360064));
+            reset_fight_state(&mut state);
+        }
+    }
+    #[test]
     fn lethal_event_damage_uses_grace_and_prevents_duplicate_rewards() {
         let mut original=Run::new(42,erdtree_tower::Class::Samurai);
         let id=original.nodes.iter().position(|n|n.kind==erdtree_tower::NodeKind::Event).unwrap();
@@ -8726,6 +8839,33 @@ mod tests {
         assert!(!next[1].allows(D::from_millis(8999),true));
         assert!(next[1].allows(D::from_secs(9),true));
         assert!(super::member_gaps(&mut delays,(8,2,1,3),2)[0].allows(D::from_secs(10),true));
+    }
+    #[test]
+    fn failed_spawn_restores_the_route_but_never_refunds_or_unlocks_grace() {
+        let mut state=fresh_runtime();
+        let mut before=Run::new(42,erdtree_tower::Class::Samurai);
+        let routes=before.available();
+        let id=routes[0];
+        assert!(routes.len()>1);
+        for retry in [false,true] {
+            if retry {before.enter(id).unwrap();assert!(before.retry_floor());}
+            let mut selected=before.clone();
+            selected.preparing_combat=Some(id);
+            assert_eq!(selected.available(),vec![id]);
+            let mut started=selected.clone();
+            started.enter(id).unwrap();
+            state.resume_combat=Some(id);
+            state.combat_scene=Some((before.seed,before.act,123,id));
+            state.spawn_used=true;
+            state.view.enemy_hp=Some((1,2));
+            state.view.run=Some(started);
+            let restored=rollback_failed_encounter(&mut state,selected);
+            let mut saved=Run::decode(&restored.encode().unwrap()).unwrap();
+            assert_eq!(saved,before);
+            assert_eq!(saved.enter(routes[1]).is_err(),retry);
+            assert!(state.resume_combat.is_none()&&state.combat_scene.is_none());
+            assert!(!state.spawn_used&&state.view.enemy_hp.is_none());
+        }
     }
     #[test]
     fn retry_returns_to_the_dead_room_and_only_spends_one_charge() {

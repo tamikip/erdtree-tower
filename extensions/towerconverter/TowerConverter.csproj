@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);VERIFY_ONLY</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../combine/CombatGraph.cs" Link="CombatGraph.cs"/>
+    <Reference Include="$(SFROOT)/SoulsFormats.dll"/>
+    <Reference Include="$(SFROOT)/BouncyCastle.Cryptography.dll"/>
+    <Reference Include="$(SFROOT)/ZstdNet.dll"/>
+    <Reference Include="$(SFROOT)/DrSwizzler.dll"/>
+    <Reference Include="$(SFROOT)/AssetRipper.TextureDecoder.dll"/>
+    <Reference Include="$(SFROOT)/SixLabors.ImageSharp.dll"/>
+  </ItemGroup>
+</Project>

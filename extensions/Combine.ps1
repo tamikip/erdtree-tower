@@ -74,6 +74,10 @@ foreach($donor in $donors){
 }
 # Recreate from the clean primary, including when copying a cached two-pack.
 & "$PSScriptRoot/WeaponArts.ps1" -Pack $Pack -Root $inputs -OutputFile "$stage/scene-assets/action/script/c0000.hks"
+if($Pack -eq 'erte-convergence'){
+ dotnet $tool classic-combat "$Main/scene-assets" "$stage/scene-assets"
+ if($LASTEXITCODE){throw 'Classic combat conversion failed'}
+}
 if($Pack -like 'erte-convergence*'){
  Write-Output 'PACK_STEP routing'
  dotnet build "$PSScriptRoot/routing/Routing.csproj" -c Release --nologo

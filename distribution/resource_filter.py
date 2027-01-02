@@ -21,8 +21,16 @@ EXCLUSIONS = {**dict.fromkeys(EMBEDDED, 'embedded in the DLL via include_str!'),
               **dict.fromkeys(BUILD_ONLY, 'scene-builder input/output or art-generation notes')}
 
 
+AFFIX_SPECS = 'affix-v2-audit.tsv'
+
+
+def is_audit_report(relative):
+    path = str(relative).replace('\\', '/')
+    return path.endswith('-audit.tsv') and path != AFFIX_SPECS
+
+
 def include_scene_asset(relative):
     path = str(relative).replace('\\', '/')
     if path.startswith('dance/') and path.lower().endswith('.wav'):
         return path in ('dance/song1.wav', 'dance/song2.wav')
-    return path not in EXCLUSIONS
+    return path not in EXCLUSIONS and not is_audit_report(path)

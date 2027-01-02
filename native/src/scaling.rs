@@ -70,9 +70,35 @@ fn balance_nightlord_think_row(row:&mut eldenring::param::NPC_THINK_PARAM_ST)->b
 fn balance_corvian_think(row:&mut eldenring::param::NPC_THINK_PARAM_ST)->bool {
     if row.battle_goal_id()!=943010 {return false;}
     let mut changed=balance_nightlord_think_row(row);
+    if row.battle_start_dist()<100 {row.set_battle_start_dist(100);changed=true;}
     if row.logic_id()==943010 {
         row.set_logic_id(10000);
         changed=true;
+    }
+    changed
+}
+const WOLF_ENGAGED:i32=1013020;
+fn prepare_northern_wolf(id:u32,row:&mut eldenring::param::NPC_PARAM_ST)->bool {
+    // c9420/c9850 normally enter pursuit through TAE 3000/3001 or a hit reaction.
+    if !matches!((id,row.behavior_variation_id()),(987009420,94200)|(987009850,98500))
+        || row.team_type()!=6 || row.sp_effect_id16()>0 {return false;}
+    row.set_sp_effect_id16(WOLF_ENGAGED);
+    true
+}
+const ERTE_ARENA_THINKS:[(u32,i32,u16);8]=[
+    (987009420,985000,60),(987009850,985000,60),
+    (987008700,870000,60),(987008870,887000,60),
+    (987008690,869000,52),(987009160,916000,12),
+    (987008560,856000,100),(987009490,949000,60),
+];
+fn balance_erte_arena_think(row:&mut eldenring::param::NPC_THINK_PARAM_ST,goal:i32,range:u16)->bool {
+    if row.battle_goal_id()!=goal {return false;}
+    let mut changed=false;
+    if row.eye_dist()<range {row.set_eye_dist(range);changed=true;}
+    if row.battle_start_dist()<range {row.set_battle_start_dist(range);changed=true;}
+    if matches!(goal,856000|870000|887000|949000|985000) {
+        if row.eye_ang_x()<90 {row.set_eye_ang_x(90);changed=true;}
+        if row.eye_ang_y()<120 {row.set_eye_ang_y(120);changed=true;}
     }
     changed
 }
@@ -224,6 +250,18 @@ pub fn apply_pool_balance() {
         }
     }
     let mut think_fixed=0;
+    let has_wolf_effect=repo.get::<SpEffectParam>(WOLF_ENGAGED as u32)
+        .is_some_and(|e|e.state_info()==0 && e.effect_endurance()==-1.0);
+    for (id,goal,range) in ERTE_ARENA_THINKS {
+        if goal==985000 && has_wolf_effect
+            && repo.get::<NpcThinkParam>(id).is_some_and(|row| row.battle_goal_id()==goal)
+            && let Some(row)=repo.get_mut::<NpcParam>(id) {
+            changed+=usize::from(prepare_northern_wolf(id,row));
+        }
+        if let Some(row)=repo.get_mut::<NpcThinkParam>(id) {
+            think_fixed+=usize::from(balance_erte_arena_think(row,goal,range));
+        }
+    }
     if let Some(row)=repo.get_mut::<NpcThinkParam>(987009431) {
         think_fixed+=usize::from(balance_corvian_think(row));
     }
@@ -388,6 +426,11 @@ pub fn trace_boss_hp(world:&WorldChrMan, run:&erdtree_tower::Run, node:usize, ro
 #[derive(Default)]
 pub struct Growth {key:Option<(u64,u8,usize)>,applied:Vec<FieldInsHandle>,coop_checked:Vec<FieldInsHandle>,missing:bool,missing_coop:bool}
 impl Growth {
+    #[cfg(test)]
+    pub(crate) fn seed_test_encounter(&mut self,key:(u64,u8,usize),handle:FieldInsHandle) {
+        assert!(self.key.is_none()&&self.applied.is_empty()&&self.coop_checked.is_empty());
+        self.key=Some(key);self.applied.push(handle);self.coop_checked.push(handle);
+    }
     pub fn tick(&mut self,world:&mut WorldChrMan,key:(u64,u8,usize),step:u8,handles:&[FieldInsHandle],party_players:usize,corrupted_elite:bool) {
         if self.key!=Some(key){*self=Self{key:Some(key),..Default::default()};}
         self.tick_coop_boss(world,handles,party_players);
@@ -479,6 +522,39 @@ mod tests {
         }
     }
     #[test]
+    fn northern_wolves_engage_without_a_first_hit_and_preserve_unrelated_rows() {
+        for (id,variation) in [(987009420,94200),(987009850,98500)] {
+            let mut row:eldenring::param::NPC_PARAM_ST=unsafe {std::mem::zeroed()};
+            row.set_sp_effect_id16(-1);
+            row.set_behavior_variation_id(variation);
+            assert!(!prepare_northern_wolf(id,&mut row));
+            row.set_team_type(6);
+            assert!(!prepare_northern_wolf(id+1,&mut row));
+            row.set_sp_effect_id16(5030);
+            assert!(!prepare_northern_wolf(id,&mut row));
+            assert_eq!(row.sp_effect_id16(),5030);
+            row.set_sp_effect_id16(-1);
+            assert!(prepare_northern_wolf(id,&mut row));
+            assert_eq!(row.sp_effect_id16(),1013020);
+            assert!(!prepare_northern_wolf(id,&mut row));
+        }
+    }
+    #[test]
+    fn erte_arena_detection_preserves_other_goals_and_longer_ranges() {
+        for (id,goal,range) in ERTE_ARENA_THINKS {
+            let mut row:eldenring::param::NPC_THINK_PARAM_ST=unsafe {std::mem::zeroed()};
+            assert!(!balance_erte_arena_think(&mut row,goal,range));
+            assert_eq!(row.eye_dist(),0);
+            row.set_battle_goal_id(goal);
+            if id==987008560 {row.set_battle_start_dist(999);}
+            assert!(balance_erte_arena_think(&mut row,goal,range));
+            assert_eq!(row.eye_dist(),range);
+            assert_eq!(row.battle_start_dist(),if id==987008560 {999}else{range});
+            assert_eq!((row.eye_ang_x(),row.eye_ang_y()),if matches!(goal,856000|870000|887000|949000|985000) {(90,120)}else{(0,0)});
+            assert!(!balance_erte_arena_think(&mut row,goal,range));
+        }
+    }
+    #[test]
     fn corvian_villager_keeps_its_battle_goal_and_sees_across_arena() {
         let mut row:eldenring::param::NPC_THINK_PARAM_ST=unsafe {std::mem::zeroed()};
         row.set_battle_goal_id(943010);
@@ -487,6 +563,7 @@ mod tests {
         row.set_eye_ang_y(30);
         assert!(balance_corvian_think(&mut row));
         assert_eq!(row.logic_id(),10000);
+        assert_eq!(row.battle_start_dist(),100);
         assert_eq!((row.battle_goal_id(),row.eye_dist(),row.eye_ang_y()),(943010,100,120));
         assert!(!balance_corvian_think(&mut row));
     }

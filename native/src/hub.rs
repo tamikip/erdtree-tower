@@ -40,6 +40,21 @@ fn return_before_reset(active:bool,reset:bool,settled:bool,block:i32,grounded:bo
     reset&&settled&&block>=0&&block!=BLOCK&&(active||!grounded)
 }
 #[derive(Default)]
+struct CampExit {
+    ready_since:Option<Duration>,
+    stable_since:Option<Duration>,
+}
+impl CampExit {
+    fn wait(&mut self,now:Duration,reloading:bool,grounded:bool)->bool {
+        if reloading {*self=Self::default();return true;}
+        let ready=*self.ready_since.get_or_insert(now);
+        if !grounded {self.stable_since=None;}
+        else if now.saturating_sub(*self.stable_since.get_or_insert(now))>=Duration::from_secs(2) {return false;}
+        // Let the existing void recovery warp handle missing ground after the reload.
+        now.saturating_sub(ready)<Duration::from_secs(12)
+    }
+}
+#[derive(Default)]
 enum WarpGate {
     #[default]
     Idle,
@@ -88,6 +103,34 @@ pub fn path(owner:(u32,i32), suffix:&str)->PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grounded_hub_still_waits_for_services_and_initial_flasks() {
+        let mut hub=Hub{active:true,paused:false,owner:(0,0),room:None,bind_flasks:false,clock:Instant::now(),
+            warp:WarpGate::Ready,camp_exit:CampExit::default(),reset:false,start:false,chosen:0,custom:None,resume:None,
+            seed:None,fixed_seed:None,law:Default::default(),settled:false,recovery_return:false,training:false};
+        assert!(hub.loading()&&!hub.ready_for_party_restart());
+        hub.room=Some(super::super::rooms::Room::arriving(0,erdtree_tower::NodeKind::Camp,1,1,BLOCK,11102691,true));
+        assert!(hub.loading()&&!hub.ready_for_party_restart());
+        hub.bind_flasks=true;
+        hub.room.as_mut().unwrap().view.loading=false;
+        assert!(hub.loading()&&!hub.ready_for_party_restart());
+        hub.bind_flasks=false;
+        assert!(!hub.loading()&&hub.ready_for_party_restart());
+        hub.active=false;
+        assert!(!hub.loading()&&!hub.ready_for_party_restart());
+    }
+    #[test]
+    fn camp_exit_requires_continuous_ground_after_reload() {
+        let mut gate=CampExit::default();
+        for (ms,reload,ground) in [(0,false,true),(2100,true,true),(80000,true,true),(80100,false,true),
+            (81999,false,true),(82000,false,false),(83000,false,true),(84999,false,true)] {
+            assert!(gate.wait(Duration::from_millis(ms),reload,ground));
+        }
+        assert!(!gate.wait(Duration::from_millis(85000),false,true));
+        assert!(gate.wait(Duration::from_secs(86),true,false));
+        assert!(gate.wait(Duration::from_secs(87),false,false));
+        assert!(!gate.wait(Duration::from_secs(99),false,false));
+    }
     #[test]
     fn journey_slot_selector_is_character_bound_and_validated(){
         let root=std::env::temp_dir().join(format!("tower-bind-{}",crate::party::random_entropy().unwrap()));
@@ -224,8 +267,10 @@ pub struct Hub {
     pub paused: bool,
     pub owner: (u32,i32),
     room: Option<super::rooms::Room>,
+    bind_flasks: bool,
     clock: Instant,
     warp: WarpGate,
+    camp_exit: CampExit,
     reset: bool,
     start: bool,
     chosen: u8,
@@ -248,6 +293,9 @@ fn settled_leftover(text:&str)->Option<&'static str> {
         .then_some("journey already recorded in tower-runs.jsonl")
 }
 impl Hub {
+    pub fn loading(&self)->bool {
+        self.active&&(!matches!(self.warp,WarpGate::Ready)||self.bind_flasks||self.room.as_ref().is_none_or(|room|room.view.loading))
+    }
     pub fn dialog_active(&self)->bool {self.active && self.room.as_ref().is_some_and(|r|r.dialog_active())}
     pub fn new(owner:(u32,i32), archetype:u8)->Result<Self,String> {
         let save=path(owner,"json");
@@ -305,7 +353,7 @@ impl Hub {
         let reset=resume.as_ref().is_none_or(|r| matches!(r.phase,Phase::Dead|Phase::Won)) || path(owner,"reset").exists();
         let paused=!reset&&(path(owner,"paused").exists()||used_auto||used_tmp);
         let settled=resume.as_ref().is_some_and(|r|matches!(r.phase,Phase::Dead|Phase::Won));
-        Ok(Self {active:true,paused,owner,room:None,clock:Instant::now(),warp:WarpGate::default(),reset,start:false,chosen,custom:None,resume,seed:None,fixed_seed:None,law:Default::default(),settled,recovery_return:false,training:false})
+        Ok(Self {active:true,paused,owner,room:None,bind_flasks:false,clock:Instant::now(),warp:WarpGate::default(),camp_exit:CampExit::default(),reset,start:false,chosen,custom:None,resume,seed:None,fixed_seed:None,law:Default::default(),settled,recovery_return:false,training:false})
     }
     pub fn finish(&mut self) { self.active=true;self.paused=false;self.settled=true;self.reset=true;self.start=false;self.resume=None;self.seed=None;self.law=Default::default();self.warp=WarpGate::default();self.recovery_return=false;self.training=false; }
     /// 离开训练场：与整局结束一样回到大赐福并重置角色（配装清空），但没有结算
@@ -343,7 +391,7 @@ impl Hub {
     }
     /// 刚开局的旅程是否用了固定种子（联机房主据此把队伍种子换成它）；取一次就清掉
     pub fn take_fixed_seed(&mut self)->Option<u64> {self.fixed_seed.take()}
-    pub fn ready_for_party_restart(&self)->bool {self.active&&!self.reset&&!self.start&&matches!(self.warp,WarpGate::Ready)}
+    pub fn ready_for_party_restart(&self)->bool {self.active&&!self.reset&&!self.start&&!self.loading()}
     pub fn reopen_for_party(&mut self,world:&mut WorldChrMan) {
         if let Some(room)=self.room.take(){room.retire(world);}
         self.active=true;self.start=false;self.seed=None;self.law=Default::default();self.resume=None;
@@ -354,10 +402,14 @@ impl Hub {
     }
     pub fn poll(&mut self,world:&mut WorldChrMan,game:&mut GameMan,blocked:Option<&str>,guard:PartyChoiceGuard)->Result<Option<Run>,String> {
         let party_ready=blocked.is_none();
-        let player=world.main_player.as_ref().ok_or("等待角色加载")?;
+        let Some(player)=world.main_player.as_ref() else {self.camp_exit=CampExit::default();return Err("等待角色加载".into());};
         let guest=follows_host(game.event_world_type==eldenring::cs::EventWorldType::Remote&&super::seamless::active(),self.paused,self.settled);
+        let camp=!guest&&matches!(self.warp,WarpGate::Idle)&&i32::from(player.current_block_id)==0x2d000000;
+        let dead=player.chr_ins.modules.data.hp<=0||player.chr_ins.chr_flags1c5.death_flag();
+        if !camp||game.warp_requested||dead {self.camp_exit=CampExit::default();}
         if guest&&(i32::from(player.current_block_id)!=BLOCK||game.warp_requested){return Ok(None);}
-        if player.chr_ins.modules.data.hp<=0 || player.chr_ins.chr_flags1c5.death_flag() {return Ok(None);}
+        if dead || (self.settling() && !game.warp_requested && super::seamless_revival::waiting_for_exit(
+            super::seamless_revival::owned_address(player),self.owner.0,i32::from(player.current_block_id))) {return Ok(None);}
         if (self.reset || matches!(self.warp,WarpGate::Idle)) && (game.warp_requested || i32::from(player.current_block_id)==-1) {return Ok(None);}
         let possess_inv=super::possess::player_invincible_from_possess();
         let grounded=if super::possess::active() {
@@ -365,6 +417,11 @@ impl Hub {
         } else {
             player.chr_ins.modules.physics.standing_on_solid_ground&&!player.chr_ins.modules.physics.is_falling
         };
+        if camp {
+            let stable=grounded&&(!player.chr_ins.chr_flags1c5.is_invincible()||possess_inv);
+            if self.camp_exit.wait(self.clock.elapsed(),super::seamless::reloading(),stable) {return Ok(None);}
+            if !stable&&self.reset&&self.settled {self.recovery_return=true;}
+        }
         let switching=journey::restoring(self.owner);
         if switching && i32::from(player.current_block_id)==BLOCK {
             if game.warp_requested||!grounded||(player.chr_ins.chr_flags1c5.is_invincible()&&!possess_inv){return Ok(None);}
@@ -409,7 +466,7 @@ impl Hub {
             if let Err(error)=super::whetblades::unlock_all(){super::log(format!("Whetblade sync after reset: {error}"));}
             super::native_talk::set_flag(45000880,false)?;
             std::fs::write(path(self.owner,"class"),self.chosen.to_string()).map_err(|e|e.to_string())?;
-            let save=path(self.owner,"json");if save.exists(){std::fs::remove_file(save).map_err(|e|e.to_string())?;}
+            super::runtime::session_write::reset(path(self.owner,"json"))?;
             std::fs::remove_file(path(self.owner,"reset")).map_err(|e|e.to_string())?;
             self.resume=None;self.reset=false;
             if let Some(room)=self.room.take(){room.retire(world);}
@@ -448,7 +505,6 @@ impl Hub {
             },
             WarpStep::Ready=>{self.settled=false;if was_loading {super::log("Hub warp completed; player grounded");}},
         }
-        super::run_screen::hub_ready();
         if (self.start&&self.training||super::training::active())&&guard!=PartyChoiceGuard::Solo {
             super::run_screen::party_notice("训练场仅限单人，已因组队关闭。".into());
             self.leave_training(world);return Ok(None);
@@ -530,16 +586,15 @@ impl Hub {
             if !ins.is_neutral()||ins.start_runes>0||ins.start_memory_slots>0||ins.start_rune_arcs>0 {
                 super::log(format!("TOWER_INSCRIPTION start runes=+{} mem=+{} arcs=+{} overload={}",ins.start_runes,ins.start_memory_slots,ins.start_rune_arcs,ins.overload_slots));
             }
-            run.weapon_preferences=super::legacy::load(self.owner).training.preferences_for(run.class);
+            super::legacy::apply_preferences(self.owner,&mut run);
             return Ok(Some(run));
         }
         if self.room.is_none() {
-            let player=world.main_player.as_mut().unwrap();
-            let class=super::class_from_archetype(self.chosen).unwrap();
-            if self.resume.is_none(){super::flasks::Flasks::bind(unsafe {player.player_game_data.as_mut()},class)?;}
+            let player=world.main_player.as_ref().unwrap();
             self.room=Some(super::rooms::Room::hub(player.chr_ins.modules.data.hp,player.chr_ins.modules.data.fp)?);
+            self.bind_flasks=self.resume.is_none();
         }
-        let training_available=self.training_available(party_ready,guard);super::training::offer(training_available);
+        let training_available=!self.loading()&&self.training_available(party_ready,guard);super::training::offer(training_available);
         #[cfg(feature="live-test")]
         if training_available && super::live_test::start() {
             let class=match std::env::var("TOWER_TEST_SCENARIO").as_deref() {
@@ -597,10 +652,18 @@ impl Hub {
             }
             return Ok(None);
         }
-        room.poll(world,game)?;
-        if !room.view.loading {
-            suppress_vanilla_hub_npcs(world);
+        room.poll(world,game,None)?;
+        if room.view.loading {return Ok(None);}
+        if self.bind_flasks {
+            let player=world.main_player.as_mut().unwrap();
+            let class=super::class_from_archetype(self.chosen).unwrap();
+            super::flasks::Flasks::bind(unsafe {player.player_game_data.as_mut()},class)?;
+            self.bind_flasks=false;
         }
+        suppress_vanilla_hub_npcs(world);
+        // A summary pauses room polling, so only open it once both services are bound.
+        super::run_screen::hub_ready();
+        if super::run_screen::active(){return Ok(None);}
         if let Some((npc,choice))=room.hub_choice() {
             if npc==0 && matches!(choice,1..=3) && journey::pending(self.owner) {
                 super::run_screen::party_notice("已选择其他存档位。请正常退出并重启游戏，或在旅程存档管理中重新选择当前槽位。".into());

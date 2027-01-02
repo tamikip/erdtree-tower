@@ -72,7 +72,7 @@ const VANILLA_SPIRITS:[(i32,u32);47]=[
     (5840,2208000),(5311,2205000),(5900,2211000),(3610,214000),(5830,2207000),(4070,232000),(3600,276000),
 ];
 /// Boss 池里没有自己骨灰、但属于已有骨灰同类的变体：模型 → 那种骨灰（+0 的物品编号）。有专属骨灰的怪（蒙葛特、黑蟹等）已移出
-const VARIANT_SPIRITS:[(i32,u32);88]=[
+const VARIANT_SPIRITS:[(i32,u32);108]=[
     (4050,231000), // 凯丹佣兵 → 凯丹佣兵的骨灰
     (3510,212000), // 骷髅 → 骸骨民兵
     (3701,217000), // 调香师托莉夏 → 调香师托莉夏
@@ -163,6 +163,26 @@ const VARIANT_SPIRITS:[(i32,u32);88]=[
     (6290,313000), // 亚人混种 → 混种
     (6291,313000), // 大亚人混种 → 混种
     (6310,345000), // 坠星兽物（幽影地）→ 坠星兽物
+    // 扩展怪共用同族骨灰，按合包后的模型匹配，不依赖会重排的 Boss 槽位。
+    (2501,273000), // 斯卡德 → 熔炉骑士
+    (3071,343000), // 龙人士兵狱卒 → 龙人士兵
+    (3155,339000), // “卡利亚典范”里斯 → “卡利亚骑士”波尔斯
+    (3401,332000), // 西古尔 → 黑夜骑兵
+    (3709,212000), // 骷髅侍从 → 骸骨民兵
+    (3903,281000), // 幽影神皮修士 → 神皮使徒
+    (3911,242000), // 恶兵长官 → 恶兵
+    (4021,287000), // 大型王室幽魂 → 王室幽魂
+    (4051,322000), // 达克 → 唤星者
+    (4349,243000), // 骷髅南瓜头 → 发狂南瓜头士兵
+    (4493,324000), // 鲜血大壶 → 小壶
+    (5841,334000), // 神皮骑士 → 神皮贵族
+    (7101,315000), // 黄金树哨卫 → 黄金树守卫
+    (8830,232000), // 守墓大狼 → 离群野狼
+    (9250,302000), // 石像鬼
+    (9420,232000), // 北境狼 → 离群野狼
+    (9460,229000),(9461,229000), // 小型蛇人、锁链斧蛇人 → 蛇人
+    (9770,235000), // 不死犬 → 腐败野狗
+    (9850,232000), // 大型北境狼 → 离群野狼
 ];
 /// 来源参数行有歧义时直接指定：同一行怪物参数被两只骨灰用到，或同一种怪有两行参数
 const CAPTURE_SOURCES:[(i32,u32);4]=[
@@ -393,9 +413,9 @@ fn casting_replaced(run:&Run,node:usize,spread:bool,memory_needs_catalyst:bool)-
                 let pool:Vec<_>=CATALOG.iter().filter(|i|i.kind==ItemKind::Weapon&&i.random_eligible()
                     &&!run.claimed_items.contains(&i.id)&&!result.contains(&Reward::Item(i.id))
                     &&(!crate::elite::LEGENDARY.contains(&id)||crate::elite::LEGENDARY.contains(&i.id))
-                    &&(!crate::elite::EPIC.contains(&id)||crate::elite::EPIC.contains(&i.id))).collect();
+                    &&(!crate::elite::EPIC.contains(&id)||crate::elite::EPIC.contains(&i.id))).map(|i|i.id).collect();
                 let roll=if spread{crate::mix(run.reward_seed()^(node as u64).wrapping_mul(7919)^index as u64^0xca57)}else{crate::mix(run.reward_seed()^node as u64^index as u64)};
-                result[index]=if pool.is_empty(){Reward::Gold(1500)}else{Reward::Item(pool[roll as usize%pool.len()].id)};
+                result[index]=if pool.is_empty(){Reward::Gold(1500)}else{Reward::Item(pool[crate::weapon_training::weapon_index(&pool,roll,run.preferences())])};
             }}
         }
     }
@@ -773,6 +793,21 @@ mod tests {
             }
         }
         assert_eq!(spirit_for_model(4050),Some(0x40000000|231000));
+    }
+    #[test]
+    fn capture_variants_have_valid_rewards_at_every_spirit_level() {
+        let rhys=spirit_for_capture(3155,Some(31550000),Some(31550000)).unwrap();
+        assert_eq!(rhys,0x40000000|339000);
+        assert!(capture_only(rhys));
+        let mut models=std::collections::HashSet::new();
+        for (model,raw) in VARIANT_SPIRITS {
+            assert!(models.insert(model),"duplicate capture variant {model}");
+            let id=0x40000000|raw;
+            assert_eq!(spirit_for_capture(model,None,None),Some(id),"variant {model}");
+            for level in 0..=SPIRIT_MAX {
+                assert!(lookup(id+u32::from(level)).is_some_and(|i|i.kind==ItemKind::Spirit),"variant {model} +{level}");
+            }
+        }
     }
     #[test]
     fn bols_capture_grants_his_own_capture_only_ash_at_supported_levels() {

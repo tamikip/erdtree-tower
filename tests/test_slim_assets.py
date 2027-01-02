@@ -3,20 +3,39 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('slim_assets', Path(__file__).resolve().parents[1] / 'distribution/slim_assets.py')
 slim = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(slim)
+with patch.object(sys, 'path', [str(Path(spec.origin).parent), *sys.path]):
+    spec.loader.exec_module(slim)
 
 
 class SlimAssets(unittest.TestCase):
+    @staticmethod
+    def mock_project(root):
+        project = root / 'source/project'
+        sf = root / 'work/SoulsFormats/SoulsFormats/SoulsFormats.csproj'
+        sf.parent.mkdir(parents=True)
+        sf.touch()
+        return project
+
+    @staticmethod
+    def detail_recipes(command):
+        output = Path(command[-3])
+        output.mkdir()
+        for quality in ('hi', 'low'):
+            for suffix in ('dt', 'hd'):
+                (output / f'ember-{quality}-{suffix}.patch').write_bytes(b'detail')
+
     def exercise(self, failure, english=False):
         with tempfile.TemporaryDirectory(prefix='tower-slim-test-') as directory:
             root = Path(directory)
-            project, stage, game = root / 'project', root / 'stage', root / 'game'
+            project, stage, game = self.mock_project(root), root / 'stage', root / 'game'
             (project / 'licenses').mkdir(parents=True)
             (project / 'licenses/bcdec.txt').write_text('license')
             icon_bytes = b'\x12\x34\x56\xff' * 25600
@@ -26,16 +45,25 @@ class SlimAssets(unittest.TestCase):
                 (icon_root / f'{icon}.rgba').write_bytes(icon_bytes)
             targets=(*slim.TARGETS,slim.ENGLISH_THEME) if english else slim.TARGETS
             low_files = ('menu/low/01_common.tpf.dcx', 'menu/low/01_common.sblytbnd.dcx', 'locales/en-US/menu/low/01_common.tpf.dcx')
-            for relative in (*targets, *low_files):
+            targets += tuple(p for p in low_files if p.endswith('.tpf.dcx'))
+            for relative in (*targets, low_files[1]):
                 path = stage / 'scene-assets' / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(relative.encode())
 
             def run(command, **kwargs):
-                if 'run' in command:
+                if command[-1] == 'ember-detail-recipes':
+                    self.detail_recipes(command)
+                elif command[-1] == 'slim-assets':
                     folder = stage / 'asset-patches'
                     folder.mkdir()
                     manifest = {'Files': [{'Path': p, 'TargetHash': hashlib.sha256(p.encode()).hexdigest()} for p in targets]}
+                    for i, entry in enumerate(manifest['Files']):
+                        entry['Patch'] = f'file-{i}.patch'
+                        data = entry['Path'].encode()
+                        encoder = zlib.compressobj(wbits=-15)
+                        patch_data = encoder.compress(b'\0' + len(data).to_bytes(4, 'little') + data) + encoder.flush()
+                        (folder / entry['Patch']).write_bytes(patch_data)
                     manifest['Icons'] = [{'Id': 123, 'Sha256': hashlib.sha256(icon_bytes).hexdigest()}]
                     (folder / 'manifest.json').write_text(json.dumps(manifest))
                 elif 'build' in command:
@@ -75,9 +103,11 @@ class SlimAssets(unittest.TestCase):
                         self.assertFalse((stage / 'scene-assets' / relative).exists())
                     self.assertEqual((stage / 'asset-mode.txt').read_text().strip(), 'local-v1')
                     self.assertTrue((stage / 'Tower.AssetRestore.exe').exists())
-                    for relative in low_files:
-                        self.assertFalse((stage / 'scene-assets' / relative).exists())
-                    self.assertFalse(any('/low/' in f['Path'] for f in json.loads((stage / 'asset-patches/manifest.json').read_text())['Files']))
+                    self.assertEqual((stage / 'scene-assets' / low_files[1]).read_bytes(), low_files[1].encode())
+                    manifest = json.loads((stage / 'asset-patches/manifest.json').read_text())
+                    self.assertEqual({f['Path'] for f in manifest['Files']}, set(targets))
+                    self.assertTrue(manifest['EmberDetailIcons'])
+                    self.assertEqual(len(list((stage / 'asset-patches').glob('ember-*.patch'))), 4)
                     self.assertFalse((icon_root / '123.rgba').exists())
                     self.assertEqual((icon_root / '456.rgba').read_bytes(), icon_bytes)
                     self.assertEqual((icon_root / '990000.rgba').read_bytes(), icon_bytes)
@@ -93,7 +123,7 @@ class SlimAssets(unittest.TestCase):
         for tamper in (False, True):
             with tempfile.TemporaryDirectory(prefix='tower-slim-fast-') as directory:
                 root = Path(directory)
-                project, stage, game = root / 'project', root / 'stage', root / 'game'
+                project, stage, game = self.mock_project(root), root / 'stage', root / 'game'
                 (project / 'licenses').mkdir(parents=True)
                 (project / 'licenses/bcdec.txt').write_text('license')
                 icon_bytes = b'\x12\x34\x56\xff' * 25600
@@ -106,7 +136,9 @@ class SlimAssets(unittest.TestCase):
                     path.write_bytes(b'DCX\x00level6-' + relative.encode())
 
                 def run(command, **kwargs):
-                    if 'run' in command:
+                    if command[-1] == 'ember-detail-recipes':
+                        self.detail_recipes(command)
+                    elif command[-1] == 'slim-assets':
                         folder = stage / 'asset-patches'
                         folder.mkdir()
                         manifest = {

@@ -73,11 +73,19 @@ pub fn is_bar_name(id: i32) -> bool {
     matches!(id, BAR_MALENIA_P2 | BAR_GODFREY_P1)
 }
 
+pub fn phase_label(id: i32) -> Option<&'static str> {
+    match id {
+        BAR_MALENIA_P2 => Some("“腐败女神”玛莲妮亚"),
+        BAR_GODFREY_P1 => Some("“初始之王”葛孚雷"),
+        _ => None,
+    }
+}
+
 pub fn fmg_text(id: i32) -> Option<*const u16> {
     static MALENIA_P2: LazyLock<Vec<u16>> =
-        LazyLock::new(|| "“腐败女神”玛莲妮亚\0".encode_utf16().collect());
+        LazyLock::new(|| crate::i18n::t(phase_label(BAR_MALENIA_P2).unwrap()).encode_utf16().chain([0]).collect());
     static GODFREY_P1: LazyLock<Vec<u16>> =
-        LazyLock::new(|| "“初始之王”葛孚雷\0".encode_utf16().collect());
+        LazyLock::new(|| crate::i18n::t(phase_label(BAR_GODFREY_P1).unwrap()).encode_utf16().chain([0]).collect());
     static START_CHALLENGE: LazyLock<Vec<u16>> =
         LazyLock::new(|| "开启挑战\0".encode_utf16().collect());
     static NAIDAN_NAME: LazyLock<Vec<u16>> =

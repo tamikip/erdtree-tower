@@ -94,7 +94,7 @@ static class IconAtlas
             .Select(id => $"MENU_ItemIcon_{id:D5}.png").ToHashSet();
     }
 
-    static int AddDetails(string folder, HashSet<string> weapons, IEnumerable<(BinderFile file, XElement xml)> sheets)
+    internal static int AddDetails(string folder, HashSet<string> weapons, IEnumerable<(BinderFile file, XElement xml)> sheets)
     {
         var names = sheets.SelectMany(s => s.xml.Elements()).Select(t => (string)t.Attribute("name"))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -105,11 +105,13 @@ static class IconAtlas
         int count = 0;
         foreach (var (file, sheet) in sheets) {
             var page = Path.GetFileNameWithoutExtension((string)sheet.Attribute("imagePath"));
-            if (!page.StartsWith("SB_Icon_Ext_") && !page.StartsWith("SB_Icon_Combined_")) continue;
+            if (weapons == null ? !ProfileIcons.IsItemPage(page) || page.StartsWith("SB_Icon_TowerWeapons")
+                                : !page.StartsWith("SB_Icon_Ext_") && !page.StartsWith("SB_Icon_Combined_")) continue;
             int before = count;
             foreach (var tile in sheet.Elements("SubTexture").ToArray()) {
                 var name = (string)tile.Attribute("name");
-                if (!weapons.Contains(name) || (int?)tile.Attribute("width") != Icon ||
+                if (name == null || !name.StartsWith("MENU_ItemIcon_") || name == "MENU_ItemIcon_65036.png" ||
+                    (weapons != null && !weapons.Contains(name)) || (int?)tile.Attribute("width") != Icon ||
                     (int?)tile.Attribute("height") != Icon || (string)tile.Attribute("half") != "0") continue;
                 var detail = name.Replace("MENU_ItemIcon_", "MENU_Knowledge_");
                 if (!names.Add(detail)) continue;

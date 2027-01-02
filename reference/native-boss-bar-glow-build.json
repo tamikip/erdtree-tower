@@ -28,6 +28,20 @@
           "changedTag": "DoABC"
         }
       ]
+    },
+    {
+      "date": "2027-01-01",
+      "reason": "Sync Adaptive and Destined Death with the combat overlay",
+      "rebasedFromPatched": true,
+      "files": [
+        {
+          "file": "menu/01_000_fe.gfx",
+          "originalSha256": "f8ad048c905d755d854e5cdb4ed22a6ba68c77eaf09bc7e4291ee253fb465025",
+          "patchedSha256": "6fdeca5664509a241f184bb4740c7ac252c6fee4c63308158fdab535221eb25c",
+          "tagsVerified": 718,
+          "changedTag": "DoABC"
+        }
+      ]
     }
   ]
 }

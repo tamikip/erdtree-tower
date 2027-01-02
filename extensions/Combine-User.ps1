@@ -27,6 +27,7 @@ $Defs = Join-Path $PSScriptRoot 'defs'
 if (!(Test-Path -LiteralPath $Converter -PathType Leaf)) { throw "缺少内置转换工具：$Converter" }
 if (!(Test-Path -LiteralPath (Join-Path $Defs 'EquipParamWeapon.xml') -PathType Leaf)) { throw "缺少内置参数定义：$Defs" }
 
+$env:PATH = "$Game;$RuntimeDir;" + $env:PATH
 $ExpRoot = Join-Path $Tower 'expansions'
 $final = Join-Path $ExpRoot $Pack
 $codes = @{
@@ -40,6 +41,10 @@ if (Test-Path -LiteralPath $final) {
     if (!(Test-Path -LiteralPath $pidFile) -or ([IO.File]::ReadAllText($pidFile).Trim() -cne $Pack)) {
         throw "组合包目录损坏，请先移走后重试：$final"
     }
+    if (Get-Process eldenring -ErrorAction SilentlyContinue) { throw '请先完全退出《艾尔登法环》后再检查组合包。' }
+    $sources = if ($InputsRoot) { $InputsRoot } elseif (Test-Path -LiteralPath "$ExpRoot/.merge-inputs" -PathType Container) { "$ExpRoot/.merge-inputs" } else { $ExpRoot }
+    & $Converter run 'Combine.dll' profile-repair "$final/scene-assets" $Pack $Defs "$ExpRoot/erte-convergence/scene-assets" "$sources/convergence/scene-assets" "$sources/erte/scene-assets"
+    if ($LASTEXITCODE) { throw "组合包资源不完整，请修复主包或重新导入原包：$Pack" }
     Write-Host "Cached: $Pack"
     return
 }
@@ -47,7 +52,8 @@ if (Get-Process eldenring -ErrorAction SilentlyContinue) {
     throw '请先完全退出《艾尔登法环》后再合并组合包。'
 }
 
-if (Test-Path -LiteralPath (Join-Path $Tower 'asset-patches\manifest.json')) {
+if ([IO.File]::Exists((Join-Path $Tower 'asset-patches\manifest.json')) -or
+    [IO.File]::Exists((Join-Path $Tower 'asset-patches\main\index.json'))) {
     . "$Tower\Tower-Loader.ps1"
     Restore-TowerAssets $Tower $Game
 }
@@ -141,7 +147,7 @@ public static class ArenaManifestSyncCombine {
 }
 "@
 
-$env:PATH = "$Game;$RuntimeDir;" + $env:PATH
+
 $utf = New-Object System.Text.UTF8Encoding($false)
 $lock = [IO.File]::Open((Join-Path $ExpRoot '.combine.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 $stage = "$final.partial-" + [guid]::NewGuid().ToString('N')
@@ -180,6 +186,11 @@ try {
     [IO.File]::WriteAllText((Join-Path $stage 'preview.me3'), $profile, $utf)
 
     $stageAssets = Join-Path $stage 'scene-assets'
+    if ($primary -eq 'erte') {
+        . "$Tower\Tower-Loader.ps1"
+        $null = Repair-TowerTitleAnimation $Tower $stage $Game
+        Invoke-Converter @('run', 'Combine.dll', 'repair-erte-roll', $stageAssets) '重负重翻滚动作修复失败。'
+    }
     foreach ($donor in $donors) {
         Write-Output 'PACK_STEP params'
         $donorAssets = Join-Path $inputs "$donor\scene-assets"
@@ -269,24 +280,20 @@ try {
         }
     }
 
-    if ($Pack -eq 'erte-convergence') {
-        Invoke-Converter @('run', 'Combine.dll', 'repair-erte-roll', $stageAssets) '重负重翻滚动作修复失败'
-    }
-    Write-Output 'PACK_STEP verify'
-    $legacyDllAlias = Join-Path $stage 'erdtree_tower_preview_v146.dll'
-    $addedLegacyAlias = $false
-    if ($BaseDllName -ne 'erdtree_tower_preview_v146.dll' -and !(Test-Path -LiteralPath $legacyDllAlias -PathType Leaf)) {
-        Copy-Item -LiteralPath (Join-Path $stage $BaseDllName) -Destination $legacyDllAlias -Force
-        $addedLegacyAlias = $true
-    }
-    try {
-        Invoke-Converter @('verify-pools', $Pack, $stage, (Join-Path $PSScriptRoot 'pools')) '组合池子校验失败'
-    }
-    finally {
-        if ($addedLegacyAlias -and (Test-Path -LiteralPath $legacyDllAlias -PathType Leaf)) {
-            Remove-Item -LiteralPath $legacyDllAlias -Force -ErrorAction SilentlyContinue
+    if ($Pack -like 'erte-convergence*' -and (Test-Path -LiteralPath "$stageAssets/roster.tsv")) {
+        $enemyArgs = @('run', 'Combine.dll', 'erte-enemies', $stageAssets)
+        $mainAssets = Join-Path $ExpRoot 'erte-convergence/scene-assets'
+        if (!$env:TOWER_ERTE_SOURCE -and (Test-Path -LiteralPath "$mainAssets/material/allmaterial.matbinbnd.dcx")) {
+            $enemyArgs += $mainAssets
         }
+        Invoke-Converter $enemyArgs 'ERTE 敌人材质与战斗脚本适配失败'
     }
+    if ($Pack -eq 'erte-convergence') {
+        Invoke-Converter @('run', 'Combine.dll', 'classic-combat', $BaseAssets, $stageAssets) '主包基础战斗动作还原失败'
+    }
+    Invoke-Converter @('run', 'Combine.dll', 'profile-repair', $stageAssets, $Pack, $Defs, "$ExpRoot/erte-convergence/scene-assets", "$inputs/convergence/scene-assets", "$inputs/erte/scene-assets", $convSource) '防具被动或材质校验失败'
+    Write-Output 'PACK_STEP verify'
+    Invoke-Converter @('verify-pools', $Pack, $stage, (Join-Path $PSScriptRoot 'pools')) '组合池子校验失败'
     Invoke-Converter @('verify-combo', $inputs, $Pack, $stage) '组合包完整性校验失败'
     $global:LASTEXITCODE = 0
     $checkResult = & (Join-Path $stage 'Launch-Preview.ps1') -GameDir $Game -CheckOnly

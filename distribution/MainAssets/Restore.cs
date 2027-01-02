@@ -4,13 +4,16 @@ using System.Text.Json;
 using SoulsFormats;
 using static Format;
 
-if (args.Length != 3 || args[2] is not ("main" or "base" or "verify"))
-    throw new ArgumentException("Expected root game main|base|verify");
+if (args.Length != 3 || args[2] is not ("main" or "base" or "main-title" or "base-title" or "verify"))
+    throw new ArgumentException("Expected root game main|base|main-title|base-title|verify");
+bool titleOnly = args[2].EndsWith("-title",StringComparison.Ordinal);
+string mode = titleOnly ? args[2][..^6] : args[2];
 string root = Path.GetFullPath(args[0]), game = Path.GetFullPath(args[1]);
-bool verify = args[2] == "verify";
+bool verify = mode == "verify";
+string titlePath = (mode == "main" ? Main : "") + "scene-assets/chr/c0000_a00_hi.anibnd.dcx";
 var catalog = JsonSerializer.Deserialize<Catalog>(File.ReadAllBytes(Safe("asset-patches/main/index.json")));
 if (catalog?.Version != 1 || catalog.Files.Count == 0) throw new InvalidDataException("Invalid main asset index");
-string cachePath = Safe($".tower-{args[2]}-assets.json");
+string cachePath = Safe($".tower-{mode}-assets.json");
 using var guard = verify ? null : new FileStream(Safe("asset-patches/.restore.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
 Dictionary<string,Stamp> cache = [];
 if (!verify && File.Exists(cachePath))
@@ -28,13 +31,14 @@ foreach (var asset in catalog.Files)
     {
         if (!Eligible(path) || !seen.Add(path) || (asset.Codec == "raw") != path.EndsWith(".tpfbdt"))
             throw new InvalidDataException(path);
-        if (!verify && path.StartsWith(Main) != (args[2] == "main")) continue;
+        if (!verify && path.StartsWith(Main) != (mode == "main")) continue;
+        if (titleOnly && path != titlePath) continue;
         var info = new FileInfo(Safe(path));
         if (verify)
         {
             if (FileHash(info.FullName) != asset.Original) throw new InvalidDataException(path);
         }
-        else if (info.Exists && cache.TryGetValue(path,out var stamp) &&
+        else if (!titleOnly && info.Exists && cache.TryGetValue(path,out var stamp) &&
                  stamp == new Stamp(info.Length,info.LastWriteTimeUtc.Ticks,asset.Hash)) continue;
         else if (info.Exists && FileHash(info.FullName) == asset.Original)
         {
@@ -46,6 +50,7 @@ foreach (var asset in catalog.Files)
     }
     if (targets.Count > 0) pending.Add((asset,targets.ToArray()));
 }
+if (titleOnly && !seen.Contains(titlePath)) throw new InvalidDataException(titlePath);
 if (pending.Count == 0)
 {
     if (adopted) Atomic(cachePath,file => JsonSerializer.Serialize(file,cache));
@@ -99,7 +104,7 @@ try
                 _ => throw new InvalidDataException(asset.Codec)
             };
             var packed = DCX.Compress(decoded,codec);
-            if (verify && !DCX.Decompress(packed).AsSpan().SequenceEqual(decoded)) throw new InvalidDataException(targets[0]);
+            if ((verify || titleOnly) && !DCX.Decompress(packed).AsSpan().SequenceEqual(decoded)) throw new InvalidDataException(targets[0]);
             if (!verify)
                 foreach (string path in targets) Save(path,asset.Hash,file => file.Write(packed));
         }));

@@ -7,6 +7,12 @@ pub fn active()->bool {
     if std::env::var("ERDTREE_TOWER_SEAMLESS_ENTRY").as_deref()!=Ok("1") {return false;}
     !unsafe {GetModuleHandleW(windows::core::w!("ersc.dll").as_ptr())}.is_null()
 }
+pub fn reloading()->bool {
+    use eldenring::cs::{CSSessionManager,ProtocolState};
+    use fromsoftware_shared::FromStatic;
+    active() && unsafe {CSSessionManager::instance()}.is_ok_and(|session|matches!(session.protocol_state,
+        ProtocolState::WaitReloadWait|ProtocolState::WaitReload|ProtocolState::WaitReload2|ProtocolState::WaitReentryToMap))
+}
 pub fn blocked(online:bool,seamless:bool)->bool {online&&!seamless}
 pub fn trace_session() {
     use eldenring::cs::{CSSessionManager,LobbyState,ProtocolState};

@@ -356,6 +356,18 @@ pub fn instance(character: u32, sort: u32, weapon: u32) -> Option<Roll> {
     Some(draw(seed, variant, spec.tier, Some(&WeaponPrefix::pool_for(spec.family, spec.tier)), spec.slots, instance_pool(weapon)?))
 }
 
+pub fn reforge_identity(weapon:u32,previous:(u32,u32))->Option<(u32,u32)> {
+    let old=instance(previous.0,previous.1,weapon)?;
+    let seed=(u64::from(previous.0)<<32)|u64::from(previous.1);
+    for n in 1..=32 {
+        let next=crate::mix(seed.wrapping_add(n)^u64::from(old.variant)^0x4e70_f09e);
+        let identity=((next>>32) as u32,next as u32);
+        let roll=instance(identity.0,identity.1,weapon)?;
+        if roll.prefix!=old.prefix||roll.effects.iter().any(|e|!old.effects.contains(e)) {return Some(identity);}
+    }
+    None
+}
+
 /// Find a normal, replayable inventory identity. Never change the saved roll format.
 pub fn debug_identity(variant:u32, prefix:Option<WeaponPrefix>, required:&[u32], entropy:u64) -> Option<(u32,u32)> {
     let spec = *SPECS.get(&variant)?;

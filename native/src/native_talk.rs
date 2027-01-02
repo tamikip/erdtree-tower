@@ -16,11 +16,30 @@ fn sync_inventory_before_menu_close(shop:bool,sell:bool) {
     }
 }
 
+fn shop_still_open(opening:&mut Option<std::time::Instant>, menu:bool, dialog:bool, now:std::time::Instant)->bool {
+    if menu { *opening=None; }
+    menu || dialog || opening.is_some_and(|start|now.saturating_duration_since(start)<std::time::Duration::from_secs(2))
+}
+
+#[test]
+fn shop_preview_survives_open_delay_and_confirm_dialog_but_expires_if_open_failed() {
+    use std::time::{Duration,Instant};
+    let now=Instant::now();
+    let mut opening=Some(now);
+    assert!(shop_still_open(&mut opening,false,false,now+Duration::from_millis(250)));
+    assert!(shop_still_open(&mut opening,true,false,now+Duration::from_millis(500)));
+    assert!(shop_still_open(&mut opening,false,true,now+Duration::from_millis(600)));
+    assert!(!shop_still_open(&mut opening,false,false,now+Duration::from_millis(650)));
+    let mut failed=Some(now);
+    assert!(!shop_still_open(&mut failed,false,false,now+Duration::from_secs(2)));
+}
+
 pub struct NativeTalk {
     script: TalkScript,
     service: u32,
     state: u8,
     menu_kind: i32,
+    shop_opening: Option<std::time::Instant>,
     pub choice: Option<i32>,
     flask_upgrade: Option<super::flasks::RestorationUpgrade>,
     camp: CampInteraction,
@@ -288,7 +307,7 @@ impl NativeTalk {
         if service == 1 {
             tighten_smith_talk_range();
         }
-        Self { script: TalkScript::new(BlockId::from(block), 950000000 + service as i32, handle), service, state: 0, menu_kind: 0, choice: None, flask_upgrade: None, camp: CampInteraction::default(),revival_offers:vec![],revival_selected:None,revival_request:None,event_menu:Default::default(),event_request:None,event_confirmation:None,spirit_session:None }
+        Self { script: TalkScript::new(BlockId::from(block), 950000000 + service as i32, handle), service, state: 0, menu_kind: 0, shop_opening: None, choice: None, flask_upgrade: None, camp: CampInteraction::default(),revival_offers:vec![],revival_selected:None,revival_request:None,event_menu:Default::default(),event_request:None,event_confirmation:None,spirit_session:None }
     }
     fn event(&mut self, id: i32, args: &[i32]) -> Result<(), String> {
         if id==48 {super::whetblades::unlock_all()?;}
@@ -374,7 +393,7 @@ impl NativeTalk {
     pub fn set_event_menu(&mut self,menu:EventMenu){self.event_menu=menu;}
     pub fn take_event_request(&mut self)->Option<EventRequest>{self.event_request.take()}
     pub fn consume_key(&mut self)->Result<(),String>{self.event(52,&[3,8000,-1])}
-    pub fn poll(&mut self) -> Result<(), String> {
+    pub fn poll(&mut self, shop:Option<(&erdtree_tower::Run,usize)>) -> Result<(), String> {
         #[cfg(feature="live-test")]
         if self.service==5 && self.state==0 && super::live_test::affinity_open()? {
             self.event(48,&[])?;
@@ -627,7 +646,12 @@ impl NativeTalk {
                     return Ok(());
                 }
                 if self.service==2&&choice==2 {
-                    self.event(46,&[-1,-1])?;self.menu_kind=6;SELL_MENU_OPEN.store(true,Ordering::Release);OWNED_MENU_OPEN.store(true,Ordering::Release);self.state=7;return Ok(());
+                    SELL_MENU_OPEN.store(true,Ordering::Release);
+                    if let Err(err)=self.event(46,&[-1,-1]) {
+                        SELL_MENU_OPEN.store(false,Ordering::Release);
+                        return Err(err);
+                    }
+                    self.menu_kind=6;OWNED_MENU_OPEN.store(true,Ordering::Release);self.state=7;return Ok(());
                 }
                 if self.service==2&&choice==3 {
                     let player=unsafe {eldenring::cs::PlayerIns::local_player()}.map_err(|_|"角色未加载")?;
@@ -660,10 +684,21 @@ impl NativeTalk {
                     self.state=5;
                 } else if self.service == 2 {
                     let player=unsafe {eldenring::cs::PlayerIns::local_player()}.map_err(|_|"角色未加载")?;
-                    let last_row=super::native_shop::refresh_weapon_levels(unsafe {player.player_game_data.as_ref()})?;
+                    let data=unsafe {player.player_game_data.as_ref()};
+                    let last_row=super::native_shop::refresh_weapon_levels(data)?;
+                    super::card_affixes::observe(data,false,false);
+                    if let Some((run,node))=shop {
+                        let offers=super::native_shop::saved_shop_offers(run,node);
+                        super::log(format!("CARD_AFFIX shop opened node={node} offers={}",offers.len()));
+                        super::card_affixes::set_shop_offers(offers);
+                    }
                     self.log_shop_tear("open");
-                    self.event(22, &[super::native_shop::GOODS as i32, last_row as i32])?;
                     SHOP_MENU_OPEN.store(true,Ordering::Release);
+                    if let Err(err) = self.event(22, &[super::native_shop::GOODS as i32, last_row as i32]) {
+                        SHOP_MENU_OPEN.store(false,Ordering::Release);
+                        return Err(err);
+                    }
+                    self.shop_opening=Some(std::time::Instant::now());
                     self.state = 3;
                 } else if self.service == 0 {
                     // 日志：联机有人反馈小红帽被一人用过之后别人补不了瓶，记下每次请求与被拒的原因
@@ -751,7 +786,18 @@ impl NativeTalk {
                     self.state = 0;
                 }
             },
-            3 => if self.query(59, &[5, 0])? == 0 { if self.service==2 {sync_inventory_before_menu_close(true,false);SHOP_MENU_OPEN.store(false,Ordering::Release);self.log_shop_tear("close");} self.state = 0; },
+            3 => {
+                let menu=self.query(59,&[5,0])?!=0;
+                let dialog=!menu && self.query(58,&[0])?!=0;
+                if !shop_still_open(&mut self.shop_opening,menu,dialog,std::time::Instant::now()) {
+                    if self.service==2 {
+                        sync_inventory_before_menu_close(true,false);
+                        SHOP_MENU_OPEN.store(false,Ordering::Release);
+                        self.log_shop_tear("close");
+                    }
+                    self.state=0;
+                }
+            },
             4 => if self.query(58, &[0])? == 0 { self.state = 0; },
             16 => if self.query(58,&[0])?==0 {
                 if dialog_confirmed(self.query(22,&[])?)&&END_ALLOWED.load(Ordering::Relaxed){END_REQUESTED.store(true,Ordering::Relaxed);}

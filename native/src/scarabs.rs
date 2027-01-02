@@ -23,6 +23,9 @@ pub(super) fn stage(elapsed:Duration)->Stage {
     else {Stage::Finished}
 }
 impl Hunt {
+    pub fn targets(&self)->impl Iterator<Item=(FieldInsHandle,usize)>+'_ {
+        self.bugs.iter().copied().filter(|_|self.active()&&!self.finished)
+    }
     pub fn active(&self)->bool {self.clock.is_some()}
     pub fn ready(&self)->bool {self.bugs.len()==3&&!self.active()&&!self.finished}
     pub fn start(&mut self)->Result<(),String> {

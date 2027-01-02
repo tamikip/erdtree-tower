@@ -561,7 +561,7 @@ pub fn title_tick(on_title: bool) {
 static NIGHT: LazyLock<bool> = LazyLock::new(|| {
     matches!(
         std::env::var("TOWER_TEST_SCENARIO").as_deref(),
-        Ok("3709" | "9380" | "9381" | "9382" | "9383" | "9385" | "9386" | "9387" | "9431" | "4911" | "2500" | "9190" | "8580" | "8500" | "nightlord" | "dreglord" | "4901" | "7500" | "7511" | "7561" | "7600" | "7620" | "7520")
+        Ok("3709" | "9380" | "9381" | "9382" | "9383" | "9385" | "9386" | "9387" | "9431" | "4911" | "2500" | "9190" | "8580" | "8500" | "7910" | "8671" | "9400" | "8540" | "nightlord" | "dreglord" | "4901" | "7500" | "7511" | "7561" | "7600" | "7620" | "7520")
     )
 });
 fn relic() -> erdtree_tower::ending::EndingRelic {
@@ -587,7 +587,7 @@ pub fn model() -> i32 {
 }
 pub fn fx_model() -> Option<i32> {
     static FX: LazyLock<Option<i32>> = LazyLock::new(|| {
-        std::env::var("TOWER_TEST_SCENARIO").ok()?.parse().ok().filter(|m| matches!(*m,3709|9380..=9383|9385..=9387|9431|4911|2500|9190|8580|8500))
+        std::env::var("TOWER_TEST_SCENARIO").ok()?.parse().ok().filter(|m| matches!(*m,3709|9380..=9383|9385..=9387|9431|4911|2500|9190|8580|8500|7910|8671|9400|8540))
     });
     *FX
 }
@@ -644,6 +644,7 @@ pub fn night(run: &Run) -> bool {
 const TRIO:[i32;3]=[75200020,75300010,75210000];
 static MEMBERS:[AtomicUsize;3]=[const {AtomicUsize::new(0)};3];
 static DEAD:AtomicU32=AtomicU32::new(0);
+pub fn ds3_encounter() -> bool { matches!(model(),7910|8671|8500|9400|8540) }
 pub fn triad_active()->bool { BOSS.load(Ordering::Acquire)!=0 && model()==7520 }
 pub fn triad_dead(npc:i32){
     if let Some(i)=TRIO.iter().position(|&n|n==npc){
@@ -659,7 +660,7 @@ pub fn triad<'a>(player:&eldenring::cs::ChrIns, camera:Option<fromsoftware_share
     for boss in bosses {
         let npc=boss.npc_param_id;
         let member=TRIO.iter().position(|&n|n==npc);
-        if !*BATTLE_CAMP && member.is_none() {continue}
+        if !*BATTLE_CAMP && !ds3_encounter() && member.is_none() {continue}
         let data=&boss.modules.data;
         if data.hp<=0 || boss.chr_flags1c5.death_flag(){continue}
         let addr=std::ptr::from_ref(boss) as usize;
@@ -696,7 +697,9 @@ pub fn stance_resistance(boss:&mut eldenring::cs::ChrIns) {
 }
 pub fn fight(player: &eldenring::cs::ChrIns, boss: &eldenring::cs::ChrIns) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let ms = START
+    static SECOND_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let clock = if matches!((model(),boss.npc_id),(7910,7900)|(8671,8670)) { &SECOND_START } else { &START };
+    let ms = clock
         .get_or_init(std::time::Instant::now)
         .elapsed()
         .as_millis();
@@ -718,7 +721,9 @@ pub fn fight(player: &eldenring::cs::ChrIns, boss: &eldenring::cs::ChrIns) {
         data.max_hp / 6
     };
     POWER.store(power.max(1) as u32, Ordering::Release);
-    if BOSS.swap(std::ptr::from_ref(boss) as usize, Ordering::AcqRel) == 0 {
+    static LAST_NPC: AtomicU32 = AtomicU32::new(0);
+    let npc_changed = LAST_NPC.swap(boss.npc_param_id as u32, Ordering::AcqRel) != boss.npc_param_id as u32;
+    if BOSS.swap(std::ptr::from_ref(boss) as usize, Ordering::AcqRel) == 0 || (ds3_encounter() && npc_changed) {
         super::log(format!(
             "LIVE_TEST initial effects={:?}",
             boss.special_effect
@@ -739,6 +744,11 @@ pub fn fight(player: &eldenring::cs::ChrIns, boss: &eldenring::cs::ChrIns) {
     let dist = (a.0 - b.0).hypot(a.2 - b.2);
     static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
     if LAST.swap((ms / 2000) as u32, Ordering::Relaxed) != (ms / 2000) as u32 {
+        if ds3_encounter() {
+            let ta = &boss.modules.time_act;
+            let anim = ta.anim_queue.get(ta.read_idx as usize).map_or(-1, |a| a.anim_id);
+            super::log(format!("LIVE_TEST actor npc={} anim={anim} height={:.1} locked={}",boss.npc_param_id,b.1-a.1,player.is_locked_on));
+        }
         if triad_active() {
             super::log(format!("LIVE_TEST chase npc={} height={:.1} locked={} player_hp={} hit_disabled={} invincible={} effects={:?}",boss.npc_param_id,b.1-a.1,player.is_locked_on,player.modules.data.hp,boss.debug_flags.disabled_hit(),boss.chr_flags1c5.is_invincible(),boss.special_effect.entries().map(|e|e.param_id).filter(|n|(47100..47200).contains(n)).collect::<Vec<_>>()));
         }
@@ -780,8 +790,8 @@ pub fn fight(player: &eldenring::cs::ChrIns, boss: &eldenring::cs::ChrIns) {
             READS.load(Ordering::Relaxed)
         ));
     }
-    if model()!=7520 && !*BATTLE_CAMP {STICK.store(30000<<16,Ordering::Release);}
-    let lock=if *BATTLE_CAMP || matches!(model(),7520|7620|3709|9380..=9383|9385..=9387|9431) { !player.is_locked_on && ms>3000 && ms%1500<170 } else {(3500..3750).contains(&ms)};
+    if model()!=7520 && !*BATTLE_CAMP && !ds3_encounter() {STICK.store(30000<<16,Ordering::Release);}
+    let lock=if *BATTLE_CAMP || ds3_encounter() || matches!(model(),7520|7620|3709|9380..=9383|9385..=9387|9431) { !player.is_locked_on && ms>3000 && ms%1500<170 } else {(3500..3750).contains(&ms)};
     if *MAELSTROM && (4200..12000).contains(&ms) {observe_maelstrom(player,ms);}
     let button = if *MAELSTROM && (4300..4430).contains(&ms) {
         0x100

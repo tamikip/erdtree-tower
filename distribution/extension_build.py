@@ -6,10 +6,29 @@ import tempfile
 from pathlib import Path
 
 
-def build_converters(project, runtime, destination):
+def converter_env(profile, game=None):
+    env = os.environ.copy()
+    if not game:
+        game = env.get('ERDTREE_GAME_DIR')
+    if not game:
+        config = Path(profile).resolve().parents[1] / 'GamePath.txt'
+        if config.is_file():
+            game = config.read_text(encoding='utf-8-sig').strip()
+    if game:
+        game = Path(game).resolve()
+        if (game / 'eldenring.exe').is_file() and (game / 'oo2core_6_win64.dll').is_file():
+            env['PATH'] = str(game) + os.pathsep + env['PATH']
+    return env
+
+
+def build_converters(project, runtime, destination, *, main_reader=False):
     with tempfile.TemporaryDirectory(prefix="tower-converters-") as tmp:
-        for name in ("Combine", "Quality", "Pools", "Import"):
-            csproj = project / "extensions" / name.lower() / (name + ".csproj")
+        projects = [project / "extensions" / name.lower() / (name + ".csproj")
+                    for name in ("Combine", "Quality", "Pools", "Import", "TowerConverter")]
+        if main_reader:
+            projects.append(project / "distribution/MainAssets/MainAssets.csproj")
+        for csproj in projects:
+            name = csproj.stem
             output = Path(tmp) / name
             subprocess.run(["dotnet", "build", str(csproj), "-c", "Release", "-t:Rebuild",
                             f"-p:SFROOT={runtime}", f"-p:TowerMain={project}", "-o", str(output)],

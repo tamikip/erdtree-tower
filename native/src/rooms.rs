@@ -264,7 +264,10 @@ impl Room {
         }
         }
         super::log(format!("Native room {node}: {title}, block={block:x}"));
-        Ok(Self {
+        Ok(Self::arriving(node,kind,hp,fp,block,entry,hub))
+    }
+    pub(super) fn arriving(node:usize,kind:NodeKind,hp:i32,fp:i32,block:i32,entry:u32,hub:bool)->Self {
+        Self {
             mausoleum:false,arrival_block_position:None,copy_requested:false,
             merchant_down:false,shop_refresh_pending:false,shop_counters:None,hunter:None,hunter_defeated_at:None,merchant_hit_logged:false,merchant_hidden_after:None,
             scarabs:Default::default(),
@@ -293,12 +296,17 @@ impl Room {
                 loading: true,
                 completed: false,
             },
-        })
+        }
     }
-    pub fn poll(&mut self, world: &mut WorldChrMan, game: &GameMan) -> Result<(), String> {
-        let player = world.main_player.as_ref().ok_or("等待角色加载")?;
+    pub fn poll(&mut self, world: &mut WorldChrMan, game: &GameMan, run: Option<&erdtree_tower::Run>) -> Result<(), String> {
+        let Some(player)=world.main_player.as_ref() else {
+            self.settled=None;
+            self.view.loading=true;
+            return Err("等待角色加载".into());
+        };
         let arrived = i32::from(player.current_block_id) == self.block
             && !game.warp_requested
+            && (self.kind!=NodeKind::Camp || self.restored || !super::seamless::reloading())
             && self.started.elapsed() > Duration::from_secs(1);
         let grounded = player.chr_ins.modules.data.hp > 0
             && if super::possess::active() {
@@ -310,8 +318,9 @@ impl Room {
                         || super::possess::player_invincible_from_possess())
             };
         let spawn_ready=spawn_settled(&mut self.settled,Instant::now(),arrived&&grounded);
-        if !arrived || (!self.restored && !grounded) {
+        if !arrived || (!self.restored && (!grounded || self.kind==NodeKind::Camp&&!self.hub&&!spawn_ready)) {
             self.view.loading = true;
+            if arrived&&grounded {self.view.message="正在等待篝火房间稳定……".into();}
             if self.started.elapsed() > Duration::from_secs(60) {
                 return Err("服务房间传送超时，未消耗节点".into());
             }
@@ -319,6 +328,7 @@ impl Room {
         }
         let flags = unsafe { CSEventFlagMan::instance() }.map_err(|_| "场景事件系统未就绪")?;
         if !self.hub && !self.mausoleum && self.kind!=NodeKind::Monster && !flags.virtual_memory_flag.get_flag(ready_flag(self.kind)) {
+            self.view.loading=true;
             self.view.message = "正在等待房间地图和交互物件就绪……".into();
             if self.started.elapsed() > Duration::from_secs(60) {
                 return Err("服务房间事件未加载，请使用包含 scene-assets 的新启动包".into());
@@ -355,7 +365,7 @@ impl Room {
                 }else{return Err("等待灵庙祭台加载".into());}
             }
             self.view.loading=false;
-            self.talks[0].poll()?;return Ok(());
+            self.talks[0].poll(None)?;return Ok(());
         }
         if self.patches_host() {
             let mut dying_here=false;
@@ -580,13 +590,14 @@ impl Room {
             }
         }
         for talk in &mut self.talks {talk.set_camp_used(self.view.completed&&!self.tent);}
+        let shop=run.filter(|_|self.kind==NodeKind::Shop).map(|r|(r,self.node));
         let skip=usize::from(self.merchant_down||self.patches_host()&&self.patches_angry);
         if self.merchant_down&&let Some(talk)=self.talks.first_mut(){talk.suspend()?;}
         if let Some((index,_)) = self.talks.iter().enumerate().skip(skip).find(|(_,talk)|talk.active()) {
-            self.talks[index].poll()?;
+            self.talks[index].poll(shop)?;
         } else {
             for talk in self.talks.iter_mut().skip(skip) {
-                talk.poll()?;
+                talk.poll(shop)?;
                 if talk.active() { break; }
             }
         }

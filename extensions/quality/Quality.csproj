@@ -2,10 +2,12 @@
   <PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
   <ItemGroup>
     <Compile Include="../../scene-builder/DeathblightAssets.cs"/>
+    <Compile Include="../../scene-builder/WeaponSaleAssets.cs"/>
     <Reference Include="$(SFROOT)/SoulsFormats.dll"/>
     <Reference Include="$(SFROOT)/BouncyCastle.Cryptography.dll"/>
     <Reference Include="$(SFROOT)/ZstdNet.dll"/>
     <EmbeddedResource Include="../../scene-assets/affix-v2-catalog.txt" LogicalName="affix-v2-catalog.txt"/>
+    <EmbeddedResource Include="../../scene-assets/affix-v2-audit.tsv" LogicalName="affix-v2-audit.tsv"/>
     <EmbeddedResource Include="../../scene-assets/affix-v2-details.tsv" LogicalName="affix-v2-details.tsv"/>
     <EmbeddedResource Include="../../scene-assets/affix-v2-rarities.tsv" LogicalName="affix-v2-rarities.tsv"/>
   </ItemGroup>

@@ -16,10 +16,14 @@ pub fn variant(id:u32)->Option<&'static Variant>{BY_ID.get(&id).map(|i|&VARIANTS
 pub fn base(id:u32)->u32{variant(id).map_or(id,|v|v.base)}
 pub fn supported(id:u32)->bool {BY_BASE.contains_key(&base(id))}
 /// 拓展包导入且未预生成 4 档静态变体的魔法/祷告（如融合的龙人魔法、ERTE 法术等）
+pub fn imported_spells()->impl Iterator<Item=u32> {
+    crate::rewards::CATALOG.iter()
+        .filter(|i|matches!(i.kind,ItemKind::Sorcery|ItemKind::Incantation)
+            && i.id>>28==4 && crate::rewards::IMPORTED.contains(&i.id) && !supported(i.id))
+        .map(|i|i.id)
+}
 pub fn is_imported_spell(id:u32)->bool {
-    if id>>28!=4 || supported(id) {return false;}
-    crate::rewards::IMPORTED.contains(&id)
-        && crate::rewards::CATALOG.iter().any(|i|i.id==id && matches!(i.kind,ItemKind::Sorcery|ItemKind::Incantation))
+    imported_spells().any(|spell|spell==id)
 }
 /// 为导入法术确定性分配一条基础词条类型：0 = 强效（法术伤害），1 = 节能（专注消耗）
 pub fn imported_affix_kind(id:u32)->u8 {

@@ -149,10 +149,8 @@ fn stop(state:&mut Runtime,world:&mut WorldChrMan) {
 }
 /// 战斗专用的状态（词条、律法、余烬叠层、召唤的小怪）全部归零
 fn clear_fight(state:&mut Runtime,world:&mut WorldChrMan) {
-    state.boss_fight=Default::default();state.law_fight=Default::default();state.ember_fight=Default::default();state.dual_fight=Default::default();state.bout.end(world);
-    state.boss_summons.clear(world);state.fool.clear(world);
+    super::clear_fight(state,world);
     state.skip_fight=None;state.skip_target=None;state.skip_portal=false;
-    state.view.boss_affixes=None;state.view.boss_affix_list.clear();state.view.boss_alert=None;state.view.law_clock=None;state.view.enemy_hp=None;
 }
 fn settle_spirits(state:&mut Runtime,world:&mut WorldChrMan) {
     if let Some(run)=state.view.run.as_ref()&&let Some(plan)=keep_summoned_ash(world,run) {state.ash_refunds=plan;state.ash_guard=Some(Instant::now());}
@@ -185,7 +183,6 @@ pub(super) fn fell(state:&mut Runtime,world:&mut WorldChrMan) {
     match training::next_fight() {
         Ok((mut run,node))=>{
             run.retry_node=Some(node);
-            state.boss_summons.clear(world);state.fool.clear(world);
             begin_death_retry(state,world,run);
             training::set_stage(Stage::Away);training::take_dirty();
             report(state,"倒下了：复活后自动回到场地。");

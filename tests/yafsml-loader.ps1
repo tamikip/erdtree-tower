@@ -38,6 +38,17 @@ enabled = true
 "@
     $mixed=$profile.Replace('[[packages]]',$legacy+[Environment]::NewLine+'[[packages]]')
     Assert ((Set-TowerBuiltinNatives $mixed $root) -ceq $profile) 'Unexpected legacy fallback or unrelated change'
+    $previousVision=$env:ERDTREE_TOWER_SKIP_SOULS_VISION
+    try {
+        $vision=$profile.Replace('extra.dll','plugins/vision/SOULS_VISION.dll')
+        $env:ERDTREE_TOWER_SKIP_SOULS_VISION=$null
+        Assert ((Set-TowerBuiltinNatives $vision $root) -ceq $vision) 'Normal launch must preserve Souls Vision'
+        $env:ERDTREE_TOWER_SKIP_SOULS_VISION='1'
+        Assert (Test-TowerSkipPlugin $root 'plugins\vision\souls_vision.dll') 'Plugin list retained Souls Vision'
+        Assert (!(Test-TowerSkipPlugin $root 'plugins\other_souls_vision.dll')) 'Unexpected plugin disabled'
+        $retried=Set-TowerBuiltinNatives $vision $root
+        Assert ($retried -notmatch 'souls_vision' -and $retried.Contains('tower.dll') -and $retried.Contains('ersc.dll') -and $retried.Contains('[[packages]]')) 'Recovery changed unrelated profile entries'
+    } finally { $env:ERDTREE_TOWER_SKIP_SOULS_VISION=$previousVision }
     New-Item -ItemType Directory -Path "$root/loader/affinity" -Force | Out-Null
     [IO.File]::WriteAllText("$root/loader/affinity/KnowYourAffinity.dll",'test')
     $built=Set-TowerBuiltinNatives $mixed $root

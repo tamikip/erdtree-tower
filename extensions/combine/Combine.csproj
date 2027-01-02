@@ -1,6 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../scene-builder/EmberAtlas.cs"/>
+    <Compile Include="../quality/QualityVariant.cs"/>
+    <EmbeddedResource Include="ConvergenceArmor.tsv" LogicalName="ConvergenceArmor.tsv"/>
+    <EmbeddedResource Include="../pools/encounters.tsv" LogicalName="encounters.tsv"/>
+    <EmbeddedResource Include="ProfileMaterials.tsv" LogicalName="ProfileMaterials.tsv"/>
+    <EmbeddedResource Include="HiddenRoadEvents.tsv" LogicalName="HiddenRoadEvents.tsv"/>
+    <EmbeddedResource Include="../../scene-assets/hidden-road-resources.txt" LogicalName="hidden-road-resources.txt"/>
+    <EmbeddedResource Include="erte-convergence*.br" LogicalName="%(Filename)%(Extension)"/>
     <Reference Include="$(SFROOT)/SoulsFormats.dll"/>
     <Reference Include="$(SFROOT)/BouncyCastle.Cryptography.dll"/>
     <Reference Include="$(SFROOT)/ZstdNet.dll"/>

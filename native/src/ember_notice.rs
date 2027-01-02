@@ -81,38 +81,58 @@ pub const GOODS_BASE:u32=9900000;
 /// 商店卖的余烬收据物品编号（显示物品编号 & 0x7FFFFF），文本复制自显示物品
 const RECEIPT_BASE:u32=GOODS_BASE&0x7fffff;
 
-/// 余烬物品（显示物品 9900000+序号，商店收据同序号）的名字与说明：文本包里是 ember-pickup-patch 生成时的文字，
-/// 余烬数值改了以后（如仿身泪滴的替身 30% → 50%）就对不上了。显示时按当前余烬数据重写，语言按原文判断
-/// （文本包跟游戏语言走，不一定和爬塔界面语言相同）。没变时返回 None。
-pub fn item_text(query:u32,original:&str)->Option<String> {
+pub(super) fn indexed_ember(index:u32)->Option<Ember> {
+    // Index 36 belongs to a retired ember. Do not use the position in ALL as its saved ID.
+    static BY_INDEX:std::sync::LazyLock<Vec<Option<Ember>>>=std::sync::LazyLock::new(||{
+        let mut map=Vec::new();
+        for ember in Ember::ALL {
+            let i=ember.index();
+            if i>=map.len(){map.resize(i+1,None);}
+            map[i]=Some(ember);
+        }
+        map
+    });
+    BY_INDEX.get(index as usize).copied().flatten()
+}
+
+pub(super) fn receipt_ember(id:u32)->Option<Ember> {
+    indexed_ember(id.checked_sub(RECEIPT_BASE)?)
+}
+fn item_ember(id:u32)->Option<Ember>{
+    if id>=GOODS_BASE {indexed_ember(id-GOODS_BASE)} else {receipt_ember(id)}
+}
+
+fn current_text(ember:Ember,original:&str,sample:&str)->Option<String> {
     use erdtree_tower::localization::{to_traditional,translate_en};
-    let index=if (GOODS_BASE..GOODS_BASE+64).contains(&query) {query-GOODS_BASE}
-        else if (RECEIPT_BASE..RECEIPT_BASE+64).contains(&query) {query-RECEIPT_BASE} else {return None};
-    let ember=Ember::ALL.into_iter().find(|e|e.index() as u32==index)?;
-    if original.trim().is_empty() {return None;}
-    let text=if let Some(prefix)=["余烬：","餘燼：","Embers: "].iter().position(|p|original.starts_with(p)) {
+    if original.trim().is_empty()||sample.trim().is_empty()||sample=="[ERROR]" {return None;}
+    let text=if let Some(prefix)=["余烬：","餘燼：","Embers: ","Ember: "].iter().position(|p|sample.starts_with(p)) {
         let name=ember.name();
         match prefix {0=>format!("余烬：{name}"),1=>format!("餘燼：{}",to_traditional(name)),_=>format!("Embers: {}",translate_en(name))}
     } else {
         let effect=ember.effect();
-        let cjk=original.chars().any(|c|('\u{3400}'..='\u{9fff}').contains(&c));
+        let cjk=sample.chars().any(|c|('\u{3400}'..='\u{9fff}').contains(&c));
         if !cjk {translate_en(&effect).into_owned()}
-        else if to_traditional(original)==original {to_traditional(&effect).into_owned()}
+        else if to_traditional(sample)==sample {to_traditional(&effect).into_owned()}
         else {effect}
     };
     (text!=original).then_some(text)
 }
 
-/// `item_text` 的文本钩子版：读原生 UTF-16，结果按（编号，原文地址）缓存
-pub fn item_text_hook(query:i32,raw:*const u16)->Option<*const u16> {
+pub fn item_text_hook(query:i32,raw:*const u16,lookup:impl Fn(i32)->*const u16)->Option<*const u16> {
     let query=u32::try_from(query).ok()?;
-    if !(GOODS_BASE..GOODS_BASE+64).contains(&query)&&!(RECEIPT_BASE..RECEIPT_BASE+64).contains(&query) {return None;}
-    static CACHE:std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(u32,usize),Option<Box<[u16]>>>>>=std::sync::LazyLock::new(Default::default);
+    let ember=item_ember(query)?;
+    if raw.is_null(){return None;}
+    // Weapon 1511400 and the Frenzy receipt share an ID. Verify a second row in this same FMG.
+    let sample=lookup((GOODS_BASE+if query==GOODS_BASE+1 {2} else {1}) as i32);
+    if sample.is_null(){return None;}
+    static CACHE:std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(u32,usize,usize),Option<Box<[u16]>>>>>=std::sync::LazyLock::new(Default::default);
     let mut cache=CACHE.lock().ok()?;
-    let entry=cache.entry((query,raw as usize)).or_insert_with(|| {
-        let len=(0..8192).position(|i|unsafe {*raw.add(i)==0})?;
-        let original=String::from_utf16_lossy(unsafe {std::slice::from_raw_parts(raw,len)});
-        item_text(query,&original).map(|t|t.encode_utf16().chain([0]).collect())
+    let entry=cache.entry((query,raw as usize,sample as usize)).or_insert_with(|| {
+        let read=|ptr:*const u16|{
+            let len=(0..8192).position(|i|unsafe {*ptr.add(i)==0})?;
+            Some(String::from_utf16_lossy(unsafe {std::slice::from_raw_parts(ptr,len)}))
+        };
+        current_text(ember,&read(raw)?,&read(sample)?).map(|t|t.encode_utf16().chain([0]).collect())
     });
     entry.as_ref().map(|t|t.as_ptr())
 }
@@ -120,6 +140,38 @@ pub fn item_text_hook(query:i32,raw:*const u16)->Option<*const u16> {
 #[cfg(test)]
 mod item_text_tests {
     use super::*;
+    fn item_text(query:u32,original:&str)->Option<String> {
+        current_text(item_ember(query)?,original,original)
+    }
+    #[test]
+    fn current_ember_text_respects_sparse_ids_and_real_goods_tables(){
+        for e in Ember::ALL {
+            for base in [GOODS_BASE,RECEIPT_BASE] {
+                let id=base+e.index() as u32;
+                assert_eq!(item_ember(id),Some(e));
+                assert_eq!(item_text(id,"余烬：旧名字"),Some(format!("余烬：{}",e.name())));
+                assert_eq!(current_text(e,"旧说明","每次命中积累\n40 点出血"),Some(e.effect()));
+            }
+        }
+        for base in [GOODS_BASE,RECEIPT_BASE] {
+            assert!(item_ember(base+Ember::Stride.index() as u32).is_none());
+            assert!(item_ember(base+1_000).is_none());
+        }
+        let weapon="猩红腐败火焰骑士短剑".encode_utf16().chain([0]).collect::<Vec<_>>();
+        let id=(RECEIPT_BASE+Ember::Frenzy.index() as u32) as i32;
+        assert_eq!(id,1511400);
+        assert!(item_text_hook(id,weapon.as_ptr(),|_|std::ptr::null()).is_none());
+        assert!(item_text_hook(GOODS_BASE as i32,weapon.as_ptr(),|_|std::ptr::null()).is_none());
+        assert!(item_text_hook(1,weapon.as_ptr(),|_|unreachable!()).is_none());
+        assert!(item_text_hook(id,std::ptr::null(),|_|unreachable!()).is_none());
+    }
+    #[test]
+    fn english_shop_names_are_not_replaced_with_effects(){
+        let id=RECEIPT_BASE+Ember::Phalanx.index() as u32;
+        let name=item_text(id,"Ember: Carian Phalanx").unwrap();
+        assert_eq!(name,format!("Embers: {}",erdtree_tower::localization::translate_en(Ember::Phalanx.name())));
+        assert_eq!(item_text(id,&name),None);
+    }
     #[test]
     fn stale_ember_item_text_follows_current_values_in_each_language() {
         use erdtree_tower::localization::{to_traditional,translate_en};

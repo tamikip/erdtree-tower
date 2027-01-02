@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -61,13 +62,29 @@ namespace Tower.Launcher
             catch(UnauthorizedAccessException) { }
         }
 
-        static FileInfo[] ConversionLogs(string? folder)
+        static readonly Regex LaunchName = new Regex(@"^\d{8}-\d{6}-[0-9a-f]{8}$", RegexOptions.CultureInvariant);
+
+        internal static string? LatestOperation(string folder)
+        {
+            try {
+                return new DirectoryInfo(folder).EnumerateDirectories().Where(Regular)
+                    .OrderByDescending(d=>d.LastWriteTimeUtc).ThenByDescending(d=>d.Name)
+                    .Select(d=>d.FullName).FirstOrDefault();
+            } catch(IOException) { return null; }
+            catch(UnauthorizedAccessException) { return null; }
+        }
+
+        static FileInfo[] OperationLogs(string? folder)
         {
             try {
                 if(folder==null || !Regular(new DirectoryInfo(folder)))return Array.Empty<FileInfo>();
                 var cutoff=DateTime.UtcNow.AddDays(-7);
-                return new DirectoryInfo(folder).EnumerateDirectories()
-                    .Where(d=>Regular(d) && Regex.IsMatch(d.Name,@"^(?:combine|repair-quality|convert-[a-z0-9_]+|download-(?:erte|convergence))-\d{8}-\d{6}$"))
+                var dirs=new DirectoryInfo(folder).EnumerateDirectories().Where(Regular).ToArray();
+                var latest=dirs.Where(d=>LaunchName.IsMatch(d.Name))
+                    .OrderByDescending(d=>d.Name.Substring(0,15),StringComparer.Ordinal)
+                    .ThenByDescending(d=>d.CreationTimeUtc).ThenByDescending(d=>d.LastWriteTimeUtc).FirstOrDefault();
+                var failure=latest==null ? null : new FileInfo(Path.Combine(latest.FullName,"failure.log"));
+                var conversion=dirs.Where(d=>Regex.IsMatch(d.Name,@"^(?:combine|repair-quality|convert-[a-z0-9_]+|download-(?:erte|convergence))-\d{8}-\d{6}$"))
                     .SelectMany(d=>(d.Name.StartsWith("download-",StringComparison.Ordinal)
                         ? new[]{d,new DirectoryInfo(Path.Combine(d.FullName,"install")),new DirectoryInfo(Path.Combine(d.FullName,"extract"))}
                         : new[]{d}).Where(Regular)
@@ -77,6 +94,10 @@ namespace Tower.Launcher
                             .Select(f=>(Operation:d.Name,File:f))))
                     .OrderByDescending(x=>x.File.LastWriteTimeUtc).GroupBy(x=>x.Operation).FirstOrDefault()?
                     .Select(x=>x.File).ToArray() ?? Array.Empty<FileInfo>();
+                // Raw launch output may include lobby details and machine diagnostics.
+                if(failure!=null && Regular(failure) && failure.Length>0 && failure.LastWriteTimeUtc>=cutoff)
+                    return conversion.Concat(new[]{failure}).ToArray();
+                return conversion;
             } catch(IOException) { }
             catch(UnauthorizedAccessException) { }
             return Array.Empty<FileInfo>();
@@ -88,7 +109,7 @@ namespace Tower.Launcher
             var logs=Directories(root).SelectMany(dir=>names.Select(name=>new FileInfo(Path.Combine(dir,name))))
                 .Where(f=>f.Exists && f.Length>0 && (f.Attributes&FileAttributes.ReparsePoint)==0)
                 .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray();
-            var conversion=ConversionLogs(launchLogs);
+            var conversion=OperationLogs(launchLogs);
             if(logs.Length==0 && conversion.Length==0)return null;
             return BuildZip(root,output,version,null,null,logs,conversion).ZipPath;
         }
@@ -102,7 +123,7 @@ namespace Tower.Launcher
                     .Where(f=>f.Exists && f.Length>0 && (f.Attributes&FileAttributes.ReparsePoint)==0)
                     .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray()
                 : Array.Empty<FileInfo>();
-            var conversion=includeLogs?ConversionLogs(launchLogs):Array.Empty<FileInfo>();
+            var conversion=includeLogs?OperationLogs(launchLogs):Array.Empty<FileInfo>();
             var tail=LogTailBytes;
             while(true)
             {
@@ -119,6 +140,7 @@ namespace Tower.Launcher
         {
             const int limit=10000;
             var fault=Regex.Match(text,@"^\[unix_ms=\d+\] (?:EXCEPTION|PANIC)\b",RegexOptions.Multiline|RegexOptions.RightToLeft);
+            if(!fault.Success && Regex.IsMatch(text,@"^\[unix_ms=\d+\] CRASH_TRACE installed\b",RegexOptions.Multiline))return "";
             var start=fault.Success?fault.Index:Math.Max(0,text.Length-limit);
             var end=text.Length;
             if(fault.Success)
@@ -130,6 +152,67 @@ namespace Tower.Launcher
             end=Math.Min(end,start+limit);
             if(end>start && char.IsHighSurrogate(text[end-1]))end--;
             return text.Substring(start,end-start).TrimEnd();
+        }
+
+        static (string Pid,long Started)? LastSession(string log)
+        {
+            var m=Regex.Match(log,@"^(?:LOG_CONTEXT )?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) pid=(\d+) seq=\d+ (?:uptime_ms=|\+)(\d+)(?:ms)?\b",
+                RegexOptions.Multiline|RegexOptions.RightToLeft);
+            if(!m.Success || !DateTimeOffset.TryParseExact(m.Groups[1].Value,"yyyy-MM-dd'T'HH:mm:ss.fff'Z'",
+                CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out var stamp)
+                || !long.TryParse(m.Groups[3].Value,out var uptime) || uptime>stamp.ToUnixTimeMilliseconds())return null;
+            return (m.Groups[2].Value,stamp.ToUnixTimeMilliseconds()-uptime);
+        }
+
+        static string? CrashStatus(string preview,(string Pid,long Started) session,out long elapsed)
+        {
+            elapsed=0;
+            var time=Regex.Match(preview,@"^\[unix_ms=(\d+)\] (?:EXCEPTION|PANIC)\b");
+            if(!time.Success || !long.TryParse(time.Groups[1].Value,out var when))return null;
+            elapsed=when-session.Started;
+            var owner=Regex.Match(preview,@"^[ \t]*schema=\d+\b[^\r\n]*?\bpid=(\d+)\b",RegexOptions.Multiline);
+            return elapsed<0 ? "previous" : !owner.Success ? "unverified"
+                : owner.Groups[1].Value==session.Pid ? "current" : "different-pid";
+        }
+
+        static string MatchCrash(string preview,(string Pid,long Started)? session,StringWriter info)
+        {
+            if(session==null || CrashStatus(preview,session.Value,out _) is not { } status)return preview;
+            info.WriteLine($"Crash session: {status} (latest game pid={session.Value.Pid})");
+            if(status=="current")return preview;
+            var note=status=="unverified" ? "旧版异常记录缺少进程编号，无法确认所属会话。" : "此异常来自其他游戏会话，请勿归因于最近一次启动。";
+            var result=note+"\n"+preview;
+            if(result.Length<=10000)return result;
+            return result.Substring(0,char.IsHighSurrogate(result[9999])?9999:10000);
+        }
+
+        internal static bool OfferVisionRetry(string runtime,string loader,Tower.Update.Plugins plugins)
+        {
+            string Tail(string name)
+            {
+                var file=new FileInfo(Path.Combine(runtime,name));
+                if(!Regular(file))return "";
+                using var input=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                input.Seek(-Math.Min(input.Length,128*1024),SeekOrigin.End);
+                using var reader=new StreamReader(input,Encoding.UTF8);
+                return reader.ReadToEnd();
+            }
+            try {
+                if(!plugins.List().Any(p=>p.Enabled && p.Exists && p.Name.Equals("souls_vision.dll",StringComparison.OrdinalIgnoreCase)))return false;
+                var crash=LatestCrash(Tail("crash-trace.txt"));
+                if(!Regex.IsMatch(crash,@"^\[unix_ms=\d+\] EXCEPTION code=0xc0000005\b[^\r\n]*\bsite=eldenring\.exe\+0x1e937f0 access=read target=0x30\b")
+                    || !crash.Contains("task_stage=Idle"))return false;
+                var log=Tail("tower-preview.log");
+                var header=Regex.Match(log,@"^LOG_CONTEXT ",RegexOptions.Multiline|RegexOptions.RightToLeft);
+                if(!header.Success)return false;
+                log=log.Substring(header.Index);
+                var session=LastSession(log);
+                return session!=null && CrashStatus(crash,session.Value,out var elapsed)=="current" && elapsed<=45000
+                    && !log.Contains("STATE player=") && !log.Contains("Title BGM started")
+                    && Regex.IsMatch(log,@"\bPLUGINS loaded=(?:[^\r\n]*, )?souls_vision\.dll:e66b2542\b",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)
+                    && File.ReadAllText(loader).Contains(LoggedLaunch.SkipVision);
+            } catch(IOException) { return false; }
+            catch(UnauthorizedAccessException) { return false; }
         }
 
         static FeedbackPackage BuildZip(string root,string output,string version,string? description,string? qq,FileInfo[] logs,FileInfo[] conversion,int tail=LogTailBytes)
@@ -183,6 +266,7 @@ namespace Tower.Launcher
                             } catch(IOException) { }
                             catch(UnauthorizedAccessException) { }
                         }
+                        (string Pid,long Started)? session=null;
                         foreach(var log in logs.Where(f=>f.DirectoryName==latest.DirectoryName && latest.LastWriteTimeUtc-f.LastWriteTimeUtc<TimeSpan.FromDays(1)))
                         {
                             using var input=new FileStream(log.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
@@ -194,10 +278,13 @@ namespace Tower.Launcher
                             var redacted=Private.Replace(text,"[redacted]");
                             if(string.Equals(log.Name,"crash-trace.txt",StringComparison.OrdinalIgnoreCase))
                                 pkg.CrashPreview=LatestCrash(redacted);
+                            else if(string.Equals(log.Name,"tower-preview.log",StringComparison.OrdinalIgnoreCase))
+                                session=LastSession(redacted);
                             using var writer=new StreamWriter(zip.CreateEntry(log.Name).Open());
                             writer.Write(redacted);
                             info.WriteLine($"{log.Name} {log.LastWriteTimeUtc:u}"+(truncated?" (tail)":""));
                         }
+                        pkg.CrashPreview=MatchCrash(pkg.CrashPreview,session,info);
                     }
                     else if(conversion.Length==0)
                     {

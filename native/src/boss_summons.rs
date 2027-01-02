@@ -45,6 +45,8 @@ const FRIENDLY_RENNALA_LIFETIME: Duration = Duration::from_secs(25);
 const RENNALA_COOLDOWN: Duration = Duration::from_secs(6);
 const FRIENDLY_RENNALA_COOLDOWN: Duration = Duration::from_secs(4);
 const SPAWN_BIND_TIMEOUT: Duration = Duration::from_secs(12);
+const PONTIFF: (i32,i32) = (8570,987_008_570);
+const PONTIFF_CLONE_COOLDOWN: i32 = 1_010_637;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MinionSpec {
@@ -100,6 +102,20 @@ pub struct Manager {
     pending: Option<PendingSpawn>,
     active: Vec<ActiveMinion>,
     harmonia_health: Option<(FieldInsHandle, usize, i32, i32)>,
+    pontiff_check: Option<Instant>,
+}
+
+fn pontiff_needs_cooldown(model:i32,npc:i32,hp:i32,dead:bool,effects:impl Iterator<Item=i32>)->bool {
+    if (model,npc)!=PONTIFF || dead || hp<=0 {return false;}
+    let mut second_phase=false;
+    for sp in effects {
+        match sp {
+            5020=>second_phase=true,
+            1_010_636 | PONTIFF_CLONE_COOLDOWN=>return false,
+            _=>{}
+        }
+    }
+    second_phase
 }
 
 fn has_any_speffect(chr: &ChrIns, ids: &[i32]) -> Option<i32> {
@@ -384,6 +400,10 @@ fn harmonia_reset(previous: i32, previous_cap: i32, hp: i32, cap: i32) -> bool {
 }
 
 impl Manager {
+    pub fn targets(&self) -> impl Iterator<Item = (FieldInsHandle, usize)> + '_ {
+        self.active.iter().map(|m| (m.handle, m.address))
+    }
+
     fn track_harmonia(&mut self, world: &mut WorldChrMan, foes: &[(FieldInsHandle, i32, i32)]) {
         let last = self.harmonia_health.take();
         let Some(&(handle, _, _)) = foes.iter().find(|&&(_, model, npc)| model == HARMONIA_MODEL && npc == HARMONIA_NPC) else { return };
@@ -405,6 +425,14 @@ impl Manager {
         self.harmonia_health = Some((handle, address, data.hp, data.max_hp));
     }
 
+    fn record_shared_hp(&mut self, owner: FieldInsHandle, address: usize, hp: i32) {
+        if let Some((handle, ptr, prior, _)) = &mut self.harmonia_health
+            && *handle == owner && *ptr == address
+        {
+            *prior = hp;
+        }
+    }
+
     pub fn clear(&mut self, world: &mut WorldChrMan) {
         if let Some(pending) = self.pending.take() {
             cancel_creator_if_ours(world, &pending);
@@ -416,6 +444,7 @@ impl Manager {
         self.queue.clear();
         self.owners.clear();
         self.harmonia_health = None;
+        self.pontiff_check = None;
     }
 
     fn dismiss_owner(&mut self, world: &mut WorldChrMan, owner: FieldInsHandle) {
@@ -474,6 +503,21 @@ impl Manager {
 
     /// Called once per combat frame with the handles of active foes.
     /// Uses `debug_chr_creator` (solo-only so multiplayer clients never desync).
+    // Tower arenas have no m35 clone or paired AI commands. Keep Act24 on its own
+    // cooldown after the phase change instead of looping 3026/3025 on a missing target.
+    fn guard_pontiff(&mut self, world:&mut WorldChrMan, foes:&[(FieldInsHandle,i32,i32)]) {
+        if self.pontiff_check.is_some_and(|at|Instant::now()<at) {return;}
+        for &(handle,model,npc) in foes {
+            if (model,npc)!=PONTIFF {continue;}
+            let Some(boss)=world.chr_ins_by_handle_mut(&handle) else {continue;};
+            self.pontiff_check=Some(Instant::now()+Duration::from_millis(200));
+            if pontiff_needs_cooldown(boss.npc_id,boss.npc_param_id,boss.modules.data.hp,
+                boss.chr_flags1c5.death_flag(),boss.special_effect.entries().map(|e|e.param_id)) {
+                boss.apply_speffect(PONTIFF_CLONE_COOLDOWN,false);
+            }
+        }
+    }
+
     /// Waits for `main_spawns_ready` so boss add spawns never preempt or starve the main encounter's
     /// remaining enemies (e.g. Act 3 dual bosses) in `debug_chr_creator`.
     pub fn tick(
@@ -486,6 +530,7 @@ impl Manager {
     ) {
         if authority {
             self.track_harmonia(world, foes);
+            if main_spawns_ready {self.guard_pontiff(world,foes);}
         } else {
             self.harmonia_health = None;
         }
@@ -556,6 +601,7 @@ impl Manager {
                 && !boss.chr_flags1c5.death_flag()
             {
                 boss.modules.data.hp = (boss.modules.data.hp - dmg).max(0);
+                self.record_shared_hp(owner, std::ptr::from_ref(&*boss) as usize, boss.modules.data.hp);
             }
         }
 
@@ -884,6 +930,19 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn pontiff_only_suppresses_unpaired_phase_two_summons() {
+        let guard=|model,npc,hp,dead,sp:&[i32]|pontiff_needs_cooldown(model,npc,hp,dead,sp.iter().copied());
+        let (m,n)=PONTIFF;
+        assert!(guard(m,n,100,false,&[5020,44100]));
+        assert!(!guard(m,n,100,false,&[44100]));
+        assert!(!guard(m,n,100,false,&[5020,1_010_636]));
+        assert!(!guard(m,n,100,false,&[PONTIFF_CLONE_COOLDOWN,5020]));
+        assert!(!guard(m,85701035,100,false,&[5020]));
+        assert!(!guard(7580,n,100,false,&[5020]));
+        assert!(!guard(m,n,0,false,&[5020]));
+        assert!(!guard(m,n,1,true,&[5020]));
+    }
+    #[test]
     fn harmonia_blocks_large_resets_at_stable_cap() {
         assert!(harmonia_reset(18002, 45003, 45003, 45003));
         assert!(harmonia_reset(18002, 45003, 40409, 45003));
@@ -954,6 +1013,20 @@ mod tests {
         assert!(manager.reserve_sisters(owner).is_empty());
         seen.sort_by_key(|s| s.slot_sp);
         assert_eq!(seen, harmonia_sisters());
+    }
+
+    #[test]
+    fn harmonia_reset_keeps_shared_damage_from_the_same_tick() {
+        use eldenring::cs::{BlockId, FieldInsSelector};
+        let owner = FieldInsHandle { selector: FieldInsSelector(1), block_id: BlockId::from(-1) };
+        let mut manager = Manager::default();
+        manager.harmonia_health = Some((owner, 42, 30000, 30000));
+        manager.record_shared_hp(owner, 42, 29000);
+        manager.record_shared_hp(owner, 42, 27500);
+        manager.record_shared_hp(owner, 43, 500);
+        let (_, _, hp, cap) = manager.harmonia_health.unwrap();
+        assert_eq!(hp, 27500);
+        assert!(harmonia_reset(hp, cap, 30000, cap));
     }
 
     #[test]
