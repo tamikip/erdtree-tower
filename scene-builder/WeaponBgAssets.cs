@@ -50,7 +50,7 @@ static class WeaponBgAssets {
     }
 
     // 3 次可分离盒式模糊近似 sigma≈3.0 的武器暗影，再按 Porter-Duff Source-Over 依次叠底图 -> 暗影 -> 武器
-    static byte[] Composite(byte[] bg, byte[] weapon) {
+    internal static byte[] Composite(byte[] bg, byte[] weapon) {
         var alpha = new float[Size * Size];
         for (int i = 0; i < Size * Size; i++) alpha[i] = weapon[i * 4 + 3] / 255f;
         var tmp = new float[Size * Size];
@@ -291,7 +291,7 @@ static class WeaponBgAssets {
         return true;
     }
 
-    static byte[] BuildBc7Dds(byte[] headerTemplate, byte[] atlasRgba, int width, int height) {
+    internal static byte[] BuildBc7Dds(byte[] headerTemplate, byte[] atlasRgba, int width, int height) {
         int bxCount = width / 4, byCount = height / 4;
         int dataSize = bxCount * byCount * 16;
         var dds = new byte[148 + dataSize];

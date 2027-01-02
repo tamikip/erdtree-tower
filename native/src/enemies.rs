@@ -175,6 +175,13 @@ pub static ERTE:LazyLock<Vec<Enemy>>=LazyLock::new(||include_str!("erte-debug.tx
     Enemy{npc:v[1].parse().unwrap(),think:v[2].parse().unwrap(),solo:true,bar:u32::from(kind==NodeKind::Boss),
         ..enemy(v[4],v[0].parse().unwrap(),act,kind)}
 }).collect());
+/// 爬塔会刷出的全部敌人（含褪色者 NPC）
+pub fn tower_npc(npc:i32)->bool {
+    static ALL:LazyLock<std::collections::HashSet<i32>>=LazyLock::new(||
+        ERTE.iter().chain(ROSTER.iter().map(|x|&x.spec)).chain(POOLS.iter()).chain(BOSSES.iter().map(|(_,e)|e))
+            .map(|e|e.npc).chain(crate::tarnished_foes::TARNISHED.iter().map(|t|t.npc)).collect());
+    ALL.contains(&npc)
+}
 pub fn erte_matches(e:&Enemy,query:&str)->bool {
     let q=query.trim().to_ascii_lowercase();
     q=="erte"||format!("c{}",e.model).contains(&q)||e.npc.to_string().contains(&q)||crate::i18n::matches(e.name,&q)

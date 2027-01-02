@@ -1226,6 +1226,11 @@ const CONVERGENCE_PERMABUFFS: &[(i32, i32, i32)] = &[
     (1_679_300, 1_679_310, 1_679_305), // Blessing of Power
 ];
 
+/// 是否是上表的开关型增益（按拓展包里的实际编号）；没装法魂时恒为否
+pub fn is_toggled_spell_buff(id: i32) -> bool {
+    jewels::toggled(id)
+}
+
 const RECKLESS_EQUIP_SP: i32 = 390_300;
 const RECKLESS_DEF_SP: i32 = 390_320;
 const RECKLESS_ATK_SP: i32 = 390_330;

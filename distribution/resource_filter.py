@@ -15,6 +15,7 @@ BUILD_ONLY = frozenset({
     'affix-effect-remap.tsv', 'random-ashes.tsv',
     'retired-spell-strip.json', 'reward-art/extra-icons.txt',
     'reward-art/rare-blue-generation.txt', 'reward-art/rarity-generation.txt',
+    'reward-art/detail-generation.txt', 'reward-art/detail-ornaments.png', 'reward-art/detail-stone.png',
 })
 
 EXCLUSIONS = {**dict.fromkeys(EMBEDDED, 'embedded in the DLL via include_str!'),

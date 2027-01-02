@@ -3,6 +3,7 @@ use erdtree_tower::{Reward,Run,Phase};
 use hudhook::{RenderContext,imgui::{Ui,Io,Key,Condition,StyleColor,StyleVar,ImColor32,TextureId}};
 use crate::runtime::{self,Action,View};
 
+mod detail;
 #[derive(Clone)]
 struct Detail {icon:u32,name:String,info:String,caption:String,stats:String,skill:String}
 static RARITIES:LazyLock<HashMap<u32,u8>>=LazyLock::new(||erdtree_tower::rewards::IMPORTED.iter().map(|&id|(id,0)).chain(erdtree_tower::spell_affixes::VARIANTS.iter().map(|v|(v.base,0))).chain(erdtree_tower::assets::scene_text("reward-rarities.tsv",include_str!("../../scene-assets/reward-rarities.tsv")).lines().chain(erdtree_tower::assets::scene_text("affix-rarities.tsv",include_str!("../../scene-assets/affix-rarities.tsv")).lines()).chain(erdtree_tower::assets::scene_text("affix-v2-rarities.tsv",include_str!("../../scene-assets/affix-v2-rarities.tsv")).lines()).chain(erdtree_tower::assets::scene_text("talisman-rarities.tsv",include_str!("../../scene-assets/talisman-rarities.tsv")).lines()).filter(|l|!l.trim().is_empty()).map(|line| {
@@ -55,7 +56,7 @@ fn spell_affix_cards_keep_quality_name_and_original_description_and_icon() {
         assert_eq!(item_quality(v.item.id),v.tier);
         let detail=offer_detail(&run,0,0,&Reward::Item(v.item.id)).unwrap();
         assert_eq!(detail.icon,DETAILS[&v.base].icon);
-        assert_eq!(card_summary(&detail),card_summary(&DETAILS[&v.base]));
+        assert_eq!(card_summary(&detail),format!("{}\n{}",erdtree_tower::spell_affixes::affix_text(v.kind,v.tier,0).1,card_summary(&DETAILS[&v.base])));
         assert_eq!(detail.name,v.item.name);
         let translated=erdtree_tower::localization::translate_en(&DETAILS[&v.item.id].info);
         assert!(!translated.chars().any(|c|('\u{4e00}'..='\u{9fff}').contains(&c)),"{translated}");
@@ -655,11 +656,52 @@ fn card_summary(detail:&Detail)->String {
     }
     detail.caption.split("\n\n").next().unwrap_or("").replace('\n',"")
 }
+struct CardText {category:String,title:String,summary:String}
+/// 卡面与详情页共用的类别、名字与简介
+fn card_text(run:&Run,reward:&Reward,detail:Option<&Detail>)->CardText {
+    let (category,title,summary)=match reward {
+        Reward::Item(id)=>{
+            let item=erdtree_tower::rewards::lookup(*id);let base=erdtree_tower::affixes::base(*id);let legendary=erdtree_tower::spell_affixes::variant(*id).is_none()&&erdtree_tower::elite::LEGENDARY.contains(&base);
+            let category=item.map_or("物品",|v|if let Some(tier)=erdtree_tower::affixes::tier(*id).filter(|_|v.kind==erdtree_tower::rewards::ItemKind::Weapon){["普通武器","稀有武器","史诗武器","传说武器"][tier as usize]}else if let Some(roll)=erdtree_tower::spirit_affixes::roll_item(run.spirit_affix_seed(),*id){["普通骨灰","稀有骨灰","史诗骨灰","传说骨灰"][usize::from(roll.tier.min(3))]}else if legendary {match v.kind {erdtree_tower::rewards::ItemKind::Sorcery=>"传说魔法",erdtree_tower::rewards::ItemKind::Incantation=>"传说祷告",_=>"传说武器"}}else if erdtree_tower::elite::EPIC.contains(&base){"史诗武器"}else{v.kind.label()});
+            (category,detail.map_or("未知物品".into(),|v|v.name.clone()),detail.map_or(String::new(),card_summary))
+        },
+        Reward::Blessing(_)=>("护符",detail.map_or("护符".into(),|v|v.name.clone()),detail.map_or(String::new(),|v|v.info.clone())),
+        Reward::UpgradeWeapon=>("强化","武器强化".into(),"背包最高等效等级\n再普通 +3 / 失色 +1".into()),
+        Reward::Gold(n)=>("卢恩",format!("{n} 卢恩"),"获得卢恩".into()),
+        Reward::TalismanBuff(_)=>("护符赐福",detail.map_or("护符效果".into(),|v|v.name.clone()),format!("{}\n本局生效，不占护符栏位",detail.map_or("",|v|v.info.as_str()))),
+        Reward::SacredTear=>("强化材料","圣杯滴露 ×1".into(),"圣杯瓶恢复量 +1\n交给服务 NPC 使用，最高 +12".into()),
+        Reward::UpgradeStone=>("强化材料","强化石 ×1".into(),"在营地铁匠或商店\n强化一次武器（追上最高等效等级）\n也可调灵骨灰；可保留".into()),
+        Reward::FlaskCapacity=>("增益","圣杯扩容".into(),"红、蓝瓶上限各 +1\n本局生效，不补瓶".into()),
+        Reward::MemorySlot=>("增益","记忆扩容".into(),"记忆栏位 +1\n魔法与祷告共用，本局生效".into()),
+        Reward::StarStream=>("增益","星流引导".into(),"彗星亚兹勒随视角左右瞄准\n光束保持水平".into()),
+        Reward::Ember(ember)=>("余烬",ember.name().into(),ember.effect().into()),
+        Reward::CustomEmber(id)=>crate::plugin_host::custom_ember(id).map_or_else(
+            ||("余烬",id.clone(),"插件扩展余烬".into()),
+            |e|("余烬",e.name,e.effect),
+        ),
+        Reward::Ammo(id)=>{let (name,info)=erdtree_tower::rewards::ammo(*id).unwrap_or(("弹药",""));("弹药",format!("{name} ×{}",erdtree_tower::rewards::AMMO_QUANTITY),info.replace(" · ","\n"))},
+        Reward::PossessForm(id)=>{
+            let def=erdtree_tower::possess_rewards::lookup(id);
+            let category=if def.is_some_and(|f|f.is_boss()){"变身形态 · 传说"}else{"变身形态 · 史诗"};
+            let name=def.map_or(id.as_str(),|f|f.name).to_owned();
+            (category,name,possess_form_summary(run,id))
+        },
+    };
+    let category=match reward {
+        // 余烬的类别写成“余烬 · 品质”
+        Reward::Ember(_)|Reward::CustomEmber(_)=>format!("余烬 · {}",["普通","稀有","史诗","传说"][quality(run,reward).min(3)]),
+        // 武器卡：类别后面写上武器种类（“传说武器 · 大剑”）
+        Reward::Item(id) if erdtree_tower::rewards::lookup(erdtree_tower::affixes::base(*id)).is_some_and(|v|v.kind==erdtree_tower::rewards::ItemKind::Weapon)
+            =>erdtree_tower::weapon_training::type_name(*id).map_or_else(||category.to_owned(),|name|format!("{category} · {name}")),
+        _=>category.to_owned(),
+    };
+    CardText{category,title,summary}
+}
 fn offer_detail(run:&Run,node:usize,slot:usize,reward:&Reward)->Option<Detail> {
     if let Reward::PossessForm(id)=reward {return possess_form_detail(id);}
     let id=item_id(run,reward)?;let mut detail=DETAILS.get(&id)?.clone();
     if let Some((tier,kind))=super::spell_affixes::imported_affix(id) {
-        let (prefix,desc)=erdtree_tower::spell_affixes::imported_affix_text(kind,tier,0);
+        let (prefix,desc)=erdtree_tower::spell_affixes::affix_text(kind,tier,0);
         detail.name=format!("{prefix}{}",detail.name);
         if detail.info.trim().is_empty() {detail.info=desc.clone();} else {detail.info=format!("{desc}\n{}",detail.info);}
         if detail.caption.trim().is_empty() {detail.caption=desc;} else {detail.caption=format!("{desc}\n\n{}",detail.caption);}
@@ -696,7 +738,9 @@ fn offer_detail(run:&Run,node:usize,slot:usize,reward:&Reward)->Option<Detail> {
             field.push_str(&block);
         }
     }
-    if let Some(spell)=erdtree_tower::spell_affixes::variant(id){detail.info=card_summary(&DETAILS[&spell.base]);}
+    if let Some(spell)=erdtree_tower::spell_affixes::variant(id){
+        detail.info=format!("{}\n{}",erdtree_tower::spell_affixes::affix_text(spell.kind,spell.tier,0).1,card_summary(&DETAILS[&spell.base]));
+    }
     let gem=super::random_ashes::preview(run,node,slot,id);
     if let Some((name,text))=super::random_ashes::description(gem){detail.skill=format!("{name}\n{}",text.replace("\\n","\n"));}
     Some(detail)
@@ -717,6 +761,10 @@ fn card_preview_matches_bound_copy_for_reward_and_contract() {
 }
 #[derive(Default)]
 struct Selection {key:String,selected:usize,details:bool,skip:bool,armed_at:f64,last_submit:f64,
+    /// 详情页正在显示第几张、从什么时候开始显示（淡入从这里算）
+    detail_shown:Option<(usize,f64)>,
+    /// 详情面板上一帧量出的高度
+    detail_height:f32,
     /// 这组奖励出现的时间（入场动画从这里算）
     opened:f64,
     /// 离场动画：开始时间与动画播完后要提交的操作
@@ -727,7 +775,7 @@ struct Selection {key:String,selected:usize,details:bool,skip:bool,armed_at:f64,
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Pending {Claim(usize),Gear(usize),Skip}
 impl Selection {
-    fn close_details(&mut self,now:f64) {self.details=false;self.armed_at=now+0.25;}
+    fn close_details(&mut self,now:f64) {self.details=false;self.detail_shown=None;self.armed_at=now+0.25;}
     fn sync(&mut self,key:String,now:f64) {
         if self.key!=key {*self=Self{key,armed_at:now+0.35,last_submit:f64::NEG_INFINITY,opened:now,..Default::default()};}
     }
@@ -741,7 +789,8 @@ impl Selection {
 pub struct Panel {
     selection:Selection,textures:HashMap<u32,TextureId>,wanted:Vec<u32>,
     retry:HashMap<u32,(Instant,u8)>,
-    card:Option<TextureId>,rarity_cards:Option<TextureId>,rare_blue:Option<TextureId>
+    card:Option<TextureId>,rarity_cards:Option<TextureId>,rare_blue:Option<TextureId>,
+    detail_art:Option<detail::Art>
 }
 impl Panel {
     pub fn icon(&mut self,icon:u32)->Option<TextureId> {
@@ -913,9 +962,9 @@ impl Panel {
             let buttons_y=oy+768.0*s;
             ui.set_window_font_scale(s);
             let confirm={let _disabled=ui.begin_disabled(!ready);textured_button(ui,"确认誓约",Some(crate::pad::CONFIRM),[mid-170.0*s,buttons_y],[340.0*s,52.0*s],gold)};
-            {let origin=ui.window_pos();crate::pad::hints(ui,[origin[0]+mid,origin[1]+buttons_y+80.0*s],0.5,&[(Some(crate::pad::MOVE_X),"切换")],24.0*s,17.0*s,[gold[0],gold[1],gold[2],controls],crate::pad::Tone::Light);}
+            {let origin=ui.window_pos();crate::pad::hints(ui,[origin[0]+mid,origin[1]+buttons_y+80.0*s],0.5,&[(Some(crate::pad::MOVE_X),"切换")],24.0*s,17.0*s,[gold[0],gold[1],gold[2],controls],crate::pad::Tone::Outline);}
             if confirm||key(&[Key::Enter,Key::GamepadFaceDown]) {if let Some(index)=self.selection.claim(now,ready){self.selection.closing=Some((now,Pending::Claim(index)));}}
-            let skip={let _disabled=ui.begin_disabled(!ready);ui.set_window_font_scale(s*0.85);textured_button(ui,"跳过誓约",Some(crate::pad::BACK),[24.0*s,size[1]-66.0*s],[220.0*s,44.0*s],gold)};
+            let skip={let _disabled=ui.begin_disabled(!ready);ui.set_window_font_scale(s*0.85);textured_button(ui,"跳过誓约",Some(crate::pad::BACK),[34.0*s,size[1]-66.0*s],[220.0*s,44.0*s],gold)};
             if (skip||key(&[Key::Escape,Key::GamepadFaceRight]))&&self.selection.claim(now,ready).is_some() {self.selection.closing=Some((now,Pending::Skip));}
             if !crate::oath_art::ready(){ui.set_window_font_scale(s*0.8);center(ui,mid,oy+866.0*s,"誓约贴图缺失，请重启更新后的启动器",[0.91,0.49,0.40,1.0]);}
         });
@@ -937,6 +986,9 @@ impl Panel {
             Ok(bytes) if bytes.len()==1024*1536*4=>self.card=renderer.load_texture(&bytes,1024,1536).ok(),
             _=>crate::log("Reward card texture missing or invalid"),
         }
+        // 由 oath_art 载入，要排在它之后（见 lib.rs 的初始化顺序）
+        self.detail_art=crate::oath_art::ornaments().map(|(ornaments,stone)|detail::Art{ornaments,stone});
+        if self.detail_art.is_none() {crate::log("Reward detail art missing or invalid; using the plain frame");}
         std::thread::spawn(||{LazyLock::force(&DETAILS);LazyLock::force(&RARITIES);});
     }
     pub fn draw(&mut self,ui:&Ui,run:&Run,view:&View) {
@@ -963,17 +1015,17 @@ impl Panel {
         let ready=view.ready&&!view.busy&&now>=self.selection.armed_at&&closing.is_none();
         let key=|keys:&[Key]|keys.iter().any(|k|ui.is_key_pressed_no_repeat(*k));
         let was_details=self.selection.details;
-        if ready&&!self.selection.details&&!self.selection.skip {
+        if ready&&!self.selection.skip {
             if key(&[Key::A,Key::LeftArrow,Key::GamepadDpadLeft]){self.selection.step(-1,offers.len());}
             if key(&[Key::D,Key::RightArrow,Key::GamepadDpadRight]){self.selection.step(1,offers.len());}
-            if key(&[Key::Tab,Key::GamepadFaceUp]){self.selection.details=true;}
+            if !self.selection.details&&key(&[Key::Tab,Key::GamepadFaceUp]){self.selection.details=true;}
         }
         if closing.is_none()&&key(&[Key::Escape,Key::GamepadFaceRight]){if self.selection.details {self.selection.close_details(now);}self.selection.skip=false;}
         if ready&&!self.selection.details&&!self.selection.skip&&key(&[Key::GamepadFaceLeft]) {
             self.selection.skip=true;self.selection.armed_at=now+0.25;
         }
         let size=ui.io().display_size;let scale=(size[0]/1600.0).min(size[1]/900.0);
-        let gold=[0.91,0.79,0.53,1.0];let ink=[0.88,0.85,0.76,1.0];
+        let gold=[0.91,0.79,0.53,1.0];
         // 不铺背景图：透出游戏场景，只压一层暗色（详情页文字多，压得更暗）
         let _bg=ui.push_style_color(StyleColor::WindowBg,[0.0,0.0,0.0,0.0]);
         let _border=ui.push_style_color(StyleColor::Border,[0.0,0.0,0.0,0.0]);
@@ -998,67 +1050,44 @@ impl Panel {
                 draw.add_rect_filled_multicolor([size[0]*0.82,0.0],size,shade(0.0),shade(0.3),shade(0.3),shade(0.0));
             }
             if self.selection.details {
-                let reward=&offers[self.selection.selected];
-                let preview=offer_detail(run,id,self.selection.selected,reward);let d=preview.as_ref();
+                let slot=self.selection.selected.min(offers.len()-1);
+                let reward=&offers[slot];
+                let preview=offer_detail(run,id,slot,reward);let d=preview.as_ref();
+                // 刚打开或换了一张：从头淡入，说明滚回顶部
+                let fresh=self.selection.detail_shown.is_none_or(|(i,_)|i!=slot);
+                if fresh {self.selection.detail_shown=Some((slot,now));self.selection.detail_height=f32::MAX;}
+                let shown=ease(now-self.selection.detail_shown.map_or(now,|v|v.1),0.0,0.22).max(0.05);
+                let CardText{category,title,summary}=card_text(run,reward,d);
+                let listed=matches!(reward,Reward::Item(id) if erdtree_tower::affixes::tier(*id).is_some()
+                    ||erdtree_tower::spirit_affixes::roll_item(run.spirit_affix_seed(),*id).is_some()||erdtree_tower::talisman_passives::variant(*id).is_some()
+                    ||erdtree_tower::spell_affixes::variant(*id).is_some()||super::spell_affixes::imported_affix(*id).is_some());
+                // 补正组合在左侧属性里；没有词条资料的奖励用完整说明
+                let info=match d {
+                    Some(d) if !matches!(reward,Reward::TalismanBuff(_))=>detail::effects(&d.info,&d.stats),
+                    _ if matches!(reward,Reward::Ember(_)|Reward::CustomEmber(_)|Reward::TalismanBuff(_)|Reward::Ammo(_))=>summary,
+                    _=>crate::map_ui::reward_description(run,reward),
+                };
+                let icon=card_icon(run,reward).and_then(|icon|self.icon(icon));
+                let page=detail::Page{title,category,tier:quality(run,reward),icon,info,caption:d.map_or("",|d|&d.caption),stats:d.map_or("",|d|&d.stats),skill:d.map_or("",|d|&d.skill),listed,
+                    run_only:matches!(reward,Reward::Ember(_)|Reward::CustomEmber(_)|Reward::TalismanBuff(_)|Reward::FlaskCapacity|Reward::MemorySlot|Reward::StarStream|Reward::PossessForm(_)),form:matches!(reward,Reward::PossessForm(_))};
+                let scroll=if key(&[Key::UpArrow,Key::GamepadDpadUp]){-1.0}else if key(&[Key::DownArrow,Key::GamepadDpadDown]){1.0}else{0.0};
+                let detail::Frame{top,bottom,height,scrolls}={
+                    let _alpha=ui.push_style_var(StyleVar::Alpha(shown));
+                    detail::draw(ui,&page,self.detail_art,slot,scale,scroll,fresh,self.selection.detail_height)
+                };
+                self.selection.detail_height=height;
                 let left=(size[0]-1360.0*scale)*0.5;
-                let top=(size[1]-900.0*scale)*0.5;
-                ui.set_window_font_scale(scale*1.45);
-                ui.set_cursor_pos([left,top+48.0*scale]);
-                let tier=quality(run,reward);let text_color=rarity_color(tier);
-                {
-                    // 详情页标题：与奖励卡相同的品质特效
-                    let font=crate::fancy_text::title_font().map(|f|ui.push_font(f));
-                    if font.is_some() {ui.set_window_font_scale(scale*0.94);}
-                    let origin=ui.window_pos();let size=ui.current_font_size();
-                    let name=d.map_or("奖励详情",|d|d.name.as_str());
-                    crate::fancy_text::quality_name(crate::fancy_text::Layer::Window,origin[0]+left,origin[1]+top+48.0*scale,size,name,text_color,tier,0.0,ui.time() as f32);
-                    if let Some(font)=font {font.pop();}
+                if offers.len()>1 {
+                    let icons:Vec<_>=offers.iter().map(|r|(card_icon(run,r).and_then(|icon|self.icon(icon)),quality(run,r))).collect();
+                    if let Some(i)=detail::tabs(ui,self.detail_art,&icons,slot,top,scale).filter(|_|ready) {self.selection.selected=i;}
                 }
-                ui.set_window_font_scale(scale);
-                let _child=ui.push_style_color(StyleColor::ChildBg,[0.035,0.04,0.035,0.92]);
-                ui.set_cursor_pos([left,top+115.0*scale]);
-                ui.child_window("物品属性").size([540.0*scale,640.0*scale]).build(|| {
-                    ui.set_window_font_scale(scale);
-                    if let Some(d)=d {
-                        if let Some(texture)=self.icon(d.icon) {
-                            ui.set_cursor_pos([150.0*scale,18.0*scale]);
-                            hudhook::imgui::Image::new(texture,[240.0*scale,240.0*scale]).build(ui);
-                        }
-                        ui.set_cursor_pos([24.0*scale,285.0*scale]);
-                        let _indent=ui.push_style_var(hudhook::imgui::StyleVar::IndentSpacing(24.0*scale));ui.indent();
-                        let _wrap=ui.push_text_wrap_pos_with_pos(516.0*scale);let _cjk=crate::fancy_text::wrap_at(516.0*scale);
-                        ui.text_colored(gold,crate::i18n::t("属性"));ui.spacing();
-                        let _text=ui.push_style_color(StyleColor::Text,ink);
-                        crate::fancy_text::text_wrapped(ui,if d.stats.trim().is_empty(){"—"}else{&d.stats});
-                        ui.unindent();
-                    } else {crate::fancy_text::text_wrapped(ui,crate::map_ui::reward_description(run,reward));}
-                });
-                ui.set_cursor_pos([left+580.0*scale,top+115.0*scale]);
-                ui.child_window("物品说明").size([780.0*scale,640.0*scale]).build(|| {
-                    ui.set_window_font_scale(scale);
-                    if key(&[Key::UpArrow,Key::GamepadDpadUp]){ui.set_scroll_y((ui.scroll_y()-80.0*scale).max(0.0));}
-                    if key(&[Key::DownArrow,Key::GamepadDpadDown]){ui.set_scroll_y(ui.scroll_y()+80.0*scale);}
-                    ui.set_cursor_pos([24.0*scale,20.0*scale]);
-                    let _indent=ui.push_style_var(hudhook::imgui::StyleVar::IndentSpacing(24.0*scale));
-                    ui.indent();
-                    let _wrap=ui.push_text_wrap_pos_with_pos(750.0*scale);let _cjk=crate::fancy_text::wrap_at(750.0*scale);
-                    let _text=ui.push_style_color(StyleColor::Text,ink);
-                    if let Some(d)=d {
-                        if !d.info.trim().is_empty(){ui.text_colored(gold,crate::i18n::t("效果"));ui.spacing();{let _color=ui.push_style_color(StyleColor::Text,text_color);crate::fancy_text::text_wrapped(ui,&d.info);}ui.spacing();ui.separator();ui.spacing();}
-                        if matches!(reward,Reward::TalismanBuff(_)){crate::fancy_text::text_wrapped(ui,"本局生效，不占护符栏位");ui.spacing();}
-                        ui.text_colored(gold,crate::i18n::t("物品说明"));ui.spacing();
-                        if item_id(run,reward).is_some_and(|id|erdtree_tower::affixes::tier(id).is_some()) {
-                            if let Some((lore,affix))=d.caption.rsplit_once("\n\n") {
-                                crate::fancy_text::text_wrapped(ui,lore);ui.spacing();let _color=ui.push_style_color(StyleColor::Text,text_color);crate::fancy_text::text_wrapped(ui,affix);
-                            } else {let _color=ui.push_style_color(StyleColor::Text,text_color);crate::fancy_text::text_wrapped(ui,&d.caption);}
-                        } else {crate::fancy_text::text_wrapped(ui,&d.caption);}
-                        if !d.skill.trim().is_empty(){ui.spacing();ui.separator();ui.spacing();ui.text_colored(gold,crate::i18n::t("战技"));ui.spacing();crate::fancy_text::text_wrapped(ui,&d.skill);}
-                    } else {crate::fancy_text::text_wrapped(ui,crate::map_ui::reward_description(run,reward));}
-                    ui.unindent();
-                });
-                if textured_button(ui,"返回",Some(crate::pad::BACK),[left,top+795.0*scale],[300.0*scale,52.0*scale],gold){self.selection.close_details(now);}
+                if detail::back_button(ui,quality(run,reward),[left,bottom+32.0*scale],[240.0*scale,46.0*scale],scale){self.selection.close_details(now);}
                 let origin=ui.window_pos();
-                crate::pad::hints(ui,[origin[0]+left+580.0*scale,origin[1]+top+821.0*scale],0.0,&[(None,"滚轮"),(Some(crate::pad::MOVE_Y),"滚动说明")],24.0*scale,17.0*scale,gold,crate::pad::Tone::Light);
+                let switch=(Some(crate::pad::MOVE_X),"切换");let roll=(Some(crate::pad::MOVE_Y),"滚动说明");
+                let mut hints=Vec::new();
+                if offers.len()>1 {hints.push(switch);}
+                if scrolls {hints.extend([(None,"滚轮"),roll]);}
+                if !hints.is_empty() {crate::pad::hints(ui,[origin[0]+left+1360.0*scale,origin[1]+bottom+56.0*scale],1.0,&hints,24.0*scale,17.0*scale,gold,crate::pad::Tone::Outline);}
                 return;
             }
             let width=330.0*scale;let gap=36.0*scale;let height=490.0*scale;
@@ -1082,46 +1111,11 @@ impl Panel {
                 let a8=|a:f32|(a*alpha*255.0) as u8;
                 let y=top-if selected{7.0*scale}else if hover{3.0*scale}else{0.0}+((1.0-rise)*70.0+out_y)*scale;
                 let preview=offer_detail(run,id,i,reward);let detail=preview.as_ref();
-                let (category,title,summary)=match reward {
-                    Reward::Item(id)=>{
-                        let item=erdtree_tower::rewards::lookup(*id);let base=erdtree_tower::affixes::base(*id);let legendary=erdtree_tower::spell_affixes::variant(*id).is_none()&&erdtree_tower::elite::LEGENDARY.contains(&base);
-                        let category=item.map_or("物品",|v|if let Some(tier)=erdtree_tower::affixes::tier(*id).filter(|_|v.kind==erdtree_tower::rewards::ItemKind::Weapon){["普通武器","稀有武器","史诗武器","传说武器"][tier as usize]}else if let Some(roll)=erdtree_tower::spirit_affixes::roll_item(run.spirit_affix_seed(),*id){["普通骨灰","稀有骨灰","史诗骨灰","传说骨灰"][usize::from(roll.tier.min(3))]}else if legendary {match v.kind {erdtree_tower::rewards::ItemKind::Sorcery=>"传说魔法",erdtree_tower::rewards::ItemKind::Incantation=>"传说祷告",_=>"传说武器"}}else if erdtree_tower::elite::EPIC.contains(&base){"史诗武器"}else{v.kind.label()});
-                        (category,detail.map_or("未知物品".into(),|v|v.name.clone()),detail.map_or(String::new(),card_summary))
-                    },
-                    Reward::Blessing(_)=>("护符",detail.map_or("护符".into(),|v|v.name.clone()),detail.map_or(String::new(),|v|v.info.clone())),
-                    Reward::UpgradeWeapon=>("强化","武器强化".into(),"背包最高等效等级\n再普通 +3 / 失色 +1".into()),
-                    Reward::Gold(n)=>("卢恩",format!("{n} 卢恩"),"获得卢恩".into()),
-                    Reward::TalismanBuff(_)=>("护符赐福",detail.map_or("护符效果".into(),|v|v.name.clone()),format!("{}\n本局生效，不占护符栏位",detail.map_or("",|v|v.info.as_str()))),
-                    Reward::SacredTear=>("强化材料","圣杯滴露 ×1".into(),"圣杯瓶恢复量 +1\n交给服务 NPC 使用，最高 +12".into()),
-                    Reward::UpgradeStone=>("强化材料","强化石 ×1".into(),"在营地铁匠或商店\n强化一次武器（追上最高等效等级）\n也可调灵骨灰；可保留".into()),
-                    Reward::FlaskCapacity=>("增益","圣杯扩容".into(),"红、蓝瓶上限各 +1\n本局生效，不补瓶".into()),
-                    Reward::MemorySlot=>("增益","记忆扩容".into(),"记忆栏位 +1\n魔法与祷告共用，本局生效".into()),
-                    Reward::StarStream=>("增益","星流引导".into(),"彗星亚兹勒随视角左右瞄准\n光束保持水平".into()),
-                    Reward::Ember(ember)=>("余烬",ember.name().into(),ember.effect().into()),
-                    Reward::CustomEmber(id)=>crate::plugin_host::custom_ember(id).map_or_else(
-                        ||("余烬",id.clone(),"插件扩展余烬".into()),
-                        |e|("余烬",e.name,e.effect),
-                    ),
-                    Reward::Ammo(id)=>{let (name,info)=erdtree_tower::rewards::ammo(*id).unwrap_or(("弹药",""));("弹药",format!("{name} ×{}",erdtree_tower::rewards::AMMO_QUANTITY),info.replace(" · ","\n"))},
-                    Reward::PossessForm(id)=>{
-                        let def=erdtree_tower::possess_rewards::lookup(id);
-                        let category=if def.is_some_and(|f|f.is_boss()){"变身形态 · 传说"}else{"变身形态 · 史诗"};
-                        let name=def.map_or(id.as_str(),|f|f.name).to_owned();
-                        (category,name,possess_form_summary(run,id))
-                    },
-                };
+                let CardText{category,title,summary}=card_text(run,reward,detail);
                 let tier=quality(run,reward);
-                // 余烬：卡面与名字按余烬的品质着色，类别写成“余烬 · 品质”，外加一圈余火色的外框，和普通奖励区分开
+                // 余烬：外加一圈余火色的外框，和普通奖励区分开
                 let ember=matches!(reward,Reward::Ember(_)|Reward::CustomEmber(_));
                 let quality_color=rarity_color(tier);
-                let ember_category=format!("余烬 · {}",["普通","稀有","史诗","传说"][tier.min(3)]);
-                // 武器卡：类别后面写上武器种类（“传说武器 · 大剑”）
-                let typed=match reward {
-                    Reward::Item(id) if erdtree_tower::rewards::lookup(erdtree_tower::affixes::base(*id)).is_some_and(|v|v.kind==erdtree_tower::rewards::ItemKind::Weapon)
-                        =>erdtree_tower::weapon_training::type_name(*id).map(|name|format!("{category} · {name}")),
-                    _=>None,
-                };
-                let category=if ember {ember_category.as_str()}else if let Some(typed)=typed.as_ref() {typed.as_str()}else{category};
                 if tier>=3 {legendary_bloom(&ui.get_window_draw_list(),[x,y],[x+width,y+height],scale,now as f32+i as f32*1.3,alpha);}
                 if let Some(texture)=if tier==1 {self.rare_blue}else{None} {
                     let light=card_light(tier,selected,hover,now);
@@ -1157,7 +1151,7 @@ impl Panel {
                     }
                 }
                 if tier>=3 {legendary_frame(&ui.get_window_draw_list(),[x,y],[x+width,y+height],scale,now as f32+i as f32*1.3,alpha);}
-                center(ui,x+width*0.5,y+61.0*scale,category,quality_color);
+                center(ui,x+width*0.5,y+61.0*scale,&category,quality_color);
                 if let Some(texture)=card_icon(run,reward).and_then(|icon|self.icon(icon)) {
                     let side=175.0*scale;ui.get_window_draw_list().add_image(texture,[x+(width-side)*0.5,y+91.0*scale],[x+(width+side)*0.5,y+266.0*scale]).col(ImColor32::from_rgba(255,255,255,a8(1.0))).build();
                 } else {
@@ -1211,15 +1205,15 @@ impl Panel {
             ui.set_cursor_pos([size[0]*0.5-255.0*scale,buttons_y]);
             let mut confirm=false;
             {let _disabled=ui.begin_disabled(!ready||self.selection.details||self.selection.skip);
-                confirm|=textured_button(ui,"领取",Some(crate::pad::CONFIRM),[size[0]*0.5-255.0*scale,buttons_y],[245.0*scale,48.0*scale],gold);
-                if textured_button(ui,"详情",Some(crate::pad::Input::new(crate::pad::Pad::Y,"Tab")),[size[0]*0.5+10.0*scale,buttons_y],[245.0*scale,48.0*scale],gold){self.selection.details=true;}
+                confirm|=textured_button(ui,"领取",Some(crate::pad::CONFIRM),[size[0]*0.5-270.0*scale,buttons_y],[245.0*scale,48.0*scale],gold);
+                if textured_button(ui,"详情",Some(crate::pad::Input::new(crate::pad::Pad::Y,"Tab")),[size[0]*0.5+25.0*scale,buttons_y],[245.0*scale,48.0*scale],gold){self.selection.details=true;}
             }
             if !was_details&&!self.selection.details&&!self.selection.skip {confirm|=key(&[Key::Enter,Key::GamepadFaceDown]);}
             if confirm {if let Some(index)=self.selection.claim(now,ready){self.selection.closing=Some((now,if gift.is_some(){Pending::Gear(index)}else{Pending::Claim(index)}));}}
-            {let origin=ui.window_pos();crate::pad::hints(ui,[origin[0]+size[0]*0.5,origin[1]+buttons_y+76.0*scale],0.5,&[(Some(crate::pad::MOVE_X),"切换")],24.0*scale,17.0*scale,[gold[0],gold[1],gold[2],controls],crate::pad::Tone::Light);}
+            {let origin=ui.window_pos();crate::pad::hints(ui,[origin[0]+size[0]*0.5,origin[1]+buttons_y+76.0*scale],0.5,&[(Some(crate::pad::MOVE_X),"切换")],24.0*scale,17.0*scale,[gold[0],gold[1],gold[2],controls],crate::pad::Tone::Outline);}
             {let _disabled=ui.begin_disabled(!ready||self.selection.details||self.selection.skip);
                 ui.set_window_font_scale(scale*0.85);
-                if textured_button(ui,"跳过奖励",Some(crate::pad::Input::new(crate::pad::Pad::X,"")),[24.0*scale,size[1]-66.0*scale],[220.0*scale,44.0*scale],gold){self.selection.skip=true;self.selection.armed_at=now+0.25;}
+                if textured_button(ui,"跳过奖励",Some(crate::pad::Input::new(crate::pad::Pad::X,"")),[34.0*scale,size[1]-66.0*scale],[220.0*scale,44.0*scale],gold){self.selection.skip=true;self.selection.armed_at=now+0.25;}
                 ui.set_window_font_scale(scale);
             }
             if self.selection.skip {
@@ -1236,12 +1230,15 @@ impl Panel {
 }
 /// 纹理按钮：pos 为窗口内坐标；文字左边加按键标签（手柄 / 键盘随最后用的设备切换），文字用当前的字号
 fn textured_button(ui:&Ui,label:&str,input:Option<crate::pad::Input>,pos:[f32;2],size:[f32;2],color:[f32;4])->bool {
+    textured_button_metal(ui,label,input,pos,size,color,crate::oath_art::METAL_GOLD)
+}
+fn textured_button_metal(ui:&Ui,label:&str,input:Option<crate::pad::Input>,pos:[f32;2],size:[f32;2],color:[f32;4],metal:[f32;4])->bool {
     ui.set_cursor_pos(pos);
     let clicked=ui.invisible_button(label,size);
     let origin=ui.window_pos();let (min,max)=([origin[0]+pos[0],origin[1]+pos[1]],[origin[0]+pos[0]+size[0],origin[1]+pos[1]+size[1]]);
-    crate::oath_art::button_alpha(&ui.get_window_draw_list(),min,max,if ui.is_item_hovered(){255}else{205},(ui.clone_style().alpha*255.0) as u8);
+    crate::oath_art::button_metal(&ui.get_window_draw_list(),min,max,if ui.is_item_hovered(){255}else{205},(ui.clone_style().alpha*255.0) as u8,metal);
     let scale=ui.current_font_size()/{ui.set_window_font_scale(1.0);ui.current_font_size()};
-    crate::pad::label_in(ui,min,max,input,label,color,scale,crate::pad::Tone::Light);
+    crate::pad::label_in(ui,min,max,input,label,color,scale,crate::pad::Tone::Outline);
     clicked
 }
 // wrap_lines translates the complete source before wrapping. Never truncate catalog keys.

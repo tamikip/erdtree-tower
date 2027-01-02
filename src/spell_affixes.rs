@@ -29,42 +29,39 @@ pub fn is_imported_spell(id:u32)->bool {
 pub fn imported_affix_kind(id:u32)->u8 {
     (crate::mix(u64::from(id)^0x5ae1_1a4f)&1) as u8
 }
-/// 品质档（0 普通 / 1 稀有 / 2 史诗 / 3 传说）对应的数值百分比（与 SpellAffixAssets 一致）
+/// 各词条四档品质的数值百分比（与 scene-builder/SpellAffixAssets.cs 的 Values 一致）
 pub const fn imported_affix_percent(kind:u8,tier:u8)->u32 {
     let t=if tier>3 {3} else {tier as usize};
     match kind {
         2=>[15,25,35,50][t],
+        3|6=>[15,25,40,60][t],
+        4=>[15,25,40,55][t],
+        5=>[20,35,50,75][t],
         _=>[10,18,28,40][t],
     }
 }
-/// 导入法术词条前缀与说明（lang: 0=简中, 1=繁中, 2=英文）
-pub fn imported_affix_text(kind:u8,tier:u8,lang:usize)->(String,String) {
+/// 法术词条的名字前缀与效果说明，主包的固定词条与拓展包导入法术共用，写法完全一致（lang: 0=简中, 1=繁中, 2=英文）
+pub fn affix_text(kind:u8,tier:u8,lang:usize)->(String,String) {
     let t=usize::from(tier.min(3));
-    let k=usize::from(kind.min(2));
+    let k=usize::from(kind.min(7));
     let pct=imported_affix_percent(kind,tier);
     let tier_name=match lang {
         1=>["普通","稀有","史詩","傳說"][t],
         2=>["Common","Rare","Epic","Legendary"][t],
         _=>["普通","稀有","史诗","传说"][t],
     };
-    let kind_name=match lang {
-        1=>["強效","節能","輕盈"][k],
-        2=>["Potent","Efficient","Lightweight"][k],
-        _=>["强效","节能","轻盈"][k],
+    // (名字, 作用)；节能、轻盈是减少消耗
+    let (kind_name,effect)=match lang {
+        1=>[("強效","法術傷害"),("節能","專注消耗"),("輕盈","精力消耗"),("破勢","削韌"),("蓄能","蓄力傷害"),("綿延","持續時間"),("慈悲","治療量"),("蝕骨","異常累積")][k],
+        2=>[("Potent","Spell damage"),("Efficient","FP cost"),("Lightweight","Stamina cost"),("Staggering","Stance damage"),("Charged","Charged damage"),("Lasting","Duration"),("Merciful","Healing"),("Corrosive","Status buildup")][k],
+        _=>[("强效","法术伤害"),("节能","专注消耗"),("轻盈","精力消耗"),("破势","削韧"),("蓄能","蓄力伤害"),("绵延","持续时间"),("慈悲","治疗量"),("蚀骨","异常积累")][k],
     };
-    let prefix=if lang==2 {format!("{tier_name} · {kind_name} ")}else{format!("{tier_name}·{kind_name} ")};
-    let desc=match (lang,k) {
-        (1,0)=>format!("【法術詞條】強效：法術傷害 +{pct}%"),
-        (1,1)=>format!("【法術詞條】節能：專注消耗 -{pct}%"),
-        (1,_)=>format!("【法術詞條】輕盈：精力消耗 -{pct}%"),
-        (2,0)=>format!("[Spell Affix] Potent: Spell damage +{pct}%"),
-        (2,1)=>format!("[Spell Affix] Efficient: FP cost -{pct}%"),
-        (2,_)=>format!("[Spell Affix] Lightweight: Stamina cost -{pct}%"),
-        (_,0)=>format!("【法术词条】强效：法术伤害 +{pct}%"),
-        (_,1)=>format!("【法术词条】节能：专注消耗 -{pct}%"),
-        (_,_)=>format!("【法术词条】轻盈：精力消耗 -{pct}%"),
-    };
-    (prefix,desc)
+    let sign=if matches!(k,1|2) {'-'}else{'+'};
+    match lang {
+        1=>(format!("{tier_name}·{kind_name}·"),format!("{kind_name}：{effect} {sign}{pct}%")),
+        2=>(format!("{tier_name} · {kind_name} · "),format!("{kind_name}: {effect} {sign}{pct}%")),
+        _=>(format!("{tier_name}·{kind_name}·"),format!("{kind_name}：{effect} {sign}{pct}%")),
+    }
 }
 /// 这个法术（不论哪种前缀）本局是否已经拿到过：同一个魔法 / 祷告拿到后不再以别的前缀出现
 pub fn owned(run:&Run,id:u32)->bool {let b=base(id);run.claimed_items.iter().any(|c|base(*c)==b)}
@@ -93,6 +90,19 @@ mod tests {
                 assert!(rows.iter().any(|&i|VARIANTS[i].kind==kind&&VARIANTS[i].tier==tier),
                     "missing spell {raw} kind {kind} tier {tier}");
             }
+        }
+    }
+    #[test]
+    fn affix_names_match_the_catalog_and_every_kind_has_an_effect() {
+        for v in VARIANTS.iter() {
+            let (prefix,effect)=affix_text(v.kind,v.tier,0);
+            assert!(v.item.name.starts_with(&prefix),"{} / {prefix}",v.item.name);
+            for lang in 0..3 {
+                let (_,text)=affix_text(v.kind,v.tier,lang);
+                assert!(text.ends_with(&format!("{}{}%",if matches!(v.kind,1|2){'-'}else{'+'},imported_affix_percent(v.kind,v.tier))));
+            }
+            let english=crate::localization::translate_en(&effect);
+            assert_eq!(english,affix_text(v.kind,v.tier,2).1);
         }
     }
     #[test]

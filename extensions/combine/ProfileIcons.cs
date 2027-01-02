@@ -24,7 +24,8 @@ static class ProfileIcons {
             .Where(s=>s.Length>1 && int.TryParse(s[0],out int id) && rewardIds.Contains(id))
             .ToDictionary(s=>int.Parse(s[0]),s=>int.Parse(s[1]));
         var rewards=Create(root,Rewards,rewardIds.Select(id=>icons[id]).ToArray(),i=>RewardBase+i);
-        Parameters(root,defs,repair);
+        var rarities=Parameters(root,defs,repair);
+        (List<(TPF.Texture Texture,XElement Layout)> Pages,string[] Rows)? spells=null;
         foreach(var mode in new[]{"hi","low"}) {
             var shared=new Menu(Path.Combine(root,"menu",mode));
             var en=Path.Combine(root,"locales","en-US","menu",mode);
@@ -32,6 +33,8 @@ static class ProfileIcons {
             if(!shared.Pages.ContainsKey(Relics) && english!=null)shared.Copy(english,Relics);
             shared.Set(art.Texture,new XElement(art.Layout));
             shared.Set(rewards.Texture,new XElement(rewards.Layout),shared.Pages[Atlas].file);
+            spells??=SpellIcons.Build(root,id=>rarities.TryGetValue(id,out int tier)?tier:null,shared.Bc7Header());
+            foreach(var (texture,layout) in spells.Value.Pages)shared.Set(texture,new XElement(layout),shared.Pages[Atlas].file);
             shared.Details();
             if(english!=null) {
                 foreach(var name in shared.Pages.Keys.Where(IsItemPage))
@@ -42,13 +45,21 @@ static class ProfileIcons {
             shared.Save(repair);
             english?.Save(repair);
         }
+        var table=Path.Combine(root,SpellIcons.Table);
+        if(!File.Exists(table) || !File.ReadLines(table).SequenceEqual(spells.Value.Rows)) {
+            if(!repair)throw new InvalidDataException("Stale "+SpellIcons.Table);
+            ProfileAssets.Replace(table,tmp=>File.WriteAllLines(tmp,spells.Value.Rows));
+        }
+        Console.WriteLine($"Framed {spells.Value.Rows.Length} imported spells on {spells.Value.Pages.Count} pages");
     }
 
-    static void Parameters(string root,string defs,bool repair) {
+    /// 返回每件道具的稀有度，导入法术的品质底按它选
+    static Dictionary<int,int> Parameters(string root,string defs,bool repair) {
         var path=Path.Combine(root,"regulation.bin");
         var reg=RegulationDecryptor.DecryptERRegulation(path);
         var changed=new List<BinderFile>();
         int changes=0;
+        var rarities=new Dictionary<int,int>();
 
         void Update(string name,Action<Dictionary<int,PARAM.Row>> apply) {
             var file=reg.Files.Single(f=>Path.GetFileNameWithoutExtension(f.Name)==name);
@@ -73,6 +84,7 @@ static class ProfileIcons {
         }
 
         Update("EquipParamGoods",rows=>{
+            foreach(var (id,row) in rows)rarities[id]=Convert.ToInt32(row["rarity"].Value);
             for(int i=0;i<ArtCount;i++) {
                 if(i==36)continue;
                 int id=GoodsBase+i;
@@ -97,7 +109,7 @@ static class ProfileIcons {
                 if(fields[2]=="180000")Set(rows[int.Parse(fields[1])],RewardBase,46004);
             }
         });
-        if(changes==0)return;
+        if(changes==0)return rarities;
         ProfileAssets.Replace(path,tmp=>{
             RegulationDecryptor.EncryptERRegulation(tmp,reg);
             var check=RegulationDecryptor.DecryptERRegulation(tmp);
@@ -106,6 +118,7 @@ static class ProfileIcons {
                     throw new IOException($"Icon parameter readback failed: {file.Name}");
         });
         Console.WriteLine($"Updated {changes} item and receipt icons");
+        return rarities;
     }
 
     sealed class Menu {
@@ -155,6 +168,9 @@ static class ProfileIcons {
             images[name]=image;
             changed=true;
         }
+
+        /// 品质图集是 BC7，它的文件头可以直接套用到新图集
+        internal byte[] Bc7Header() => images["SB_Icon_TowerWeapons_00"].Bytes[..148];
 
         internal void Details() {
             IconAtlas.AddDetails(dir,null,Pages.Values);

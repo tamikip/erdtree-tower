@@ -12,7 +12,7 @@ pub fn imported_affix(id:u32)->Option<(u8,u8)> {
     IMPORTED_AFFIXES.get().and_then(|m|m.get(&id).copied())
 }
 
-fn magic_refs(m:&MAGIC_PARAM_ST)->[(u8,i32);10] {
+pub(crate) fn magic_refs(m:&MAGIC_PARAM_ST)->[(u8,i32);10] {
     [
         (m.ref_category1(),m.ref_id1()),(m.ref_category2(),m.ref_id2()),
         (m.ref_category3(),m.ref_id3()),(m.ref_category4(),m.ref_id4()),
@@ -169,6 +169,7 @@ pub fn ensure_imported_applied() {
     }
     let [potent,efficient,light]=counts;
     super::log(format!("SPELL_AFFIX imported runtime affixes applied: total={} (potent={potent}, efficient={efficient}, light={light}) skipped={}",map.len(),imported.len()-map.len()));
+    super::weapon_bg::frame_imported_spells(repo,&map);
     let _=IMPORTED_AFFIXES.set(map);
 }
 pub fn granted(entries:&[(i32,i32,i32)]) {

@@ -697,8 +697,9 @@ fn spell_table(sample: &str) -> Option<(usize, bool)> {
     }
 }
 
-fn imported_spell_text(lang: usize, name: bool, text: &str, tier: u8, kind: u8) -> String {
-    let (prefix, desc) = erdtree_tower::spell_affixes::imported_affix_text(kind, tier, lang);
+/// 带词条法术的名字（按品质上色）与说明（开头写明词条效果）；主包与导入法术同一写法。text 是不带词条的原法术文字
+fn affix_spell_text(lang: usize, name: bool, text: &str, tier: u8, kind: u8) -> String {
+    let (prefix, desc) = erdtree_tower::spell_affixes::affix_text(kind, tier, lang);
     if name {
         let color = equipment_color(tier);
         return format!("<font color=\"#{color}\">{prefix}{text}</font>");
@@ -885,9 +886,15 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
             .or_insert_with(|| value.encode_utf16().chain([0]).collect())
             .as_ptr();
     }
-    if let Some((tier, kind)) = super::spell_affixes::imported_affix(0x40000000 | id) {
-        let Some(sample) = (unsafe { fmg_string(original(table, 4000)) }) else { return raw; };
-        let Some((lang, is_name)) = spell_table(&sample) else { return raw; };
+    let goods = 0x40000000 | id;
+    // 主包的固定词条有自己的编号，文字从原法术取；导入法术直接用自己的文字
+    let spell = erdtree_tower::spell_affixes::variant(goods)
+        .map(|v| (v.tier, v.kind, Some(v.base & 0x0fff_ffff)))
+        .or_else(|| super::spell_affixes::imported_affix(goods).map(|(tier, kind)| (tier, kind, None)));
+    // 编号会和防具等其他文字表重叠：不是道具文字表就继续往下判断
+    if let Some((tier, kind, base)) = spell
+        && let Some((lang, is_name)) = (unsafe { fmg_string(original(table, 4000)) }).and_then(|s| spell_table(&s))
+    {
         let key = (raw as usize, 0x5ae1_0000 | u32::from(tier), u32::from(kind), id);
         let Ok(mut cache) = TEXT.lock() else { return raw; };
         if let Some(s) = cache.get(&key) {
@@ -896,8 +903,9 @@ unsafe extern "C" fn lookup(table: usize, query: i32) -> *const u16 {
         if cache.len() >= 8192 {
             return raw;
         }
-        let Some(text) = (unsafe { fmg_string(raw) }) else { return raw; };
-        let value = imported_spell_text(lang, is_name, &text, tier, kind);
+        let source = base.and_then(|b| unsafe { fmg_string(original(table, b as i32)) });
+        let Some(text) = source.or_else(|| if base.is_some() && is_name { None } else { unsafe { fmg_string(raw) } }) else { return raw; };
+        let value = affix_spell_text(lang, is_name, &text, tier, kind);
         return cache.entry(key).or_insert_with(|| value.encode_utf16().chain([0]).collect()).as_ptr();
     }
     if erdtree_tower::talisman_passives::is_jewel(0x20000000 | id) {
@@ -1051,6 +1059,14 @@ pub fn install() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tower_and_imported_spells_share_one_wording() {
+        // 主包的固定词条与拓展包导入法术走同一个函数，这里锁定写法
+        assert_eq!(affix_spell_text(0, true, "辉石迅魔砾", 1, 2), format!("<font color=\"#{}\">稀有·轻盈·辉石迅魔砾</font>", equipment_color(1)));
+        assert_eq!(affix_spell_text(0, true, "雪崩", 2, 0), format!("<font color=\"#{}\">史诗·强效·雪崩</font>", equipment_color(2)));
+        assert_eq!(affix_spell_text(0, false, "从手杖的辉石快速释放魔力石砾", 1, 2), "轻盈：精力消耗 -25%\n\n从手杖的辉石快速释放魔力石砾");
+        assert_eq!(affix_spell_text(2, true, "Avalanche", 2, 0), format!("<font color=\"#{}\">Epic · Potent · Avalanche</font>", equipment_color(2)));
+    }
 
     fn make_row(item_id: u32, quantity: u32, sort_id: u32) -> Vec<u8> {
         let mut row = vec![0u8; size_of::<EquipInventoryDataListEntry>()];

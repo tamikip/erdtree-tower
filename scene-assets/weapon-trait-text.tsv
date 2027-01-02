@@ -34,43 +34,43 @@
 受击失血后 2 秒减伤 6%	受擊失血後 2 秒減傷 6%	take 6% less damage for 2s after a damaging hit
 受击失血后 2 秒减伤 8%	受擊失血後 2 秒減傷 8%	take 8% less damage for 2s after a damaging hit
 受击失血后 2 秒减伤 10%	受擊失血後 2 秒減傷 10%	take 10% less damage for 2s after a damaging hit
-寸劲：重击蓄力时，受到攻击造成的架势损失 -15%	寸勁：重擊蓄力時，受到攻擊造成的架勢損失 -15%	Quick Charge: poise lost to hits while charging a heavy attack -15%
-寸劲：重击蓄力时，受到攻击造成的架势损失 -22%	寸勁：重擊蓄力時，受到攻擊造成的架勢損失 -22%	Quick Charge: poise lost to hits while charging a heavy attack -22%
-寸劲：重击蓄力时，受到攻击造成的架势损失 -30%	寸勁：重擊蓄力時，受到攻擊造成的架勢損失 -30%	Quick Charge: poise lost to hits while charging a heavy attack -30%
-寸劲：重击蓄力时，受到攻击造成的架势损失 -40%	寸勁：重擊蓄力時，受到攻擊造成的架勢損失 -40%	Quick Charge: poise lost to hits while charging a heavy attack -40%
-飞鸿：起跳后 0.18 秒内处于无敌状态	飛鴻：起跳後 0.18 秒內處於無敵狀態	Skybound Leap: invincible for 0.18s after jumping
-飞鸿：起跳后 0.25 秒内处于无敌状态	飛鴻：起跳後 0.25 秒內處於無敵狀態	Skybound Leap: invincible for 0.25s after jumping
-飞鸿：起跳后 0.33 秒内处于无敌状态	飛鴻：起跳後 0.33 秒內處於無敵狀態	Skybound Leap: invincible for 0.33s after jumping
-飞鸿：起跳后 0.42 秒内处于无敌状态	飛鴻：起跳後 0.42 秒內處於無敵狀態	Skybound Leap: invincible for 0.42s after jumping
-巨人杀手：每第 3 击追加 1.5% 最大生命伤害	巨人殺手：每第 3 擊追加 1.5% 最大生命傷害	Giant Slayer: every 3rd hit deals +1.5% target max HP
-巨人杀手：每第 3 击追加 2.2% 最大生命伤害	巨人殺手：每第 3 擊追加 2.2% 最大生命傷害	Giant Slayer: every 3rd hit deals +2.2% target max HP
-巨人杀手：每第 3 击追加 3.0% 最大生命伤害	巨人殺手：每第 3 擊追加 3.0% 最大生命傷害	Giant Slayer: every 3rd hit deals +3.0% target max HP
-巨人杀手：每第 3 击追加 4.0% 最大生命伤害	巨人殺手：每第 3 擊追加 4.0% 最大生命傷害	Giant Slayer: every 3rd hit deals +4.0% target max HP
-转念：切换握法后 3 秒内，下一次攻击的物理攻击力 +15%	轉念：切換握法後 3 秒內，下一次攻擊的物理攻擊力 +15%	Fluid Stance: next attack +15% physical attack power within 3s of switching grip
-转念：切换握法后 3 秒内，下一次攻击的物理攻击力 +25%	轉念：切換握法後 3 秒內，下一次攻擊的物理攻擊力 +25%	Fluid Stance: next attack +25% physical attack power within 3s of switching grip
-转念：切换握法后 3 秒内，下一次攻击的物理攻击力 +35%	轉念：切換握法後 3 秒內，下一次攻擊的物理攻擊力 +35%	Fluid Stance: next attack +35% physical attack power within 3s of switching grip
-转念：切换握法后 3 秒内，下一次攻击的物理攻击力 +45%	轉念：切換握法後 3 秒內，下一次攻擊的物理攻擊力 +45%	Fluid Stance: next attack +45% physical attack power within 3s of switching grip
-巧手：弓弩动作期间，精力消耗 -15%	巧手：弓弩動作期間，精力消耗 -15%	Deft Hands: stamina cost -15% during bow and crossbow actions
-巧手：弓弩动作期间，精力消耗 -22%	巧手：弓弩動作期間，精力消耗 -22%	Deft Hands: stamina cost -22% during bow and crossbow actions
-巧手：弓弩动作期间，精力消耗 -30%	巧手：弓弩動作期間，精力消耗 -30%	Deft Hands: stamina cost -30% during bow and crossbow actions
-巧手：弓弩动作期间，精力消耗 -40%	巧手：弓弩動作期間，精力消耗 -40%	Deft Hands: stamina cost -40% during bow and crossbow actions
-血狂：每次攻击消耗 1% 血量，攻击力 +2%（最多 10 层，受伤或停手 5 秒清空）	血狂：每次攻擊消耗 1% 血量，攻擊力 +2%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: each attack costs 1% HP for +2% attack (up to 10 stacks; reset when hit or after 5s idle)
-血狂：每次攻击消耗 1% 血量，攻击力 +3%（最多 10 层，受伤或停手 5 秒清空）	血狂：每次攻擊消耗 1% 血量，攻擊力 +3%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: each attack costs 1% HP for +3% attack (up to 10 stacks; reset when hit or after 5s idle)
-血狂：每次攻击消耗 1% 血量，攻击力 +4%（最多 10 层，受伤或停手 5 秒清空）	血狂：每次攻擊消耗 1% 血量，攻擊力 +4%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: each attack costs 1% HP for +4% attack (up to 10 stacks; reset when hit or after 5s idle)
-血狂：每次攻击消耗 1% 血量，攻击力 +5%（最多 10 层，受伤或停手 5 秒清空）	血狂：每次攻擊消耗 1% 血量，攻擊力 +5%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: each attack costs 1% HP for +5% attack (up to 10 stacks; reset when hit or after 5s idle)
-渴血：附近触发出血后 30 秒内，命中回复 1.5% 血量	渴血：附近觸發出血後 30 秒內，命中回復 1.5% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 1.5% HP
-渴血：附近触发出血后 30 秒内，命中回复 2% 血量	渴血：附近觸發出血後 30 秒內，命中回復 2% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 2% HP
-渴血：附近触发出血后 30 秒内，命中回复 2.5% 血量	渴血：附近觸發出血後 30 秒內，命中回復 2.5% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 2.5% HP
-渴血：附近触发出血后 30 秒内，命中回复 3% 血量	渴血：附近觸發出血後 30 秒內，命中回復 3% 血量	Bloodlust: for 30s after a nearby blood loss, hits restore 3% HP
-瘟疫爆发：命中时引爆中毒 / 腐败，剩余伤害一次结清，另加最大血量 3% / 5%（首领减半）	瘟疫爆發：命中時引爆中毒 / 腐敗，剩餘傷害一次結清，另加最大血量 3% / 5%（首領減半）	Plague Burst: hits detonate poison / rot, dealing its remaining damage at once plus 3% / 5% max HP (halved on bosses)
-瘟疫爆发：命中时引爆中毒 / 腐败，剩余伤害一次结清，另加最大血量 4% / 6%（首领减半）	瘟疫爆發：命中時引爆中毒 / 腐敗，剩餘傷害一次結清，另加最大血量 4% / 6%（首領減半）	Plague Burst: hits detonate poison / rot, dealing its remaining damage at once plus 4% / 6% max HP (halved on bosses)
-瘟疫爆发：命中时引爆中毒 / 腐败，剩余伤害一次结清，另加最大血量 5% / 7%（首领减半）	瘟疫爆發：命中時引爆中毒 / 腐敗，剩餘傷害一次結清，另加最大血量 5% / 7%（首領減半）	Plague Burst: hits detonate poison / rot, dealing its remaining damage at once plus 5% / 7% max HP (halved on bosses)
-瘟疫爆发：命中时引爆中毒 / 腐败，剩余伤害一次结清，另加最大血量 6% / 9%（首领减半）	瘟疫爆發：命中時引爆中毒 / 腐敗，剩餘傷害一次結清，另加最大血量 6% / 9%（首領減半）	Plague Burst: hits detonate poison / rot, dealing its remaining damage at once plus 6% / 9% max HP (halved on bosses)
-惊醒：命中睡眠中的敌人时叫醒它，并附加 750 点随机异常累积	驚醒：命中睡眠中的敵人時叫醒它，並附加 750 點隨機異常累積	Rude Awakening: hitting a sleeping foe wakes it and inflicts 750 random status buildup
-惊醒：命中睡眠中的敌人时叫醒它，并附加 750 点随机异常累积	驚醒：命中睡眠中的敵人時叫醒它，並附加 750 點隨機異常累積	Rude Awakening: hitting a sleeping foe wakes it and inflicts 750 random status buildup
-惊醒：命中睡眠中的敌人时叫醒它，并附加 750 点随机异常累积	驚醒：命中睡眠中的敵人時叫醒它，並附加 750 點隨機異常累積	Rude Awakening: hitting a sleeping foe wakes it and inflicts 750 random status buildup
-惊醒：命中睡眠中的敌人时叫醒它，并附加 750 点随机异常累积	驚醒：命中睡眠中的敵人時叫醒它，並附加 750 點隨機異常累積	Rude Awakening: hitting a sleeping foe wakes it and inflicts 750 random status buildup
-积蓄：跳跃或翻滚后 3 秒内的下一击附加 100 点随机异常累积	積蓄：跳躍或翻滾後 3 秒內的下一擊附加 100 點隨機異常累積	Pent-up: the next hit within 3s of a jump or roll inflicts 100 random status buildup
-积蓄：跳跃或翻滚后 3 秒内的下一击附加 130 点随机异常累积	積蓄：跳躍或翻滾後 3 秒內的下一擊附加 130 點隨機異常累積	Pent-up: the next hit within 3s of a jump or roll inflicts 130 random status buildup
-积蓄：跳跃或翻滚后 3 秒内的下一击附加 160 点随机异常累积	積蓄：跳躍或翻滾後 3 秒內的下一擊附加 160 點隨機異常累積	Pent-up: the next hit within 3s of a jump or roll inflicts 160 random status buildup
-积蓄：跳跃或翻滚后 3 秒内的下一击附加 200 点随机异常累积	積蓄：跳躍或翻滾後 3 秒內的下一擊附加 200 點隨機異常累積	Pent-up: the next hit within 3s of a jump or roll inflicts 200 random status buildup
+寸劲：重击蓄力时，架势损失 -15%	寸勁：重擊蓄力時，架勢損失 -15%	Quick Charge: poise loss -15% while charging a heavy attack
+寸劲：重击蓄力时，架势损失 -22%	寸勁：重擊蓄力時，架勢損失 -22%	Quick Charge: poise loss -22% while charging a heavy attack
+寸劲：重击蓄力时，架势损失 -30%	寸勁：重擊蓄力時，架勢損失 -30%	Quick Charge: poise loss -30% while charging a heavy attack
+寸劲：重击蓄力时，架势损失 -40%	寸勁：重擊蓄力時，架勢損失 -40%	Quick Charge: poise loss -40% while charging a heavy attack
+飞鸿：起跳后 0.18 秒无敌	飛鴻：起跳後 0.18 秒無敵	Skybound Leap: invincible for 0.18s after jumping
+飞鸿：起跳后 0.25 秒无敌	飛鴻：起跳後 0.25 秒無敵	Skybound Leap: invincible for 0.25s after jumping
+飞鸿：起跳后 0.33 秒无敌	飛鴻：起跳後 0.33 秒無敵	Skybound Leap: invincible for 0.33s after jumping
+飞鸿：起跳后 0.42 秒无敌	飛鴻：起跳後 0.42 秒無敵	Skybound Leap: invincible for 0.42s after jumping
+巨人杀手：每 3 击追加 1.5% 最大生命伤害	巨人殺手：每 3 擊追加 1.5% 最大生命傷害	Giant Slayer: every 3rd hit deals +1.5% target max HP
+巨人杀手：每 3 击追加 2.2% 最大生命伤害	巨人殺手：每 3 擊追加 2.2% 最大生命傷害	Giant Slayer: every 3rd hit deals +2.2% target max HP
+巨人杀手：每 3 击追加 3.0% 最大生命伤害	巨人殺手：每 3 擊追加 3.0% 最大生命傷害	Giant Slayer: every 3rd hit deals +3.0% target max HP
+巨人杀手：每 3 击追加 4.0% 最大生命伤害	巨人殺手：每 3 擊追加 4.0% 最大生命傷害	Giant Slayer: every 3rd hit deals +4.0% target max HP
+转念：切换握法后 3 秒内，下一击物理攻击力 +15%	轉念：切換握法後 3 秒內，下一擊物理攻擊力 +15%	Fluid Stance: switching grip gives the next hit within 3s +15% physical attack
+转念：切换握法后 3 秒内，下一击物理攻击力 +25%	轉念：切換握法後 3 秒內，下一擊物理攻擊力 +25%	Fluid Stance: switching grip gives the next hit within 3s +25% physical attack
+转念：切换握法后 3 秒内，下一击物理攻击力 +35%	轉念：切換握法後 3 秒內，下一擊物理攻擊力 +35%	Fluid Stance: switching grip gives the next hit within 3s +35% physical attack
+转念：切换握法后 3 秒内，下一击物理攻击力 +45%	轉念：切換握法後 3 秒內，下一擊物理攻擊力 +45%	Fluid Stance: switching grip gives the next hit within 3s +45% physical attack
+巧手：弓弩精力消耗 -15%	巧手：弓弩精力消耗 -15%	Deft Hands: bow and crossbow stamina cost -15%
+巧手：弓弩精力消耗 -22%	巧手：弓弩精力消耗 -22%	Deft Hands: bow and crossbow stamina cost -22%
+巧手：弓弩精力消耗 -30%	巧手：弓弩精力消耗 -30%	Deft Hands: bow and crossbow stamina cost -30%
+巧手：弓弩精力消耗 -40%	巧手：弓弩精力消耗 -40%	Deft Hands: bow and crossbow stamina cost -40%
+血狂：攻击耗血 1%，攻击力 +2%（最多 10 层，受伤或停手 5 秒清空）	血狂：攻擊耗血 1%，攻擊力 +2%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: attacks cost 1% HP for +2% attack (max 10 stacks; lost when hit or after 5s idle)
+血狂：攻击耗血 1%，攻击力 +3%（最多 10 层，受伤或停手 5 秒清空）	血狂：攻擊耗血 1%，攻擊力 +3%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: attacks cost 1% HP for +3% attack (max 10 stacks; lost when hit or after 5s idle)
+血狂：攻击耗血 1%，攻击力 +4%（最多 10 层，受伤或停手 5 秒清空）	血狂：攻擊耗血 1%，攻擊力 +4%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: attacks cost 1% HP for +4% attack (max 10 stacks; lost when hit or after 5s idle)
+血狂：攻击耗血 1%，攻击力 +5%（最多 10 层，受伤或停手 5 秒清空）	血狂：攻擊耗血 1%，攻擊力 +5%（最多 10 層，受傷或停手 5 秒清空）	Blood Frenzy: attacks cost 1% HP for +5% attack (max 10 stacks; lost when hit or after 5s idle)
+渴血：附近触发出血后 30 秒内，命中回血 1.5%	渴血：附近觸發出血後 30 秒內，命中回血 1.5%	Bloodlust: for 30s after a nearby blood loss, hits restore 1.5% HP
+渴血：附近触发出血后 30 秒内，命中回血 2%	渴血：附近觸發出血後 30 秒內，命中回血 2%	Bloodlust: for 30s after a nearby blood loss, hits restore 2% HP
+渴血：附近触发出血后 30 秒内，命中回血 2.5%	渴血：附近觸發出血後 30 秒內，命中回血 2.5%	Bloodlust: for 30s after a nearby blood loss, hits restore 2.5% HP
+渴血：附近触发出血后 30 秒内，命中回血 3%	渴血：附近觸發出血後 30 秒內，命中回血 3%	Bloodlust: for 30s after a nearby blood loss, hits restore 3% HP
+瘟疫爆发：命中引爆中毒 / 腐败，结清剩余伤害，另加 3% / 5% 最大生命（首领减半）	瘟疫爆發：命中引爆中毒 / 腐敗，結清剩餘傷害，另加 3% / 5% 最大生命（首領減半）	Plague Burst: hits detonate poison / rot for all remaining damage plus 3% / 5% max HP (halved on bosses)
+瘟疫爆发：命中引爆中毒 / 腐败，结清剩余伤害，另加 4% / 6% 最大生命（首领减半）	瘟疫爆發：命中引爆中毒 / 腐敗，結清剩餘傷害，另加 4% / 6% 最大生命（首領減半）	Plague Burst: hits detonate poison / rot for all remaining damage plus 4% / 6% max HP (halved on bosses)
+瘟疫爆发：命中引爆中毒 / 腐败，结清剩余伤害，另加 5% / 7% 最大生命（首领减半）	瘟疫爆發：命中引爆中毒 / 腐敗，結清剩餘傷害，另加 5% / 7% 最大生命（首領減半）	Plague Burst: hits detonate poison / rot for all remaining damage plus 5% / 7% max HP (halved on bosses)
+瘟疫爆发：命中引爆中毒 / 腐败，结清剩余伤害，另加 6% / 9% 最大生命（首领减半）	瘟疫爆發：命中引爆中毒 / 腐敗，結清剩餘傷害，另加 6% / 9% 最大生命（首領減半）	Plague Burst: hits detonate poison / rot for all remaining damage plus 6% / 9% max HP (halved on bosses)
+惊醒：打醒睡眠中的敌人，附加 750 点随机异常累积	驚醒：打醒睡眠中的敵人，附加 750 點隨機異常累積	Rude Awakening: waking a sleeping foe with a hit inflicts 750 random status buildup
+惊醒：打醒睡眠中的敌人，附加 750 点随机异常累积	驚醒：打醒睡眠中的敵人，附加 750 點隨機異常累積	Rude Awakening: waking a sleeping foe with a hit inflicts 750 random status buildup
+惊醒：打醒睡眠中的敌人，附加 750 点随机异常累积	驚醒：打醒睡眠中的敵人，附加 750 點隨機異常累積	Rude Awakening: waking a sleeping foe with a hit inflicts 750 random status buildup
+惊醒：打醒睡眠中的敌人，附加 750 点随机异常累积	驚醒：打醒睡眠中的敵人，附加 750 點隨機異常累積	Rude Awakening: waking a sleeping foe with a hit inflicts 750 random status buildup
+积蓄：跳跃或翻滚后 3 秒内，下一击附加 100 点随机异常累积	積蓄：跳躍或翻滾後 3 秒內，下一擊附加 100 點隨機異常累積	Pent-up: the next hit within 3s of a jump or roll inflicts 100 random status buildup
+积蓄：跳跃或翻滚后 3 秒内，下一击附加 130 点随机异常累积	積蓄：跳躍或翻滾後 3 秒內，下一擊附加 130 點隨機異常累積	Pent-up: the next hit within 3s of a jump or roll inflicts 130 random status buildup
+积蓄：跳跃或翻滚后 3 秒内，下一击附加 160 点随机异常累积	積蓄：跳躍或翻滾後 3 秒內，下一擊附加 160 點隨機異常累積	Pent-up: the next hit within 3s of a jump or roll inflicts 160 random status buildup
+积蓄：跳跃或翻滚后 3 秒内，下一击附加 200 点随机异常累积	積蓄：跳躍或翻滾後 3 秒內，下一擊附加 200 點隨機異常累積	Pent-up: the next hit within 3s of a jump or roll inflicts 200 random status buildup

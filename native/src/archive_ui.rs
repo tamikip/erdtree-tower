@@ -241,12 +241,12 @@ pub fn draw(ui:&Ui,archive:&mut Archive,icon:&mut dyn FnMut(u32)->Option<Texture
             7=>crate::inscription_ui::hints(&archive.inscription),
             _=>&[(None,"点击右侧键帽录制新按键 · 立即生效并自动保存到 tower-options.ini"),(Some(pad::TABS),"切换分页")],
         };
-        pad::hints(ui,p(60.0,856.0),0.0,hint,22.0*s,15.0*s,DIM,pad::Tone::Light);
+        pad::hints(ui,p(60.0,856.0),0.0,hint,22.0*s,15.0*s,DIM,pad::Tone::Outline);
         let pos=p(1220.0,822.0);let extent=[320.0*s,60.0*s];
         ui.set_cursor_screen_pos(pos);ui.set_window_font_scale(s);
         if ui.invisible_button("archive-close",extent)&&ready {action=Some(ArchiveAction::Close);}
         crate::oath_art::button(&ui.get_window_draw_list(),pos,[pos[0]+extent[0],pos[1]+extent[1]],if ui.is_item_hovered(){255}else{215});
-        crate::pad::label_in(ui,pos,[pos[0]+extent[0],pos[1]+extent[1]],Some(crate::pad::BACK),"返回",GOLD,s,crate::pad::Tone::Light);
+        crate::pad::label_in(ui,pos,[pos[0]+extent[0],pos[1]+extent[1]],Some(crate::pad::BACK),"返回",GOLD,s,crate::pad::Tone::Outline);
     });
     action
 }

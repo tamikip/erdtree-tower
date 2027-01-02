@@ -215,11 +215,29 @@ fn balance_harmonia_heal(row:&mut eldenring::param::SP_EFFECT_PARAM_ST) {
         row.set_change_hp_rate(0.0);
     }
 }
+/// 怪物参数行的 nameId 有值时，游戏会像对待有名有姓的 NPC 那样在头顶显示红名。训练假人、夜王这批行填的是
+/// 我们的血条名编号，拓展包导入的怪则带着原包的名字；底部血条由 boss_bars 单独给编号，不读这一列，清掉即可。
+/// 褪色者敌人也一并清掉；营地与事件里的人物用的是别的行，保留名字。
+fn overhead_name(id:u32,name:i32)->bool {
+    use super::enemies::{ERTE_NAME_FIRST,tower_npc};
+    name>0 && ((ERTE_NAME_FIRST..ERTE_NAME_FIRST+10_000).contains(&name)
+        || (987_000_000..989_000_000).contains(&id) || tower_npc(id as i32))
+}
+fn clear_overhead_names(repo:&mut SoloParamRepository) {
+    let ids:Vec<u32>=repo.rows::<NpcParam>().filter(|(id,row)|overhead_name(*id,row.name_id())).map(|(id,_)|id).collect();
+    for &id in &ids {
+        if let Some(row)=repo.get_mut::<NpcParam>(id) {row.set_name_id(-1);}
+    }
+    super::log(format!("Overhead enemy names cleared on {} rows",ids.len()));
+}
 pub fn apply_pool_balance() {
     use std::sync::atomic::{AtomicBool,Ordering};
     static DONE:AtomicBool=AtomicBool::new(false);
     if DONE.load(Ordering::Relaxed) {return;}
     let Ok(repo)=(unsafe {SoloParamRepository::instance_mut()}) else{return};
+    // 下面缺行时会提前返回、下次再试，清名字只做一次
+    static NAMES:std::sync::Once=std::sync::Once::new();
+    NAMES.call_once(||clear_overhead_names(repo));
     let mut nightlords=0;
     for id in NIGHTLORDS.iter().map(|r|r.0).chain(OTHER_BOSS_TIERS.iter().map(|r|r.0)) {
         if let Some(row)=repo.get_mut::<NpcParam>(id) {
@@ -503,6 +521,18 @@ impl Growth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enemies_lose_overhead_names_but_friendly_people_keep_theirs() {
+        assert!(overhead_name(81320000,9678132)); // 训练假人
+        for e in super::super::enemies::ERTE.iter() {assert!(overhead_name(e.npc as u32,9670000+e.model));}
+        assert!(overhead_name(987007700,904510000)); // 拓展包怪物带着原包的名字
+        assert!(overhead_name(950000282,120000)); // 怪池里的满月女王
+        assert!(!overhead_name(987007700,-1)&&!overhead_name(81320000,0));
+        for foe in super::super::tarnished_foes::TARNISHED {assert!(overhead_name(foe.npc as u32,130400),"{}",foe.npc);}
+        // 奈丹、帕奇，营地的三个服务 NPC
+        for id in [95016009,523090010,523200079,34510179,523180079] {assert!(!overhead_name(id,130900),"{id}");}
+        for host in super::super::event_hosts::HOSTS.iter() {assert!(!overhead_name(host.npc as u32,host.name_id),"{}",host.npc);}
+    }
     #[test]
     fn convergence_moves_keep_base_hp_and_special_effects() {
         for (from,to,old,new,reward,next) in [(1,2,9641030,9641100,14400,28800),(2,1,9641100,9641030,28800,14400),

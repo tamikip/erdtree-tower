@@ -289,17 +289,17 @@ fn seed_page(ui:&Ui,input:&mut String,error:&mut String,selected:&mut u8,ready:b
             use crate::pad::{self,Input,Pad};
             let items:&[(Option<Input>,&str)]=if pad::using_pad() {&[(Some(pad::MOVE),"选择"),(Some(Input::new(Pad::A,"")),"按下"),(Some(Input::new(Pad::Y,"")),"退格"),(Some(pad::START),"开始"),(Some(pad::BACK),"取消")]}
                 else {&[(None,"直接输入数字"),(Some(Input::new(Pad::Y,"Backspace")),"退格"),(Some(pad::START),"开始"),(Some(pad::BACK),"取消")]};
-            pad::hints(ui,[mid,top+566.0*s],0.5,items,24.0*s,16.0*s,muted,pad::Tone::Light);
+            pad::hints(ui,[mid,top+566.0*s],0.5,items,24.0*s,16.0*s,muted,pad::Tone::Outline);
         }
         ui.set_window_font_scale(s);
         let button=|label:&str,input:crate::pad::Input,x:f32| {
             let pos=[x,top+602.0*s];let extent=[320.0*s,65.0*s];
             ui.set_cursor_screen_pos(pos);let clicked=ui.invisible_button(label,extent);
             crate::oath_art::button(&ui.get_window_draw_list(),pos,[pos[0]+extent[0],pos[1]+extent[1]],if ui.is_item_hovered(){255}else{215});
-            crate::pad::label_in(ui,pos,[pos[0]+extent[0],pos[1]+extent[1]],Some(input),label,gold,s,crate::pad::Tone::Light);clicked
+            crate::pad::label_in(ui,pos,[pos[0]+extent[0],pos[1]+extent[1]],Some(input),label,gold,s,crate::pad::Tone::Outline);clicked
         };
-        start|=button("开始旅程",crate::pad::START,mid-340.0*s)&&ready;
-        close|=button("取消",crate::pad::BACK,mid+20.0*s)&&ready;
+        start|=button("开始旅程",crate::pad::START,mid-352.0*s)&&ready;
+        close|=button("取消",crate::pad::BACK,mid+32.0*s)&&ready;
     });
     if let Some(i)=pressed {seed_key(input,error,SEED_KEYS[i]);}
     if start&&!close {

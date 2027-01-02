@@ -522,6 +522,7 @@ impl Hub {
                 run.extensions.disable_base_passive=cls.rules.flags&erdtree_tower::plugin_api::ClassRules::DISABLE_BASE_PASSIVE!=0;
             }
             super::starsurge::new_run(self.owner);super::inscriptions::refresh(self.owner);
+            super::permanent_spells::new_run(&mut world.main_player.as_mut().unwrap().chr_ins);
             super::training::begin(run);
         }
         if self.start && party_ready {
@@ -563,6 +564,7 @@ impl Hub {
             let mut run=Run::new_personal(seed,class,reward_seed);run.enable_contracts();
             super::run_clock::new_run(self.owner,&run);
             super::starsurge::new_run(self.owner);
+            super::permanent_spells::new_run(&mut player.chr_ins);
             run.set_law(std::mem::take(&mut self.law))?;
             if !run.law.is_empty() {super::log(format!("TOWER_LAW start code={} score={}",run.law.code(),run.law.score()));}
             if let Some(cls)=self.custom.take() {

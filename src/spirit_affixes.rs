@@ -114,13 +114,13 @@ impl SpiritAffix {
         let martyr_hp = Self::martyr_hp_percent(tier);
         match lang {
             2 => match self {
-                Self::Taunt => "Taunt: greatly draws enemy aggro onto this spirit".into(),
-                Self::Swift => format!("Swift: spirit action speed +{swift}%"),
-                Self::Fury => format!("Fury: below 40% HP, spirit speed +{fury}% and +2% HP/s"),
-                Self::Regen => format!("Regen: spirit recovers {:.1}% max HP per second", [1.5, 2.5, 3.5, 5.0][t]),
-                Self::Unyielding => format!("Unyielding: first time below 20% HP, recovers {}% max HP", [35, 45, 55, 70][t]),
-                Self::Martyr => format!("Martyr: on death, restores {martyr_hp}% max HP and 20% max FP to the summoner. Foes within 6m take {blast}% of their max HP (bosses {boss_blast:.1}%)."),
-                Self::Zeal => format!("Zeal: enemy deaths within 20m heal spirit for {}% max HP", [10, 15, 20, 30][t]),
+                Self::Taunt => "Taunt: greatly draws enemy aggro".into(),
+                Self::Swift => format!("Swift: action speed +{swift}%"),
+                Self::Fury => format!("Fury: below 40% HP, action speed +{fury}%, +2% HP/s"),
+                Self::Regen => format!("Regen: +{:.1}% HP/s", [1.5, 2.5, 3.5, 5.0][t]),
+                Self::Unyielding => format!("Unyielding: first time below 20% HP, heals {}%", [35, 45, 55, 70][t]),
+                Self::Martyr => format!("Martyr: on death, summoner regains {martyr_hp}% HP and 20% FP; foes within 6m lose {blast}% max HP (bosses {boss_blast:.1}%)"),
+                Self::Zeal => format!("Zeal: enemy deaths within 20m heal {}%", [10, 15, 20, 30][t]),
                 Self::Aegis => format!(
                     "Aegis: while alive, summoner recovers {:.1}% HP and {} FP/s",
                     [1.0, 1.5, 2.0, 3.0][t],
@@ -129,15 +129,15 @@ impl SpiritAffix {
             },
             _ => {
                 let zh = match self {
-                    Self::Taunt => "挑衅：移除低仇恨并大幅吸引敌人仇恨".to_string(),
-                    Self::Swift => format!("迅捷：召唤物动作速度 +{swift}%"),
-                    Self::Fury => format!("激昂：血量低于 40% 时动作速度 +{fury}% 且每秒回血 2%"),
-                    Self::Regen => format!("再生：召唤物每秒回复 {:.1}% 最大生命", [1.5, 2.5, 3.5, 5.0][t]),
-                    Self::Unyielding => format!("不屈：首次血量低于 20% 时立刻回复 {}% 最大生命", [35, 45, 55, 70][t]),
-                    Self::Martyr => format!("殉道：阵亡时回复召唤者 {martyr_hp}% 最大生命与 20% 最大专注，并对 6 米内敌人造成其最大生命 {blast}% 的伤害（Boss {boss_blast:.1}%）"),
-                    Self::Zeal => format!("战意：20 米内敌人倒下时回复召唤物 {}% 最大生命", [10, 15, 20, 30][t]),
+                    Self::Taunt => "挑衅：大幅吸引敌人仇恨".to_string(),
+                    Self::Swift => format!("迅捷：动作速度 +{swift}%"),
+                    Self::Fury => format!("激昂：血量低于 40% 时，动作速度 +{fury}%，每秒回血 2%"),
+                    Self::Regen => format!("再生：每秒回血 {:.1}%", [1.5, 2.5, 3.5, 5.0][t]),
+                    Self::Unyielding => format!("不屈：首次血量低于 20% 时，回血 {}%", [35, 45, 55, 70][t]),
+                    Self::Martyr => format!("殉道：阵亡时召唤者回复 {martyr_hp}% 生命、20% 专注，6 米内敌人损失 {blast}% 最大生命（Boss {boss_blast:.1}%）"),
+                    Self::Zeal => format!("战意：20 米内敌人倒下时，回血 {}%", [10, 15, 20, 30][t]),
                     Self::Aegis => format!(
-                        "庇护：存活时召唤者每秒回复 {:.1}% 生命与 {} 专注",
+                        "庇护：存活时，召唤者每秒回复 {:.1}% 生命、{} 专注",
                         [1.0, 1.5, 2.0, 3.0][t],
                         [4, 6, 8, 12][t]
                     ),

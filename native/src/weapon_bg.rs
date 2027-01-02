@@ -103,6 +103,40 @@ pub fn texture(tier: u8) -> Option<TextureId> {
         .and_then(|g| g[usize::from(tier.min(3))])
 }
 
+/// 导入法术带品质底的图标：合包时由 extensions/combine/SpellIcons.cs 写出（<道具编号>\t<图标编号>），旧拓展包没有这张表
+fn imported_spell_icons(text: &str) -> HashMap<u32, u16> {
+    text.lines()
+        .filter_map(|line| {
+            let (id, icon) = line.trim().split_once('\t')?;
+            Some((id.parse().ok()?, icon.parse().ok()?))
+        })
+        .collect()
+}
+
+#[test]
+fn imported_spell_icon_table_skips_broken_lines() {
+    let map = imported_spell_icons("6902\t64980\r\n\nbad\n7000\t99999\n");
+    assert_eq!(map, HashMap::from([(6902, 64980)]));
+}
+
+/// 导入法术定好品质后调用一次：换上带品质底的图标。没有对照表的旧包里，沿用原版图标的法术仍能用主包打好的那套
+pub fn frame_imported_spells(repo: &mut SoloParamRepository, affixes: &HashMap<u32, (u8, u8)>) {
+    let dir = crate::LOG_PATH.with_file_name("scene-assets").join("weapon-bg");
+    let Ok(stamp) = std::fs::read_to_string(dir.join("menu-ready.txt")) else { return };
+    let limit = parse_packed_limit(&stamp);
+    let framed = imported_spell_icons(erdtree_tower::assets::optional_scene_text("spell-bg-icons.tsv"));
+    let mut changed = 0;
+    for (&goods, &(tier, _)) in affixes {
+        let id = goods & 0x0fff_ffff;
+        let Some(row) = repo.get_mut::<EquipParamGoods>(id) else { continue };
+        if let Some(icon) = framed.get(&id).copied().or_else(|| packed_framed_icon_id(row.icon_id(), tier, limit)) {
+            row.set_icon_id(icon);
+            changed += 1;
+        }
+    }
+    crate::log(format!("WEAPON_BG imported spells framed={changed}/{} table={}", affixes.len(), framed.len()));
+}
+
 /// 游戏参数表就绪后尝试一次：仅在 01_common 已由 weapon-bg-menu 打包时切换武器/防具/护符 iconId
 pub fn ensure_patched() {
     if PATCH_ATTEMPTED.load(Ordering::Relaxed) {

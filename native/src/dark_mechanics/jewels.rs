@@ -296,6 +296,14 @@ impl Catalog {
         }
     }
 
+    fn toggled(&self, id: i32) -> bool {
+        id > 0
+            && self
+                .toggles
+                .iter()
+                .any(|&(buff, trigger, greater)| [buff, trigger, greater].contains(&id))
+    }
+
     fn denies(&self, allowed: u8, id: i32) -> bool {
         allowed != FREE
             && self
@@ -341,6 +349,10 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 pub(super) fn configure(repo: &SoloParamRepository) {
     CATALOG.get_or_init(|| Catalog::load(repo));
+}
+
+pub(super) fn toggled(id: i32) -> bool {
+    CATALOG.get().is_some_and(|catalog| catalog.toggled(id))
 }
 
 pub(super) fn sync(player: u64, active: &[i32], actions: &mut Vec<(i32, i32, bool)>) {
@@ -466,6 +478,7 @@ mod tests {
         );
         for effects in [&explicit, &inferred] {
             let c = Catalog::build(&HashMap::new(), effects, std::iter::empty());
+            assert!(c.toggled(157000008) && c.toggled(1414000) && !c.toggled(1637000) && !c.toggled(0));
             let toggle = |active: &[i32]| {
                 let mut out = Vec::new();
                 c.queue_toggles(choice(active), active, &mut out);
