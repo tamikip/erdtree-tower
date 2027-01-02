@@ -3,7 +3,7 @@ use erdtree_tower::{Class,Run,Reward,Phase,NodeKind};
 #[test]
 fn stream_reward_is_personal_unique_and_persists_only_for_the_run() {
     let mut run=(0..1000).find_map(|seed| {
-        let mut r=Run::new(seed,Class::Astrologer);r.enter(0).unwrap();r.win_combat().unwrap();
+        let mut r=Run::new(seed,Class::Astrologer);r.claimed_items.push(erdtree_tower::rewards::COMET_AZUR);r.enter(0).unwrap();r.win_combat().unwrap();
         matches!(&r.phase,Phase::Reward{offers,..} if offers.contains(&Reward::StarStream)).then_some(r)
     }).unwrap();
     let Phase::Reward{ref offers,..}=run.phase else{unreachable!()};
@@ -22,7 +22,7 @@ fn stream_reward_is_personal_unique_and_persists_only_for_the_run() {
     assert!(run.star_stream);
     assert!(!Run::new(run.seed,run.class).star_stream);
     for seed in 0..1000 {
-        let mut fresh=Run::new(seed,Class::Astrologer);fresh.star_stream=true;
+        let mut fresh=Run::new(seed,Class::Astrologer);fresh.claimed_items.push(erdtree_tower::rewards::COMET_AZUR);fresh.star_stream=true;
         assert!(!erdtree_tower::rewards::offers(&fresh,0).contains(&Reward::StarStream));
         let warrior=Run::new(seed,Class::Samurai);
         assert!(!erdtree_tower::rewards::offers(&warrior,0).contains(&Reward::StarStream));

@@ -1672,7 +1672,8 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
                     if link.bound {super::log(format!("Party replicas ready epoch={} {:.1} s after spawn{}",link.epoch,link.encounter.map_or(0.0,|t|t.elapsed().as_secs_f32()),if engaged{" (fight already engaged)"}else{""}));}
                 }
                 // 客机愚者：同步在联机战斗中收集击杀影牌并允许按 B 唤影替身
-                if link.fighting && super::fool::is_fool(run) {
+                // 影刃「镜花水月」的残影也由同一套流程生成
+                if link.fighting && (super::fool::is_fool(run)||super::shadow_embers::mirror(run)) {
                     let dead_specs=roster.iter().zip(&view.slots).filter_map(|(spec,s)|s.dead.then_some(*spec)).collect();
                     guest_fool_combat=Some(dead_specs);
                 }
@@ -1689,7 +1690,7 @@ fn tick_party(state:&mut Runtime,world:&mut WorldChrMan,game:&mut GameMan)->Resu
             if link.victory&&alive&&state.reward_wait.is_none(){
                 // 不马上撤敌人：房主在生命归零时就判定胜利，被处决的敌人要等处决动画播完才真正死亡；
                 // 在本机死亡之前撤掉，成员就拿不到这只敌人的卢恩（看起来直接消失、不掉魂）
-                if super::fool::is_fool(run) {
+                if super::fool::is_fool(run)||super::shadow_embers::mirror(run) {
                     guest_fool_victory=Some(super::enemies::node_roster(run,id));
                 }
                 state.reward_wait=Some((Instant::now(),run.clone()));state.view.busy=true;
@@ -2568,7 +2569,7 @@ fn trace_run(run:&Run,source:&str) {
         Phase::Combat{id}=>("combat",Some(id)),Phase::Node{id}=>("node",Some(id)),Phase::Reward{id,..}=>("reward",Some(id)),
         Phase::Map=>("map",run.preparing_combat),Phase::Dead=>("dead",None),Phase::Won=>("won",None),
     };
-    let embers=run.embers.iter().fold(0u64,|m,e|m|1u64.checked_shl(e.index() as u32).unwrap_or(0));
+    let embers=run.embers.iter().fold(0u128,|m,e|m|1u128.checked_shl(e.index() as u32).unwrap_or(0));
     RUN.record(format_args!("run={source} class={:?} act={} phase={phase} node={node:?} ember_mask={embers:#x}",run.class,run.act));
 }
 fn tick_locked() {
@@ -4211,6 +4212,7 @@ fn tick_locked() {
             ResultState::Ready => {
                 state.summit_talk.close();
                 state.summit_portal_rearm=None;
+                let unsettled=next.clone();
                 settle_portal_ashes(&mut state,world);
                 state.skip_portal=false;
                 if let Some(link)=state.party.as_mut(){if let Err(error)=link.open_rewards(){link.stop(error.clone());report(&mut state,error);return;}}
@@ -4248,11 +4250,13 @@ fn tick_locked() {
                     })
                     .and_then(|_| next.win_combat());
                 if let Err(error) = result {
-                    let _ = super::native_talk::set_flag(45020971, false);
-                    let _ = super::native_talk::set_flag(45020970, true);
-                    let _ = super::native_talk::set_flag(45020972, true);
+                    super::log(format!("REWARD settle failed: {error}"));
                     state.reward_portal = Default::default();
-                    state.view.busy = false;
+                    state.summit = Default::default();
+                    // 放回结算前的旅程，传送门会重新亮起并可再次交互；不放回的话摸门没有反应，整局卡死
+                    state.reward_wait = Some((started, unsettled));
+                    // 联机的选择由全队决定，重试结果相同，停止同步并说明原因
+                    if let Some(link)=state.party.as_mut() {link.stop(error.clone());}
                     report(&mut state, error);
                     return;
                 }

@@ -18,15 +18,16 @@ fn weapon_offers(class:Class)->(u32,u32) {
 }
 #[test]
 fn playable_classes_keep_their_original_archetypes() {
-    // 六个职业 + HansFix 死瞳（出身 3）
-    assert_eq!(Class::PLAYABLE.len(),7);
+    // 六个职业 + HansFix 死瞳（出身 3）+ 愚者
+    assert_eq!(Class::PLAYABLE.len(),8);
     for class in Class::PLAYABLE {
         assert_eq!(Class::PLAYABLE.iter().filter(|c|c.archetype()==class.archetype()).count(),1);
         assert_eq!(Class::from_archetype(class.archetype()),Some(class));
     }
     assert_eq!(Class::Confessor.archetype(),6);
     // 职业重做前的剑士、盗贼、囚犯、一贫如洗已移除
-    for archetype in [1,8,9] {assert_eq!(Class::from_archetype(archetype),None);}
+    for archetype in [1,9] {assert_eq!(Class::from_archetype(archetype),None);}
+    assert_eq!(Class::from_archetype(8),Some(Class::Fool));
     assert_eq!(Class::from_archetype(3),Some(Class::DeadEye));
     // 职业重做前的旧强盗存档（class_rules 为 0）仍然退役
     assert!(Run::retired_save(r#"{"class":"Bandit","class_rules":0}"#));

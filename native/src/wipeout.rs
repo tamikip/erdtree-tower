@@ -111,9 +111,9 @@ pub fn since(started:Instant)->Duration {
     if covering()||REQUEST.lock().is_ok_and(|r|r.as_ref().is_some_and(|r|r.at.elapsed()<Duration::from_secs(1))) {return Duration::ZERO;}
     ENDED.lock().ok().and_then(|e|*e).map_or(started,|(at,_)|at.max(started)).elapsed()
 }
-fn near_victory(living:usize,hp:i32,max:i32)->bool {living==1&&hp>0&&hp<=max/4}
+fn near_victory(living:usize,hp:i32,max:i32)->bool {living==1&&hp>0&&hp<=max/2}
 
-/// Keep tracking the last living foe, but defer capture surfaces until the final quarter.
+/// Keep tracking the last living foe, but defer capture surfaces until the last half of its health.
 pub fn observe(world:&WorldChrMan,foes:&[FieldInsHandle]) {
     if !crate::options::wipeout_enabled() {return;}
     let mut living=0;let mut health=(0,0);
@@ -505,8 +505,8 @@ mod tests {
         assert!(!near_victory(7,1,100000));
         assert!(!near_victory(2,25000,100000));
         assert!(!near_victory(1,186687,186687));
-        assert!(!near_victory(1,25001,100000));
-        assert!(near_victory(1,25000,100000));
+        assert!(!near_victory(1,50001,100000));
+        assert!(near_victory(1,50000,100000));
         assert!(!near_victory(1,0,100000));
         assert!(!near_victory(1,1,0));
     }
